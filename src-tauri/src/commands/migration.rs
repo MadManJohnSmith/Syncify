@@ -192,6 +192,161 @@ pub async fn get_migration_items_by_status(
     query.map_err(|e| format!("Failed to get migration items: {}", e))
 }
 
+/// Allowed extensions for migration unmatched CSV reports.
+pub const ALLOWED_MIGRATION_EXPORT_EXTENSIONS: &[&str] = &["csv"];
+
+/// Result of exporting failed and skipped migration items to CSV.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MigrationUnmatchedExportResult {
+    pub job_id: String,
+    pub item_count: usize,
+    pub failed_count: usize,
+    pub skipped_count: usize,
+    pub file_path: String,
+    pub bytes_written: u64,
+}
+
+/// Formats failed/skipped `MigrationItem` rows as RFC 4180 CSV with header
+/// `status,kind,playlist,title,artist,album,source_track_id,error_message`.
+pub fn build_migration_unmatched_csv(items: &[MigrationItem]) -> String {
+    use super::playlists::csv_escape_field;
+
+    let mut lines = Vec::with_capacity(items.len() + 1);
+    lines.push("status,kind,playlist,title,artist,album,source_track_id,error_message".to_string());
+    for item in items {
+        let row = [
+            csv_escape_field(&item.status),
+            csv_escape_field(&item.kind),
+            csv_escape_field(item.source_playlist_name.as_deref().unwrap_or("")),
+            csv_escape_field(&item.source_track_title),
+            csv_escape_field(&item.source_track_artist),
+            csv_escape_field(item.source_track_album.as_deref().unwrap_or("")),
+            csv_escape_field(&item.source_track_id),
+            csv_escape_field(item.error_message.as_deref().unwrap_or("")),
+        ]
+        .join(",");
+        lines.push(row);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn disallowed_migration_csv_extension_error(ext: &str) -> String {
+    format!("Access denied: '.{}' files aren't allowed, only .csv", ext)
+}
+
+/// Validates that a migration CSV report path conforms to sandbox confinement,
+/// path traversal restrictions, and `.csv` extension whitelisting.
+pub fn validate_safe_migration_csv_write_path_with_bases(
+    target_path: &std::path::Path,
+    allowed_bases: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let policy = super::path_confinement::WritePathPolicy {
+        allowed_extensions: ALLOWED_MIGRATION_EXPORT_EXTENSIONS,
+        missing_extension_error: "Access denied: the file must end in .csv",
+        disallowed_extension_error: disallowed_migration_csv_extension_error,
+        check_protected_system_paths: true,
+    };
+    super::path_confinement::validate_safe_write_path_with_policy(
+        target_path,
+        allowed_bases,
+        &policy,
+    )
+}
+
+/// Testable core for exporting failed and skipped migration items to a `.csv` file.
+pub async fn export_migration_unmatched_csv_core_with_bases(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+    file_path: String,
+    allowed_bases: Vec<std::path::PathBuf>,
+) -> Result<MigrationUnmatchedExportResult, String> {
+    let trimmed = file_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Access denied: the path is empty".to_string());
+    }
+
+    let ext = std::path::Path::new(&trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .ok_or_else(|| "Access denied: the file must end in .csv".to_string())?;
+    if !ALLOWED_MIGRATION_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(disallowed_migration_csv_extension_error(&ext));
+    }
+
+    let items = sqlx::query_as::<_, MigrationItem>(
+        "SELECT * FROM migration_items WHERE job_id = ? AND status IN ('failed', 'skipped') ORDER BY id",
+    )
+    .bind(job_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to get migration items: {}", e))?;
+
+    if items.is_empty() {
+        return Err("This migration job has no failed or skipped items to export.".to_string());
+    }
+
+    let failed_count = items.iter().filter(|i| i.status == "failed").count();
+    let skipped_count = items.iter().filter(|i| i.status == "skipped").count();
+    let item_count = items.len();
+    let content = build_migration_unmatched_csv(&items);
+
+    let path_for_write = trimmed.clone();
+    let bytes_written = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        let target = std::path::Path::new(&path_for_write);
+        let safe_target =
+            validate_safe_migration_csv_write_path_with_bases(target, &allowed_bases)?;
+        std::fs::write(&safe_target, &content)
+            .map_err(|e| format!("Could not write {}: {}", safe_target.display(), e))?;
+        Ok(content.len() as u64)
+    })
+    .await
+    .map_err(|e| format!("Error writing migration CSV report: {}", e))??;
+
+    tracing::info!(
+        "export_migration_unmatched_csv: job {} ({} failed, {} skipped) -> {} ({} bytes)",
+        job_id,
+        failed_count,
+        skipped_count,
+        trimmed,
+        bytes_written
+    );
+
+    Ok(MigrationUnmatchedExportResult {
+        job_id: job_id.to_string(),
+        item_count,
+        failed_count,
+        skipped_count,
+        file_path: trimmed,
+        bytes_written,
+    })
+}
+
+/// Export failed and skipped items of a migration job to a `.csv` report.
+#[tauri::command]
+pub async fn export_migration_unmatched_csv(
+    state: State<'_, AppState>,
+    grants: State<'_, crate::services::dialog_grants::DialogGrantState>,
+    job_id: String,
+    file_path: String,
+    grant_token: Option<String>,
+) -> Result<MigrationUnmatchedExportResult, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("Access denied: the path is empty".to_string());
+    }
+    let allowed_bases = grants.resolve_allowed_bases(
+        std::path::Path::new(trimmed),
+        grant_token.as_deref(),
+        crate::services::dialog_grants::DialogGrantOp::Write,
+        super::playlists::get_allowed_m3u_directories,
+    )?;
+    export_migration_unmatched_csv_core_with_bases(&state.db, &job_id, file_path, allowed_bases)
+        .await
+}
+
 /// Preview a migration before starting.
 ///
 pub(crate) async fn prefetch_isrc_map(

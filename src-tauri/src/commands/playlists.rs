@@ -1395,6 +1395,247 @@ pub async fn export_playlist_m3u(
     export_playlist_m3u_core_with_bases(&state.db, playlist_id, file_path, allowed_bases).await
 }
 
+/// Allowed extensions for portable playlist file exports.
+pub const ALLOWED_PLAYLIST_EXPORT_EXTENSIONS: &[&str] = &["csv", "json", "txt"];
+
+/// Result of a portable playlist file export (.csv, .json, or .txt).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PlaylistFileExportResult {
+    pub playlist_id: i64,
+    pub playlist_name: String,
+    pub format: String,
+    pub track_count: usize,
+    pub file_path: String,
+    pub bytes_written: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct PlaylistJsonExportTrack {
+    title: String,
+    artist: Option<String>,
+    duration_ms: Option<i64>,
+    isrc: Option<String>,
+    file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct PlaylistJsonExport {
+    playlist_id: i64,
+    playlist_name: String,
+    track_count: usize,
+    tracks: Vec<PlaylistJsonExportTrack>,
+}
+
+/// Escapes a single CSV field according to RFC 4180 and neutralizes leading
+/// spreadsheet formula characters (`=`, `+`, `-`, `@`) with a leading `'`.
+pub fn csv_escape_field(value: &str) -> String {
+    let neutralized = if value.starts_with(['=', '+', '-', '@']) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
+
+    if neutralized.contains([',', '"', '\n', '\r']) {
+        let escaped = neutralized.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        neutralized
+    }
+}
+
+/// Formats playlist entries as RFC 4180 CSV (`title,artist,duration_ms,isrc,file_path`)
+/// compatible with `parse_playlist_file`.
+pub fn build_playlist_csv_content(tracks: &[PlaylistM3uEntry]) -> String {
+    let mut lines = Vec::with_capacity(tracks.len() + 1);
+    lines.push("title,artist,duration_ms,isrc,file_path".to_string());
+    for t in tracks {
+        let duration = t.duration_ms.map(|ms| ms.to_string()).unwrap_or_default();
+        let row = [
+            csv_escape_field(&t.title),
+            csv_escape_field(t.artist_name.as_deref().unwrap_or("")),
+            csv_escape_field(&duration),
+            csv_escape_field(t.isrc.as_deref().unwrap_or("")),
+            csv_escape_field(t.file_path.as_deref().unwrap_or("")),
+        ]
+        .join(",");
+        lines.push(row);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Formats playlist entries as pretty-printed JSON.
+pub fn build_playlist_json_content(
+    playlist_id: i64,
+    playlist_name: &str,
+    tracks: &[PlaylistM3uEntry],
+) -> Result<String, String> {
+    let payload = PlaylistJsonExport {
+        playlist_id,
+        playlist_name: playlist_name.to_string(),
+        track_count: tracks.len(),
+        tracks: tracks
+            .iter()
+            .map(|t| PlaylistJsonExportTrack {
+                title: t.title.clone(),
+                artist: t.artist_name.clone(),
+                duration_ms: t.duration_ms,
+                isrc: t.isrc.clone(),
+                file_path: t.file_path.clone(),
+            })
+            .collect(),
+    };
+    let mut json = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize playlist JSON: {}", e))?;
+    json.push('\n');
+    Ok(json)
+}
+
+/// Formats playlist entries as `Artist - Title` TXT lines compatible with `parse_playlist_file`.
+pub fn build_playlist_txt_content(tracks: &[PlaylistM3uEntry]) -> String {
+    let mut lines = Vec::with_capacity(tracks.len());
+    for t in tracks {
+        let title = t.title.replace(['\r', '\n'], " ");
+        let title = title.trim();
+        let artist = t
+            .artist_name
+            .as_deref()
+            .map(|a| a.replace(['\r', '\n'], " "))
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        match artist {
+            Some(a) => lines.push(format!("{a} - {title}")),
+            None => lines.push(title.to_string()),
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn disallowed_playlist_export_extension_error(ext: &str) -> String {
+    format!(
+        "Access denied: '.{}' files aren't allowed, only .csv, .json, or .txt",
+        ext
+    )
+}
+
+/// Validates that a portable playlist export path conforms to sandbox confinement,
+/// path traversal restrictions, and `.csv`/`.json`/`.txt` extension whitelisting.
+pub fn validate_safe_playlist_export_write_path_with_bases(
+    target_path: &std::path::Path,
+    allowed_bases: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let policy = super::path_confinement::WritePathPolicy {
+        allowed_extensions: ALLOWED_PLAYLIST_EXPORT_EXTENSIONS,
+        missing_extension_error: "Access denied: the file must end in .csv, .json, or .txt",
+        disallowed_extension_error: disallowed_playlist_export_extension_error,
+        check_protected_system_paths: true,
+    };
+    super::path_confinement::validate_safe_write_path_with_policy(
+        target_path,
+        allowed_bases,
+        &policy,
+    )
+}
+
+/// Testable core for portable playlist export (.csv, .json, .txt) without checking
+/// local files on disk. Writes the serialized file on `spawn_blocking`.
+pub async fn export_playlist_file_core_with_bases(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    file_path: String,
+    allowed_bases: Vec<std::path::PathBuf>,
+) -> Result<PlaylistFileExportResult, String> {
+    let trimmed = file_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Access denied: the path is empty".to_string());
+    }
+
+    let ext = std::path::Path::new(&trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .ok_or_else(|| "Access denied: the file must end in .csv, .json, or .txt".to_string())?;
+    if !ALLOWED_PLAYLIST_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(disallowed_playlist_export_extension_error(&ext));
+    }
+
+    let name_row: Option<(String,)> = sqlx::query_as("SELECT name FROM playlists WHERE id = ?")
+        .bind(playlist_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    let playlist_name = name_row
+        .map(|(n,)| n)
+        .ok_or_else(|| format!("Playlist {} not found", playlist_id))?;
+
+    let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
+    if entries.is_empty() {
+        return Err("This playlist has no tracks to export.".to_string());
+    }
+
+    let content = match ext.as_str() {
+        "csv" => build_playlist_csv_content(&entries),
+        "json" => build_playlist_json_content(playlist_id, &playlist_name, &entries)?,
+        "txt" => build_playlist_txt_content(&entries),
+        other => return Err(disallowed_playlist_export_extension_error(other)),
+    };
+
+    let path_for_write = trimmed.clone();
+    let bytes_written = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        let target = std::path::Path::new(&path_for_write);
+        let safe_target =
+            validate_safe_playlist_export_write_path_with_bases(target, &allowed_bases)?;
+        std::fs::write(&safe_target, &content)
+            .map_err(|e| format!("Could not write {}: {}", safe_target.display(), e))?;
+        Ok(content.len() as u64)
+    })
+    .await
+    .map_err(|e| format!("Error writing playlist export file: {}", e))??;
+
+    tracing::info!(
+        "export_playlist_file: {} tracks ({}) -> {} ({} bytes)",
+        entries.len(),
+        ext,
+        trimmed,
+        bytes_written
+    );
+
+    Ok(PlaylistFileExportResult {
+        playlist_id,
+        playlist_name,
+        format: ext,
+        track_count: entries.len(),
+        file_path: trimmed,
+        bytes_written,
+    })
+}
+
+/// Exports any playlist to a portable `.csv`, `.json`, or `.txt` file without
+/// requiring tracks to be downloaded locally.
+#[tauri::command]
+pub async fn export_playlist_file(
+    state: State<'_, AppState>,
+    grants: State<'_, crate::services::dialog_grants::DialogGrantState>,
+    playlist_id: i64,
+    file_path: String,
+    grant_token: Option<String>,
+) -> Result<PlaylistFileExportResult, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("Access denied: the path is empty".to_string());
+    }
+    let allowed_bases = grants.resolve_allowed_bases(
+        std::path::Path::new(trimmed),
+        grant_token.as_deref(),
+        crate::services::dialog_grants::DialogGrantOp::Write,
+        get_allowed_m3u_directories,
+    )?;
+    export_playlist_file_core_with_bases(&state.db, playlist_id, file_path, allowed_bases).await
+}
+
 // ============================================================================
 // #874 — .m3u8 AUTOMÁTICO EN LA BIBLIOTECA AL CERRAR UNA DESCARGA DE PLAYLIST
 // ============================================================================

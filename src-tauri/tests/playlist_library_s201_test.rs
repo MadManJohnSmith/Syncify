@@ -12,9 +12,10 @@ mod common;
 use common::resolve_sandbox_test_base;
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
-    current_playlist_m3u8, delete_playlist_m3u8, export_playlist_m3u_core,
-    fetch_local_playlist_tracks_page, get_allowed_m3u_directories, m3u_playlist_file_stem,
-    rename_playlist_m3u8, write_playlist_m3u8_for_job_in_root, write_playlist_m3u8_to_library,
+    current_playlist_m3u8, delete_playlist_m3u8, export_playlist_file_core_with_bases,
+    export_playlist_m3u_core, fetch_local_playlist_tracks_page, get_allowed_m3u_directories,
+    m3u_playlist_file_stem, parse_playlist_file, rename_playlist_m3u8,
+    write_playlist_m3u8_for_job_in_root, write_playlist_m3u8_to_library,
 };
 
 async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
@@ -1143,5 +1144,189 @@ fn playlist_file_stem_is_a_single_safe_path_component() {
     assert_eq!(
         m3u_playlist_file_stem(&"x".repeat(300)).chars().count(),
         120
+    );
+}
+
+#[tokio::test]
+async fn export_playlist_file_exports_cloud_only_playlist_to_csv_json_and_txt_with_roundtrip() {
+    let db = create_test_db().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let allowed = vec![dir.path().to_path_buf()];
+
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (42, 'Cloud Mix')")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Seed cloud-only tracks (no rows in downloads, no local files on disk).
+    let t1 = seed_playlist_track(
+        &db,
+        42,
+        0,
+        "Hello, \"World\"",
+        Some(185_000),
+        Some("Artist, One"),
+        None,
+    )
+    .await;
+    sqlx::query("UPDATE tracks SET isrc = 'USRC17607839' WHERE id = ?")
+        .bind(t1)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let t2 = seed_playlist_track(
+        &db,
+        42,
+        1,
+        "Midnight Drive",
+        Some(240_000),
+        Some("Synth Wave"),
+        None,
+    )
+    .await;
+    sqlx::query("UPDATE tracks SET isrc = 'GBAYE0601498' WHERE id = ?")
+        .bind(t2)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Formula-leading value to verify spreadsheet neutralization.
+    seed_playlist_track(&db, 42, 2, "=SUM(A1:A2)", Some(90_000), None, None).await;
+
+    // 1. CSV export + RFC 4180 quoting + formula neutralization + round-trip parse.
+    let csv_path = dir.path().join("cloud_mix.csv");
+    let csv_res = export_playlist_file_core_with_bases(
+        &db,
+        42,
+        csv_path.to_string_lossy().to_string(),
+        allowed.clone(),
+    )
+    .await
+    .expect("cloud-only CSV export must succeed");
+    assert_eq!(csv_res.format, "csv");
+    assert_eq!(csv_res.track_count, 3);
+    assert!(csv_res.bytes_written > 0);
+
+    let csv_content = std::fs::read_to_string(&csv_path).unwrap();
+    let csv_lines: Vec<&str> = csv_content.lines().collect();
+    assert_eq!(csv_lines[0], "title,artist,duration_ms,isrc,file_path");
+    assert_eq!(
+        csv_lines[1],
+        "\"Hello, \"\"World\"\"\",\"Artist, One\",185000,USRC17607839,"
+    );
+    assert_eq!(
+        csv_lines[2],
+        "Midnight Drive,Synth Wave,240000,GBAYE0601498,"
+    );
+    assert_eq!(csv_lines[3], "'=SUM(A1:A2),,90000,,");
+
+    let parsed_csv = parse_playlist_file("cloud_mix.csv", &csv_content)
+        .expect("exported CSV must round-trip through parse_playlist_file");
+    assert_eq!(parsed_csv.len(), 3);
+    assert_eq!(parsed_csv[0].title, "Hello, \"World\"");
+    assert_eq!(parsed_csv[0].artist.as_deref(), Some("Artist, One"));
+    assert_eq!(parsed_csv[0].duration_ms, Some(185_000));
+    assert_eq!(parsed_csv[0].isrc.as_deref(), Some("USRC17607839"));
+    assert_eq!(parsed_csv[1].title, "Midnight Drive");
+    assert_eq!(parsed_csv[1].artist.as_deref(), Some("Synth Wave"));
+
+    // 2. JSON export
+    let json_path = dir.path().join("cloud_mix.json");
+    let json_res = export_playlist_file_core_with_bases(
+        &db,
+        42,
+        json_path.to_string_lossy().to_string(),
+        allowed.clone(),
+    )
+    .await
+    .expect("cloud-only JSON export must succeed");
+    assert_eq!(json_res.format, "json");
+    assert_eq!(json_res.track_count, 3);
+
+    let json_content = std::fs::read_to_string(&json_path).unwrap();
+    let parsed_json: serde_json::Value = serde_json::from_str(&json_content).unwrap();
+    assert_eq!(parsed_json["playlist_id"], 42);
+    assert_eq!(parsed_json["playlist_name"], "Cloud Mix");
+    assert_eq!(parsed_json["track_count"], 3);
+    assert_eq!(parsed_json["tracks"][0]["title"], "Hello, \"World\"");
+    assert_eq!(parsed_json["tracks"][1]["isrc"], "GBAYE0601498");
+    assert!(parsed_json["tracks"][0]["file_path"].is_null());
+
+    // 3. TXT export + round-trip parse
+    let txt_path = dir.path().join("cloud_mix.txt");
+    let txt_res = export_playlist_file_core_with_bases(
+        &db,
+        42,
+        txt_path.to_string_lossy().to_string(),
+        allowed,
+    )
+    .await
+    .expect("cloud-only TXT export must succeed");
+    assert_eq!(txt_res.format, "txt");
+    assert_eq!(txt_res.track_count, 3);
+
+    let txt_content = std::fs::read_to_string(&txt_path).unwrap();
+    let txt_lines: Vec<&str> = txt_content.lines().collect();
+    assert_eq!(txt_lines[0], "Artist, One - Hello, \"World\"");
+    assert_eq!(txt_lines[1], "Synth Wave - Midnight Drive");
+    assert_eq!(txt_lines[2], "=SUM(A1:A2)");
+
+    let parsed_txt = parse_playlist_file("cloud_mix.txt", &txt_content)
+        .expect("exported TXT must round-trip through parse_playlist_file");
+    assert_eq!(parsed_txt.len(), 3);
+    assert_eq!(parsed_txt[0].artist.as_deref(), Some("Artist, One"));
+    assert_eq!(parsed_txt[0].title, "Hello, \"World\"");
+    assert_eq!(parsed_txt[1].artist.as_deref(), Some("Synth Wave"));
+    assert_eq!(parsed_txt[1].title, "Midnight Drive");
+    assert_eq!(parsed_txt[2].artist, None);
+    assert_eq!(parsed_txt[2].title, "=SUM(A1:A2)");
+}
+
+#[tokio::test]
+async fn export_playlist_file_rejects_empty_playlist_and_disallowed_extensions() {
+    let db = create_test_db().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let allowed = vec![dir.path().to_path_buf()];
+
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (99, 'Empty List')")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Empty playlist must fail without writing an empty file.
+    let empty_csv = dir.path().join("empty.csv");
+    let err = export_playlist_file_core_with_bases(
+        &db,
+        99,
+        empty_csv.to_string_lossy().to_string(),
+        allowed.clone(),
+    )
+    .await
+    .expect_err("empty playlist must return an error");
+    assert!(err.contains("no tracks"), "unexpected error: {err}");
+    assert!(
+        !empty_csv.exists(),
+        "must not create file for empty playlist"
+    );
+
+    // Disallowed extension must be rejected.
+    seed_playlist_track(&db, 99, 0, "Track 1", Some(120_000), Some("Artist"), None).await;
+    let bad_ext = dir.path().join("export.exe");
+    let ext_err = export_playlist_file_core_with_bases(
+        &db,
+        99,
+        bad_ext.to_string_lossy().to_string(),
+        allowed,
+    )
+    .await
+    .expect_err("disallowed extension must be rejected");
+    assert!(
+        ext_err.contains("aren't allowed"),
+        "unexpected extension error: {ext_err}"
+    );
+    assert!(
+        !bad_ext.exists(),
+        "must not create file for disallowed extension"
     );
 }

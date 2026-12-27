@@ -1291,6 +1291,16 @@
         </div>
       </div>
       <template #footer>
+        <button
+          v-if="failedTracks.length + skippedTracks.length > 0"
+          type="button"
+          data-testid="export-unmatched-csv-btn"
+          :disabled="isExportingUnmatched"
+          class="btn btn--secondary"
+          @click="exportUnmatchedCsv"
+        >
+          {{ isExportingUnmatched ? 'Exporting…' : 'Export unmatched CSV' }}
+        </button>
         <button @click="showDetailsModal = false" class="btn btn--primary">
           Close
         </button>
@@ -1449,7 +1459,8 @@ import { useMigration } from '../composables/useMigration'
 import { useToast, confirm } from '../composables/useToast'
 import { reportActionError } from '../composables/useActionError'
 import { accountsApi } from '../api/accounts'
-import { getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
+import { toolsApi } from '../api/tools'
+import { exportMigrationUnmatchedCsv, getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
 import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
@@ -1756,6 +1767,34 @@ function historyStatus(mig: { status: string; failedCount: number; successCount:
 
 const showDetailsModal = ref(false)
 const selectedMigration = ref<MigrationDetailsCard | null>(null)
+const isExportingUnmatched = ref(false)
+
+function sanitizeExportSegment(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'migration'
+}
+
+async function exportUnmatchedCsv() {
+  const job = selectedMigration.value
+  if (!job?.id) return
+  isExportingUnmatched.value = true
+  try {
+    const target = await toolsApi.pickSaveFilePath({
+      title: 'Export unmatched items (.csv)',
+      defaultPath: `unmatched-${sanitizeExportSegment(job.source)}-to-${sanitizeExportSegment(job.dest)}.csv`,
+      filters: [{ name: 'CSV Report', extensions: ['csv'] }],
+    })
+    if (!target) return
+    const res = await exportMigrationUnmatchedCsv(String(job.id), target.path, target.grantToken)
+    toast.success(
+      'Unmatched CSV exported',
+      `${res.item_count} items (${res.failed_count} failed, ${res.skipped_count} skipped) saved to ${res.file_path}`,
+    )
+  } catch (error: unknown) {
+    toast.error('Could not export unmatched CSV', error instanceof Error ? error.message : String(error ?? ''))
+  } finally {
+    isExportingUnmatched.value = false
+  }
+}
 const showFailedTracks = ref(false)
 const showSkippedTracks = ref(false)
 
