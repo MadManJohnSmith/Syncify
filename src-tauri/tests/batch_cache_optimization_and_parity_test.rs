@@ -119,6 +119,7 @@ async fn test_physical_batch_benchmark_20_tracks_comparison() {
                 releases: None,
                 genres: None,
                 tags: None,
+                isrcs: None,
             }),
         );
     }

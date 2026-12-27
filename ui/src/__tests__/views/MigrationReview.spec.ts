@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import MigrationView from '@/views/MigrationView.vue'
+import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 
 const stubs = { transition: true, teleport: true }
@@ -159,6 +160,90 @@ describe('doubtful match review before starting (M04 #169)', () => {
     const skipped = calls.filter(call => call.cmd === 'decide_migration_review_item').slice(-1)[0]
     expect(skipped?.args).toMatchObject({ sourceExternalId: 'sp-3', action: 'skip', destinationTrackId: null })
     expect(wrapper.findAll('[data-testid="review-panel-item"]')[1].find('[data-testid="review-decision"]').text()).toBe('Skipped')
+    wrapper.unmount()
+  })
+
+  it('surfaces persistent retryable toast and inline banner when schema audit or review items fail', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { clearAllHistory, toasts, dismiss } = useToast()
+    clearAllHistory()
+    toasts.value.forEach(t => dismiss(t.id))
+
+    let auditAttempts = 0
+    let itemAttempts = 0
+    backend({
+      run_migration_audit: () => {
+        auditAttempts++
+        if (auditAttempts === 1) throw new Error('Audit table unreadable')
+        return { schema_ok: true, schema_version: 12, missing_tables: [], legacy_services_detected: [] }
+      },
+      get_migration_history: [{
+        id: 'job-prev-1',
+        source_service: 'spotify',
+        destination_service: 'qobuz',
+        source_account_id: 11,
+        destination_account_id: 20,
+        status: 'completed',
+        total_items: 1,
+        completed_items: 1,
+        failed_items: 0,
+        skipped_items: 0,
+        created_at: '2026-12-20 10:00:00',
+      }],
+      review_migration_candidates: reviewQueue,
+      get_migration_items_by_status: () => {
+        itemAttempts++
+        if (itemAttempts === 1) throw new Error('Failed reading items')
+        return [{
+          id: 1,
+          job_id: 'job-prev-1',
+          source_track_title: 'Recovered Track',
+          source_track_artist: 'Recovered Artist',
+          destination_track_id: 'qb-1',
+          match_confidence: 0.98,
+          match_method: 'isrc',
+          status: 'transferred',
+          kind: 'track',
+        }]
+      },
+    })
+
+    const wrapper = await mountView()
+
+    // 1) Schema audit failure shows inline error + persistent retryable toast
+    await wrapper.find('[data-testid="schema-audit-btn"]').trigger('click')
+    await flushPromises()
+    expect(auditAttempts).toBe(1)
+    expect(wrapper.find('[data-testid="schema-audit-error"]').exists()).toBe(true)
+    expect(toasts.value[0].type).toBe('error')
+    expect(toasts.value[0].autoDismiss).toBe(false)
+    expect(toasts.value[0].actions?.[0]?.kind).toBe('retry')
+
+    // Retry from inline error button recovers
+    await wrapper.find('[data-testid="retry-schema-audit"]').trigger('click')
+    await flushPromises()
+    expect(auditAttempts).toBe(2)
+    expect(wrapper.find('[data-testid="schema-audit-error"]').exists()).toBe(false)
+
+    // 2) Review items read failure shows inline error instead of empty state
+    await openServiceReview(wrapper)
+    expect(itemAttempts).toBe(1)
+    expect(wrapper.find('[data-testid="svc-review-items-error"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="svc-review-item-row"]')).toHaveLength(0)
+
+    // Retry from inline banner loads review items and clears error
+    await wrapper.find('[data-testid="retry-svc-review-items"]').trigger('click')
+    await flushPromises()
+    expect(itemAttempts).toBe(2)
+    expect(wrapper.find('[data-testid="svc-review-items-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="svc-review-item-row"]')).toHaveLength(1)
+
+    // Switching assistant mode resets review state without leaving stale errors
+    await wrapper.find('[data-testid="mode-transfer"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="review-items-error"]').exists()).toBe(false)
+
+    errorSpy.mockRestore()
     wrapper.unmount()
   })
 })
