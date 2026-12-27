@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Checkout del repositorio
         if: ${{ inputs.create_release }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Las tres reglas de la puerta (formato vX.Y.Z -> CI verde para el SHA
       # exacto -> tag no movible) y sus diagnosticos viven en el script.
@@ -60,7 +60,7 @@ jobs:
 
     steps:
       - name: Checkout del repositorio
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # La lista de paquetes es la union del build de release y del job Rust
       # de CI; vive en scripts/install_native_deps.sh (reintentos incluidos),
