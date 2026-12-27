@@ -143,3 +143,9 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 }));
 
 
+
+// Los corazones (C-39) comparten estado de módulo: cada test empieza sin él.
+afterEach(async () => {
+    const { resetFavoriteStateForTests } = await import('@/composables/favoriteState')
+    resetFavoriteStateForTests()
+})

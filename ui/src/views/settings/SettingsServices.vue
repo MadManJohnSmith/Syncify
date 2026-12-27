@@ -358,6 +358,11 @@ const DISABLED_DOWNLOADS_KEY = 'dl_disabled_services'
 const disabledDownloads = ref<string[]>([])
 // Sin la lista guardada no se puede escribir sin pisar los demás interruptores.
 const disabledDownloadsLoaded = ref(false)
+// La lista es una sola: sus guardados van en fila, y al fallar el último se
+// vuelve a lo que la base confirmó.
+let confirmedDisabledDownloads: string[] = []
+let disabledSaveQueue: Promise<unknown> = Promise.resolve()
+let disabledSaveSeq = 0
 // D09 (#121): service_name (minúsculas) -> account_id preferida.
 const preferredAccounts = ref<Record<string, number>>({})
 
@@ -559,9 +564,12 @@ function isServiceDownloadEnabled(serviceName: string): boolean {
 }
 
 async function loadDisabledDownloads() {
+  disabledDownloadsLoaded.value = false
   try {
+    await disabledSaveQueue
     const values = await getSettingsByKeys([DISABLED_DOWNLOADS_KEY])
     disabledDownloads.value = (values?.[DISABLED_DOWNLOADS_KEY] ?? '').split(',').filter(Boolean)
+    confirmedDisabledDownloads = disabledDownloads.value
     disabledDownloadsLoaded.value = true
   } catch (err) {
     console.error('Failed to load the download switches:', err)
@@ -730,14 +738,18 @@ async function handleToggleEnabled(serviceIdOrName: string | number, enabled: bo
   const name = resolveServiceName(serviceIdOrName)
   if (!name || !supportsDownload(name) || !disabledDownloadsLoaded.value) return
 
-  const previous = disabledDownloads.value
-  const next = previous.filter(service => service !== name)
+  const next = disabledDownloads.value.filter(service => service !== name)
   if (!enabled) next.push(name)
   disabledDownloads.value = next
+  const seq = ++disabledSaveSeq
+  const save = disabledSaveQueue.then(() => saveSetting(DISABLED_DOWNLOADS_KEY, next.join(',')))
+  disabledSaveQueue = save.catch(() => {})
   try {
-    await saveSetting(DISABLED_DOWNLOADS_KEY, next.join(','))
+    await save
+    confirmedDisabledDownloads = next
   } catch (err) {
-    disabledDownloads.value = previous
+    // Con otro guardado detrás, ese lleva la lista entera: no se toca la pantalla.
+    if (seq === disabledSaveSeq) disabledDownloads.value = confirmedDisabledDownloads
     console.error(`Failed to save the download switch for ${name}:`, err)
     toast.error(`Could not ${enabled ? 'enable' : 'disable'} ${getServiceConfig(name).displayName}`, String(err))
   }

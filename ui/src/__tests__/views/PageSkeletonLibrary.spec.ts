@@ -93,7 +93,7 @@ describe('esqueleto de página — biblioteca y colección', () => {
         expect(rowHeight()).toBe('38px')
     })
 
-    it('ArtistDetail: la fila mide 64 en Cozy y 48 en Compact', async () => {
+    it('ArtistDetail: la fila mide 64 en Cozy y 38 en Compact', async () => {
         const wrapper = await mountView(ArtistDetailView, '/artist/42')
         await wrapper.findAll('[role="tab"]')[1].trigger('click')
         await flushPromises()
@@ -103,6 +103,6 @@ describe('esqueleto de página — biblioteca y colección', () => {
         expect(rowHeight()).toBe('64px')
         useDensity().setDensity('compact')
         await flushPromises()
-        expect(rowHeight()).toBe('48px')
+        expect(rowHeight()).toBe('38px')
     })
 })

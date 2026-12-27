@@ -172,18 +172,42 @@ jobs:
 
           pwsh -NoProfile -File scripts/ci/assemble_portable.ps1
 
+      - name: Generar manifiesto SHA-256 de artefactos Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = @(Get-ChildItem -Path "dist/installer/*.exe" -File | Sort-Object Name)
+          if ($installers.Count -eq 0) {
+            throw "No se encontro ningun instalador NSIS .exe en dist/installer/"
+          }
+          $portable = Get-Item -LiteralPath "dist/portable/Syncify-Windows-Portable.zip" -ErrorAction Stop
+          $artifacts = @($installers) + @($portable)
+          $lines = foreach ($file in $artifacts) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $manifestPath = Join-Path (Get-Location).Path "dist/SHA256SUMS-windows.txt"
+          $content = ($lines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText($manifestPath, $content, [System.Text.UTF8Encoding]::new($false))
+          Write-Host ">>> Manifiesto SHA-256 generado en ${manifestPath}:"
+          Get-Content -LiteralPath $manifestPath
+
       - name: Subir Instalador NSIS como Artefacto
         uses: actions/upload-artifact@v4
         with:
           name: Syncify-Windows-Installer
-          path: dist/installer/*.exe
+          path: |
+            dist/installer/*.exe
+            dist/SHA256SUMS-windows.txt
           if-no-files-found: error
 
       - name: Subir Versión Portable (.zip) como Artefacto
         uses: actions/upload-artifact@v4
         with:
           name: Syncify-Windows-Portable
-          path: dist/portable/Syncify-Windows-Portable.zip
+          path: |
+            dist/portable/Syncify-Windows-Portable.zip
+            dist/SHA256SUMS-windows.txt
           if-no-files-found: error
 
   publish-windows:
@@ -194,18 +218,32 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
+      # Ambos artefactos incluyen `dist/SHA256SUMS-windows.txt` junto a su
+      # subcarpeta (`dist/installer/` o `dist/portable/`), por lo que
+      # `actions/upload-artifact@v4` empaqueta con raíz común `dist/`.
+      # Descargar ambos en `dist` restaura `dist/installer/*.exe`,
+      # `dist/portable/Syncify-Windows-Portable.zip` y `dist/SHA256SUMS-windows.txt`.
       - name: Descargar Instalador NSIS
         uses: actions/download-artifact@v4
         with:
           name: Syncify-Windows-Installer
-          path: dist/installer
+          path: dist
 
       - name: Descargar Versión Portable (.zip)
         uses: actions/download-artifact@v4
         with:
           name: Syncify-Windows-Portable
-          path: dist/portable
+          path: dist
+
+      - name: Generar atestaciones SLSA de procedencia (Windows)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/installer/*.exe
+            dist/portable/Syncify-Windows-Portable.zip
 
       - name: Crear Release en GitHub (Opcional)
         uses: softprops/action-gh-release@v2
@@ -223,5 +261,6 @@ jobs:
           files: |
             dist/installer/*.exe
             dist/portable/Syncify-Windows-Portable.zip
+            dist/SHA256SUMS-windows.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
