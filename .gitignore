@@ -144,3 +144,6 @@ tools/jev_identity_bench/*.jsonl
 
 # Restos de pruebas locales que usan la ruta de descarga por defecto de Windows.
 src-tauri/C:*
+
+# Vinculación local de workspace de Stitch CLI (`stitch config set workspace`).
+.stitch.json
