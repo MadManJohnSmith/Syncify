@@ -90,11 +90,36 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: Descargar salidas de los crates
+    - name: Descargar salida de syncify-core-domain
+      continue-on-error: true
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        pattern: mutants-*
-        path: mutants-out
+        name: mutants-syncify-core-domain
+        path: mutants-out/syncify-core-domain
+    - name: Descargar salida de syncify-lyrics-domain
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: mutants-syncify-lyrics-domain
+        path: mutants-out/syncify-lyrics-domain
+    - name: Descargar salida de syncify-metadata-domain
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: mutants-syncify-metadata-domain
+        path: mutants-out/syncify-metadata-domain
+    - name: Descargar salida de syncify-fmp4-flac
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: mutants-syncify-fmp4-flac
+        path: mutants-out/syncify-fmp4-flac
+    - name: Descargar salida de syncify-flac-writer
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: mutants-syncify-flac-writer
+        path: mutants-out/syncify-flac-writer
     - name: Evaluar suelos y generar MUTANTS.md
       run: |
         set -euo pipefail
@@ -109,11 +134,7 @@ jobs:
         missing=()
         dirs=()
         for crate in "${crates[@]}"; do
-          src="mutants-out/mutants-$crate"
           dst="mutants-out/$crate"
-          if [ -d "$src" ]; then
-            mv "$src" "$dst"
-          fi
           if [ ! -f "$dst/mutants.out/outcomes.json" ] && [ ! -f "$dst/outcomes.json" ]; then
             missing+=("$crate")
           else

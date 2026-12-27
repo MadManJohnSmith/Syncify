@@ -587,7 +587,7 @@ pub async fn backfill_track_album_id(db: &SqlitePool, track_id: i64, album_id: O
     if let Some(alb_id) = album_id {
         let _ = crate::db::write_or_log(
             "get_or_create_track",
-            sqlx::query("UPDATE tracks SET album_id = COALESCE(album_id, ?) WHERE id = ?")
+            sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ? AND album_id IS NULL")
                 .bind(alb_id)
                 .bind(track_id)
                 .execute(db),

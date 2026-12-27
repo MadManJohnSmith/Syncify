@@ -235,6 +235,17 @@ fn lyrics_lock_manager() -> &'static std::sync::Arc<LyricsLockManager> {
     MANAGER.get_or_init(|| std::sync::Arc::new(LyricsLockManager::new()))
 }
 
+/// Collects normalized lock keys for an audio file and all its sidecar paths
+/// so tracks sharing a sidecar (e.g. `song.flac` and `song.mp3` -> `song.lrc`)
+/// and deletion/write paths contend on the exact same lock keys.
+fn append_lyrics_path_lock_keys(keys: &mut Vec<LyricsLockKey>, path: &std::path::Path) {
+    keys.push(LyricsLockKey::Path(normalize_lyrics_lock_path(path)));
+    let raw = path.to_string_lossy();
+    for sidecar in sidecar_candidates(&raw) {
+        keys.push(LyricsLockKey::Path(normalize_lyrics_lock_path(&sidecar)));
+    }
+}
+
 /// Serializes automatic file writes, FLAC tagging, and lyrics deletion per
 /// `track_id` and/or normalized file path (acquiring `Track` before `Path` in
 /// fixed order to prevent deadlocks and stay below `LockHierarchyLevel::DownloadOrRepair`).
@@ -243,12 +254,12 @@ pub(crate) async fn acquire_lyrics_file_guard(
     file_path: Option<&std::path::Path>,
     operation_id: &str,
 ) -> Result<LyricsFileGuard, String> {
-    let mut keys = Vec::with_capacity(2);
+    let mut keys = Vec::with_capacity(6);
     if let Some(tid) = track_id {
         keys.push(LyricsLockKey::Track(tid));
     }
     if let Some(path) = file_path {
-        keys.push(LyricsLockKey::Path(normalize_lyrics_lock_path(path)));
+        append_lyrics_path_lock_keys(&mut keys, path);
     }
     lyrics_lock_manager()
         .acquire_keys(keys, operation_id, DEFAULT_LYRICS_LOCK_TIMEOUT)
@@ -259,10 +270,10 @@ async fn acquire_lyrics_path_guards(
     paths: &[String],
     operation_id: &str,
 ) -> Result<LyricsFileGuard, String> {
-    let keys = paths
-        .iter()
-        .map(|p| LyricsLockKey::Path(normalize_lyrics_lock_path(std::path::Path::new(p))))
-        .collect();
+    let mut keys = Vec::with_capacity(paths.len() * 5);
+    for p in paths {
+        append_lyrics_path_lock_keys(&mut keys, std::path::Path::new(p));
+    }
     lyrics_lock_manager()
         .acquire_keys(keys, operation_id, DEFAULT_LYRICS_LOCK_TIMEOUT)
         .await
@@ -3141,6 +3152,15 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
         ));
     }
     let _file_guard = acquire_lyrics_file_guard(Some(track_id), Some(path), "embed_lyrics").await?;
+    // Re-check the active version under the guard so a deletion or replacement
+    // that completed while waiting cannot be overwritten by stale text.
+    let current = crate::services::lyrics_versions::active_version(&state.db, track_id).await?;
+    let Some(current) = current else {
+        return Err("No lyrics found for track".to_string());
+    };
+    if current.id != active.id || current.origin != active.origin {
+        return Err("Lyrics changed while waiting to embed; please retry".to_string());
+    }
     let flac_path = path.to_path_buf();
     let format_owned = lyrics.format.clone();
     let content_owned = lyrics.content.clone();
@@ -3158,11 +3178,14 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
             "UPDATE lyrics SET embedded_in_file = 1 WHERE id = ?"
         }
     };
-    sqlx::query(update)
+    let result = sqlx::query(update)
         .bind(active.id)
         .execute(&state.db)
         .await
         .map_err(|e| e.to_string())?;
+    if result.rows_affected() == 0 {
+        return Err("No lyrics found for track".to_string());
+    }
 
     tracing::info!("Successfully embedded lyrics for track_id={}", track_id);
     Ok(true)
@@ -6669,19 +6692,53 @@ mod per_track_lock_and_blocking_io_tests {
             );
         }
 
-        if std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            >= 2
-        {
-            eprintln!(
-                "[bench] 3x4 FLAC writes: sequential={seq_elapsed:?}, parallel={par_elapsed:?}"
-            );
-            assert!(
-                par_elapsed < seq_elapsed,
-                "parallel FLAC writes ({par_elapsed:?}) should be faster than sequential ({seq_elapsed:?})"
-            );
+        eprintln!("[bench] 3x4 FLAC writes: sequential={seq_elapsed:?}, parallel={par_elapsed:?}");
+
+        // Deterministically verify distinct tracks overlap inside the lock manager
+        // without depending on wall-clock speed.
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let mut guard_tasks = Vec::new();
+        for (idx, flac) in flacs.iter().enumerate() {
+            let tid = 201 + idx as i64;
+            let path = flac.path.clone();
+            let barrier = Arc::clone(&barrier);
+            guard_tasks.push(tokio::spawn(async move {
+                let _guard = acquire_lyrics_file_guard(Some(tid), Some(&path), "test_overlap")
+                    .await
+                    .expect("acquire distinct track lock");
+                tokio::time::timeout(Duration::from_secs(5), barrier.wait())
+                    .await
+                    .expect("distinct track locks should overlap");
+            }));
         }
+        for handle in guard_tasks {
+            handle.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_sidecar_path_serializes_distinct_audio_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let flac_path = dir.path().join("shared_song.flac");
+        let mp3_path = dir.path().join("shared_song.mp3");
+        let guard = acquire_lyrics_file_guard(Some(901), Some(&flac_path), "test_sidecar_flac")
+            .await
+            .expect("acquire flac sidecar lock");
+
+        let blocked = tokio::time::timeout(
+            Duration::from_millis(80),
+            acquire_lyrics_file_guard(Some(902), Some(&mp3_path), "test_sidecar_mp3"),
+        )
+        .await;
+        assert!(
+            blocked.is_err(),
+            "tracks sharing normalized sidecar path must serialize"
+        );
+
+        drop(guard);
+        acquire_lyrics_file_guard(Some(902), Some(&mp3_path), "test_sidecar_mp3_after")
+            .await
+            .expect("acquire mp3 lock after flac guard drops");
     }
 
     #[test]

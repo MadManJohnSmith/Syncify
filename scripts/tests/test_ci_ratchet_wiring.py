@@ -16,8 +16,10 @@ configuration to verify that:
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -134,6 +136,39 @@ def _step_runs_for_area(step: dict, area: str) -> bool:
     )
 
 
+def _extract_discover_pattern(tokens: list[str]) -> str | None:
+    """Return the `-p`/`--pattern` argument passed to `unittest discover`, if any."""
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-p", "--pattern") and i + 1 < len(tokens):
+            return tokens[i + 1]
+        if tok.startswith("--pattern="):
+            return tok.split("=", 1)[1]
+        if tok.startswith("-p") and len(tok) > 2:
+            return tok[2:].lstrip("=")
+        i += 1
+    return None
+
+
+def _is_unfiltered_scripts_tests_discovery(run_cmd: str) -> bool:
+    """Return True if `run_cmd` invokes full `unittest discover -s scripts/tests` (no `-p` or default `test_*.py`)."""
+    for raw_line in run_cmd.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "python -m unittest" not in line or "discover -s scripts/tests" not in line:
+            continue
+        try:
+            tokens = shlex.split(line)
+        except ValueError:
+            continue
+        pattern = _extract_discover_pattern(tokens)
+        if pattern is None or pattern == "test_*.py":
+            return True
+    return False
+
+
 def _job_executes_all_ratchets(job: dict, area: str) -> bool:
     """Return True if `job` runs all three ratchet modules when `area` is active."""
     covered: set[str] = set()
@@ -141,15 +176,37 @@ def _job_executes_all_ratchets(job: dict, area: str) -> bool:
         if not isinstance(step, dict) or not _step_runs_for_area(step, area):
             continue
         run_cmd = str(step.get("run") or "")
-        if "python -m unittest" not in run_cmd:
-            continue
-        if "discover -s scripts/tests" in run_cmd:
-            covered.update(RATCHET_MODULES)
-            continue
-        for module in RATCHET_MODULES:
-            if module in run_cmd:
-                covered.add(module)
+        for raw_line in run_cmd.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "python -m unittest" not in line:
+                continue
+            if "discover -s scripts/tests" in line:
+                try:
+                    tokens = shlex.split(line)
+                except ValueError:
+                    continue
+                pattern = _extract_discover_pattern(tokens)
+                if pattern is None:
+                    covered.update(RATCHET_MODULES)
+                else:
+                    for module in RATCHET_MODULES:
+                        if fnmatch.fnmatch(Path(module).name, pattern):
+                            covered.add(module)
+                continue
+            for module in RATCHET_MODULES:
+                if module in line:
+                    covered.add(module)
     return covered == set(RATCHET_MODULES)
+
+
+def _job_runs_unfiltered_discovery(job: dict, area: str) -> bool:
+    """Return True if `job` runs full unfiltered `scripts/tests` discovery when `area` is active."""
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict) or not _step_runs_for_area(step, area):
+            continue
+        if _is_unfiltered_scripts_tests_discovery(str(step.get("run") or "")):
+            return True
+    return False
 
 
 class CiRatchetWiringTests(unittest.TestCase):
@@ -217,8 +274,36 @@ class CiRatchetWiringTests(unittest.TestCase):
         self.assertIsInstance(python_job, dict, "ci.yml must define a `python` job")
         self.assertTrue(
             _job_executes_all_ratchets(python_job, "python"),
-            "The `python` job must keep full unittest discovery over scripts/tests.",
+            "The `python` job must execute all three ratchet modules.",
         )
+        self.assertTrue(
+            _job_runs_unfiltered_discovery(python_job, "python"),
+            "The `python` job must keep unrestricted `discover -s scripts/tests` "
+            "(no `-p`/`--pattern` or default `test_*.py`) so non-ratchet Python tests still run.",
+        )
+
+    def test_filtered_discovery_does_not_count_unrelated_ratchets(self) -> None:
+        synthetic_job = {
+            "steps": [
+                {
+                    "if": "needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')",
+                    "run": "python -m unittest discover -s scripts/tests -p 'test_docs_consistency.py' -v",
+                }
+            ]
+        }
+        self.assertFalse(_job_executes_all_ratchets(synthetic_job, "docs"))
+        self.assertFalse(_job_runs_unfiltered_discovery(synthetic_job, "docs"))
+
+        ratchet_only_job = {
+            "steps": [
+                {
+                    "if": "needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')",
+                    "run": "python -m unittest -v " + " ".join(RATCHET_MODULES),
+                }
+            ]
+        }
+        self.assertTrue(_job_executes_all_ratchets(ratchet_only_job, "python"))
+        self.assertFalse(_job_runs_unfiltered_discovery(ratchet_only_job, "python"))
 
 
 if __name__ == "__main__":

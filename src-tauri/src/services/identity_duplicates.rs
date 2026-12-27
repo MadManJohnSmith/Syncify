@@ -32,7 +32,7 @@
 //! `track_artists(artist_id)` a las pistas de sus artistas con duración
 //! cercana, y una consulta de fichas. Ninguna recorre el catálogo por fila.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
@@ -178,31 +178,21 @@ async fn blocked_pairs(conn: &mut SqliteConnection) -> Result<Vec<(i64, i64)>, s
         buckets.entry(key).or_default().push(row);
     }
 
-    let mut title_pairs: Vec<(i64, i64)> = Vec::new();
-    for bucket in buckets.values() {
-        if bucket.len() < 2 || !bucket.iter().any(|row| !row.has_isrc) {
-            continue;
-        }
-        for seed in bucket.iter().filter(|row| !row.has_isrc) {
-            for other in bucket {
-                if other.id != seed.id
-                    && (seed.duration_ms - other.duration_ms).abs()
-                        <= METADATA_MATCH_DURATION_TOLERANCE_MS
-                {
-                    title_pairs.push((seed.id, other.id));
-                }
-            }
-        }
-    }
-
-    if title_pairs.is_empty() {
+    let eligible_buckets: Vec<&Vec<CandidateRow>> = buckets
+        .values()
+        .filter(|bucket| bucket.len() >= 2 && bucket.iter().any(|row| !row.has_isrc))
+        .collect();
+    if eligible_buckets.is_empty() {
         return Ok(Vec::new());
     }
 
-    let candidate_ids: BTreeSet<i64> = title_pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    let eligible_ids: BTreeSet<i64> = eligible_buckets
+        .iter()
+        .flat_map(|bucket| bucket.iter().map(|row| row.id))
+        .collect();
     let ids_json = format!(
         "[{}]",
-        candidate_ids
+        eligible_ids
             .iter()
             .map(i64::to_string)
             .collect::<Vec<_>>()
@@ -217,26 +207,45 @@ async fn blocked_pairs(conn: &mut SqliteConnection) -> Result<Vec<(i64, i64)>, s
     .fetch_all(&mut *conn)
     .await?;
 
-    let mut artists_by_track: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut artists_by_track: HashMap<i64, Vec<i64>> = HashMap::new();
     for (track_id, artist_id) in artist_rows {
         artists_by_track
             .entry(track_id)
             .or_default()
-            .insert(artist_id);
+            .push(artist_id);
     }
 
-    let pairs = title_pairs
-        .into_iter()
-        .filter(|(a, b)| {
-            let (Some(a_artists), Some(b_artists)) =
-                (artists_by_track.get(a), artists_by_track.get(b))
-            else {
-                return false;
+    let mut pairs: BTreeSet<(i64, i64)> = BTreeSet::new();
+    for bucket in eligible_buckets {
+        let mut by_artist: HashMap<i64, Vec<&CandidateRow>> = HashMap::new();
+        for row in bucket {
+            if let Some(artists) = artists_by_track.get(&row.id) {
+                for &artist_id in artists {
+                    by_artist.entry(artist_id).or_default().push(row);
+                }
+            }
+        }
+        for seed in bucket.iter().filter(|row| !row.has_isrc) {
+            let Some(seed_artists) = artists_by_track.get(&seed.id) else {
+                continue;
             };
-            a_artists.iter().any(|artist| b_artists.contains(artist))
-        })
-        .collect();
-    Ok(pairs)
+            for artist_id in seed_artists {
+                let Some(peers) = by_artist.get(artist_id) else {
+                    continue;
+                };
+                for other in peers {
+                    if other.id != seed.id
+                        && (seed.duration_ms - other.duration_ms).abs()
+                            <= METADATA_MATCH_DURATION_TOLERANCE_MS
+                    {
+                        pairs.insert((seed.id, other.id));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(pairs.into_iter().collect())
 }
 
 async fn facts(
