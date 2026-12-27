@@ -33,7 +33,7 @@
       data-testid="quality-menu"
       :class="[
         'absolute right-0 z-40 w-64 rounded-xl border border-line bg-elevated p-2 text-left font-normal whitespace-normal shadow-xl',
-        placement === 'up' ? 'bottom-full mb-1' : 'top-full mt-1',
+        opensUp ? 'bottom-full mb-1' : 'top-full mt-1',
       ]"
       @keydown="onMenuKeydown"
     >
@@ -88,7 +88,8 @@ const props = withDefaults(
     busy?: boolean
     /** Clases comunes a las dos mitades. */
     buttonClass?: string
-    placement?: 'down' | 'up'
+    /** `auto`: hacia arriba salvo que arriba no quepa (L-84). */
+    placement?: 'down' | 'up' | 'auto'
   }>(),
   { testid: undefined, title: undefined, buttonClass: '', placement: 'down' },
 )
@@ -99,6 +100,9 @@ const emit = defineEmits<{
 
 const root = ref<HTMLElement | null>(null)
 const ceiling = ref<string>('any')
+const opensUp = ref(props.placement === 'up')
+/** Alto aproximado del menú: con menos sitio encima, se abre hacia abajo. */
+const MENU_HEIGHT = 360
 
 const {
   isOpen: open,
@@ -113,6 +117,8 @@ const {
 } = useMenuButton({
   rootRef: root,
   onOpen: () => {
+    opensUp.value = props.placement === 'up'
+      || (props.placement === 'auto' && (root.value?.getBoundingClientRect().top ?? 0) > MENU_HEIGHT)
     // Se lee al abrir: el tope puede haber cambiado en Ajustes.
     void getGlobalMaxQuality().then((value) => {
       ceiling.value = value || 'any'

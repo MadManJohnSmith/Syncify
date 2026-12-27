@@ -205,7 +205,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
                 <p class="text-ink-2 mb-8">Your saved library from this service is migrated to the destination you pick next</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in sourceServices"
                     :key="service.id"
@@ -253,7 +253,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
                 <p class="text-ink-2 mb-8">Pick one destination service — the migration engine adds every collection it supports there</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in destinationChoices"
                     :key="service.id"
@@ -515,7 +515,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
                 <p class="text-ink-2 mb-8">Choose where to transfer from</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in sourceServices"
                     :key="service.id"
@@ -599,7 +599,7 @@
                 <!-- M-12: hoy solo arranca un destino por transferencia; se dice aquí y no en el último paso. -->
                 <p class="text-sm text-warn mb-8" data-testid="one-destination-note">One transfer writes to one destination at a time: with several selected, preview each one and start them one by one.</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in destinationChoices"
                     :key="service.id"
@@ -3131,6 +3131,34 @@ async function handleDeleteTemplate(templateId: number) {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+/* X-42: service cards and wizard spacing follow #page-content width. */
+.service-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@container page-content (max-width: 959px) {
+  .service-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 559px) {
+  .service-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .assistant-mode,
+  .step-progress {
+    padding-inline: var(--space-4);
+  }
+
+  [data-testid="svc-safety-review"],
+  [data-testid="transfer-safety-review"] {
+    margin-inline: var(--space-4);
+  }
 }
 
 /* Service card hover effect */

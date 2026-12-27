@@ -250,6 +250,42 @@ async fn resetting_an_account_releases_memberships_and_likes() {
     assert_eq!(flags(&pool, &entities).await, [false, true, false]);
 }
 
+/// Las pertenencias de una cuenta reseteada no pueden sostener un favorito
+/// cuando después se borra la otra cuenta que lo declaraba.
+#[tokio::test]
+async fn a_reset_account_leaves_no_memberships_to_keep_a_favorite_alive() {
+    let pool = test_migrated_memory_pool().await;
+    let reset = account(&pool, "qobuz", "a@example.invalid", 1).await;
+    let other = account(&pool, "qobuz", "b@example.invalid", 0).await;
+    let entities = favorite_entities(&pool).await;
+    declare(&pool, other).await;
+    for kind in ["favorite", "artist"] {
+        sqlx::query(
+            "INSERT INTO library_memberships (account_id, track_id, collection_type, collection_id) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(reset)
+        .bind(entities.track)
+        .bind(kind)
+        .bind((kind == "artist").then_some(entities.artist))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    perform_reset_account_sync_data(&pool, reset).await.unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM library_memberships WHERE account_id = ?")
+            .bind(reset)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
+    perform_delete_account(&pool, other, false).await.unwrap();
+
+    assert_eq!(flags(&pool, &entities).await, [false, false, false]);
+}
+
 #[tokio::test]
 async fn an_account_being_synced_is_not_deleted_nor_reset() {
     let dir = tempfile::tempdir().unwrap();

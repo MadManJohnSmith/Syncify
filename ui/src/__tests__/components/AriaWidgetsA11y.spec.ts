@@ -19,10 +19,11 @@ import SettingsView from '@/views/SettingsView.vue'
 import { usePlayer } from '@/composables/usePlayer'
 
 const mockPush = vi.fn()
+const mockReplace = vi.fn()
 const mockBack = vi.fn()
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mockPush, back: mockBack }),
+  useRouter: () => ({ push: mockPush, replace: mockReplace, back: mockBack }),
   useRoute: () => ({ params: { id: '1' }, query: {} }),
 }))
 
@@ -79,6 +80,7 @@ describe('Shared ARIA widget composables — component & axe-core verification',
   beforeEach(() => {
     resetMocks()
     mockPush.mockReset()
+    mockReplace.mockReset()
     mockBack.mockReset()
     document.body.innerHTML = ''
   })

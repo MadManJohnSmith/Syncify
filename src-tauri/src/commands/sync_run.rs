@@ -266,6 +266,17 @@ async fn service_of_account(
     .ok_or_else(|| format!("SyncRunNotFound: account {} does not exist", account_id))
 }
 
+/// «Sync favorites» no importa lo que la cuenta tiene apagado.
+pub(crate) fn ensure_favorites_enabled(
+    profile: &crate::sync::profile::SyncProfile,
+) -> Result<(), String> {
+    if profile.collections.favorites {
+        return Ok(());
+    }
+    Err("Favorites are turned off for this account. Turn them on in its Sync profile, then try again."
+        .to_string())
+}
+
 #[tauri::command]
 pub async fn start_sync_run(
     state: State<'_, AppState>,
@@ -312,6 +323,7 @@ pub async fn start_sync_run(
     // participación NO se consulta aquí: «sync ahora» siempre puede forzar una
     // corrida aunque la cuenta esté pausada (ADR-0006, decisión 4).
     let profile = crate::sync::profile::load_sync_profile(&db, account_id).await?;
+    ensure_favorites_enabled(&profile)?;
     let run_id = runs::insert_running_run(
         &db,
         account_id,
@@ -590,4 +602,38 @@ pub async fn get_sync_run_coverage(
         .await?
         .ok_or_else(|| format!("SyncRunNotFound: no sync run with id {}", run_id))?;
     list_run_collections(&state.db, run_id).await
+}
+
+#[cfg(test)]
+mod favorites_switch_tests {
+    use super::ensure_favorites_enabled;
+    use crate::sync::profile::{
+        load_sync_profile, save_account_profile, SyncCollections, SyncProfileUpdate,
+    };
+
+    #[tokio::test]
+    async fn sync_favorites_refuses_an_account_with_favorites_off() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let account: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, email, is_active) \
+             SELECT id, 'a@example.invalid', 1 FROM services WHERE name = 'qobuz' RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let profile = load_sync_profile(&db, account).await.unwrap();
+        assert!(ensure_favorites_enabled(&profile).is_ok());
+
+        let off = SyncProfileUpdate {
+            enabled: true,
+            mode: None,
+            interval_hours: None,
+            collections: Some(SyncCollections {
+                favorites: false,
+                ..SyncCollections::all()
+            }),
+        };
+        let profile = save_account_profile(&db, account, &off).await.unwrap();
+        assert!(ensure_favorites_enabled(&profile).is_err());
+    }
 }
