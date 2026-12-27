@@ -274,10 +274,10 @@ jobs:
       # (los mocks HTTP locales siguen funcionando) y un test que salga a la
       # red falla siempre en Linux, no a veces en Windows.
       if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
-      run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail --offline'
+      run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --profile ci --failure-output final --status-level fail --offline'
     - name: Suite de tests completa
       if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
-      run: cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail
+      run: cargo nextest run --workspace --locked --no-fail-fast --profile ci --failure-output final --status-level fail
     - name: Doctests
       # nextest no ejecuta doctests; `cargo test --workspace` si lo hacia.
       run: cargo test --workspace --locked --doc
