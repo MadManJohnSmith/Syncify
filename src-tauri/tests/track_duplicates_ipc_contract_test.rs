@@ -306,13 +306,27 @@ async fn grupos_diff_y_fusion_manual_tienen_contrato_ipc() {
     assert_eq!(merge.source_track_id, fixture.a);
     assert_eq!(merge.target_track_id, fixture.b);
     assert_eq!(merge.status, "applied");
+    let moved: Vec<&str> = merge
+        .items
+        .iter()
+        .filter(|item| item.action == "moved")
+        .map(|item| item.table_name.as_str())
+        .collect();
     assert_eq!(
-        merge.items.len(),
-        5,
-        "fuente, entrada, pertenencia, playlist y descarga"
+        moved,
+        [
+            "track_sources",
+            "library_entries",
+            "library_memberships",
+            "playlist_tracks",
+            "downloads"
+        ]
     );
     assert!(
-        merge.items.iter().all(|item| item.action == "moved"),
+        merge
+            .items
+            .iter()
+            .all(|item| !["absorbed", "kept"].contains(&item.action.as_str())),
         "sin conflictos en este fixture"
     );
 

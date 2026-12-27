@@ -28,11 +28,11 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
-import { listPlaylistConflictReviews } from '@/api/playlists'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRouter, useRoute, type RouteLocationRaw } from 'vue-router'
+import { getPendingPlaylistDuplicates, listPlaylistConflictReviews } from '@/api/playlists'
 import { listMetadataReviews } from '@/api/metadataReviews'
-import { getTrackDuplicateClusters } from '@/api/trackDuplicates'
+import { getTrackDuplicateClusters, getTrackMergeProposals } from '@/api/trackDuplicates'
 import { listDownloadReviews, type DownloadReview } from '@/api/downloadReviews'
 import DownloadReviewsPanel from '@/components/DownloadReviewsPanel.vue'
 import { listLibrarySignals, resolveLibrarySignal, type LibrarySignal } from '@/api/librarySignals'
@@ -66,6 +66,10 @@ interface QueueItem {
   kind: Exclude<ReviewKind, 'all' | 'identity' | 'download' | 'quality'>
   title: string
   detail: string
+  /** S-52: pantalla y elemento donde se resuelve. */
+  to: RouteLocationRaw
+  actionLabel: string
+  badge: string
   album?: EmptyUpcAlbum
 }
 // C-15: el Dashboard y los avisos abren la bandeja en la pestaña que toca (?tab=).
@@ -105,17 +109,10 @@ const SIGNAL_LABEL: Record<string, string> = {
 const signals = ref<LibrarySignal[]>([])
 const signalTotal = ref(0)
 const signalsFailed = ref(false)
-const KIND_LABEL: Record<QueueItem['kind'], string> = {
-  conflict: 'Playlist conflict',
-  duplicate: 'Duplicate',
-  metadata: 'Metadata',
-  album: 'Empty album',
-}
-const KIND_ROUTE: Record<QueueItem['kind'], { name: string; label: string }> = {
-  conflict: { name: 'Playlists', label: 'Resolve in Playlists' },
-  duplicate: { name: 'LibraryDuplicates', label: 'Resolve in Duplicates' },
-  metadata: { name: 'Metadata', label: 'Resolve in Metadata' },
-  album: { name: 'AlbumDetail', label: 'Open album' },
+const CONFLICT_LABEL: Record<string, string> = {
+  membership: 'Track list differs',
+  name: 'Name differs',
+  description: 'Description differs',
 }
 const countOf = (k: QueueItem['kind']): number => queueItems.value.filter(i => i.kind === k).length
 const tabs = computed(() => [
@@ -165,10 +162,31 @@ const totalPending = computed(
 )
 
 function openQueueItem(item: QueueItem): void {
-  void router.push({
-    name: KIND_ROUTE[item.kind].name,
-    ...(item.album ? { params: { id: String(item.album.album.id) } } : {}),
-  })
+  void router.push(item.to)
+}
+
+// X-40: la pestaña va en la URL para que recargar o volver atrás la conserve.
+function selectTab(tab: ReviewKind): void {
+  kind.value = tab
+  void router.replace({ query: { ...route?.query, tab } })
+}
+
+// C-55: flechas, Inicio y Fin recorren las pestañas y mueven el foco.
+async function onTabKeydown(event: KeyboardEvent, index: number): Promise<void> {
+  const last = tabs.value.length - 1
+  const next: Record<string, number> = {
+    ArrowRight: index === last ? 0 : index + 1,
+    ArrowLeft: index === 0 ? last : index - 1,
+    Home: 0,
+    End: last,
+  }
+  const target = next[event.key]
+  if (target === undefined) return
+  event.preventDefault()
+  const list = (event.currentTarget as HTMLElement).parentElement
+  selectTab(tabs.value[target].id)
+  await nextTick()
+  list?.querySelectorAll<HTMLElement>('[role="tab"]')[target]?.focus()
 }
 
 function albumDetail(row: EmptyUpcAlbum): string {
@@ -270,19 +288,26 @@ async function decideSignal(signal: LibrarySignal, accept: boolean): Promise<voi
   }
 }
 
+/** Solo la petición más reciente escribe: una respuesta atrasada se descarta. */
+let queueRequest = 0
+
 /** Cada fuente falla por separado: una caída no esconde las demás colas. */
 async function loadQueue(): Promise<void> {
-  const [conflicts, duplicates, metadata, downloads, albums] = await Promise.allSettled([
+  const request = ++queueRequest
+  const [conflicts, duplicates, proposals, playlistPairs, metadata, downloads, albums] = await Promise.allSettled([
     listPlaylistConflictReviews(),
     getTrackDuplicateClusters(),
+    getTrackMergeProposals(),
+    getPendingPlaylistDuplicates(),
     listMetadataReviews('pending'),
     listDownloadReviews(),
     listEmptyUpcAlbums(showDecided.value, albumLimit.value),
   ])
+  if (request !== queueRequest) return
   const items: QueueItem[] = []
   queueSources.value = {
     conflict: conflicts.status === 'fulfilled',
-    duplicate: duplicates.status === 'fulfilled',
+    duplicate: duplicates.status === 'fulfilled' && proposals.status === 'fulfilled' && playlistPairs.status === 'fulfilled',
     metadata: metadata.status === 'fulfilled',
     download: downloads.status === 'fulfilled',
     album: albums.status === 'fulfilled',
@@ -295,31 +320,78 @@ async function loadQueue(): Promise<void> {
   downloadReviews.value = downloads.status === 'fulfilled' ? downloads.value : []
   if (conflicts.status === 'fulfilled') {
     for (const c of conflicts.value) {
+      const label = CONFLICT_LABEL[c.conflict_kind] ?? c.conflict_kind
       items.push({
         key: `conflict-${c.id}`,
         kind: 'conflict',
         title: c.playlist_name,
-        detail: `${c.conflict_kind}${c.service_name ? ` · ${c.service_name}` : ''}`,
+        detail: `${label}${c.service_name ? ` · ${c.service_name}` : ''}`,
+        to: { name: 'Playlists', query: { playlist: String(c.playlist_id), conflicts: '1', conflict: String(c.id) } },
+        actionLabel: 'Resolve in Playlists',
+        badge: 'Playlist conflict',
       })
     }
   }
   if (duplicates.status === 'fulfilled') {
     for (const d of duplicates.value) {
+      const first = d.tracks[0]
       items.push({
         key: `duplicate-${d.clusterId}`,
         kind: 'duplicate',
-        title: d.tracks[0]?.title ?? `Cluster #${d.clusterId}`,
-        detail: `${d.tracks.length} tracks`,
+        title: first?.title ?? `Cluster #${d.clusterId}`,
+        detail: [first?.artistName, `${d.tracks.length} tracks`].filter(Boolean).join(' · '),
+        to: { name: 'LibraryDuplicates', query: { cluster: String(d.clusterId) } },
+        actionLabel: 'Resolve in Duplicates',
+        badge: 'Duplicate',
+      })
+    }
+  }
+  if (proposals.status === 'fulfilled') {
+    // A pair already listed as a cluster is one decision, not two.
+    const clustered = duplicates.status === 'fulfilled'
+      ? duplicates.value.map(d => new Set(d.tracks.map(t => t.id)))
+      : []
+    for (const p of proposals.value) {
+      if (clustered.some(ids => [p.keep, ...p.merge].every(t => ids.has(t.id)))) continue
+      items.push({
+        key: `proposal-${p.rule}-${p.keep.id}`,
+        kind: 'duplicate',
+        title: p.keep.title,
+        detail: [
+          p.keep.artistName,
+          `${p.merge.length + 1} rows`,
+          p.rule === 'same_song' ? 'same song, different ISRC' : 'same recording',
+        ].filter(Boolean).join(' · '),
+        to: { name: 'LibraryDuplicates', query: { proposal: `${p.rule}-${p.keep.id}` } },
+        actionLabel: 'Resolve in Duplicates',
+        badge: 'Merge proposal',
+      })
+    }
+  }
+  if (playlistPairs.status === 'fulfilled') {
+    for (const pair of playlistPairs.value) {
+      items.push({
+        key: `playlist-duplicate-${pair.review_id}`,
+        kind: 'duplicate',
+        title: pair.playlist_name,
+        detail: `${pair.shared_tracks} of ${pair.union_tracks} tracks shared with “${pair.other_playlist_name}”`,
+        to: { name: 'Playlists', query: { playlist: String(pair.playlist_id), duplicates: '1' } },
+        actionLabel: 'Resolve in Playlists',
+        badge: 'Playlist duplicate',
       })
     }
   }
   if (metadata.status === 'fulfilled') {
     for (const m of metadata.value) {
+      const track = [m.track_title ?? `track #${m.track_id}`, m.track_artist].filter(Boolean).join(' — ')
       items.push({
         key: `metadata-${m.id}`,
         kind: 'metadata',
-        title: `${m.field} · track #${m.track_id}`,
+        title: `${m.field} · ${track}`,
         detail: `${m.service_name}: “${m.provider_value}” vs local “${m.local_value}”`,
+        to: { name: 'Metadata', query: { reviews: 'pending', review: String(m.id) } },
+        actionLabel: 'Resolve in Metadata',
+        badge: 'Metadata',
       })
     }
   }
@@ -329,6 +401,9 @@ async function loadQueue(): Promise<void> {
       kind: 'album',
       title: row.album.title,
       detail: albumDetail(row),
+      to: { name: 'AlbumDetail', params: { id: String(row.album.id) } },
+      actionLabel: 'Open album',
+      badge: 'Empty album',
       album: row,
     })
   }
@@ -523,14 +598,18 @@ onMounted(load)
         <template #actions>
           <div role="tablist" aria-label="Review types" class="view-tabs">
             <button
-              v-for="tab in tabs"
+              v-for="(tab, index) in tabs"
+              :id="`reviews-tab-${tab.id}`"
               :key="tab.id"
               type="button"
               role="tab"
+              aria-controls="reviews-tabpanel"
+              :tabindex="kind === tab.id ? 0 : -1"
               :aria-selected="kind === tab.id"
               :data-testid="`reviews-tab-${tab.id}`"
               class="view-tab target-min"
-              @click="kind = tab.id"
+              @click="selectTab(tab.id)"
+              @keydown="onTabKeydown($event, index)"
             >
               {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
             </button>
@@ -549,7 +628,12 @@ onMounted(load)
       </PageHeader>
     </div>
 
-    <div class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+    <div
+      id="reviews-tabpanel"
+      role="tabpanel"
+      :aria-labelledby="`reviews-tab-${kind}`"
+      class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+    >
       <div v-if="resolutionError" data-testid="identity-resolution-error" class="mb-3">
         <ErrorMessage variant="inline" title="The review could not be resolved." :message="resolutionError" />
       </div>
@@ -604,7 +688,7 @@ onMounted(load)
             :data-testid="`identity-review-item-${review.id}`"
             :aria-current="review.id === selectedId ? 'true' : undefined"
             :class="[
-              'w-full text-left px-4 py-3.5 transition-colors',
+              'w-full text-left px-4 py-(--density-card-pad) transition-colors',
               review.id === selectedId
                 ? 'bg-accent-soft'
                 : 'hover:bg-elevated'
@@ -639,7 +723,7 @@ onMounted(load)
           <div class="flex items-start justify-between gap-4 border-b border-line pb-4">
             <div class="min-w-0">
               <p class="text-label-sm font-mono text-accent-ink uppercase tracking-wider">Review #{{ selectedReview.id }}</p>
-              <h2 class="text-lg font-bold text-ink mt-0.5">
+              <h2 class="text-lg font-bold text-ink mt-0.5 break-words">
                 {{ evidence(selectedReview.incoming_title) }} — {{ evidence(selectedReview.incoming_artist) }}
               </h2>
               <p class="text-xs text-ink-2 mt-1">
@@ -717,6 +801,14 @@ onMounted(load)
                         <span class="block text-xs text-ink-2 truncate">
                           {{ evidence(candidate.album) }} · {{ formatDuration(candidate.duration_ms) }} · track #{{ candidate.track_id }}
                         </span>
+                        <span
+                          v-if="candidate.merged_into !== null"
+                          class="block text-xs text-warn mt-0.5"
+                          :data-testid="`identity-candidate-merged-${candidate.track_id}`"
+                          :data-merged-into="candidate.merged_into"
+                        >
+                          Already merged into track #{{ candidate.merged_into }}; merging here uses that track.
+                        </span>
                         <span v-if="candidate.isrc" class="block text-xs font-mono text-ink-2 mt-0.5">
                           ISRC {{ candidate.isrc }}
                         </span>
@@ -744,7 +836,7 @@ onMounted(load)
             aria-labelledby="identity-merge-confirmation-title"
           >
             <p id="identity-merge-confirmation-title" class="text-sm font-semibold text-warn">
-              Merge into track #{{ selectedCandidateId }}?
+              Merge into track #{{ selectedCandidate?.merged_into ?? selectedCandidateId }}?
             </p>
             <p class="text-xs text-ink-2 mt-1">
               The imported track will be removed after its sources, library memberships, favorites
@@ -826,7 +918,7 @@ onMounted(load)
           data-testid="reviews-queue-item"
           :data-kind="item.kind"
         >
-          <AppBadge tone="warn">{{ KIND_LABEL[item.kind] }}</AppBadge>
+          <AppBadge tone="warn">{{ item.badge }}</AppBadge>
           <div class="min-w-0 flex-1">
             <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
             <p class="text-xs text-ink-2 truncate">{{ item.detail }}</p>
@@ -864,7 +956,7 @@ onMounted(load)
             </button>
           </template>
           <button type="button" class="btn btn--compact btn--secondary" @click="openQueueItem(item)">
-            {{ KIND_ROUTE[item.kind].label }}
+            {{ item.actionLabel }}
           </button>
         </div>
       </section>

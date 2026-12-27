@@ -80,6 +80,8 @@ pub struct IdentityReviewCandidate {
     pub duration_ms: Option<i64>,
     pub isrc: Option<String>,
     pub duration_delta_ms: Option<i64>,
+    /// S-56: pista viva en la que Duplicates plegó este candidato, si lo hizo.
+    pub merged_into: Option<i64>,
 }
 
 /// Una revisión `pending` con los dos lados de la comparación.
@@ -304,6 +306,14 @@ pub async fn list_pending(db: &DbPool) -> Result<Vec<TrackIdentityReview>, Strin
     .await
     .map_err(|e| format!("identity review evidence lookup failed: {e}"))?;
 
+    let folded: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT source_track_id, target_track_id FROM track_merges WHERE status = 'applied'",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("identity review merge lookup failed: {e}"))?;
+    let folded: BTreeMap<i64, i64> = folded.into_iter().collect();
+
     let mut by_review: BTreeMap<i64, Vec<IdentityReviewCandidate>> = BTreeMap::new();
     for c in candidate_rows {
         by_review
@@ -317,6 +327,7 @@ pub async fn list_pending(db: &DbPool) -> Result<Vec<TrackIdentityReview>, Strin
                 duration_ms: c.duration_ms,
                 isrc: c.isrc,
                 duration_delta_ms: c.duration_delta_ms,
+                merged_into: Some(live_track(&folded, c.track_id)).filter(|id| *id != c.track_id),
             });
     }
 
@@ -376,10 +387,21 @@ pub async fn resolve(
         ));
     }
 
+    let mut merged_track_id = None;
     let merge = if resolution == IdentityReviewResolution::Merged {
         let target_track_id = track_id
             .ok_or_else(|| "merged resolution requires the canonical track_id".to_string())?;
         ensure_candidate(&mut tx, review_id, target_track_id).await?;
+        // S-56: un candidato ya plegado está oculto; se fusiona en la pista
+        // viva que lo absorbió.
+        let folded: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT source_track_id, target_track_id FROM track_merges WHERE status = 'applied'",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| format!("identity review merge lookup failed: {e}"))?;
+        let target_track_id = live_track(&folded.into_iter().collect(), target_track_id);
+        merged_track_id = Some(target_track_id);
         let summary = merge_provider_item_into(
             &mut tx,
             review.service_id,
@@ -402,11 +424,7 @@ pub async fn resolve(
     )
     .bind(resolution.status())
     .bind(resolution.status())
-    .bind(if resolution == IdentityReviewResolution::Merged {
-        track_id
-    } else {
-        None
-    })
+    .bind(merged_track_id)
     .bind(review_id)
     .execute(&mut *tx)
     .await
@@ -426,13 +444,22 @@ pub async fn resolve(
     Ok(IdentityReviewResolutionResult {
         review_id,
         status: resolution.status().to_string(),
-        merged_track_id: if resolution == IdentityReviewResolution::Merged {
-            track_id
-        } else {
-            None
-        },
+        merged_track_id,
         merge,
     })
+}
+
+/// Sigue la cadena de fusiones vigentes desde `track_id` hasta la pista viva.
+fn live_track(folded: &BTreeMap<i64, i64>, track_id: i64) -> i64 {
+    let mut current = track_id;
+    // Una pista se pliega una sola vez; el tope corta un ciclo en datos rotos.
+    for _ in 0..folded.len() {
+        match folded.get(&current) {
+            Some(&next) => current = next,
+            None => break,
+        }
+    }
+    current
 }
 
 async fn ensure_candidate(
@@ -1569,6 +1596,46 @@ mod tests {
             contract, schema,
             "una FK nueva a tracks obliga a decidir qué hace el merge con sus filas"
         );
+    }
+
+    #[tokio::test]
+    async fn fusionar_en_un_candidato_plegado_usa_la_pista_viva() {
+        let pool = pool().await;
+        let (service_id, account_id) = account(&pool, "qobuz").await;
+        let folded = track(&pool, "Twice", "Same Song", 200_000, None).await;
+        let live = track(&pool, "Twice", "Same Song", 200_100, None).await;
+        let imported = track(&pool, "Twice", "Same Song", 200_400, None).await;
+        source(&pool, imported, service_id, "item-1", None).await;
+        let review_id = review(&pool, service_id, account_id, "item-1", &[folded]).await;
+        sqlx::query(
+            "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
+             VALUES (?, ?, 'identity', '{}')",
+        )
+        .bind(folded)
+        .bind(live)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let pending = list_pending(&pool).await.unwrap();
+        assert_eq!(pending[0].candidates[0].merged_into, Some(live));
+
+        let result = resolve(
+            &pool,
+            review_id,
+            IdentityReviewResolution::Merged,
+            Some(folded),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.merged_track_id, Some(live));
+        let holder: i64 =
+            sqlx::query_scalar("SELECT track_id FROM track_sources WHERE service_track_id = ?")
+                .bind("item-1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(holder, live);
     }
 
     #[tokio::test]
