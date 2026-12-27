@@ -37,3 +37,13 @@
   .page-body { padding: var(--density-gutter) var(--density-margin); }
   .page-gutter { padding-inline: var(--density-margin); }
 }
+
+/* X-42: views adapt to the available content width (sidebar open or closed),
+   not the window width. inline-size containment does not create a containing
+   block for position: fixed elements or constrain virtual-scroller heights. */
+#page-content {
+  container-type: inline-size;
+  container-name: page-content;
+  width: 100%;
+  min-width: 0;
+}

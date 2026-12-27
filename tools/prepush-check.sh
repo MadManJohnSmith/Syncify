@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# prepush-check.sh — puerta previa al push: las banderas de CI, en caliente.
+# prepush-check.sh — puerta previa al push por área afectada: las banderas de CI, en caliente.
 #
-#   tools/prepush-check.sh               fmt + clippy (~2 min con caché caliente)
-#   tools/prepush-check.sh --with-tests  añade la suite completa con nextest y los doctests
-#   tools/prepush-check.sh --force       no salta cargo aunque el diff sea solo docs
+#   tools/prepush-check.sh               puerta rápida según las áreas del diff
+#   tools/prepush-check.sh --with-tests  añade nextest+doctests (rust) y vitest (frontend)
+#   tools/prepush-check.sh --force       fuerza la puerta Rust completa aunque el diff no toque Rust
+#   tools/prepush-check.sh --dry-run     imprime áreas detectadas y comandos sin ejecutarlos
 #
-# Si el diff contra el upstream (o contra origin/dev si la rama no tiene
-# upstream) solo toca *.md, docs/**, AGENTS.md o GLOSSARY.md, se saltan fmt,
-# clippy y la suite: se ejecutan las tres puertas de docs y se dice qué se
-# saltó. --force anula el salto para el caso raro.
+# Clasifica el diff contra el upstream (o contra origin/main / origin/dev si la
+# rama no tiene upstream) en rust, frontend, python y docs:
+#   - solo docs:      puertas de docs (sin cargo ni frontend)
+#   - frontend:       eslint + vue-tsc (+ vitest con --with-tests), sin clippy
+#   - python:         ruff + unittest scripts/tests, sin clippy
+#   - rust / --force: fmt + clippy (+ nextest y doctests con --with-tests) + resto de áreas tocadas
 #
 # Sale 1 al primer fallo. Un push que pasa aquí no gasta un ciclo de CI de
 # 33 min por un warning; las banderas son exactamente las de CI, así que no
@@ -24,63 +27,122 @@
 #     > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 set -euo pipefail
 
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo="${PREPUSH_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$repo"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
 
 run_tests=0
 force=0
+dry_run=0
 for arg in "$@"; do
     case "$arg" in
         --with-tests) run_tests=1 ;;
         --force) force=1 ;;
+        --dry-run) dry_run=1 ;;
         -h|--help)
-            sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
-            echo "Uso: tools/prepush-check.sh [--with-tests] [--force]" >&2
+            echo "Uso: tools/prepush-check.sh [--with-tests] [--force] [--dry-run]" >&2
             exit 2
             ;;
     esac
 done
 
-run_docs_gates() {
-    local python_bin="python3"
-    if [ -x .venv/bin/python ]; then
-        python_bin=".venv/bin/python"
+run_cmd() {
+    echo "==> $*"
+    if [ "$dry_run" -eq 0 ]; then
+        "$@"
+    fi
+}
+
+resolve_python() {
+    if [ "$dry_run" -eq 1 ] || [ -x "$repo/.venv/bin/python" ]; then
+        printf '%s' ".venv/bin/python"
     else
         echo "AVISO: falta .venv/bin/python; las puertas corren con python3 y pueden perder imports." >&2
+        printf '%s' "python3"
     fi
+}
+
+run_docs_gates() {
+    local python_bin
+    python_bin="$(resolve_python)"
     for gate in test_docs_consistency test_readme_claims test_agents_claims; do
-        echo "==> $python_bin scripts/tests/$gate.py"
-        "$python_bin" "scripts/tests/$gate.py"
+        run_cmd "$python_bin" "scripts/tests/$gate.py"
     done
 }
 
 upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
-base="${upstream:-origin/dev}"
-docs_only=0
-if git rev-parse --verify --quiet "$base" >/dev/null; then
-    changed="$(git diff --name-only "$base...HEAD" 2>/dev/null || true)"
-    if [ -n "$changed" ]; then
-        docs_only=1
-        while IFS= read -r path; do
-            case "$path" in
-                *.md|docs/*|AGENTS.md|GLOSSARY.md) ;;
-                *)
-                    docs_only=0
-                    break
-                    ;;
-            esac
-        done <<< "$changed"
-    fi
-else
-    echo "AVISO: no encuentro $base; se ejecuta la puerta completa." >&2
+base=""
+if [ -n "$upstream" ] && git rev-parse --verify --quiet "$upstream" >/dev/null 2>&1; then
+    base="$upstream"
+elif git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    base="origin/main"
+elif git rev-parse --verify --quiet origin/dev >/dev/null 2>&1; then
+    base="origin/dev"
 fi
 
-if [ "$docs_only" -eq 1 ] && [ "$force" -eq 0 ]; then
+has_rust=0
+has_frontend=0
+has_python=0
+has_docs=0
+
+if [ -n "$base" ]; then
+    changed="$(git diff --name-only "$base...HEAD" 2>/dev/null || true)"
+    if [ -n "$changed" ]; then
+        while IFS= read -r path; do
+            matched=0
+            case "$path" in
+                src-tauri/*|crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/*|scripts/install_native_deps.sh|.github/workflows/ci.yml)
+                    has_rust=1
+                    matched=1
+                    ;;
+            esac
+            case "$path" in
+                ui/*|.github/workflows/ci.yml)
+                    has_frontend=1
+                    matched=1
+                    ;;
+            esac
+            case "$path" in
+                scripts/*|tools/*|ruff.toml|.github/workflows/ci.yml)
+                    has_python=1
+                    matched=1
+                    ;;
+            esac
+            case "$path" in
+                docs/*|*.md|AGENTS.md|GLOSSARY.md|.github/workflows/ci.yml|.github/workflows/docs-check.yml)
+                    has_docs=1
+                    matched=1
+                    ;;
+            esac
+            if [ "$matched" -eq 0 ]; then
+                has_rust=1
+            fi
+        done <<< "$changed"
+    else
+        has_rust=1
+    fi
+else
+    echo "AVISO: no encuentro upstream, origin/main ni origin/dev; se ejecuta la puerta Rust completa." >&2
+    has_rust=1
+fi
+
+if [ "$force" -eq 1 ]; then
+    has_rust=1
+fi
+
+areas_list=()
+[ "$has_rust" -eq 1 ] && areas_list+=("rust")
+[ "$has_frontend" -eq 1 ] && areas_list+=("frontend")
+[ "$has_python" -eq 1 ] && areas_list+=("python")
+[ "$has_docs" -eq 1 ] && areas_list+=("docs")
+echo "prepush-check: areas=${areas_list[*]}${base:+ base=$base}"
+
+if [ "$has_docs" -eq 1 ] && [ "$has_rust" -eq 0 ] && [ "$has_frontend" -eq 0 ] && [ "$has_python" -eq 0 ]; then
     echo "==> diff contra $base solo toca docs: se saltan cargo fmt, clippy y la suite"
     echo "    (usa --force para forzarlos; el hook real no los necesita para un push de docs)"
     run_docs_gates
@@ -88,17 +150,41 @@ if [ "$docs_only" -eq 1 ] && [ "$force" -eq 0 ]; then
     exit 0
 fi
 
-echo "==> cargo fmt --all -- --check"
-cargo fmt --all -- --check
+if [ "$has_rust" -eq 1 ]; then
+    run_cmd cargo fmt --all -- --check
+fi
 
-echo "==> cargo clippy --workspace --all-targets --locked -- -D warnings"
-cargo clippy --workspace --all-targets --locked -- -D warnings
+if [ "$has_python" -eq 1 ]; then
+    if [ "$dry_run" -eq 1 ] || [ -x "$repo/.venv/bin/ruff" ]; then
+        run_cmd .venv/bin/ruff check scripts
+    elif command -v ruff >/dev/null 2>&1; then
+        echo "AVISO: falta .venv/bin/ruff; se usa ruff del PATH." >&2
+        run_cmd ruff check scripts
+    else
+        run_cmd .venv/bin/ruff check scripts
+    fi
+    python_bin="$(resolve_python)"
+    run_cmd "$python_bin" -m unittest discover -s scripts/tests
+fi
 
-if [ "$run_tests" -eq 1 ]; then
-    echo "==> cargo nextest run --workspace --locked --no-fail-fast"
-    cargo nextest run --workspace --locked --no-fail-fast
-    echo "==> cargo test --workspace --locked --doc"
-    cargo test --workspace --locked --doc
+if [ "$has_frontend" -eq 1 ]; then
+    run_cmd npm --prefix ui run lint
+    run_cmd npx --prefix ui vue-tsc --noEmit
+    if [ "$run_tests" -eq 1 ]; then
+        run_cmd npm --prefix ui run test:run
+    fi
+fi
+
+if [ "$has_docs" -eq 1 ] && [ "$has_python" -eq 0 ]; then
+    run_docs_gates
+fi
+
+if [ "$has_rust" -eq 1 ]; then
+    run_cmd cargo clippy --workspace --all-targets --locked -- -D warnings
+    if [ "$run_tests" -eq 1 ]; then
+        run_cmd cargo nextest run --workspace --locked --no-fail-fast
+        run_cmd cargo test --workspace --locked --doc
+    fi
 fi
 
 echo "Puerta pre-push en verde."

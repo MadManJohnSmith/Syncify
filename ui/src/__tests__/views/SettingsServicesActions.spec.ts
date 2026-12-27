@@ -257,3 +257,47 @@ describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
     expect(calls.find(c => c.command === 'start_account_login')?.args).toEqual({ service: 'tidal' })
   })
 })
+
+describe('SettingsServices — interruptores de descarga', () => {
+  it('guarda en fila: el segundo no sale hasta que acaba el primero', async () => {
+    resetMocks()
+    const saved: string[] = []
+    const replies: Array<() => void> = []
+    mockInvoke((command, args) => {
+      if (command === 'get_services') {
+        return [
+          { id: 1, name: 'qobuz', supports_download: 1, max_quality: 'hires' },
+          { id: 2, name: 'tidal', supports_download: 1, max_quality: 'lossless' },
+        ]
+      }
+      if (command === 'save_setting') {
+        saved.push(String((args as { value: string }).value))
+        return new Promise<void>((resolve, reject) => {
+          replies.push(saved.length === 1 ? () => reject(new Error('busy')) : () => resolve())
+        })
+      }
+      if (command === 'get_kv_settings') return {}
+      return []
+    })
+    useSyncSettings().servicePreferences.value = []
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+    await flushPromises()
+    const view = wrapper.vm as unknown as {
+      handleToggleEnabled: (name: string, enabled: boolean) => Promise<void>
+    }
+
+    const first = view.handleToggleEnabled('qobuz', false)
+    const second = view.handleToggleEnabled('tidal', false)
+    await flushPromises()
+    expect(saved).toEqual(['qobuz'])
+
+    replies[0]()
+    await flushPromises()
+    replies[1]()
+    await Promise.all([first, second])
+
+    // El fallo del primero no pisa lo que el segundo sí guardó.
+    expect(saved).toEqual(['qobuz', 'qobuz,tidal'])
+  })
+})

@@ -1,5 +1,6 @@
 //! Safe catalog identity repair planner and execution engine with cryptographic guardrails.
 
+use crate::services::orphan_albums::{backup_and_verify, backup_path_beside, ORPHAN_ALBUM_SQL};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -34,6 +35,12 @@ pub struct CatalogRepairExecutionReport {
     pub db_backup_path: Option<String>,
     pub db_backup_sha256: Option<String>,
     pub errors: Vec<String>,
+}
+
+/// Un «GhostAlbum» solo se puede borrar si no tiene identidad que perder:
+/// [`ORPHAN_ALBUM_SQL`] (UPC, ids, favorito, pertenencias) y no es un stub.
+fn removable_album_sql() -> String {
+    format!("{ORPHAN_ALBUM_SQL} AND COALESCE(a.is_stub, 0) != 1")
 }
 
 /// Generate a non-mutating Dry-Run plan for catalog identity inconsistencies.
@@ -77,6 +84,19 @@ pub async fn plan_catalog_identity_repair(
             }
             "GhostAlbum" => {
                 if let Some(aid) = anomaly.entity_id {
+                    // Lo protegido sigue en el informe de la auditoría, pero
+                    // el plan no propone borrarlo.
+                    let removable: bool = sqlx::query_scalar(&format!(
+                        "SELECT EXISTS (SELECT 1 FROM albums a WHERE a.id = ? AND {})",
+                        removable_album_sql()
+                    ))
+                    .bind(aid)
+                    .fetch_one(db)
+                    .await
+                    .map_err(|e| format!("Failed to check album {}: {}", aid, e))?;
+                    if !removable {
+                        continue;
+                    }
                     items.push(CatalogRepairPlanItem {
                         anomaly_category: anomaly.category,
                         entity_type: "albums".to_string(),
@@ -171,21 +191,34 @@ pub async fn apply_catalog_identity_repair(
         .await
         .map_err(|e| format!("Concurrency lock error: {}", e))?;
 
-    // 1. Create SQLite DB backup and calculate SHA-256
-    let (backup_path_str, backup_sha256) = if let Some(bdir) = backup_dir {
-        std::fs::create_dir_all(bdir).map_err(|e| format!("Failed to create backup dir: {}", e))?;
-        let backup_file = bdir.join(format!(
-            "syncify_repair_backup_{}.db",
-            chrono::Utc::now().format("%Y%m%d_%H%M%S")
-        ));
-
-        // Execute VACUUM INTO for atomic SQLite backup
-        let vacuum_sql = format!(
-            "VACUUM INTO '{}'",
-            backup_file.to_string_lossy().replace('\\', "/")
-        );
-        sqlx::query(&vacuum_sql)
-            .execute(db)
+    // 1. Create SQLite DB backup and calculate SHA-256. An album is never
+    // deleted without a verified copy (ADR-0027 §6): with no directory given,
+    // it goes next to the live database.
+    let file_name = format!(
+        "syncify_repair_backup_{}.db",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f")
+    );
+    let deletes_albums = plan
+        .items_to_repair
+        .iter()
+        .any(|item| item.anomaly_category == "GhostAlbum");
+    let target = match backup_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("Failed to create backup dir: {}", e))?;
+            Some(dir.join(file_name))
+        }
+        None if deletes_albums => Some(
+            backup_path_beside(db, "catalog_identity_repair")
+                .await
+                .ok_or_else(|| {
+                    "nothing was repaired: the database could not be backed up".to_string()
+                })?,
+        ),
+        None => None,
+    };
+    let (backup_path_str, backup_sha256) = if let Some(backup_file) = target {
+        backup_and_verify(db, &backup_file)
             .await
             .map_err(|e| format!("Failed to create SQLite backup: {}", e))?;
 
@@ -244,12 +277,24 @@ pub async fn apply_catalog_identity_repair(
             }
             "GhostAlbum" => {
                 if let Some(aid) = item.entity_id {
-                    match sqlx::query("DELETE FROM albums WHERE id = ?")
-                        .bind(aid)
-                        .execute(&mut *tx)
-                        .await
+                    // Se comprueba otra vez al borrar: el plan pudo quedar viejo.
+                    match sqlx::query(&format!(
+                        "DELETE FROM albums WHERE id IN \
+                         (SELECT a.id FROM albums a WHERE a.id = ? AND {})",
+                        removable_album_sql()
+                    ))
+                    .bind(aid)
+                    .execute(&mut *tx)
+                    .await
                     {
-                        Ok(_) => succeeded += 1,
+                        Ok(done) if done.rows_affected() > 0 => succeeded += 1,
+                        Ok(_) => {
+                            failed += 1;
+                            errors.push(format!(
+                                "Kept album {}: it has tracks, a UPC or service id, is a favorite or a stub, or no longer exists",
+                                aid
+                            ));
+                        }
                         Err(e) => {
                             failed += 1;
                             errors.push(format!("Failed to delete ghost album {}: {}", aid, e));

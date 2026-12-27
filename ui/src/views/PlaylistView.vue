@@ -59,7 +59,7 @@
         </template>
       </FilterBar>
     </div>
-    <div class="playlist-view page-body flex flex-1 min-h-0 fluid-gap">
+    <div class="playlist-view page-body flex flex-1 min-h-0 fluid-gap" :data-has-selection="selectedPlaylist ? 'true' : 'false'">
     <!-- Playlist Sidebar (30%) -->
     <div class="playlist-sidebar w-80 shrink-0 rounded-xl border border-line flex flex-col bg-surface overflow-hidden">
       <!-- #410: conflictos de playlist pendientes de revisión -->
@@ -125,9 +125,8 @@
           </button>
           <Transition name="accordion">
             <div v-if="isExpanded('myPlaylists')" class="px-2 space-y-1">
-              <div 
-                v-for="playlist in filteredMyPlaylists" 
-                :key="playlist.id"
+              <template v-for="playlist in filteredMyPlaylists" :key="playlist.id">
+              <div
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
                 class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
@@ -160,6 +159,14 @@
                   </button>
                 </div>
               </div>
+              <PlaylistMergedSources
+                v-if="playlist.mergedSources.length"
+                :sources="playlist.mergedSources"
+                :selected-id="selectedPlaylist?.id ?? null"
+                @select="selectPlaylist"
+                @menu="openPlaylistMenu"
+              />
+              </template>
             </div>
           </Transition>
         </div>
@@ -179,9 +186,8 @@
           </button>
           <Transition name="accordion">
             <div v-if="isExpanded(service.id)" class="px-2 space-y-1">
+              <template v-for="playlist in service.playlists" :key="playlist.id">
               <div
-                v-for="playlist in service.playlists"
-                :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
                 class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
@@ -225,6 +231,14 @@
                   </button>
                 </div>
               </div>
+              <PlaylistMergedSources
+                v-if="playlist.mergedSources.length"
+                :sources="playlist.mergedSources"
+                :selected-id="selectedPlaylist?.id ?? null"
+                @select="selectPlaylist"
+                @menu="openPlaylistMenu"
+              />
+              </template>
             </div>
           </Transition>
         </div>
@@ -301,6 +315,18 @@
            conflicto y las insignias de servicio siguen aquí. -->
       <div v-else class="playlist-header px-4 py-3 border-b border-line bg-lowest/40">
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-center">
+          <!-- X-44: narrow-width back step to the playlist list -->
+          <button
+            type="button"
+            class="playlist-mobile-back btn btn--ghost btn--compact target-min shrink-0"
+            data-testid="playlist-back-to-list"
+            aria-label="Back to playlists"
+            @click="leaveSelectedPlaylist"
+          >
+            <AppIcon :name="ICONS.nav.wizardBack" size="sm" />
+            <span>Playlists</span>
+          </button>
+
           <!-- Cover Art -->
           <div class="relative group shrink-0">
             <PlaylistCover
@@ -315,7 +341,7 @@
           </div>
 
           <!-- Playlist Info -->
-          <div class="flex-1 min-w-[14rem]">
+          <div class="flex-1 min-w-[min(14rem,100%)]">
             <div class="flex items-center gap-2 min-w-0">
               <h2
                 v-if="!isEditingName"
@@ -689,16 +715,46 @@
       
       <!-- Track List -->
       <div v-if="selectedPlaylist" class="flex-1 min-h-0 flex flex-col">
+        <SelectionBar
+          :count="selectedTracks.length"
+          :label="`${selectedTracks.length} track${selectedTracks.length !== 1 ? 's' : ''} selected`"
+          clear-label="Clear selection"
+          testid="playlist-selection-bar"
+          class="mx-4 my-2 shrink-0"
+          @clear="clearSelectedTracks"
+        >
+          <template #actions>
+            <button type="button" class="btn btn--secondary btn--compact target-min text-xs" data-testid="playlist-selection-play" @click="playSelectedTracks">
+              <AppIcon :name="ICONS.media.play" size="sm" /> Play
+            </button>
+            <button type="button" class="btn btn--secondary btn--compact target-min text-xs" data-testid="playlist-selection-queue" @click="queueSelectedTracks">
+              <AppIcon :name="ICONS.library.queue" size="sm" /> Add to queue
+            </button>
+            <button type="button" class="btn btn--secondary btn--compact target-min text-xs" data-testid="playlist-selection-download" @click="downloadSelectedTracks">
+              <AppIcon :name="ICONS.nav.downloads" size="sm" /> Download
+            </button>
+            <button
+              v-if="canMutateSelectedPlaylist"
+              type="button"
+              class="btn btn--ghost btn--compact target-min text-xs text-error hover:bg-error/10"
+              data-testid="playlist-selection-remove"
+              @click="removeSelectedTracks"
+            >
+              <AppIcon :name="ICONS.action.remove" size="sm" /> Remove
+            </button>
+          </template>
+        </SelectionBar>
         <!-- Track Table Header -->
-        <div class="shrink-0 bg-lowest/60 border-b border-line px-4 py-2 flex items-center text-label-sm font-semibold text-ink-3 uppercase tracking-wider">
-          <div class="w-10">#</div>
-          <div class="w-12"></div>
-          <div class="flex-1">Title</div>
-          <div class="w-40">Album</div>
-          <div class="w-32">Added</div>
-          <div class="w-10"></div>
-          <div class="w-20 text-right">Duration</div>
-          <div :class="canMutateSelectedPlaylist ? 'w-28' : 'w-10'"></div>
+        <div class="pl-track-header shrink-0 bg-lowest/60 border-b border-line px-4 py-2 flex items-center text-label-sm font-semibold text-ink-3 uppercase tracking-wider">
+          <div class="pl-col-index w-10">#</div>
+          <div class="pl-col-art w-12"></div>
+          <div class="flex-1 min-w-0">Title</div>
+          <div class="pl-col-album w-40">Album</div>
+          <div class="pl-col-added w-32">Added</div>
+          <div class="pl-col-dl w-10"></div>
+          <div class="w-8"></div>
+          <div class="pl-col-duration w-20 text-right">Duration</div>
+          <div :class="['pl-col-actions', canMutateSelectedPlaylist ? 'w-28' : 'w-10']"></div>
         </div>
         <div
           class="sr-only"
@@ -754,26 +810,28 @@
                   tabindex="0"
                   draggable="true"
                   @keydown="onTrackRowKeydown($event, virtualStartIndex + index)"
+                  @click="handleTrackRowClick(track, $event)"
+                  @dblclick="playFromTrack(track)"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent
                   @drop="onTrackDrop($event, virtualStartIndex + index)"
                   @contextmenu.prevent="trackMenuAt = { x: $event.clientX, y: $event.clientY, track }"
                 >
                   <!-- Index / Play -->
-                  <div class="w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
-                  <div class="w-10 hidden group-hover:block">
-                    <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playTrack(track)">
+                  <div class="pl-col-index pl-row-index w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
+                  <div class="pl-col-index pl-row-play w-10 hidden group-hover:block">
+                    <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playFromTrack(track)">
                       <AppIcon :name="ICONS.media.play" size="sm" />
                     </button>
                   </div>
 
                   <!-- Album Art -->
-                  <div class="w-12 pr-3">
+                  <div class="pl-col-art w-12 pr-3">
                     <TrackCover
                       :src="track.albumArt"
                       :item-id="track.id"
                       :alt="track.album || track.title"
-                      :size-class="density === 'compact' ? 'w-8 h-8' : 'w-10 h-10'"
+                      :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
                     />
                   </div>
 
@@ -781,26 +839,20 @@
                   <div class="flex-1 min-w-0 leading-tight">
                     <p class="text-sm font-medium text-ink flex items-center gap-1 min-w-0">
                       <span class="truncate" data-testid="playlist-track-title">{{ track.title }}</span>
-                      <span
-                        v-if="track.explicit"
-                        class="shrink-0 rounded px-1 text-[10px] font-semibold bg-elevated text-ink-2"
-                        title="Explicit"
-                        aria-label="Explicit"
-                        data-testid="playlist-track-explicit"
-                      >E</span>
+                      <ExplicitBadge :explicit="track.explicit" data-testid="playlist-track-explicit" />
                     </p>
                     <p class="text-xs text-ink-2 truncate">{{ track.artist }}</p>
                   </div>
 
                   <!-- Album -->
-                  <div class="w-40 text-sm text-ink-2 truncate">{{ track.album }}</div>
+                  <div class="pl-col-album w-40 text-sm text-ink-2 truncate">{{ track.album }}</div>
 
                   <!-- Added Date -->
-                  <div class="w-32 text-xs text-ink-2 tabular-nums">{{ track.addedDate }}</div>
+                  <div class="pl-col-added w-32 text-xs text-ink-2 tabular-nums">{{ track.addedDate }}</div>
 
                   <!-- Download status -->
                   <div
-                    class="w-10 flex justify-center"
+                    class="pl-col-dl w-10 flex justify-center"
                     :data-download-status="track.download_status"
                     data-testid="playlist-track-download-status"
                   >
@@ -819,11 +871,15 @@
                     <span v-else class="text-xs text-ink-3" title="Not downloaded">—</span>
                   </div>
 
+                  <div class="w-8 flex justify-center">
+                    <FavoriteButton :id="Number(track.id)" :name="track.title" size="sm" />
+                  </div>
+
                   <!-- Duration -->
-                  <div class="w-20 text-right font-mono text-xs text-ink-2 tabular-nums">{{ track.duration }}</div>
+                  <div class="pl-col-duration w-20 text-right font-mono text-xs text-ink-2 tabular-nums">{{ track.duration }}</div>
 
                   <!-- Actions (S194: fixed, always visible) -->
-                  <div :class="['flex items-center justify-end gap-1', canMutateSelectedPlaylist ? 'w-28' : 'w-10']">
+                  <div :class="['pl-col-actions flex items-center justify-end gap-1', canMutateSelectedPlaylist ? 'w-28' : 'w-10']">
                     <ReorderControls
                       v-if="canMutateSelectedPlaylist"
                       :item-label="track.title"
@@ -1030,66 +1086,15 @@
       @close="showAddTracks = false"
     />
 
-    <!-- Playlist options menu (replaces direct deletion) -->
-    <Teleport to="body">
-      <div
-        v-if="playlistMenu"
-        ref="playlistMenuRef"
-        class="fixed z-[300] w-50 rounded-xl border border-line bg-elevated py-1 shadow-xl"
-        :style="{ left: `${playlistMenu.x}px`, top: `${playlistMenu.y}px` }"
-        data-testid="playlist-options-menu"
-        @click.stop
-      >
-        <button type="button" class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min" @click="menuPlayPlaylist">
-          <AppIcon :name="ICONS.media.play" size="sm" />
-          <span>Play</span>
-        </button>
-        <button type="button" class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min" @click="menuSelectPlaylist">
-          <AppIcon :name="ICONS.nav.playlists" size="sm" />
-          <span>Open</span>
-        </button>
-        <button
-          v-if="playlistMenu?.playlist?.is_smart"
-          type="button"
-          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min"
-          data-testid="playlist-menu-edit-smart"
-          @click="menuEditSmartPlaylist"
-        >
-          <AppIcon :name="ICONS.action.tune" size="sm" />
-          <span>Edit rules</span>
-        </button>
-        <button
-          type="button"
-          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min disabled:opacity-40 disabled:pointer-events-none"
-          :disabled="!canRenameMenuPlaylist"
-          data-testid="playlist-menu-rename"
-          @click="menuStartEditName"
-        >
-          <AppIcon :name="ICONS.action.edit" size="sm" />
-          <span>Rename</span>
-        </button>
-        <button
-          type="button"
-          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min disabled:opacity-40 disabled:pointer-events-none"
-          :disabled="!canDeleteMenuPlaylist"
-          data-testid="playlist-menu-send"
-          @click="menuSendPlaylist"
-        >
-          <AppIcon :name="ICONS.sync.export" size="sm" />
-          <span>Send to account…</span>
-        </button>
-        <div class="my-1 border-t border-line"></div>
-        <button
-          type="button"
-          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-error hover:bg-error/10 target-min disabled:opacity-40 disabled:pointer-events-none"
-          :disabled="!canDeleteMenuPlaylist"
-          @click="menuDeletePlaylist"
-        >
-          <AppIcon :name="ICONS.action.delete" size="sm" />
-          <span>Delete</span>
-        </button>
-      </div>
-    </Teleport>
+    <!-- Playlist options menu (central ContextMenu registry — C-38) -->
+    <ContextMenu
+      :open="!!playlistMenu"
+      :x="playlistMenu?.x ?? 0"
+      :y="playlistMenu?.y ?? 0"
+      :items="playlistOptionsItems"
+      testid-prefix="playlist-options"
+      @close="closePlaylistMenu"
+    />
 
     <!-- #410: primera edición local de una playlist remota -->
     <PlaylistConflictModeDialog
@@ -1126,8 +1131,9 @@
       :open="showConflictReviewsDialog"
       :reviews="pendingConflictReviews"
       :busy="isResolvingConflict"
+      :focus-id="focusedConflictId"
       @resolve="onResolveConflict"
-      @close="showConflictReviewsDialog = false"
+      @close="showConflictReviewsDialog = false; focusedConflictId = null"
     />
   </div>
     <!-- #49: menú contextual central en las pistas de la playlist -->
@@ -1148,8 +1154,13 @@ import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
-import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { playlistMenu as buildPlaylistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
+import { ExplicitBadge, SelectionBar } from '@/components/ui'
+import { rangeIds } from '@/utils/rangeSelection'
+import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
+import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
+import { createQueryFeeder, PLAY_FROM_HERE_FIRST_WINDOW } from '@/composables/libraryPlayFromHere'
 import type { JobQuality } from '@/utils/downloadQuality'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -1159,8 +1170,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
-import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
+import { ref, computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
@@ -1204,8 +1214,10 @@ import {
 import { DENSITY_ROW_HEIGHTS, TOUCH_TARGET_PX } from '@/design/system'
 import { vOnVisible } from '@/directives/onVisible'
 import TrackCover from '@/components/TrackCover.vue'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
+import PlaylistMergedSources from '@/components/PlaylistMergedSources.vue'
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue'
 import PlaylistDuplicatesDialog from '@/components/PlaylistDuplicatesDialog.vue'
 import AddTracksDialog from '@/components/playlists/AddTracksDialog.vue'
@@ -1219,6 +1231,7 @@ import {
     type PlaylistMosaicCache,
     type PlaylistCoverTrack,
     type PlaylistPresentation,
+  type PlaylistListItem,
 } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
@@ -1247,6 +1260,7 @@ const searchQuery = ref('')
 const playlistKind = ref<'all' | 'local' | 'smart' | 'imported'>('all')
 const selectedPlaylist = ref<any>(null)
 const selectedTracks = ref<number[]>([])
+const selectionAnchorId = ref<number | null>(null)
 const showCreateModal = ref(false)
 const showSmartModal = ref(false)
 const showImportModal = ref(false)
@@ -1255,6 +1269,7 @@ const showImportModal = ref(false)
 const conflictState = ref<PlaylistConflictState | null>(null)
 const pendingConflictReviews = ref<PlaylistConflictReview[]>([])
 const showConflictReviewsDialog = ref(false)
+const focusedConflictId = ref<number | null>(null)
 const showConflictModeDialog = ref(false)
 const isResolvingConflict = ref(false)
 const isSavingConflictMode = ref(false)
@@ -1473,12 +1488,16 @@ function mapToTrack(item: LibraryTrack, index: number) {
     position,
     rowKey: position === null ? `${item.id}:i${index}` : `${item.id}:p${position}`,
     title: item.display_title || item.title,
-    explicit: item.explicit === true,
+    explicit: typeof item.explicit === 'boolean' ? item.explicit : null,
     download_status: item.download_status ?? 'not_downloaded',
     available_services: item.available_services ?? '',
     services: (item.services ?? '').split(',').map(s => s.trim()).filter(Boolean),
     artist: item.artist_name || 'Unknown Artist',
     album: item.album_name || 'Unknown Album',
+    albumId: item.album_id ?? null,
+    artistId: item.artist_id ?? null,
+    durationMs: item.duration_ms ?? null,
+    quality: item.download_quality || item.quality || null,
     duration: `${mins}:${secs.toString().padStart(2, '0')}`,
     // P-04: fecha real de alta en la playlist (`playlist_tracks.added_at`).
     addedDate: item.playlist_added_at ? formatSqliteDate(item.playlist_added_at, false) : '—',
@@ -1545,8 +1564,12 @@ function matchesSearch(name: string): boolean {
   return !searchQuery.value || name.toLowerCase().includes(searchQuery.value.toLowerCase())
 }
 
+function entryMatchesSearch(entry: PlaylistListItem): boolean {
+  return matchesSearch(entry.name) || entry.mergedSources.some(source => matchesSearch(source.name))
+}
+
 const filteredMyPlaylists = computed(() =>
-  sortPlaylists(myPlaylists.value.filter(p => matchesSearch(p.name))),
+  sortPlaylists(myPlaylists.value.filter(entryMatchesSearch)),
 )
 
 const filteredSmartPlaylists = computed(() =>
@@ -1557,7 +1580,7 @@ const filteredImportedServices = computed(() =>
   importedServices.value
     .map(service => ({
       ...service,
-      playlists: sortPlaylists(service.playlists.filter(p => matchesSearch(p.name))),
+      playlists: sortPlaylists(service.playlists.filter(entryMatchesSearch)),
     }))
     .filter(service => !searchQuery.value || service.playlists.length > 0),
 )
@@ -1613,12 +1636,24 @@ async function fetchPlaylistPage(playlistId: number, offset: number, limit: numb
   return libraryApi.getPlaylistTracks(playlistId, offset, limit)
 }
 
+function leaveSelectedPlaylist() {
+  playlistLoadSeq += 1
+  refreshAfterLoad = false
+  isLoading.value = false
+  isLoadingMore.value = false
+  isEditingName.value = false
+  isEditingDescription.value = false
+  cancelPendingPlaylistPlayback()
+  selectedPlaylist.value = null
+}
+
 async function selectPlaylist(playlist: any) {
   const seq = ++playlistLoadSeq
   refreshAfterLoad = false
   cancelPendingPlaylistPlayback()
   selectedPlaylist.value = playlist
   selectedTracks.value = []
+  selectionAnchorId.value = null
   playlistTracks.value = []
   playlistTotal.value = 0
   nextPlaylistOffset.value = 0
@@ -1905,6 +1940,38 @@ async function consumePlaylistIdQuery() {
   if (target) await selectPlaylist(target)
 }
 
+// S-52 / P-28: /playlists?playlist=N&conflicts=1 (o &duplicates=1) abre la
+// playlist y su diálogo. Los parámetros se consumen.
+async function consumeReviewQuery() {
+  const id = Number(route?.query?.playlist)
+  const conflicts = route?.query?.conflicts === '1'
+  const duplicates = route?.query?.duplicates === '1'
+  const conflict = Number(route?.query?.conflict) || null
+  if (!Number.isFinite(id) || id <= 0) return
+  const rest: LocationQueryRaw = { ...route.query }
+  delete rest.playlist
+  delete rest.conflicts
+  delete rest.conflict
+  delete rest.duplicates
+  await router.replace({ query: rest })
+  if (playlists.value.length === 0) await loadPlaylists()
+  const target = playlists.value.find(p => p.id === id)
+  if (target) await selectPlaylist(target)
+  if (conflicts) {
+    await loadPendingConflictReviews()
+    focusedConflictId.value = conflict
+    showConflictReviewsDialog.value = pendingConflictReviews.value.length > 0
+  }
+  if (duplicates && target) {
+    await loadPlaylistDuplicates(target.id)
+    showDuplicatesDialog.value = playlistDuplicates.value.length > 0
+  }
+}
+
+watch(() => route?.query?.playlist, (id) => {
+  if (id !== undefined) void consumeReviewQuery()
+})
+
 watch(() => route?.query?.id, (id) => {
   if (id !== undefined) void consumePlaylistIdQuery()
 })
@@ -1912,6 +1979,7 @@ watch(() => route?.query?.id, (id) => {
 onMounted(() => {
   loadPlaylists()
   void consumePlaylistIdQuery()
+  void consumeReviewQuery()
   void loadPendingConflictReviews()
   void consumeCreateQuery()
   document.addEventListener('click', closePlaylistMenu)
@@ -1935,8 +2003,120 @@ async function consumeCreateQuery() {
   showCreateModal.value = true
 }
 
+function clearSelectedTracks() {
+  selectedTracks.value = []
+  selectionAnchorId.value = null
+}
+
+function handleTrackRowClick(track: any, event: MouseEvent) {
+  const orderedIds = playlistTracks.value.map(row => row.id)
+  if (event.shiftKey) {
+    const ids = rangeIds(orderedIds, selectionAnchorId.value, track.id)
+    selectedTracks.value = Array.from(new Set([...selectedTracks.value, ...ids]))
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    const set = new Set(selectedTracks.value)
+    if (set.has(track.id)) set.delete(track.id)
+    else set.add(track.id)
+    selectedTracks.value = Array.from(set)
+    selectionAnchorId.value = track.id
+    return
+  }
+  if (selectedTracks.value.length === 1 && selectedTracks.value[0] === track.id) {
+    clearSelectedTracks()
+    return
+  }
+  selectedTracks.value = [track.id]
+  selectionAnchorId.value = track.id
+}
+
+function selectedRowObjects() {
+  const ids = new Set(selectedTracks.value)
+  return playlistTracks.value.filter(row => ids.has(row.id))
+}
+
+async function playSelectedTracks() {
+  const rows = selectedRowObjects()
+  if (rows.length === 0) return
+  try {
+    await player.replaceQueueAndPlay(rows.map(toPlayerTrack))
+  } catch (err) {
+    toast.error('Could not play selected tracks', String(err))
+  }
+}
+
+async function queueSelectedTracks() {
+  const rows = selectedRowObjects()
+  if (rows.length === 0) return
+  try {
+    for (const row of rows) {
+      await player.enqueue?.(toPlayerTrack(row))
+    }
+    toast.success('Added to play queue', `${rows.length} track${rows.length === 1 ? '' : 's'}`)
+  } catch (err) {
+    toast.error('Could not queue selected tracks', String(err))
+  }
+}
+
+async function downloadSelectedTracks() {
+  const ids = selectedTracks.value
+  if (ids.length === 0) return
+  try {
+    const res = await enqueueDownloads({
+      target: 'tracks',
+      trackIds: ids,
+      qualityPreference: await defaultDownloadQuality(),
+      allowFallback: true,
+    })
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Nothing queued', refusal)
+    else toast.success('Queued for download', `${res.enqueued} track${res.enqueued === 1 ? '' : 's'}`)
+  } catch (err) {
+    toast.error('Could not queue downloads', String(err))
+  }
+}
+
+async function removeSelectedTracks() {
+  if (!canMutateSelectedPlaylist.value) return
+  const rows = selectedRowObjects().filter(row => typeof row.position === 'number')
+  if (rows.length === 0) return
+  if (!(await ensureConflictModeBeforeEdit())) return
+  const playlistId = selectedPlaylist.value.id
+  try {
+    const removed = await playlistsApi.removeTracksFromPlaylist(
+      playlistId,
+      rows.map(row => ({ trackId: row.id, position: row.position })),
+    )
+    if (removed > 0) {
+      clearSelectedTracks()
+      await selectPlaylist(selectedPlaylist.value)
+      toast.success(`Removed ${removed} track${removed === 1 ? '' : 's'} from playlist`)
+    }
+  } catch (err) {
+    toast.error('Failed to remove selected tracks', String(err))
+  }
+}
+
+watch([searchQuery, playlistKind], () => {
+  clearSelectedTracks()
+})
+
+onDeactivated(clearSelectedTracks)
+onBeforeUnmount(clearSelectedTracks)
+onActivated(() => {
+  // Ensure stale selections never linger across KeepAlive transitions.
+})
+
 function onMenuKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && playlistMenu.value) closePlaylistMenu()
+  if (event.key === 'Escape' && playlistMenu.value) {
+    closePlaylistMenu()
+    return
+  }
+  if (selectedPlaylist.value && playlistTracks.value.length > 0 && isSelectAllShortcut(event)) {
+    event.preventDefault()
+    selectedTracks.value = Array.from(new Set(playlistTracks.value.map(row => row.id)))
+  }
 }
 
 async function loadPendingConflictReviews() {
@@ -2021,6 +2201,8 @@ async function onDecideDuplicate(otherPlaylistId: number, decision: PlaylistDupl
     )
     toast.success(decision === 'merge' ? 'Playlists merged; all sources kept' : 'Marked as not a duplicate')
     if (!playlistDuplicates.value.length) showDuplicatesDialog.value = false
+    // P-29: la lista agrupa o separa las entradas según la decisión.
+    await loadPlaylists()
   } catch (error) {
     toast.error('Failed to update duplicate', String(error))
   } finally {
@@ -2315,7 +2497,9 @@ function cancelEditDescription() {
 }
 
 function applyUpdatedPlaylist(updated: Playlist) {
-  selectedPlaylist.value = { ...selectedPlaylist.value, ...updated }
+  if (selectedPlaylist.value?.id === updated.id) {
+    selectedPlaylist.value = { ...selectedPlaylist.value, ...updated }
+  }
   const index = playlists.value.findIndex(p => p.id === updated.id)
   if (index >= 0) playlists.value[index] = { ...playlists.value[index], ...updated }
 }
@@ -2437,6 +2621,8 @@ function dropRow(playlistId: number, position: number) {
     .map(row => row.position === null || row.position < position
       ? row
       : { ...row, position: row.position - 1, rowKey: `${row.id}:p${row.position - 1}` })
+  const aliveIds = new Set(playlistTracks.value.map(row => row.id))
+  selectedTracks.value = selectedTracks.value.filter(id => aliveIds.has(id))
   playlistTotal.value = Math.max(0, playlistTotal.value - 1)
   nextPlaylistOffset.value = playlistTracks.value.length
   reconcilePlaylistCount(playlistId, playlistTotal.value)
@@ -2602,54 +2788,94 @@ const trackMenuAt = ref<{ x: number; y: number; track: any } | null>(null)
 const playlistTrackMenu = computed<MenuItem[]>(() => {
   const row = trackMenuAt.value?.track
   if (!row) return []
+  if (selectedTracks.value.length > 1 && selectedTracks.value.includes(row.id)) {
+    const label = `${selectedTracks.value.length} tracks`
+    const items: MenuItem[] = [
+      { id: 'selection-play', label: `Play ${label}`, icon: 'play_arrow', run: () => playSelectedTracks() },
+      { id: 'selection-queue', label: `Add ${label} to play queue`, icon: 'queue', run: () => queueSelectedTracks() },
+      { id: 'selection-download', label: `Download ${label}`, icon: 'download', separatorBefore: true, run: () => downloadSelectedTracks() },
+    ]
+    if (canMutateSelectedPlaylist.value) {
+      items.push({ id: 'selection-remove', label: `Remove ${label} from playlist`, icon: 'playlist_remove', danger: true, separatorBefore: true, run: () => removeSelectedTracks() })
+    }
+    return items
+  }
   const subject = {
     id: row.id,
     title: row.title,
     artist: row.artist,
     album: row.album,
+    albumId: row.albumId ?? null,
+    artistId: row.artistId ?? null,
+    durationMs: row.durationMs ?? null,
+    quality: row.quality ?? null,
+    explicit: row.explicit === true,
     coverUrl: row.albumArt || null,
     services: row.services ?? [],
     downloadStatus: row.download_status ?? row.downloadStatus ?? null,
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playTrack(row),
+    playNow: () => playFromTrack(row),
+    playFromHere: () => playFromTrack(row),
     // P-07: la descarga de la fila usa downloadTrack (elige Tidal si es la
     // única fuente), que antes no se llamaba desde ningún sitio.
     download: () => downloadTrack(row),
     trailing: [
-      { id: 'remove-from-playlist', label: 'Remove from this Playlist', icon: 'playlist_remove', danger: true, separatorBefore: true, disabled: !canMutateSelectedPlaylist.value, run: () => removeTrack(row) },
+      { id: 'remove-from-playlist', label: 'Remove from this playlist', icon: 'playlist_remove', danger: true, separatorBefore: true, disabled: !canMutateSelectedPlaylist.value, run: () => removeTrack(row) },
     ],
   })
 })
 
+/** C-42 / P-07: reproduce desde la fila elegida y deja el resto de la playlist en cola. */
+async function playFromTrack(track: any) {
+  if (isPlaylistPlaybackBusy.value) return
+  const index = playlistTracks.value.findIndex(row => row.rowKey === track.rowKey || row.id === track.id)
+  if (index < 0) {
+    await playTrackNow(track)
+    return
+  }
+  const seq = ++playlistPlaybackSeq
+  isPlaylistPlaybackBusy.value = true
+  try {
+    const playlistId = selectedPlaylist.value?.id
+    if (hasMoreTracks.value && typeof playlistId === 'number' && typeof player.playFrom === 'function') {
+      const first = playlistTracks.value.slice(index, index + PLAY_FROM_HERE_FIRST_WINDOW).map(toPlayerTrack)
+      const loadMore = createQueryFeeder({
+        fetchPage: (offset, limit) => fetchPlaylistPage(playlistId, offset, limit),
+        startOffset: index + first.length,
+        toPlayerTrack: item => toPlayerTrack(mapToTrack(item, 0)),
+      })
+      if (seq !== playlistPlaybackSeq) return
+      await player.playFrom(first, { loadMore })
+      return
+    }
+    const rows = hasMoreTracks.value ? await selectedPlaylistRows() : playlistTracks.value
+    if (seq !== playlistPlaybackSeq || !rows.length) return
+    const startAt = Math.max(0, rows.findIndex(row => row.rowKey === track.rowKey || row.id === track.id))
+    const queueSlice = rows.slice(startAt).map(toPlayerTrack)
+    await player.replaceQueueAndPlay(queueSlice)
+  } catch (err) {
+    if (seq === playlistPlaybackSeq) toast.error('Could not play track', String(err))
+  } finally {
+    if (seq === playlistPlaybackSeq) isPlaylistPlaybackBusy.value = false
+  }
+}
+
 async function playTrackNow(track: any) {
   try {
-    await player.play({
-      id: track.id,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      coverUrl: track.albumArt || null,
-    })
+    await player.play(toPlayerTrack(track))
   } catch (err) {
     toast.error('Could not play track', String(err))
   }
 }
 
 async function playTrack(track: any) {
-  if (isPlaylistPlaybackBusy.value) return
-  await playTrackNow(track)
+  await playFromTrack(track)
 }
 
 function toPlayerTrack(track: any) {
-  return {
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    coverUrl: track.albumArt || null,
-  }
+  return buildPlayerTrack(track)
 }
 
 async function selectedPlaylistRows(): Promise<any[]> {
@@ -2904,55 +3130,36 @@ async function playPlaylist(playlist: any) {
 }
 
 // Sidebar options menu: opening it never deletes anything on its own.
-const playlistMenuRef = ref<HTMLElement | null>(null)
 const playlistMenu = ref<{ playlist: any; x: number; y: number } | null>(null)
+
+const playlistOptionsItems = computed<MenuItem[]>(() => {
+  const playlist = playlistMenu.value?.playlist
+  if (!playlist) return []
+  return buildPlaylistMenu({
+    play: () => menuPlayPlaylist(playlist),
+    open: () => menuSelectPlaylist(playlist),
+    editRules: playlist.is_smart ? () => menuEditSmartPlaylist(playlist) : undefined,
+    rename: () => menuStartEditName(playlist),
+    canRename: canRenameMenuPlaylist.value,
+    send: () => menuSendPlaylist(playlist),
+    canSend: canDeleteMenuPlaylist.value,
+    remove: () => menuDeletePlaylist(playlist),
+    canRemove: canDeleteMenuPlaylist.value,
+  })
+})
 
 function openPlaylistMenu(event: MouseEvent, playlist: any) {
   event.preventDefault()
   event.stopPropagation()
 
-  // Anchored to the element that opened the menu, not the event: the same menu
-  // serves the three-dot button (left) and right-click.
   const target = event.currentTarget as HTMLElement | null
   const anchor = target?.getBoundingClientRect()
-  const width = 200
-  const height = 208
-  // X-64: el clic derecho abre en el cursor; el botón de tres puntos, bajo él.
   const atCursor = event.type === 'contextmenu' || !anchor
-  const anchorX = atCursor ? event.clientX : anchor.right - width
-  const anchorY = atCursor ? event.clientY : anchor.bottom + 4
-  const initial = clampContextMenuPosition({
-    anchorX,
-    anchorY,
-    menuWidth: width,
-    menuHeight: height,
-    viewportWidth: window.innerWidth || 1200,
-    viewportHeight: window.innerHeight || 800,
-    padding: 8,
-  })
-
   playlistMenu.value = {
     playlist,
-    x: initial.x,
-    y: initial.y,
+    x: atCursor ? event.clientX : anchor.right - 224,
+    y: atCursor ? event.clientY : anchor.bottom + 4,
   }
-
-  void nextTick(() => {
-    if (!playlistMenu.value || playlistMenu.value.playlist !== playlist) return
-    const clamped = measureAndClampContextMenu(
-      playlistMenuRef.value,
-      anchorX,
-      anchorY,
-      width,
-      height,
-      8,
-    )
-    playlistMenu.value = {
-      playlist,
-      x: clamped.x,
-      y: clamped.y,
-    }
-  })
 }
 
 function closePlaylistMenu() {
@@ -2970,42 +3177,36 @@ const canDeleteMenuPlaylist = computed(() => {
   return typeof id === 'number' && id > 0
 })
 
-async function menuSelectPlaylist() {
-  const playlist = playlistMenu.value?.playlist
+async function menuSelectPlaylist(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (playlist) await selectPlaylist(playlist)
 }
 
-async function menuPlayPlaylist() {
-  const playlist = playlistMenu.value?.playlist
+async function menuPlayPlaylist(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (playlist) await playPlaylist(playlist)
 }
 
-async function menuStartEditName() {
-  const playlist = playlistMenu.value?.playlist
+async function menuStartEditName(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (!playlist) return
   await selectPlaylist(playlist)
   startEditName()
 }
 
-async function menuEditSmartPlaylist() {
-  const playlist = playlistMenu.value?.playlist
+async function menuEditSmartPlaylist(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (!playlist) return
   await selectPlaylist(playlist)
   openSmartBuilder(playlist)
 }
 
-function menuSendPlaylist() {
-  const playlist = playlistMenu.value?.playlist
+function menuSendPlaylist(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (playlist) openSendDialog(playlist)
 }
 
-async function menuDeletePlaylist() {
-  const playlist = playlistMenu.value?.playlist
+async function menuDeletePlaylist(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (playlist) await deletePlaylistWithConfirm(playlist)
 }
@@ -3250,5 +3451,96 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background-color: rgba(155, 155, 155, 0.5);
+}
+
+/* X-44: narrow-width master/detail flow and progressive column hiding. */
+.playlist-mobile-back {
+  display: none;
+}
+
+@container page-content (max-width: 940px) {
+  .pl-col-added {
+    display: none;
+  }
+}
+
+@container page-content (min-width: 721px) and (max-width: 940px) {
+  .playlist-sidebar {
+    width: 15rem;
+  }
+}
+
+@container page-content (max-width: 860px) {
+  .pl-col-album {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 720px) {
+  .playlist-view {
+    flex-direction: column;
+  }
+
+  .playlist-view[data-has-selection="false"] .playlist-sidebar {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+
+  .playlist-view[data-has-selection="false"] .playlist-contents {
+    display: none;
+  }
+
+  .playlist-view[data-has-selection="true"] .playlist-sidebar {
+    display: none;
+  }
+
+  .playlist-view[data-has-selection="true"] .playlist-contents {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+
+  .playlist-mobile-back {
+    display: inline-flex;
+  }
+}
+
+@container page-content (max-width: 560px) {
+  .pl-col-dl,
+  .pl-col-duration {
+    display: none;
+  }
+
+  .pl-col-art {
+    width: 2.75rem;
+    padding-right: 0.5rem;
+  }
+
+  .pl-track-header,
+  .track-row {
+    padding-inline: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .pl-row-index {
+    display: none;
+  }
+
+  .pl-row-play {
+    display: flex;
+    align-items: center;
+  }
+}
+
+@media (hover: none) {
+  .pl-row-index {
+    display: none;
+  }
+
+  .pl-row-play {
+    display: flex;
+    align-items: center;
+  }
 }
 </style>

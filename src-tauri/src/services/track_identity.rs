@@ -47,6 +47,12 @@ pub const DURATION_TOLERANCE_MS: i64 = 2_000;
 /// cambio de código y no otra migración.
 pub const REASON_FINGERPRINT_MULTIPLE_CANDIDATES: &str = "fingerprint_multiple_candidates";
 
+/// Dos copias de ediciones distintas del mismo álbum que ni el ISRC ni la huella
+/// acústica confirman (0167). La vista de Reviews muestra el motivo tal cual,
+/// por eso es una frase.
+pub const REASON_CROSS_EDITION_UNCONFIRMED: &str =
+    "Possibly the same song on another edition, not confirmed by ISRC or audio fingerprint";
+
 /// El lado del proveedor que llega al sync.
 pub struct IdentityRequest<'a> {
     pub service_id: i64,
@@ -344,13 +350,29 @@ pub async fn record_review(
     request: &IdentityRequest<'_>,
     candidates: &[IdentityCandidate],
 ) -> Result<i64, String> {
+    record_review_for(
+        conn,
+        request,
+        candidates,
+        REASON_FINGERPRINT_MULTIPLE_CANDIDATES,
+    )
+    .await
+}
+
+/// [`record_review`] con el motivo que lo trajo a la cola.
+pub async fn record_review_for(
+    conn: &mut SqliteConnection,
+    request: &IdentityRequest<'_>,
+    candidates: &[IdentityCandidate],
+    reason: &str,
+) -> Result<i64, String> {
     let existing: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM track_identity_reviews
          WHERE service_id = ? AND service_track_id = ? AND reason = ? AND status = 'pending'",
     )
     .bind(request.service_id)
     .bind(request.service_track_id)
-    .bind(REASON_FINGERPRINT_MULTIPLE_CANDIDATES)
+    .bind(reason)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|e| format!("identity review lookup failed: {e}"))?;
@@ -391,7 +413,7 @@ pub async fn record_review(
         .bind(request.service_id)
         .bind(request.service_track_id)
         .bind(request.account_id)
-        .bind(REASON_FINGERPRINT_MULTIPLE_CANDIDATES)
+        .bind(reason)
         .bind(request.title)
         .bind(request.artist)
         .bind(request.album)

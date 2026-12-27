@@ -34,6 +34,8 @@ async function openPlaylist(wrapper: ReturnType<typeof mount>) {
   await flushPromises()
 }
 
+type ReorderPayload = { playlistId: number; positions: Array<{ trackId: number; newPosition: number }> }
+
 describe('PlaylistView — accessible track reordering', () => {
   beforeEach(() => {
     resetMocks()
@@ -42,7 +44,7 @@ describe('PlaylistView — accessible track reordering', () => {
   })
 
   it('reorders tracks with single-pointer Move up/down buttons, enforces boundaries, keeps focus, and announces status', async () => {
-    const reorderPayloads: Array<{ playlistId: number; positions: Array<{ trackId: number; newPosition: number }> }> = []
+    const reorderPayloads: ReorderPayload[] = []
 
     mockInvoke((cmd, args) => {
       if (cmd === 'get_playlists') return [basePlaylist]
@@ -54,7 +56,7 @@ describe('PlaylistView — accessible track reordering', () => {
         ])
       }
       if (cmd === 'reorder_playlist_tracks') {
-        reorderPayloads.push(args as any)
+        reorderPayloads.push(args as ReorderPayload)
         return null
       }
       return null
@@ -96,7 +98,7 @@ describe('PlaylistView — accessible track reordering', () => {
   })
 
   it('reorders tracks via Alt+ArrowDown and Alt+ArrowUp while preserving focus on the moved row', async () => {
-    const reorderPayloads: Array<{ playlistId: number; positions: Array<{ trackId: number; newPosition: number }> }> = []
+    const reorderPayloads: ReorderPayload[] = []
 
     mockInvoke((cmd, args) => {
       if (cmd === 'get_playlists') return [basePlaylist]
@@ -108,7 +110,7 @@ describe('PlaylistView — accessible track reordering', () => {
         ])
       }
       if (cmd === 'reorder_playlist_tracks') {
-        reorderPayloads.push(args as any)
+        reorderPayloads.push(args as ReorderPayload)
         return null
       }
       return null
