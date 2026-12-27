@@ -227,4 +227,36 @@ fn test_log_sanitization_for_session_cookies_and_headers() {
     assert!(!sanitized_url.contains("AQB_query_cookie_123"));
     assert!(!sanitized_url.contains("query_arl_456"));
     assert!(sanitized_url.contains("[REDACTED]"));
+
+    // 7. Unquoted colon-delimited HTTP headers and log lines
+    let raw_colon = "X-User-Auth-Token: raw_tidal_tok_987 access_token: raw_access_654 password: my_plain_password api_key: raw_api_key_321";
+    let sanitized_colon = sanitize_log_message(raw_colon);
+    for secret in [
+        "raw_tidal_tok_987",
+        "raw_access_654",
+        "my_plain_password",
+        "raw_api_key_321",
+    ] {
+        assert!(
+            !sanitized_colon.contains(secret),
+            "unquoted colon secret leaked: {sanitized_colon}"
+        );
+    }
+    assert!(sanitized_colon.contains("X-User-Auth-Token: [REDACTED]"));
+    assert!(sanitized_colon.contains("access_token: [REDACTED]"));
+    assert!(sanitized_colon.contains("password: [REDACTED]"));
+    assert!(sanitized_colon.contains("api_key: [REDACTED]"));
+
+    // 8. Quoted JSON and Python dicts remain intact and valid
+    let json_ok = r#"{"access_token": "json_secret_123", "ok": true}"#;
+    let sanitized_json_ok = sanitize_log_message(json_ok);
+    assert_eq!(
+        sanitized_json_ok,
+        r#"{"access_token": "[REDACTED]", "ok": true}"#
+    );
+    let bearer_colon = "X-User-Auth-Token: Bearer eyJhbGciOiJIUzI1NiJ9_secret";
+    assert_eq!(
+        sanitize_log_message(bearer_colon),
+        "X-User-Auth-Token: [REDACTED]"
+    );
 }

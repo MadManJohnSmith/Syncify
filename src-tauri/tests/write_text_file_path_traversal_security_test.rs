@@ -619,3 +619,48 @@ async fn test_backend_dialog_grants_single_use_op_bound_and_expiry() {
         "expired dialog grant must be rejected"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_symlinked_read_grant_returns_target_parent_base() {
+    let real_dir = tempfile::tempdir().expect("create real target dir");
+    let link_dir = tempfile::tempdir().expect("create symlink parent dir");
+    let real_file = real_dir.path().join("song.lrc");
+    fs::write(&real_file, "[00:01.00] Hello").expect("write real lyrics");
+    let link_path = link_dir.path().join("song_link.lrc");
+    std::os::unix::fs::symlink(&real_file, &link_path).expect("create symlink");
+
+    let grants = DialogGrantState::default();
+    let selection = grants
+        .issue_file_grant(&link_path, DialogGrantOp::Read)
+        .expect("issuing Read grant for valid symlinked file must succeed");
+
+    let returned = PathBuf::from(&selection.path);
+    let bases = grants
+        .resolve_allowed_bases(
+            &returned,
+            Some(&selection.grant_token),
+            DialogGrantOp::Read,
+            Vec::new,
+        )
+        .expect("resolved allowed base must authorize the canonical returned symlink target");
+    assert_eq!(bases.len(), 1);
+    assert!(
+        returned.starts_with(&bases[0]),
+        "canonical target {} must sit inside granted base {}",
+        returned.display(),
+        bases[0].display()
+    );
+}
+
+#[test]
+fn test_protected_windows_root_directory_rejected() {
+    use std::path::Path;
+    use syncify_tauri_lib::commands::tools::is_protected_system_path;
+    assert!(is_protected_system_path(Path::new(r"C:\Windows")));
+    assert!(is_protected_system_path(Path::new(r"C:\Windows\System32")));
+    assert!(is_protected_system_path(Path::new(r"\\?\C:\Windows")));
+    assert!(!is_protected_system_path(Path::new(
+        r"C:\Users\me\windows_lyrics"
+    )));
+}

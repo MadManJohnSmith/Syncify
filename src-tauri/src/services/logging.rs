@@ -925,6 +925,16 @@ pub fn redact_sensitive_payload(raw: &str) -> String {
                 Regex::new(&format!(r#"(?i)\b({key})\s*=\s*[^&\s"',;\[]+"#)).unwrap(),
                 "${1}=[REDACTED]",
             ),
+            // Unquoted colon-delimited key: value pairs (e.g. HTTP headers or plain logs like
+            // `X-User-Auth-Token: <token>`, `access_token: <val>`, `password: <val>`, `api_key: <val>`).
+            // Excludes quotes, backslashes, and `[` so JSON/Python dicts and already-redacted values stay valid.
+            (
+                Regex::new(&format!(
+                    r#"(?i)\b({key})\s*:\s*(?:(?:OAuth|Bearer)\s+)?[^&\s"',;\[\]{{}}\\]+"#
+                ))
+                .unwrap(),
+                "${1}: [REDACTED]",
+            ),
             // Bearer and OAuth authorization headers/tokens
             (
                 Regex::new(r"(?i)\b(OAuth|Bearer)\s+[A-Za-z0-9._~+/=-]{12,}").unwrap(),

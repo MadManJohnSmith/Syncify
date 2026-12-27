@@ -131,20 +131,21 @@ impl DialogGrantState {
             return Err("Access denied: that is a protected system folder".to_string());
         }
 
-        let (canonical_file, returned_path) = match op {
+        let (canonical_base, canonical_file, returned_path) = match op {
             DialogGrantOp::Read => {
                 let canon = std::fs::canonicalize(path)
                     .map_err(|e| format!("Could not resolve the file {}: {}", path.display(), e))?;
                 if is_protected_system_path(&canon) {
                     return Err("Access denied: that is a protected system folder".to_string());
                 }
-                if let Some(canon_parent) = canon.parent() {
-                    if is_protected_system_path(canon_parent) {
-                        return Err("Access denied: that is a protected system folder".to_string());
-                    }
+                let canon_parent = canon.parent().ok_or_else(|| {
+                    "Access denied: the path has no valid parent folder".to_string()
+                })?;
+                if is_protected_system_path(canon_parent) {
+                    return Err("Access denied: that is a protected system folder".to_string());
                 }
-                let s = canon.to_string_lossy().into_owned();
-                (Some(canon), s)
+                let s = display_dialog_path(&canon);
+                (canon_parent.to_path_buf(), Some(canon), s)
             }
             DialogGrantOp::Write => {
                 if canonical_target_preview.exists() {
@@ -157,8 +158,9 @@ impl DialogGrantState {
                     }
                 }
                 (
+                    canonical_base,
                     None,
-                    canonical_target_preview.to_string_lossy().into_owned(),
+                    display_dialog_path(&canonical_target_preview),
                 )
             }
         };
@@ -213,7 +215,7 @@ impl DialogGrantState {
         }
 
         let token = uuid::Uuid::new_v4().to_string();
-        let returned_path = canonical_dir.to_string_lossy().into_owned();
+        let returned_path = display_dialog_path(&canonical_dir);
         let grant = DialogPathGrant {
             op,
             scope: DialogGrantScope::Directory,
@@ -302,7 +304,7 @@ impl DialogGrantState {
                 Ok(vec![base])
             }
             DialogGrantScope::Directory => {
-                if !target_path.starts_with(&grant.canonical_base) {
+                if !directory_grant_contains(&grant.canonical_base, target_path) {
                     return Err(
                         "Access denied: target path is outside the granted dialog folder"
                             .to_string(),
@@ -351,5 +353,92 @@ fn matches_exact_file_grant(grant: &DialogPathGrant, target_path: &Path) -> bool
     match std::fs::canonicalize(parent) {
         Ok(canon_parent) => canon_parent == grant.canonical_base,
         Err(_) => false,
+    }
+}
+
+/// Strips Windows verbatim prefixes (`\\?\C:\...` -> `C:\...`,
+/// `\\?\UNC\server\share` -> `\\server\share`) so returned dialog paths match
+/// standard OS paths and avoid Win32 `/` separator issues inside verbatim paths.
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn display_dialog_path(path: &Path) -> String {
+    strip_windows_verbatim_prefix(&path.to_string_lossy())
+}
+
+fn directory_grant_contains(canonical_base: &Path, target_path: &Path) -> bool {
+    if !target_path.is_absolute()
+        || target_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+
+    if target_path.starts_with(canonical_base) {
+        return true;
+    }
+
+    // On Windows, `std::fs::canonicalize` returns a verbatim path (`\\?\C:\...`),
+    // while callers may pass a standard drive path (`C:\...`) or mixed slashes.
+    // Downstream `validate_safe_write_path_with_bases` enforces full canonical
+    // containment against `canonical_base`.
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| {
+            PathBuf::from(strip_windows_verbatim_prefix(&p.to_string_lossy()).replace('/', r"\"))
+        };
+        return norm(target_path).starts_with(norm(canonical_base));
+    }
+
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_disk_unc_and_posix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\me\lyrics"),
+            r"C:\Users\me\lyrics"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\lyrics"),
+            r"\\server\share\lyrics"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/home/me/lyrics"),
+            "/home/me/lyrics"
+        );
+    }
+
+    #[test]
+    fn directory_grant_contains_rejects_parent_dir_and_outside_paths() {
+        let base = Path::new("/tmp/syncify_grant_dir");
+        assert!(directory_grant_contains(
+            base,
+            Path::new("/tmp/syncify_grant_dir/track.lrc")
+        ));
+        assert!(!directory_grant_contains(
+            base,
+            Path::new("/tmp/syncify_grant_dir/../escape.lrc")
+        ));
+        assert!(!directory_grant_contains(
+            base,
+            Path::new("/tmp/syncify_grant_dir_other/track.lrc")
+        ));
+        assert!(!directory_grant_contains(base, Path::new("track.lrc")));
     }
 }

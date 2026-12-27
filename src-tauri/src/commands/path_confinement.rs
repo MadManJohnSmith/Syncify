@@ -38,6 +38,7 @@ pub fn is_protected_system_path(target_path: &Path) -> bool {
         ]
         .iter()
         .any(|part| lower.contains(part))
+        || lower.ends_with(":/windows")
 }
 
 /// Walk up from `path` using `symlink_metadata` (so dangling symlinks are not

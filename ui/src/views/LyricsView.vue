@@ -2985,9 +2985,11 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
     } else {
       const dir = await toolsApi.pickExportDirectoryPath()
       if (!dir) return
+      const sep = dir.path.includes('\\') && !dir.path.includes('/') ? '\\' : '/'
+      const baseDir = dir.path.replace(/[\\/]+$/, '')
       let written = 0
       for (const f of built) {
-        await toolsApi.writeTextFile(`${dir.path}/${f.name}`, f.content, dir.grantToken)
+        await toolsApi.writeTextFile(`${baseDir}${sep}${f.name}`, f.content, dir.grantToken)
         written++
       }
       notify(`${written} files exported to ${dir.path}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
