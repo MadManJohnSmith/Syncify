@@ -176,7 +176,6 @@ export function useXxxSettings() {
 | `useLyricsSettings.ts` | Provider priority, config, sync level | Typed tables |
 | `useMetadataSettings.ts` | MB/LastFM/AcoustID toggles, tag preferences | Typed table |
 | `useAdvancedSettings.ts` | Debug mode, log level, cache, diagnostics | KV + typed |
-| `useAccounts.ts` | Account connection state, import triggers | Commands |
 | `useAccountsStatus.ts` | Service connection status polling | Commands |
 | `useIncrementalEnrichment.ts` | Enriquecimiento incremental: modo, preview, progreso del job | Commands + Events |
 | `useLogs.ts` | Logs de sistema y auditoría compartidos (S170) | Events |

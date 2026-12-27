@@ -12,8 +12,11 @@ pub async fn delete_decision_history(state: State<'_, AppState>) -> Result<u64, 
 }
 
 #[tauri::command]
-pub async fn list_library_signals(state: State<'_, AppState>) -> Result<LibrarySignals, String> {
-    library_signals::list_signals(&state.db).await
+pub async fn list_library_signals(
+    state: State<'_, AppState>,
+    track_id: Option<i64>,
+) -> Result<LibrarySignals, String> {
+    library_signals::list_signals(&state.db, track_id).await
 }
 
 #[tauri::command]

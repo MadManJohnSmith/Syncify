@@ -1,4 +1,7 @@
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use syncify_tauri_lib::commands::validate_safe_mb_dump_path_with_bases;
+#[cfg(unix)]
+use syncify_tauri_lib::services::mb_dump_import::import_state;
 use syncify_tauri_lib::services::mb_dump_import::start_import;
 use tempfile::TempDir;
 
@@ -46,15 +49,25 @@ fn large_rows(n: usize) -> (String, String) {
     (isrc, recording)
 }
 
-fn dump(dir: &TempDir, isrc_rows: &str, recording_rows: &str) -> std::path::PathBuf {
-    let path = dir.path().join("mbdump.tar.bz2");
+fn dump_named(
+    dir: &TempDir,
+    file_name: &str,
+    isrc_rows: &str,
+    recording_rows: &str,
+) -> std::path::PathBuf {
+    let path = dir.path().join(file_name);
     let base = dir.path().join("mbdump");
-    std::fs::create_dir(&base).unwrap();
+    if !base.exists() {
+        std::fs::create_dir(&base).unwrap();
+    }
     std::fs::write(base.join("isrc"), isrc_rows).unwrap();
     std::fs::write(base.join("recording"), recording_rows).unwrap();
     std::fs::write(base.join("artist"), "").unwrap();
     std::fs::write(base.join("artist_credit_name"), "").unwrap();
-    let status = std::process::Command::new("tar")
+    let mut tar = std::process::Command::new("tar");
+    #[cfg(not(windows))]
+    tar.arg("--force-local");
+    let status = tar
         .arg("-cjf")
         .arg(&path)
         .arg("-C")
@@ -69,6 +82,10 @@ fn dump(dir: &TempDir, isrc_rows: &str, recording_rows: &str) -> std::path::Path
         .unwrap();
     assert!(status.success());
     path
+}
+
+fn dump(dir: &TempDir, isrc_rows: &str, recording_rows: &str) -> std::path::PathBuf {
+    dump_named(dir, "mbdump.tar.bz2", isrc_rows, recording_rows)
 }
 
 fn valid_isrc_line() -> String {
@@ -193,4 +210,198 @@ async fn import_keeps_committed_chunks_when_late_rows_are_malformed() {
             .unwrap(),
         1
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn import_handles_colon_filename_locally_without_rsh() {
+    const CHILD_ENV: &str = "SYNCIFY_MB_DUMP_COLON_CHILD";
+    const COLON_ARCHIVE: &str = "127.0.0.1:mbdump.tar.bz2";
+
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let (db, _dbdir) = pool().await;
+        let counts = start_import(COLON_ARCHIVE, &db, unbounded())
+            .await
+            .expect("relative colon-prefixed archive should import locally without invoking rsh");
+        assert_eq!(counts.isrc, 1);
+        assert_eq!(counts.recording, 1);
+        let state = import_state(&db).await.unwrap().expect("expected state");
+        assert_eq!(state.status, "completed");
+        assert!(
+            std::path::Path::new(&state.dump_path).is_absolute(),
+            "recorded dump_path should be canonicalized: {}",
+            state.dump_path
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let _archive = dump_named(
+        &dir,
+        COLON_ARCHIVE,
+        &valid_isrc_line(),
+        &valid_recording_line(10, 3),
+    );
+    let exe = std::env::current_exe().expect("current test binary path");
+    let output = std::process::Command::new(exe)
+        .current_dir(dir.path())
+        .env(CHILD_ENV, "1")
+        .args([
+            "--exact",
+            "mb_dump_import_test::import_handles_colon_filename_locally_without_rsh",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn isolated colon-filename import test");
+    assert!(
+        output.status.success(),
+        "isolated colon-filename test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn import_handles_leading_hyphen_and_spaces_filename() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dump_named(
+        &dir,
+        "-mb dump archive.tar.bz2",
+        &valid_isrc_line(),
+        &valid_recording_line(10, 3),
+    );
+    let (db, _dbdir) = pool().await;
+    let counts = start_import(&path, &db, unbounded())
+        .await
+        .expect("archive with leading hyphen and spaces should import cleanly");
+    assert_eq!(counts.isrc, 1);
+    assert_eq!(counts.recording, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn start_import_rejects_symlink_dump_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dump(&dir, &valid_isrc_line(), &valid_recording_line(10, 3));
+    let link = dir.path().join("linked-mbdump.tar.bz2");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let (db, _dbdir) = pool().await;
+    let err = start_import(&link, &db, unbounded())
+        .await
+        .expect_err("symlink dump path must be rejected");
+    assert!(
+        err.contains("symbolic link"),
+        "expected symlink rejection error, got: {err}"
+    );
+}
+
+#[test]
+fn validate_safe_mb_dump_path_enforces_confinement_and_archive_policy() {
+    let allowed_dir = tempfile::tempdir().unwrap();
+    let outside_dir = tempfile::tempdir().unwrap();
+    let allowed_bases = vec![allowed_dir.path().to_path_buf()];
+
+    let valid_tar_bz2 = allowed_dir.path().join("-mb dump.tar.bz2");
+    std::fs::write(&valid_tar_bz2, b"placeholder").unwrap();
+    let resolved = validate_safe_mb_dump_path_with_bases(&valid_tar_bz2, &allowed_bases)
+        .expect("valid .tar.bz2 inside allowed base should pass");
+    assert_eq!(resolved, std::fs::canonicalize(&valid_tar_bz2).unwrap());
+
+    let valid_tbz2 = allowed_dir.path().join("catalog.tbz2");
+    std::fs::write(&valid_tbz2, b"placeholder").unwrap();
+    assert!(validate_safe_mb_dump_path_with_bases(&valid_tbz2, &allowed_bases).is_ok());
+
+    #[cfg(unix)]
+    {
+        let colon_archive = allowed_dir.path().join("127.0.0.1:mbdump.tar.bz2");
+        std::fs::write(&colon_archive, b"placeholder").unwrap();
+        assert!(validate_safe_mb_dump_path_with_bases(&colon_archive, &allowed_bases).is_ok());
+
+        let symlink_path = allowed_dir.path().join("symlink.tar.bz2");
+        std::os::unix::fs::symlink(&valid_tar_bz2, &symlink_path).unwrap();
+        let err = validate_safe_mb_dump_path_with_bases(&symlink_path, &allowed_bases)
+            .expect_err("symlink must be rejected");
+        assert!(err.contains("non-symlink"), "unexpected error: {err}");
+    }
+
+    let relative_err = validate_safe_mb_dump_path_with_bases(
+        std::path::Path::new("127.0.0.1:mbdump.tar.bz2"),
+        &allowed_bases,
+    )
+    .expect_err("relative path must be rejected");
+    assert!(
+        relative_err.contains("absolute"),
+        "unexpected error: {relative_err}"
+    );
+
+    let traversal_path = allowed_dir.path().join("..").join("escape.tar.bz2");
+    let traversal_err = validate_safe_mb_dump_path_with_bases(&traversal_path, &allowed_bases)
+        .expect_err("traversal path must be rejected");
+    assert!(
+        traversal_err.contains("traversal"),
+        "unexpected error: {traversal_err}"
+    );
+
+    let wrong_ext = allowed_dir.path().join("not-an-archive.json");
+    std::fs::write(&wrong_ext, b"{}").unwrap();
+    let ext_err = validate_safe_mb_dump_path_with_bases(&wrong_ext, &allowed_bases)
+        .expect_err("non-archive extension must be rejected");
+    assert!(ext_err.contains(".tar.bz2"), "unexpected error: {ext_err}");
+
+    let hidden = allowed_dir.path().join(".hidden.tar.bz2");
+    std::fs::write(&hidden, b"placeholder").unwrap();
+    let hidden_err = validate_safe_mb_dump_path_with_bases(&hidden, &allowed_bases)
+        .expect_err("hidden archive must be rejected");
+    assert!(
+        hidden_err.contains("hidden"),
+        "unexpected error: {hidden_err}"
+    );
+
+    let outside_file = outside_dir.path().join("outside.tar.bz2");
+    std::fs::write(&outside_file, b"placeholder").unwrap();
+    let outside_err = validate_safe_mb_dump_path_with_bases(&outside_file, &allowed_bases)
+        .expect_err("file outside allowed bases must be rejected");
+    assert!(
+        outside_err.contains("outside allowed user directories"),
+        "unexpected error: {outside_err}"
+    );
+
+    #[cfg(unix)]
+    {
+        let protected_err = validate_safe_mb_dump_path_with_bases(
+            std::path::Path::new("/etc/mbdump.tar.bz2"),
+            &allowed_bases,
+        )
+        .expect_err("protected system path must be rejected");
+        assert!(
+            protected_err.contains("protected system folder"),
+            "unexpected error: {protected_err}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        let protected_err = validate_safe_mb_dump_path_with_bases(
+            std::path::Path::new(r"C:\Windows\mbdump.tar.bz2"),
+            &allowed_bases,
+        )
+        .expect_err("protected system path must be rejected");
+        assert!(
+            protected_err.contains("protected system folder"),
+            "unexpected error: {protected_err}"
+        );
+    }
+
+    for unc in [
+        r"\\attacker\share\mbdump.tar.bz2",
+        "//attacker/share/mbdump.tar.bz2",
+    ] {
+        let unc_err =
+            validate_safe_mb_dump_path_with_bases(std::path::Path::new(unc), &allowed_bases)
+                .expect_err("network/UNC path must be rejected before filesystem metadata");
+        assert!(
+            unc_err.contains("network or device path"),
+            "unexpected error for {unc}: {unc_err}"
+        );
+    }
 }

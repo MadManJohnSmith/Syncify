@@ -174,7 +174,7 @@ describe('design tokens: Tinta colors match the design system', () => {
     '--text-2': '#9b9ba4',
     '--text-3': '#6e6e78',
     '--accent': '#9cb0cc',
-    '--ok': '#10b981',
+    '--ok': '#12bc84',
     '--error': '#ffb4ab',
   }
   for (const [token, value] of Object.entries(expected)) {
