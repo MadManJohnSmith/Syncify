@@ -11,7 +11,8 @@
         ref="overlayRef"
         role="dialog"
         aria-modal="true"
-        aria-label="Full screen player"
+        aria-label="Now playing"
+        data-playback-shortcuts="allow"
         data-testid="fullscreen-player"
         :data-docked="heroDocked"
         :data-hero-in-dock="heroInDock"
@@ -30,7 +31,7 @@
         </div>
 
         <!-- Top player header bar -->
-        <header class="fullscreen-enter-top relative z-20 min-h-14 py-2 px-4 bg-shell/85 backdrop-blur-md border-b border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <header class="now-playing-header fullscreen-enter-top relative z-20 min-h-14 py-2 px-4 bg-shell/85 backdrop-blur-md border-b border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
           <button
             type="button"
             data-testid="close-fullscreen-player"
@@ -40,7 +41,7 @@
             @click="closeFullscreen"
           >
             <AppIcon :name="ICONS.nav.collapse" size="sm" />
-            <span>Back to Library</span>
+            <span class="now-playing-header__back-label">Back to Library</span>
           </button>
 
           <!-- #35 (pruebas v0.6.6): la siguiente pista de la cola junto a
@@ -50,7 +51,7 @@
             v-if="upNext"
             type="button"
             data-testid="fullscreen-up-next"
-            class="now-playing-upnext mr-auto flex items-center gap-2 min-w-0 max-w-[18rem] rounded-lg px-2 py-1 hover:bg-elevated text-left"
+            class="now-playing-upnext now-playing-upnext-wrap mr-auto flex items-center gap-2 min-w-0 max-w-[18rem] rounded-lg px-2 py-1 hover:bg-elevated text-left"
             :title="`Up next: ${upNext.title}${upNext.artist ? ` · ${upNext.artist}` : ''}`"
             @click="activeTab = 'queue'"
           >
@@ -60,16 +61,18 @@
               <span class="block text-xs text-ink truncate">{{ upNext.title }}<span v-if="upNext.artist" class="text-ink-2"> · {{ upNext.artist }}</span></span>
             </span>
           </button>
-          <span v-else data-testid="fullscreen-up-next-empty" class="mr-auto text-xs text-ink-3 px-2">End of queue</span>
+          <span v-else data-testid="fullscreen-up-next-empty" class="now-playing-upnext-wrap mr-auto text-xs text-ink-3 px-2">End of queue</span>
 
           <!-- Center view selector (Stitch 14 pill tablist) -->
-          <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
+          <div class="now-playing-header__tabs flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
             <button
               id="fullscreen-tab-lyrics"
               type="button"
               role="tab"
               aria-controls="fullscreen-panel-lyrics"
               data-testid="tab-lyrics"
+              aria-label="Lyrics Stage"
+              title="Lyrics Stage"
               :aria-selected="activeTab === 'lyrics'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -80,7 +83,7 @@
               @click="activeTab = 'lyrics'"
             >
               <AppIcon :name="ICONS.nav.lyrics" size="xs" />
-              <span>Lyrics Stage</span>
+              <span class="now-playing-header__tab-label">Lyrics Stage</span>
             </button>
 
             <button
@@ -89,6 +92,8 @@
               role="tab"
               aria-controls="fullscreen-panel-metadata"
               data-testid="tab-metadata"
+              aria-label="Track Metadata"
+              title="Track Metadata"
               :aria-selected="activeTab === 'metadata'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -99,7 +104,7 @@
               @click="activeTab = 'metadata'"
             >
               <AppIcon :name="ICONS.status.info" size="xs" />
-              <span>Track Metadata</span>
+              <span class="now-playing-header__tab-label">Track Metadata</span>
             </button>
 
             <button
@@ -108,6 +113,8 @@
               role="tab"
               aria-controls="fullscreen-panel-queue"
               data-testid="tab-queue"
+              :aria-label="`Playback Queue (${queue.length})`"
+              :title="`Playback Queue (${queue.length})`"
               :aria-selected="activeTab === 'queue'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -118,7 +125,7 @@
               @click="activeTab = 'queue'"
             >
               <AppIcon :name="ICONS.nav.playlists" size="xs" />
-              <span>Playback Queue ({{ queue.length }})</span>
+              <span class="now-playing-header__tab-label">Playback Queue ({{ queue.length }})</span>
             </button>
 
             <button
@@ -128,6 +135,7 @@
               role="tab"
               aria-controls="fullscreen-panel-booklet"
               data-testid="tab-booklet"
+              aria-label="Booklet"
               :aria-selected="activeTab === 'booklet'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -139,7 +147,7 @@
               @click="activeTab = 'booklet'"
             >
               <AppIcon :name="ICONS.media.booklet" size="xs" />
-              <span>Booklet</span>
+              <span class="now-playing-header__tab-label">Booklet</span>
               <span class="w-2 h-2 rounded-full bg-accent inline-block" aria-hidden="true"></span>
             </button>
           </div>
@@ -150,11 +158,12 @@
               data-testid="toggle-ambient-backdrop"
               class="btn btn--secondary btn--compact target-min"
               :aria-pressed="animatedBackdrop"
+              :aria-label="animatedBackdrop ? 'Disable ambient backdrop motion' : 'Enable ambient backdrop motion'"
               :title="animatedBackdrop ? 'Disable ambient backdrop motion' : 'Enable ambient backdrop motion'"
               @click="animatedBackdrop = !animatedBackdrop"
             >
               <AppIcon :name="ICONS.library.animatedCover" size="xs" class="text-accent-ink" />
-              <span>{{ animatedBackdrop ? 'Animated' : 'Static HD' }}</span>
+              <span class="now-playing-header__backdrop-label">{{ animatedBackdrop ? 'Animated' : 'Static HD' }}</span>
             </button>
             <button
               type="button"
@@ -244,13 +253,16 @@
 
             <!-- Track Identity -->
             <div class="now-playing-hero__identity space-y-1 min-w-0">
-              <h2
-                data-testid="fullscreen-title"
-                class="text-headline text-ink"
-                :title="current?.title"
-              >
-                <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
-              </h2>
+              <div class="now-playing-hero__title-row flex items-center gap-2 min-w-0">
+                <h2
+                  data-testid="fullscreen-title"
+                  class="text-headline text-ink min-w-0"
+                  :title="current?.title"
+                >
+                  <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
+                </h2>
+                <FavoriteButton v-if="current" class="shrink-0" data-glide :id="current.id" :name="current.title" :initial="current.isFavorite" />
+              </div>
               <div class="now-playing-hero__credit text-title-md font-medium">
                 <p data-testid="fullscreen-artist" class="min-w-0 text-ink-2">
                   <button
@@ -538,22 +550,24 @@
               </div>
             </div>
 
-            <!-- #57: barra de selección de la cola -->
-            <div
-              v-if="selectedQueueIds.size > 0"
-              class="px-4 py-2 border-b border-line flex items-center gap-2 text-xs shrink-0"
-              data-testid="queue-selection-bar"
+            <!-- #57 / C-58: barra de selección compartida de la cola -->
+            <SelectionBar
+              :count="selectedQueueIds.size"
+              testid="queue-selection-bar"
+              clear-label="Clear selection"
+              class="mx-4 my-2 shrink-0"
+              @clear="selectedQueueIds = new Set()"
             >
-              <span class="font-semibold text-ink">{{ selectedQueueIds.size }} selected</span>
-              <button type="button" class="btn btn--secondary btn--compact target-min text-xs" data-testid="queue-selection-next" @click="moveSelectedToTop">Play next</button>
-              <button type="button" class="btn btn--ghost btn--compact target-min text-xs" data-testid="queue-selection-remove" @click="removeSelected">Remove</button>
-              <button type="button" class="btn btn--ghost btn--compact target-min text-xs ml-auto" @click="selectedQueueIds = new Set()">Clear selection</button>
-            </div>
+              <template #actions>
+                <button type="button" class="btn btn--secondary btn--compact target-min text-xs" data-testid="queue-selection-next" @click="moveSelectedToTop">Play next</button>
+                <button type="button" class="btn btn--ghost btn--compact target-min text-xs" data-testid="queue-selection-remove" @click="removeSelected">Remove</button>
+              </template>
+            </SelectionBar>
 
             <div
               ref="queueContainerRef"
               data-testid="queue-scroll"
-              :data-row-height="QUEUE_ROW_HEIGHT"
+              :data-row-height="queueRowHeight"
               class="flex-1 overflow-y-auto py-2 min-h-0"
               @scroll="handleQueueScroll"
             >
@@ -574,10 +588,11 @@
                       role="option"
                       tabindex="0"
                       :aria-selected="selectedQueueIds.has(row.entry.entryId)"
-                      :title="'Click or Enter to play now · Ctrl/Cmd+click, Shift+click or Space to select · drag or Alt+arrows to reorder · right-click for more'"
+                      :title="'Click or Enter to play now · Ctrl/Cmd+click, Shift+click or Space to select · Ctrl+A to select all · drag or Alt+arrows to reorder · right-click for more'"
                       draggable="true"
                       :class="[
-                        'queue-row py-2.5 px-3 flex items-center justify-between gap-3 rounded-md transition-colors cursor-pointer select-none',
+                        'queue-row px-3 flex items-center justify-between gap-3 rounded-md transition-colors cursor-pointer select-none box-border',
+                        density === 'compact' ? 'py-0.5' : 'py-2',
                         selectedQueueIds.has(row.entry.entryId) ? 'bg-accent-soft' : 'hover:bg-elevated',
                         dragOverIndex === row.absoluteIndex ? 'queue-row--drop' : '',
                       ]"
@@ -590,35 +605,53 @@
                       @drop.prevent="onQueueDrop(row.absoluteIndex)"
                       @dragend="dragOverIndex = null"
                       :style="{
-                        height: `${QUEUE_ROW_HEIGHT}px`,
+                        height: `${queueRowHeight}px`,
                         boxShadow: row.absoluteIndex > 0
                           ? 'inset 0 1px 0 0 color-mix(in srgb, var(--border) 40%, transparent)'
                           : undefined,
                       }"
                     >
-                      <div class="flex items-center gap-3 min-w-0">
-                        <span class="text-xs font-mono text-ink-3 w-5 tabular-nums">{{ row.absoluteIndex + 1 }}</span>
+                      <div class="flex items-center gap-3 min-w-0 flex-1">
+                        <span class="text-xs font-mono text-ink-3 w-5 tabular-nums shrink-0">{{ row.absoluteIndex + 1 }}</span>
                         <TrackCover
-                          :src="row.entry.track?.coverUrl"
-                          :item-id="row.entry.track?.id"
-                          :alt="row.entry.track?.title"
-                          size-class="w-9 h-9"
+                          :src="row.track?.coverUrl"
+                          :item-id="row.track?.id ?? row.entry.trackId"
+                          :alt="row.track?.title"
+                          :size-class="density === 'compact' ? 'w-7 h-7' : 'w-9 h-9'"
                         />
-                        <div class="min-w-0">
-                          <p class="text-xs font-medium text-ink truncate">{{ row.entry.track?.title ?? `Track #${row.entry.trackId}` }}</p>
-                          <p class="text-label-md text-ink-2 truncate">{{ row.entry.track?.artist ?? '—' }}</p>
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center gap-1 min-w-0">
+                            <p class="text-xs font-medium text-ink truncate">{{ row.track?.title ?? `Track #${row.entry.trackId}` }}</p>
+                            <ExplicitBadge :explicit="row.track?.explicit" />
+                          </div>
+                          <p class="text-label-md text-ink-2 truncate">
+                            <span>{{ row.track?.artist || '—' }}</span>
+                            <span v-if="row.track?.album" data-testid="queue-row-album"> · {{ row.track.album }}</span>
+                          </p>
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        class="btn btn--ghost btn--icon target-min shrink-0"
-                        title="Remove from queue"
-                        aria-label="Remove from queue"
-                        @click.stop="removeEntry(row.entry.entryId)"
-                      >
-                        <AppIcon :name="ICONS.nav.close" size="sm" />
-                      </button>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <span
+                          v-if="row.track?.quality"
+                          data-testid="queue-row-quality"
+                          class="hidden sm:inline-flex items-center rounded-sm border border-line bg-elevated px-2 text-label-sm font-medium text-ink-2 whitespace-nowrap"
+                        >{{ row.track.quality }}</span>
+                        <span
+                          v-if="row.track?.durationMs"
+                          data-testid="queue-row-duration"
+                          class="text-label-md font-mono text-ink-3 tabular-nums"
+                        >{{ formatTrackDuration(row.track.durationMs) }}</span>
+                        <button
+                          type="button"
+                          class="btn btn--ghost btn--icon target-min shrink-0"
+                          title="Remove from queue"
+                          aria-label="Remove from queue"
+                          @click.stop="removeEntry(row.entry.entryId)"
+                        >
+                          <AppIcon :name="ICONS.nav.close" size="sm" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -848,6 +881,7 @@
               >
                 {{ qualityBadge }}
               </AppBadge>
+              <FavoriteButton v-if="current" class="shrink-0" :id="current.id" :name="current.title" :initial="current.isFavorite" />
             </div>
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
@@ -968,10 +1002,14 @@
 
 <script setup lang="ts">
 import { formatServiceName } from '@/composables/useGlobalTasks'
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
+import { usePlayer, projectMetadata, type PlayerTrack } from '../../composables/usePlayer'
+import { formatTrackDuration } from '../../utils/playerTrack'
+import { isSelectAllShortcut } from '../../utils/selectAllShortcut'
+import { useDensity } from '../../composables/useDensity'
+import { DENSITY_ROW_HEIGHTS } from '../../design/system'
 import { ensureAnimatedCover, ensureLyrics, useTrackLyricsLookup } from '../../composables/useNowPlayingExtras'
 import { getTrackMetadata, type TrackMetadataWithSources } from '../../api/library'
 import { readTrackTags } from '../../api/metadata'
@@ -991,7 +1029,8 @@ import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import { useReducedMotion } from '../../composables/useReducedMotion'
 import TrackCover from '../TrackCover.vue'
-import { AppBadge, AppIcon, EmptyState, SeekBar, ServiceLogo, ShellBanner } from '../ui'
+import FavoriteButton from '../FavoriteButton.vue'
+import { AppBadge, AppIcon, EmptyState, ExplicitBadge, SeekBar, SelectionBar, ServiceLogo, ShellBanner } from '../ui'
 import { ICONS } from '../../design/icons'
 import { glideElements, morphSharedElements } from '../../design/motion'
 
@@ -1013,11 +1052,9 @@ const upNext = computed<PlayerTrack | null>(() => {
   return head?.track ?? null
 })
 
-// #614: la cola se virtualiza con el kernel compartido (ADR-0025). La altura
-// de fila es fija desde siempre (36 px de portada + 20 de padding); el modo
-// fijo del kernel evita construir 30k posiciones. La ventana decide qué filas
-// se montan; el índice absoluto sigue siendo el de la cola real.
-const QUEUE_ROW_HEIGHT = 56
+// #614 / X-74: la cola sigue Cozy/Compact (56 px en Cozy, 38 px en Compact).
+const { density } = useDensity()
+const queueRowHeight = computed(() => DENSITY_ROW_HEIGHTS.queueTrack[density.value])
 const QUEUE_OVERSCAN = 10
 const QUEUE_VIEWPORT_HEIGHT = 480
 
@@ -1030,14 +1067,38 @@ const {
   handleScroll: handleQueueScroll,
   reset: resetQueueWindow,
 } = useVirtualWindow(queue, {
-  rowHeight: QUEUE_ROW_HEIGHT,
+  rowHeight: queueRowHeight,
   overscan: QUEUE_OVERSCAN,
   initialViewportHeight: QUEUE_VIEWPORT_HEIGHT,
   emptyViewportHeight: QUEUE_VIEWPORT_HEIGHT,
 })
 
+// C-67: hidrata metadatos (álbum, duración, calidad, explicit) de las filas visibles.
+const queueTrackMeta = shallowRef<Record<number, PlayerTrack>>({})
+const inFlightQueueMeta = new Set<number>()
+
+function resolvedQueueTrack(entry: QueueEntryLike): PlayerTrack | undefined {
+  const hydrated = queueTrackMeta.value[entry.trackId]
+  if (entry.track && hydrated) {
+    return {
+      ...hydrated,
+      ...entry.track,
+      album: entry.track.album ?? hydrated.album,
+      coverUrl: entry.track.coverUrl ?? hydrated.coverUrl,
+      durationMs: entry.track.durationMs ?? hydrated.durationMs,
+      quality: entry.track.quality ?? hydrated.quality,
+      albumId: entry.track.albumId ?? hydrated.albumId,
+      artistId: entry.track.artistId ?? hydrated.artistId,
+      explicit: entry.track.explicit ?? hydrated.explicit,
+      isFavorite: entry.track.isFavorite ?? hydrated.isFavorite,
+    }
+  }
+  return entry.track ?? hydrated
+}
+
 const visibleQueueRows = computed(() => visibleQueueEntries.value.map((entry, index) => ({
   entry,
+  track: resolvedQueueTrack(entry),
   absoluteIndex: queueStartIndex.value + index,
 })))
 
@@ -1714,7 +1775,13 @@ function isShown(element: Element): boolean {
 
 /** X-22 / PL-31: Escape atiende primero a la capa que haya encima. */
 function handleKeydown(e: KeyboardEvent) {
-  if (!isFullscreenOpen.value || e.key !== 'Escape' || e.defaultPrevented) return
+  if (!isFullscreenOpen.value) return
+  if (activeTab.value === 'queue' && queue.value.length > 0 && isSelectAllShortcut(e, { allowInsideModal: true })) {
+    e.preventDefault()
+    selectedQueueIds.value = new Set(queue.value.map(entry => entry.entryId))
+    return
+  }
+  if (e.key !== 'Escape' || e.defaultPrevented) return
   if (queueMenu.value) {
     queueMenu.value = null
     return
@@ -1729,6 +1796,30 @@ function handleKeydown(e: KeyboardEvent) {
   }
   closeFullscreen()
 }
+
+// C-67: pide metadatos solo de las filas visibles que aún no traen duración ni calidad.
+watch([() => activeTab.value, visibleQueueEntries], ([tab, entries]) => {
+  if (tab !== 'queue') return
+  for (const entry of entries as QueueEntryLike[]) {
+    if (entry.trackId <= 0) continue
+    const existing = entry.track
+    if (existing && existing.durationMs != null && existing.quality != null) continue
+    if (queueTrackMeta.value[entry.trackId] || inFlightQueueMeta.has(entry.trackId)) continue
+    inFlightQueueMeta.add(entry.trackId)
+    void getTrackMetadata(entry.trackId)
+      .then((meta) => {
+        if (!meta) return
+        queueTrackMeta.value = {
+          ...queueTrackMeta.value,
+          [entry.trackId]: projectMetadata(meta),
+        }
+      })
+      .catch(() => { /* fallback stays with the basic entry data */ })
+      .finally(() => {
+        inFlightQueueMeta.delete(entry.trackId)
+      })
+  }
+}, { immediate: true })
 
 // Watch track change or opening of player
 watch(current, () => {
@@ -1944,6 +2035,10 @@ onUnmounted(() => {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.now-playing-hero__title-row {
+  justify-content: center;
+}
+
 .now-playing-hero__credit {
   display: flex;
   justify-content: center;
@@ -1985,6 +2080,7 @@ onUnmounted(() => {
   font-size: var(--type-headline);
 }
 
+.now-playing[data-docked='true'] .now-playing-hero__title-row,
 .now-playing[data-docked='true'] .now-playing-hero__credit,
 .now-playing[data-docked='true'] .now-playing-hero__quality {
   justify-content: flex-start;
@@ -2001,6 +2097,37 @@ onUnmounted(() => {
 
 .now-playing-dock__pill {
   width: var(--np-pill);
+}
+
+/* X-53: keep the fullscreen player header compact (1-2 rows) on narrow screens. */
+@media (max-width: 1023px) {
+  .now-playing-upnext-wrap {
+    display: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .now-playing-header {
+    min-height: 48px;
+    padding: var(--space-1) var(--space-2);
+    gap: var(--space-2);
+  }
+
+  .now-playing-header__back-label,
+  .now-playing-header__tab-label,
+  .now-playing-header__backdrop-label {
+    display: none;
+  }
+
+  .now-playing-header__tabs {
+    flex-wrap: nowrap;
+  }
+
+  .now-playing-header__tabs [role="tab"],
+  .now-playing-header [data-testid="close-fullscreen-player"],
+  .now-playing-header [data-testid="toggle-ambient-backdrop"] {
+    padding-inline: var(--space-2);
+  }
 }
 
 @media (min-width: 64rem) {

@@ -100,6 +100,9 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
                     title: 'Come Together',
                     artist: 'The Beatles',
                     album: 'Abbey Road',
+                    albumId: 42,
+                    durationMs: 259000,
+                    explicit: false,
                     coverUrl: 'https://cdn.test/abbey.jpg',
                 },
                 {
@@ -107,6 +110,9 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
                     title: 'Something',
                     artist: 'The Beatles',
                     album: 'Abbey Road',
+                    albumId: 42,
+                    durationMs: 182000,
+                    explicit: false,
                     coverUrl: 'https://cdn.test/abbey.jpg',
                 },
             ]);

@@ -232,3 +232,16 @@ function cancelTitle(job: DownloadJob): string {
   return 'Cancel the queued tracks of this job'
 }
 </script>
+
+<style scoped>
+/* X-47: wrap job metrics cleanly on narrow panes instead of clipping horizontally. */
+@container page-content (max-width: 720px) {
+  .download-job-row {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: var(--space-2);
+    row-gap: var(--space-1);
+    white-space: normal;
+  }
+}
+</style>

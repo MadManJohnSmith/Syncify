@@ -434,6 +434,74 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       wrapper.unmount()
     })
 
+    it('el corazón acompaña al título en la misma fila sin añadir un tercer bloque vertical', async () => {
+      useRichMetadata()
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      for (const tab of ['lyrics', 'metadata', 'queue']) {
+        docQuery(`[data-testid="tab-${tab}"]`)!.click()
+        await paint()
+
+        const identity = docQuery('.now-playing-hero__identity')!
+        const title = docQuery('[data-testid="fullscreen-title"]')!
+        const heart = docQuery('[data-testid="fullscreen-hero"] [data-testid="favorite-button"]')!
+        expect(heart).not.toBe(null)
+        expect(heart.parentElement).toBe(title.parentElement)
+        expect(identity.children).toHaveLength(2)
+      }
+
+      wrapper.unmount()
+    })
+
+    it('resolvedQueueTrack conserva album/coverUrl hidratados cuando la cola trae null explícito', async () => {
+      mockInvoke(async (cmd) => {
+        if (cmd === 'get_track_metadata') {
+          return {
+            id: 42,
+            title: 'Hydrated Song',
+            artist_name: 'Artist',
+            album_name: 'Hydrated Album',
+            cover_art_url: 'https://example.com/cover.jpg',
+            duration_ms: 215000,
+            is_favorite: true,
+            explicit: true,
+            album_id: 99,
+            artist_id: 77,
+          }
+        }
+        return null
+      })
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.queue.value = [
+        {
+          entryId: 'q-42',
+          trackId: 42,
+          track: {
+            id: 42,
+            title: 'Hydrated Song',
+            artist: 'Artist',
+            album: null,
+            coverUrl: null,
+          },
+        },
+      ]
+      player.openFullscreen()
+      await paint()
+      docQuery('[data-testid="tab-queue"]')!.click()
+      await paint()
+      await paint()
+
+      const row = docQuery('[data-testid="queue-row"]')!
+      expect(row).not.toBe(null)
+      expect(row.textContent).toContain('Hydrated Album')
+      expect(row.querySelector('[data-testid="explicit-badge"]')).not.toBe(null)
+      wrapper.unmount()
+    })
+
     it('el servicio se identifica con su logo y conserva el nombre accesible', async () => {
       useRichMetadata()
       player.streamQuality.value = {
@@ -831,6 +899,27 @@ describe('#735: el mini reproductor avisa de que no hay sonido y lo recupera', (
     expect(control().text()).toContain('40%')
 
     wrapper.unmount()
+  })
+
+  it('C-39: barra de estado y pantalla completa muestran el mismo corazón', async () => {
+    mockInvoke((cmd: string) => {
+      if (cmd === 'get_favorite_ids') return []
+      if (cmd === 'set_favorite') {
+        return { entityType: 'track', entityId: 101, isFavorite: true, localOnly: false, pushed: ['qobuz'], failed: [], unsupported: [] }
+      }
+      return null
+    })
+    const wrapper = await mountPlaying()
+    player.openFullscreen()
+    await paint()
+    const inBar = () => wrapper.find('[data-testid="status-bar-player"] [data-testid="favorite-button"]')
+    const inFullscreen = () => docQuery('[data-testid="fullscreen-player"] [data-testid="favorite-button"]')
+    expect(inBar().attributes('aria-pressed')).toBe('false')
+    inFullscreen()!.click()
+    await paint()
+    expect(inBar().attributes('aria-pressed')).toBe('true')
+    expect(inFullscreen()!.getAttribute('aria-pressed')).toBe('true')
+    player.closeFullscreen()
   })
 })
 
