@@ -58,10 +58,10 @@ pub mod playlist_canonical;
 pub mod playlist_duplicates;
 pub mod playlist_migration;
 pub mod playlist_push;
-// El unico consumidor es MPRIS, que solo existe en Linux: fuera de Linux sus
-// funciones quedarian sin uso y `-D warnings` rompe el binario.
+// Consumido por MPRIS (Linux) y SMTC (Windows): fuera de esas plataformas sus
+// funciones quedarían sin uso y `-D warnings` rompe el binario.
 pub mod orphan_albums;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod player_control;
 pub mod qobuz;
 pub mod rate_limiter;
