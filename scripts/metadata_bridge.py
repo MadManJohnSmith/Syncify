@@ -15,7 +15,7 @@ import sys
 import os
 import argparse
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
 import asyncio
 
 # Add local services to path (S43: relocated from adjacent_tools/Syncify-test)
@@ -42,7 +42,7 @@ if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
 from services.bridge_protocol import BridgeFailure, run  # noqa: E402
 
 
-def extract_enriched_metadata(result: Any) -> Dict[str, Any]:
+def extract_enriched_metadata(result: Any) -> dict[str, Any]:
     """
     Safely extract metadata dictionary from EnrichedMetadata, arbitrary objects, or dicts.
     Handles attribute name variations and fallbacks (e.g. artist_mbids -> musicbrainz_artist_id,
@@ -118,7 +118,7 @@ def extract_enriched_metadata(result: Any) -> Dict[str, Any]:
     return {k: v for k, v in data.items() if v is not None}
 
 
-def enrich_track(track: str, artist: str, isrc: Optional[str] = None, album: Optional[str] = None):
+def enrich_track(track: str, artist: str, isrc: str | None = None, album: str | None = None):
     """Enrich track metadata using MusicBrainz and Last.fm."""
     from services.metadata_enrichment import enrich_metadata
 
@@ -141,7 +141,7 @@ def enrich_track(track: str, artist: str, isrc: Optional[str] = None, album: Opt
         raise BridgeFailure(str(e)) from e
 
 
-def match_track(track: str, artist: str, isrc: Optional[str] = None):
+def match_track(track: str, artist: str, isrc: str | None = None):
     """Match track to MusicBrainz database."""
     from services.musicbrainz_matcher import MusicBrainzMatcher
     
@@ -247,7 +247,7 @@ def _handle(args):
         return match_track(args.track, args.artist, args.isrc)
     if args.command == "features":
         return get_spotify_features(args.isrc)
-    raise BridgeFailure("Unknown command: %s" % args.command)
+    raise BridgeFailure(f"Unknown command: {args.command}")
 
 
 if __name__ == "__main__":
