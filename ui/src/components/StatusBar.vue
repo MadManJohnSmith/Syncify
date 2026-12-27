@@ -73,7 +73,7 @@
           </button>
         </div>
 
-        <div v-if="taskProgressRows.length > 0" class="space-y-2">
+        <div v-if="syncState === 'syncing' && taskProgressRows.length > 0" class="space-y-2">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-info text-lg animate-spin">sync</span>
             <span class="text-ink-2">{{ syncService }}</span>
@@ -92,8 +92,8 @@
             <ProgressBar :value="row.progress" :indeterminate="!row.determinate" tone="info" size="sm" :label="row.name" />
           </div>
           <div v-if="syncETA" class="text-xs text-ink-3">ETA: ~{{ syncETA }}</div>
-          <button v-if="runningSyncTask" @click="goToDownloads" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Manage Sync in Downloads
+          <button v-if="runningSyncTask" @click="goToAccounts" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            Manage Sync in Accounts
           </button>
         </div>
 
@@ -136,8 +136,8 @@
             <span class="material-symbols-outlined">pause_circle</span>
             Background process paused
           </p>
-          <button @click="goToDownloads" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Manage in Downloads
+          <button @click="goToAccounts" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            Open Accounts
           </button>
         </div>
 
@@ -839,7 +839,9 @@ const failedBackgroundTasks = computed(() =>
   backgroundAllTasks.value.filter(t => t.status === 'failed' || t.status === 'requires_auth')
 )
 const retryableFailedTasks = computed(() =>
-  backgroundAllTasks.value.filter(t => t.status === 'failed' && t.type === 'sync')
+  backgroundAllTasks.value
+    .filter(t => t.status === 'failed' && t.type === 'sync')
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
 )
 const hasAuthFailedTask = computed(() =>
   backgroundAllTasks.value.some(t => t.status === 'requires_auth')
@@ -1020,8 +1022,7 @@ function syncAll() {
 }
 
 function openAccountsForAuth() {
-  showSyncPopover.value = false
-  router.push('/accounts')
+  goToAccounts()
 }
 
 async function retrySync() {
@@ -1039,7 +1040,10 @@ async function retrySync() {
       const ok = await retryTask(task.id)
       if (!ok) allSucceeded = false
     }
-    if (allSucceeded) showSyncPopover.value = false
+    showSyncPopover.value = false
+    if (!allSucceeded) {
+      router.push('/accounts')
+    }
   } finally {
     isRetryingSync.value = false
   }
@@ -1050,9 +1054,9 @@ function dismissFailedTasks() {
   showSyncPopover.value = false
 }
 
-function goToDownloads() {
+function goToAccounts() {
   showSyncPopover.value = false
-  router.push('/downloads')
+  router.push('/accounts')
 }
 
 // UI-CORR-1 (10-oct-2026): REAL minimum height of the bottom bar, in px.
