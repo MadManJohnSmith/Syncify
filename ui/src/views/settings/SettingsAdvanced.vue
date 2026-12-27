@@ -111,6 +111,103 @@
          </div>
        </section>
 
+       <!-- Library Repairs Section (relocated from SettingsMetadata.vue) -->
+       <section class="space-y-4" data-testid="advanced-library-repairs">
+         <button
+           type="button"
+           class="w-full pb-2 border-b border-line flex items-center justify-between gap-2 text-left group"
+           :aria-expanded="showLibraryRepairs"
+           aria-controls="advanced-library-repairs-body"
+           data-testid="advanced-library-repairs-toggle"
+           @click="showLibraryRepairs = !showLibraryRepairs"
+         >
+           <span class="text-lg font-semibold text-ink flex items-center gap-2">
+             <span class="material-symbols-outlined text-accent-ink">build</span>
+             Library Repairs
+           </span>
+           <span class="flex items-center gap-2 text-xs text-ink-2">
+             <span>{{ showLibraryRepairs ? 'Hide tools' : 'Show tools' }}</span>
+             <span
+               class="material-symbols-outlined text-[20px] text-ink-2 transition-transform"
+               :class="{ 'rotate-180': showLibraryRepairs }"
+               aria-hidden="true"
+             >expand_more</span>
+           </span>
+         </button>
+
+         <div v-if="showLibraryRepairs" id="advanced-library-repairs-body" class="space-y-4" data-testid="advanced-library-repairs-body">
+           <!-- S158: Tidal Metadata & Path Repair Dry-Run Section -->
+           <div class="p-4 bg-shell border border-line rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4" data-testid="repair-tidal-section">
+             <div>
+               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                 <span>Tidal Metadata &amp; Path Repair</span>
+                 <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Dry-Run</span>
+               </h4>
+               <p class="text-xs text-ink-2 mt-1">Inspect planned non-mutating fixes for incomplete Tidal downloads, tag corrections, and ghost track cleanups.</p>
+             </div>
+             <div class="flex items-center gap-2 shrink-0">
+               <button
+                 type="button"
+                 data-testid="advanced-open-repair-history"
+                 @click="showRepairHistoryModal = true"
+                 class="btn btn--compact btn--secondary"
+               >
+                 <span class="material-symbols-outlined text-[16px]">history_edu</span>
+                 Repair History
+               </button>
+               <button
+                 type="button"
+                 data-testid="advanced-open-tidal-repair"
+                 @click="showTidalRepairModal = true"
+                 class="btn btn--compact btn--primary"
+               >
+                 <span class="material-symbols-outlined text-[16px]">build_circle</span>
+                 Review Repair Plan
+               </button>
+             </div>
+           </div>
+
+           <!-- S143B/S159: Retroactive Track Version Disambiguation Repair -->
+           <div class="p-4 bg-shell border border-line rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4" data-testid="repair-disambiguation-section">
+             <div>
+               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                 <span>Track Version Disambiguation Repair</span>
+                 <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Dry-Run Plan</span>
+               </h4>
+               <p class="text-xs text-ink-2 mt-1">Detect duplicate album titles saved under identical filenames, then rename audio + LRC sidecars with SHA-256 verification and automatic rollback.</p>
+             </div>
+             <button
+               type="button"
+               data-testid="advanced-open-disambiguation-repair"
+               @click="showDisambiguationRepairModal = true"
+               class="btn btn--compact btn--primary shrink-0"
+             >
+               <span class="material-symbols-outlined text-[16px]">drive_file_rename_outline</span>
+               Review Renames
+             </button>
+           </div>
+
+           <!-- #716: files renamed to `NN - Title [<uuid>].ext` by the #712 bug -->
+           <div class="p-4 bg-shell border border-line rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4" data-testid="repair-uuid-revert-section">
+             <div>
+               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                 <span>Files Renamed With a MusicBrainz ID</span>
+               </h4>
+               <p class="text-xs text-ink-2 mt-1">An old bug could rename files to <code>NN - Title [id].ext</code>. Review the proposed names and restore them; nothing changes until you confirm.</p>
+             </div>
+             <button
+               type="button"
+               data-testid="advanced-open-uuid-revert"
+               @click="showUuidRenameRevertModal = true"
+               class="btn btn--compact btn--primary shrink-0"
+             >
+               <span class="material-symbols-outlined text-[16px]">undo</span>
+               Find Renamed Files
+             </button>
+           </div>
+         </div>
+       </section>
+
        <!-- Reports Section: the only entry point to `save_user_report` now that
             the help panel is gone. Reports land next to the logs configured
             above, as local files; nothing is uploaded. -->
@@ -170,6 +267,18 @@
          points share the same validation, loading state and saved-path
          confirmation. -->
     <UserReportsModal v-model="showReportsModal" :initial-mode="reportsInitialMode" @saved="onReportSaved" />
+
+    <!-- S158: Tidal Repair Review Modal -->
+    <TidalRepairReviewModal v-model="showTidalRepairModal" />
+
+    <!-- S143B/S159: Track Version Disambiguation Repair Review Modal -->
+    <DisambiguationRepairReviewModal v-model="showDisambiguationRepairModal" />
+
+    <!-- #716: restore files renamed with a MusicBrainz ID -->
+    <UuidRenameRevertModal v-model="showUuidRenameRevertModal" />
+
+    <!-- S163: Applied Repairs History Modal -->
+    <RepairHistoryModal v-model="showRepairHistoryModal" />
   </div>
 </template>
 
@@ -192,6 +301,16 @@ import BaseToggle from '@/components/settings/BaseToggle.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { useToast } from '@/composables/useToast'
 import UserReportsModal from '@/components/UserReportsModal.vue'
+import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
+import DisambiguationRepairReviewModal from '@/components/DisambiguationRepairReviewModal.vue'
+import UuidRenameRevertModal from '@/components/UuidRenameRevertModal.vue'
+import RepairHistoryModal from '@/components/RepairHistoryModal.vue'
+
+const showLibraryRepairs = ref(false)
+const showTidalRepairModal = ref(false)
+const showDisambiguationRepairModal = ref(false)
+const showUuidRenameRevertModal = ref(false)
+const showRepairHistoryModal = ref(false)
 
 const getEventValue = (e: any) => e.target?.value || ''
 

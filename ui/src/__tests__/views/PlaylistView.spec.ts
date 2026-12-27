@@ -9,7 +9,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import PlaylistView from '@/views/PlaylistView.vue';
-import { save } from '@tauri-apps/plugin-dialog';
 import { mockInvoke, resetMocks } from '../setup';
 import { useDialog } from '@/composables/useToast';
 import { DENSITY_ROW_HEIGHTS } from '@/design/system';
@@ -169,13 +168,15 @@ describe('PlaylistView', () => {
     });
 
     it('Modo A exports the complete M3U even when only the first page is loaded', async () => {
-        vi.mocked(save).mockResolvedValue('/Users/tardis/Music/Chill Vibes.m3u');
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'get_playlists') return mockPlaylists;
             if (cmd === 'get_local_playlist_tracks') {
                 return { ...mockPlaylistTracks, total: 501, has_more: true };
+            }
+            if (cmd === 'pick_save_file_path') {
+                return { path: '/Users/tardis/Music/Chill Vibes.m3u', grantToken: 'grant-m3u-1' };
             }
             if (cmd === 'export_playlist_m3u') {
                 return {
@@ -203,11 +204,15 @@ describe('PlaylistView', () => {
         modeA!.click();
         await flushPromises();
 
-        // Save dialog was used, then backend command received playlistId + filePath
-        expect(save).toHaveBeenCalled();
+        // Backend save dialog command was used, then export received playlistId + filePath + grantToken
+        expect(invokeCalls.find(c => c.cmd === 'pick_save_file_path')).toBeDefined();
         const exportCall = invokeCalls.find(c => c.cmd === 'export_playlist_m3u');
         expect(exportCall).toBeDefined();
-        expect(exportCall?.args).toEqual({ playlistId: 1, filePath: '/Users/tardis/Music/Chill Vibes.m3u' });
+        expect(exportCall?.args).toEqual({
+            playlistId: 1,
+            filePath: '/Users/tardis/Music/Chill Vibes.m3u',
+            grantToken: 'grant-m3u-1',
+        });
         expect(invokeCalls.find(c => c.cmd === 'enqueue_downloads')).toBeUndefined();
         expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks' && c.args.limit === 100)).toHaveLength(1);
         expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks' && c.args.limit === 4)).toHaveLength(1);

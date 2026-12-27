@@ -29,8 +29,9 @@ use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     export_library, get_allowed_backup_export_directories, get_allowed_lyrics_read_directories,
     get_allowed_m3u_directories, import_lyrics_file, validate_safe_backup_export_path_with_bases,
-    write_m3u_to_disk, MAX_LYRICS_FILE_SIZE_BYTES,
+    write_m3u_to_disk, write_m3u_to_disk_with_bases, MAX_LYRICS_FILE_SIZE_BYTES,
 };
+use syncify_tauri_lib::services::dialog_grants::{DialogGrantOp, DialogGrantState};
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::AppState;
 use syncify_tauri_lib::EnrichmentWorkerState;
@@ -111,6 +112,7 @@ async fn setup_test_context() -> (tauri::App<tauri::test::MockRuntime>, SqlitePo
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
     };
     app.manage(state);
+    app.manage(DialogGrantState::default());
 
     (app, pool, track_id)
 }
@@ -123,6 +125,7 @@ async fn setup_test_context() -> (tauri::App<tauri::test::MockRuntime>, SqlitePo
 async fn test_lyrics_import_unauthorized_paths_rejected() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
+    let grants = app.state::<DialogGrantState>();
     let test_dir = resolve_writable_test_dir("lyrics_traversal");
     let _guard = TestDirGuard(test_dir.clone());
 
@@ -144,7 +147,14 @@ async fn test_lyrics_import_unauthorized_paths_rejected() {
     ];
 
     for (path, may_be_missing) in cases {
-        let res = import_lyrics_file(app_state.clone(), track_id, path.clone()).await;
+        let res = import_lyrics_file(
+            app_state.clone(),
+            grants.clone(),
+            track_id,
+            path.clone(),
+            None,
+        )
+        .await;
         assert!(
             res.is_err(),
             "Unauthorized path '{}' must be rejected",
@@ -152,11 +162,17 @@ async fn test_lyrics_import_unauthorized_paths_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation")
-                || err.contains("Access denied")
-                || (may_be_missing && err.contains("doesn't exist")),
-            "Expected confinement rejection for '{}', got: {}",
+            err.contains("LYRICS_PATH_")
+                || err.contains("LYRICS_HIDDEN_FILE")
+                || err.contains("LYRICS_EXTENSION_")
+                || (may_be_missing && err.contains("LYRICS_FILE_NOT_FOUND")),
+            "Expected typed lyrics confinement error for '{}', got: {}",
             path,
+            err
+        );
+        assert!(
+            !err.contains("sandbox violation"),
+            "IPC error must not expose sandbox violation jargon: {}",
             err
         );
     }
@@ -166,6 +182,7 @@ async fn test_lyrics_import_unauthorized_paths_rejected() {
 async fn test_lyrics_import_invalid_extensions_rejected() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
+    let grants = app.state::<DialogGrantState>();
     let test_dir = resolve_writable_test_dir("lyrics_invalid_ext");
     let _guard = TestDirGuard(test_dir.clone());
 
@@ -187,8 +204,10 @@ async fn test_lyrics_import_invalid_extensions_rejected() {
 
         let res = import_lyrics_file(
             app_state.clone(),
+            grants.clone(),
             track_id,
             file_path.to_string_lossy().to_string(),
+            None,
         )
         .await;
 
@@ -199,11 +218,16 @@ async fn test_lyrics_import_invalid_extensions_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation")
-                || err.contains("Access denied")
-                || err.contains("Access denied"),
-            "Expected sandbox violation for '{}', got: {}",
+            err.contains("LYRICS_EXTENSION_UNSUPPORTED")
+                || err.contains("LYRICS_EXTENSION_MISSING")
+                || err.contains("LYRICS_HIDDEN_FILE"),
+            "Expected typed extension/hidden rejection for '{}', got: {}",
             file_name,
+            err
+        );
+        assert!(
+            !err.contains("sandbox violation"),
+            "IPC error must not expose sandbox violation jargon: {}",
             err
         );
     }
@@ -213,6 +237,7 @@ async fn test_lyrics_import_invalid_extensions_rejected() {
 async fn test_lyrics_import_oversized_file_rejected() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
+    let grants = app.state::<DialogGrantState>();
     let test_dir = resolve_writable_test_dir("lyrics_oversized");
     let _guard = TestDirGuard(test_dir.clone());
 
@@ -223,8 +248,10 @@ async fn test_lyrics_import_oversized_file_rejected() {
 
     let res = import_lyrics_file(
         app_state,
+        grants,
         track_id,
         oversized_path.to_string_lossy().to_string(),
+        None,
     )
     .await;
 
@@ -234,11 +261,13 @@ async fn test_lyrics_import_oversized_file_rejected() {
     );
     let err = res.unwrap_err();
     assert!(
-        err.contains("1 MB")
-            && (err.contains("sandbox violation")
-                || err.contains("Access denied")
-                || err.contains("Access denied")),
-        "Error must mention 1 MB size limit and sandbox violation, got: {}",
+        err.contains("LYRICS_FILE_TOO_LARGE") && err.contains(r#""maxMb":"1""#),
+        "Error must emit typed LYRICS_FILE_TOO_LARGE with maxMb=1, got: {}",
+        err
+    );
+    assert!(
+        !err.contains("sandbox violation"),
+        "IPC error must not expose sandbox violation jargon: {}",
         err
     );
 }
@@ -247,6 +276,7 @@ async fn test_lyrics_import_oversized_file_rejected() {
 async fn test_lyrics_import_legitimate_files_succeed() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
+    let grants = app.state::<DialogGrantState>();
     let test_dir = resolve_writable_test_dir("lyrics_legitimate");
     let _guard = TestDirGuard(test_dir.clone());
 
@@ -257,8 +287,10 @@ async fn test_lyrics_import_legitimate_files_succeed() {
 
     let lrc_res = import_lyrics_file(
         app_state.clone(),
+        grants.clone(),
         track_id,
         valid_lrc_path.to_string_lossy().to_string(),
+        None,
     )
     .await;
 
@@ -279,8 +311,10 @@ async fn test_lyrics_import_legitimate_files_succeed() {
 
     let txt_res = import_lyrics_file(
         app_state,
+        grants,
         track_id,
         valid_txt_path.to_string_lossy().to_string(),
+        None,
     )
     .await;
 
@@ -560,24 +594,44 @@ async fn test_backup_export_legitimate_destinations_succeed() {
 // 4. VERIFY ALLOWED DIRECTORIES DISCOVERY CONTRACT
 // =========================================================================
 
-/// P-15 (decisión del usuario, 22 dic): el M3U se exporta a la carpeta que se
-/// elige en el diálogo, aunque esté fuera de Música/Descargas/Documentos.
+/// Custom folders outside default allowed directories require a backend-issued
+/// dialog grant; ungranted writes to arbitrary absolute paths are rejected.
 #[test]
 fn test_m3u_write_user_picked_folder_allowed() {
     let dir = tempfile::tempdir().expect("tmp dir");
     let target = dir.path().join("picked.m3u");
-    let res = write_m3u_to_disk(target.to_str().unwrap(), "#EXTM3U\n");
+
+    // Without a backend dialog grant, writing outside default allowed dirs fails.
+    assert!(
+        write_m3u_to_disk(target.to_str().unwrap(), "#EXTM3U\n").is_err(),
+        "ungranted path outside default allowed directories must be rejected"
+    );
+
+    // With a backend-issued Write grant for the chosen path, writing succeeds.
+    let grants = DialogGrantState::default();
+    let selection = grants
+        .issue_file_grant(&target, DialogGrantOp::Write)
+        .expect("backend dialog grant must succeed for non-system folder");
+    let bases = grants
+        .resolve_allowed_bases(
+            Path::new(&selection.path),
+            Some(&selection.grant_token),
+            DialogGrantOp::Write,
+            get_allowed_m3u_directories,
+        )
+        .expect("grant must resolve to allowed base");
+    let res = write_m3u_to_disk_with_bases(&selection.path, "#EXTM3U\n", &bases);
     assert!(
         res.is_ok(),
-        "a user-picked folder must be allowed: {:?}",
+        "a backend-granted user-picked folder must be allowed: {:?}",
         res
     );
     assert!(target.exists());
 
-    // Las demás defensas siguen: oculto, extensión y carpeta de sistema.
+    // Defenses still apply: hidden files, invalid extensions, and system folders.
     let hidden = dir.path().join(".hidden.m3u");
-    assert!(write_m3u_to_disk(hidden.to_str().unwrap(), "#EXTM3U\n").is_err());
+    assert!(write_m3u_to_disk_with_bases(hidden.to_str().unwrap(), "#EXTM3U\n", &bases).is_err());
     let script = dir.path().join("x.sh");
-    assert!(write_m3u_to_disk(script.to_str().unwrap(), "#EXTM3U\n").is_err());
-    assert!(write_m3u_to_disk("/etc/picked.m3u", "#EXTM3U\n").is_err());
+    assert!(write_m3u_to_disk_with_bases(script.to_str().unwrap(), "#EXTM3U\n", &bases).is_err());
+    assert!(write_m3u_to_disk_with_bases("/etc/picked.m3u", "#EXTM3U\n", &bases).is_err());
 }

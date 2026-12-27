@@ -69,7 +69,7 @@ def _import_stack():
         gi.require_version("WebKit2", "4.1")
         from gi.repository import GLib, Gdk, GdkPixbuf, Gtk, WebKit2
     except (ImportError, ValueError) as exc:  # pragma: no cover - entorno
-        _log("faltan tipologías GTK 3 / WebKit2 4.1: %s" % exc)
+        _log(f"faltan tipologías GTK 3 / WebKit2 4.1: {exc}")
         _log("usa el python3 del sistema con PyGObject, no el .venv del repo")
         raise SystemExit(EXIT_NO_BINDINGS)
     return GLib, Gdk, GdkPixbuf, Gtk, WebKit2
@@ -301,7 +301,7 @@ def main(argv):
     def save_png(pixbuf, tag):
         if pixbuf is None or not args.png_dir:
             return None
-        path = os.path.join(args.png_dir, "%s-window.png" % tag)
+        path = os.path.join(args.png_dir, f"{tag}-window.png")
         pixbuf.savev(path, "png", [], [])
         return path
 

@@ -65,7 +65,6 @@
               :key="item.to"
               :to="item.to"
               :data-testid="item.testid"
-              :data-tour="item.tour"
               :aria-current="isItemActive(item, routePath) ? 'page' : undefined"
               :title="collapsed ? item.label : undefined"
               :aria-label="collapsed ? item.label : undefined"

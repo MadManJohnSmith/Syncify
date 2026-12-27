@@ -16,6 +16,9 @@ from typing import Any
 DOM_HELPERS = (Path(__file__).with_name("dom.js")).read_text(encoding="utf-8")
 
 
+WAIT_EVAL_TIMEOUT_S = 2.0
+
+
 class BridgeError(RuntimeError):
     """El puente respondió con `ok: false` o la conexión se cortó."""
 
@@ -72,24 +75,34 @@ class App:
     # -- primitivas -------------------------------------------------------
     def eval(self, body: str, timeout: float = 30.0) -> Any:
         script = DOM_HELPERS + "\n" + body
-        return self.bridge.call("eval", script=script, window=self.window, timeout_ms=int(timeout * 1000))
+        return self.bridge.call("eval", script=script, window=self.window, timeout_ms=max(1, int(timeout * 1000)))
 
-    def wait_for(self, body: str, timeout: float = 15.0, interval: float = 0.2, what: str | None = None) -> Any:
+    def wait_for(
+        self,
+        body: str,
+        timeout: float = 15.0,
+        interval: float = 0.2,
+        what: str | None = None,
+        eval_timeout: float = WAIT_EVAL_TIMEOUT_S,
+    ) -> Any:
         """Repite `body` hasta que devuelva algo verdadero; devuelve ese valor."""
         deadline = time.monotonic() + timeout
         last_error: str | None = None
         while True:
+            remaining = deadline - time.monotonic()
+            attempt_timeout = max(0.05, min(eval_timeout, remaining))
             try:
-                value = self.eval(body)
+                value = self.eval(body, timeout=attempt_timeout)
                 if value:
                     return value
                 last_error = None
             except BridgeError as exc:
                 last_error = str(exc)
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 detail = f" (último error: {last_error})" if last_error else ""
                 raise StepFailure(f"tiempo agotado esperando {what or repr(body)}{detail}")
-            time.sleep(interval)
+            time.sleep(min(interval, remaining))
 
     # -- consultas --------------------------------------------------------
     def route(self) -> str:

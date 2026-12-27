@@ -19,13 +19,17 @@ repetía).
 Tres reglas, evaluadas en este orden (la primera que falla detiene la puerta):
 
   1. El tag tiene forma vX.Y.Z.
-  2. El SHA que se va a publicar tiene una corrida de CI *exitosa*.
-     Solo cuentan corridas completadas: una en curso no da por bueno un
-     workflow que se lanzó pero todavía no terminó.
+  2. El SHA que se va a publicar tiene todos los check runs requeridos de `main`
+     completados con conclusión `success` (los 6 contextos de matriz de `ci.yml`
+     y los 2 de `e2e.yml`), consultados vía `gh api .../check-runs --paginate`.
+     Solo cuenta el último intento completado en `success` para cada contexto;
+     un fallo, un check en curso, un contexto ausente o un error de `gh api`
+     detienen la puerta.
   3. El tag no existe todavía, o existe apuntando EXACTAMENTE al mismo SHA.
      Nunca se mueve un tag existente, ni se borra. Para tags anotados se
      consulta la línea peeled (`refs/tags/TAG^{}`): un tag anotado en el
-     mismo SHA se permite, en otro SHA se rechaza.
+     mismo SHA se permite, en otro SHA se rechaza. Cualquier fallo de
+     `git ls-remote` falla cerrado y detiene la puerta.
 
 CLI:
 
@@ -34,14 +38,16 @@ CLI:
 `--repo` por defecto sale de `GITHUB_REPOSITORY` (definido en cualquier job de
 Actions). El token llega por el entorno (`GH_TOKEN`; en Actions el paso lo
 fija a `github.token`). Exit 0 aprueba; exit 1 rechaza emitiendo mensajes
-`::error::` con el diagnóstico completo: la pista de paths-ignore para
-commits solo-de-docs y el comando `gh workflow run` que relanza CI bajo
-demanda. Cualquier otro código de salida es un error de uso, no un veredicto.
+`::error::` con el diagnóstico completo: cada contexto requerido ausente, en
+curso o no aprobado, la pista de paths-ignore para commits solo-de-docs y el
+comando `gh workflow run` que relanza los workflows bajo demanda. Cualquier
+otro código de salida es un error de uso, no un veredicto.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -49,6 +55,21 @@ import sys
 
 TAG_PATTERN = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 CI_WORKFLOW = "ci.yml"
+E2E_WORKFLOW = "e2e.yml"
+
+# Contextos requeridos por la protección de `main` (6 de ci.yml + 2 de e2e.yml).
+# Se verifican contra la API de check-runs sin depender del endpoint de
+# branch protection (que exige permisos de administración).
+REQUIRED_CHECK_CONTEXTS: tuple[str, ...] = (
+    "Rust (src-tauri · check · test · clippy · fmt) (ubuntu-latest)",
+    "Rust (src-tauri · check · test · clippy · fmt) (windows-latest)",
+    "Frontend (ui · vue-tsc · vitest) (ubuntu-latest)",
+    "Frontend (ui · vue-tsc · vitest) (windows-latest)",
+    "Python (bridges · tests unitarios) (ubuntu-latest)",
+    "Python (bridges · tests unitarios) (windows-latest)",
+    "E2E (Linux · Xvfb · sin red)",
+    "E2E (Windows · WebView2)",
+)
 
 
 def emit_error(message: str) -> None:
@@ -69,24 +90,89 @@ def check_tag_format(tag: str) -> bool:
     return True
 
 
-def _ci_conclusions(repo: str, sha: str) -> list[str] | None:
-    """Completed CI run conclusions for the exact SHA, or None if gh itself failed."""
+def _parse_paginated_check_runs(raw_output: str) -> list[dict[str, object]] | None:
+    """Parse one or more JSON pages emitted by `gh api .../check-runs --paginate`."""
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(raw_output)
+    runs: list[dict[str, object]] = []
+    parsed_any = False
+
+    while idx < length:
+        while idx < length and raw_output[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            payload, next_idx = decoder.raw_decode(raw_output, idx)
+        except json.JSONDecodeError:
+            return None
+        parsed_any = True
+        idx = next_idx
+
+        if not isinstance(payload, dict):
+            return None
+        page_runs = payload.get("check_runs")
+        if not isinstance(page_runs, list):
+            return None
+        for item in page_runs:
+            if not isinstance(item, dict):
+                return None
+            runs.append(item)
+
+    if not parsed_any:
+        return None
+    return runs
+
+
+def _fetch_check_runs(repo: str, sha: str) -> list[dict[str, object]] | None:
+    """All check runs for the exact SHA via GitHub API, or None on error."""
     proc = _run([
-        "gh", "run", "list",
-        "--repo", repo,
-        "--workflow", CI_WORKFLOW,
-        "--commit", sha,
-        "--status", "completed",
-        "--json", "conclusion",
-        "--jq", ".[].conclusion",
+        "gh", "api",
+        f"repos/{repo}/commits/{sha}/check-runs",
+        "--paginate",
     ])
     if proc.returncode != 0:
         emit_error(
-            f"gh no pudo listar las corridas de CI de {sha} en {repo} "
+            f"gh api no pudo consultar los check runs de {sha} en {repo} "
             f"(salida {proc.returncode}): {proc.stderr.strip()}"
         )
         return None
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+    runs = _parse_paginated_check_runs(proc.stdout)
+    if runs is None:
+        emit_error(
+            f"Respuesta JSON invalida de gh api al consultar los check runs de {sha} en {repo}."
+        )
+        return None
+    return runs
+
+
+def _check_run_sort_key(run: dict[str, object], index: int) -> tuple[int, str, str, int]:
+    """Deterministic ordering key to pick the latest attempt for a check context."""
+    run_id = run.get("id")
+    id_val = run_id if isinstance(run_id, int) and not isinstance(run_id, bool) else -1
+    started = run.get("started_at")
+    started_val = started if isinstance(started, str) else ""
+    completed = run.get("completed_at")
+    completed_val = completed if isinstance(completed, str) else ""
+    return (id_val, started_val, completed_val, index)
+
+
+def _latest_check_runs_by_name(
+    runs: list[dict[str, object]],
+) -> dict[str, dict[str, object]]:
+    """Select the latest check run for each context name deterministically."""
+    latest: dict[str, tuple[tuple[int, str, str, int], dict[str, object]]] = {}
+    for index, run in enumerate(runs):
+        name = run.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        key = _check_run_sort_key(run, index)
+        existing = latest.get(name)
+        if existing is None or key > existing[0]:
+            latest[name] = (key, run)
+    return {name: entry[1] for name, entry in latest.items()}
 
 
 def _current_ref(fallback: str) -> str:
@@ -100,44 +186,65 @@ def _current_ref(fallback: str) -> str:
 
 
 def check_ci_green(repo: str, sha: str) -> bool:
-    """Rule 2: the exact SHA has a successful (not merely running) CI run."""
-    print(f"Verificando CI para el commit {sha}", flush=True)
-    conclusions = _ci_conclusions(repo, sha)
-    if conclusions is None:
+    """Rule 2: every required main check context has a completed `success` check run."""
+    print(f"Verificando check runs requeridos para el commit {sha}", flush=True)
+    runs = _fetch_check_runs(repo, sha)
+    if runs is None:
         return False
 
-    # Se filtran las corridas fallidas/incompletas para no dar por bueno un
-    # workflow que se lanzo pero todavia no termino.
-    if not conclusions:
-        emit_error(f"No hay ninguna corrida de CI completada para {sha}.")
-        emit_error("Si el commit solo toca .md o docs/, CI no se dispara por paths-ignore.")
-        emit_error("Lanzala bajo demanda antes de publicar:")
-        emit_error(f"  gh workflow run {CI_WORKFLOW} --ref {_current_ref(sha)}")
+    latest_by_name = _latest_check_runs_by_name(runs)
+    problems: list[str] = []
+    any_missing = False
+
+    for context in REQUIRED_CHECK_CONTEXTS:
+        run = latest_by_name.get(context)
+        if run is None:
+            any_missing = True
+            problems.append(f"{context}: ausente (sin check run registrado)")
+            continue
+        status = run.get("status")
+        conclusion = run.get("conclusion")
+        if status != "completed":
+            problems.append(f"{context}: no completado (status={status})")
+        elif conclusion != "success":
+            problems.append(
+                f"{context}: no aprobado (status={status}, conclusion={conclusion})"
+            )
+
+    if problems:
+        emit_error(f"Los checks requeridos de {sha} no estan todos en verde:")
+        for problem in problems:
+            emit_error(f"  - {problem}")
+        if any_missing:
+            ref = _current_ref(sha)
+            emit_error(
+                "Si el commit solo toca .md o docs/, CI no se dispara por paths-ignore "
+                "(o una rama de carril omitio las patas de Windows)."
+            )
+            emit_error("Lanza los workflows requeridos bajo demanda antes de publicar:")
+            emit_error(f"  gh workflow run {CI_WORKFLOW} --ref {ref}")
+            emit_error(f"  gh workflow run {E2E_WORKFLOW} --ref {ref}")
         return False
 
-    if "success" not in conclusions:
-        emit_error(f"La CI de {sha} no esta en verde. Se obtuvo:")
-        for conclusion in conclusions:
-            print(conclusion, flush=True)
-        return False
-
-    print(f"CI en verde para {sha}", flush=True)
+    print(
+        f"Todos los checks requeridos ({len(REQUIRED_CHECK_CONTEXTS)}/{len(REQUIRED_CHECK_CONTEXTS)}) "
+        f"en verde para {sha}",
+        flush=True,
+    )
     return True
 
 
 def _ls_remote(repo: str, pattern: str) -> list[str] | None:
     """First field of every `git ls-remote` line for the pattern, or None on failure.
 
-    None replica la semántica actual del gate (`|| true` en el shell): un
-    fallo del ls-remote no bloquea la publicación, pero se avisa en stderr
-    para que no pase en silencio.
+    Falla cerrado: cualquier codigo de salida distinto de cero emite ::error::
+    y devuelve None para bloquear la publicacion.
     """
     proc = _run(["git", "ls-remote", "--tags", f"https://github.com/{repo}", pattern])
     if proc.returncode != 0:
-        print(
-            f"aviso: git ls-remote fallo para {pattern} en {repo}: {proc.stderr.strip()}",
-            file=sys.stderr,
-            flush=True,
+        emit_error(
+            f"git ls-remote fallo para {pattern} en {repo} "
+            f"(salida {proc.returncode}): {proc.stderr.strip()}"
         )
         return None
     return [line.split()[0] for line in proc.stdout.splitlines() if line.split()]
@@ -146,12 +253,16 @@ def _ls_remote(repo: str, pattern: str) -> list[str] | None:
 def check_tag_not_moved(repo: str, tag: str, sha: str) -> bool:
     """Rule 3: the tag does not exist yet, or points exactly to this SHA."""
     remote_shas = _ls_remote(repo, f"refs/tags/{tag}")
+    if remote_shas is None:
+        return False
     if not remote_shas:
         print(f"El tag {tag} no existe todavia. Se creara apuntando a {sha}.", flush=True)
         return True
 
     # peeled: para tags anotados hay una segunda linea refs/tags/TAG^{}
-    peeled_shas = _ls_remote(repo, f"refs/tags/{tag}^{{}}") or []
+    peeled_shas = _ls_remote(repo, f"refs/tags/{tag}^{{}}")
+    if peeled_shas is None:
+        return False
     resolved = peeled_shas[0] if peeled_shas else remote_shas[0]
 
     if resolved != sha:

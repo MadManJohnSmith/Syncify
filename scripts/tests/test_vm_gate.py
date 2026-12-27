@@ -285,7 +285,7 @@ class PrepushCheckTests(unittest.TestCase):
             self.assertEqual(
                 self._commands(proc.stdout),
                 [
-                    ".venv/bin/ruff check scripts",
+                    ".venv/bin/ruff check scripts tools",
                     ".venv/bin/python -m unittest discover -s scripts/tests",
                 ],
             )

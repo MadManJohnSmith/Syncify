@@ -75,6 +75,67 @@ class BridgeClientTest(unittest.TestCase):
         self.bridge.close()
         self.fake.close()
 
+    def test_wait_for_bounds_per_attempt_eval_timeout_and_retries_after_timeout(self):
+        timeouts_ms = []
+        responses = [
+            client.BridgeError("eval: eval superó 2000 ms"),
+            False,
+            "ready",
+        ]
+
+        class StubBridge:
+            def call(self, cmd, **args):
+                assert cmd == "eval"
+                timeouts_ms.append(args["timeout_ms"])
+                nxt = responses.pop(0)
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return nxt
+
+        app = client.App(StubBridge(), Path(tempfile.gettempdir()))
+        result = app.wait_for("return true", timeout=5.0, interval=0.01, what="test")
+        self.assertEqual(result, "ready")
+        self.assertEqual(len(timeouts_ms), 3)
+        self.assertTrue(all(0 < ms <= int(client.WAIT_EVAL_TIMEOUT_S * 1000) for ms in timeouts_ms), timeouts_ms)
+
+    def test_wait_for_caps_eval_timeout_to_remaining_deadline(self):
+        timeouts_ms = []
+
+        class StubBridge:
+            def call(self, cmd, **args):
+                assert cmd == "eval"
+                timeouts_ms.append(args["timeout_ms"])
+                raise client.BridgeError("eval: timeout simulado")
+
+        app = client.App(StubBridge(), Path(tempfile.gettempdir()))
+        with self.assertRaises(client.StepFailure) as ctx:
+            app.wait_for("return false", timeout=0.3, interval=0.02, what="never")
+        self.assertIn("timeout simulado", str(ctx.exception))
+        self.assertGreaterEqual(len(timeouts_ms), 1)
+        self.assertTrue(all(0 < ms <= 350 for ms in timeouts_ms), timeouts_ms)
+
+    def test_set_size_retries_after_dropped_eval_callback(self):
+        calls = []
+        eval_attempts = 0
+
+        class StubBridge:
+            def call(self, cmd, **args):
+                nonlocal eval_attempts
+                calls.append((cmd, args))
+                if cmd == "set_size":
+                    return True
+                eval_attempts += 1
+                if eval_attempts == 1:
+                    raise client.BridgeError("eval: eval superó 2000 ms")
+                return True
+
+        app = client.App(StubBridge(), Path(tempfile.gettempdir()))
+        app.set_size(1280, 800)
+        self.assertEqual(calls[0][0], "set_size")
+        eval_timeouts = [args["timeout_ms"] for cmd, args in calls if cmd == "eval"]
+        self.assertEqual(len(eval_timeouts), 2)
+        self.assertTrue(all(0 < ms <= int(client.WAIT_EVAL_TIMEOUT_S * 1000) for ms in eval_timeouts), eval_timeouts)
+
 
 class SessionLaunchTest(unittest.TestCase):
     def test_launch_returns_only_after_the_startup_splash_is_gone(self):
@@ -138,6 +199,50 @@ class SessionLaunchTest(unittest.TestCase):
         self.assertEqual(app.splash_polls, 2)
         self.assertTrue(app.splash_poll_had_timing, "la métrica ready_s cambió de significado")
         self.assertEqual(app.size, config.size)
+
+    def test_wait_ready_and_wait_interactive_bound_eval_timeout_and_retry_bridge_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / "artifacts"
+            artifacts.mkdir()
+            config = session.SessionConfig(binary=Path("syncify-tauri"), artifacts=artifacts, root=root / "run")
+            sess = session.Session(config)
+            recorded_timeouts = []
+            ready_attempts = 0
+            interactive_attempts = 0
+
+            class StubBridge:
+                def call(self, cmd, **kwargs):
+                    del kwargs
+                    assert cmd == "windows"
+                    return [{"label": "main", "visible": True}]
+
+            class StubApp:
+                def eval(self, body, timeout=30.0):
+                    nonlocal ready_attempts, interactive_attempts
+                    recorded_timeouts.append(timeout)
+                    if "document.readyState" in body:
+                        ready_attempts += 1
+                        if ready_attempts == 1:
+                            raise client.BridgeError("eval: eval superó 600 ms")
+                        return True
+                    if "splash-screen" in body:
+                        interactive_attempts += 1
+                        if interactive_attempts == 1:
+                            raise client.BridgeError("eval: eval superó 600 ms")
+                        return {"ready": True}
+                    return False
+
+            sess._bridge = StubBridge()
+            sess.app = StubApp()
+            sess._wait_ready(time.monotonic() + 0.8)
+            sess._wait_interactive(time.monotonic() + 0.8)
+
+        self.assertEqual(ready_attempts, 2)
+        self.assertEqual(interactive_attempts, 2)
+        # Los dos intentos de _wait_ready y los dos de _wait_interactive deben quedar acotados (< 1 s, nunca 30 s).
+        poll_timeouts = recorded_timeouts[:4]
+        self.assertTrue(all(0 < t <= 0.85 for t in poll_timeouts), poll_timeouts)
 
 
 class FixturesTest(unittest.TestCase):
@@ -234,6 +339,22 @@ class AudioAnalysisTest(unittest.TestCase):
         self.assertAlmostEqual(segments[2].duration, 0.3, delta=0.04)
         self.assertEqual(audio.first(segments, "B").label, "B")
 
+    def test_live_wait_for_tone_detects_tone_without_finalized_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "live.wav"
+            self._wav(wav, [(0, 0.2), (440, 0.4), (660, 0.4)])
+            # Simula un WAV abierto por pw-record cuyo tamaño en cabecera aún es 0.
+            raw = bytearray(wav.read_bytes())
+            data_idx = raw.find(b"data")
+            raw[data_idx + 4:data_idx + 8] = struct.pack("<I", 0)
+            wav.write_bytes(raw)
+            stack = audio.AudioStack({}, Path(tmp))
+            stack.recording = wav
+            self.assertAlmostEqual(stack.captured_seconds(), 1.0, delta=0.02)
+            seg = stack.wait_for_tone({"A": 440.0, "B": 660.0}, "B", after=0.5, min_duration=0.2, timeout=2.0)
+            self.assertEqual(seg.label, "B")
+            self.assertGreaterEqual(seg.end - max(seg.start, 0.5), 0.2)
+
 
 def _has_jeepney():
     try:
@@ -278,6 +399,26 @@ class ExploreTest(unittest.TestCase):
             self.assertTrue(explore.DENY.search(label), label)
         self.assertFalse(explore.DENY.search("Open album"))
 
+    def test_explore_random_resolve_seed_deterministic_on_push_and_pr(self):
+        from e2e.scenarios import explore_random
+
+        self.assertEqual(
+            explore_random.resolve_seed({"GITHUB_EVENT_NAME": "push"}),
+            explore_random.DEFAULT_DETERMINISTIC_SEED,
+        )
+        self.assertEqual(
+            explore_random.resolve_seed({"GITHUB_EVENT_NAME": "pull_request"}),
+            explore_random.DEFAULT_DETERMINISTIC_SEED,
+        )
+        self.assertEqual(
+            explore_random.resolve_seed({"GITHUB_EVENT_NAME": "push", "SYNCIFY_EXPLORE_SEED": "42"}),
+            42,
+        )
+        self.assertEqual(
+            explore_random.resolve_seed({"GITHUB_EVENT_NAME": "schedule"}),
+            int(time.strftime("%Y%m%d")),
+        )
+
 
 class A11yTest(unittest.TestCase):
     def _found(self, **nodes):
@@ -305,6 +446,78 @@ class A11yTest(unittest.TestCase):
                 a11y.BASELINE = original
             self.assertEqual(json.loads(base.read_text(encoding="utf-8")),
                              {"/a": {"label": 1}, "/b": {"color-contrast": 4}})
+
+    def test_run_axe_switches_to_riso_and_restores_previous_theme(self):
+        calls: list[str] = []
+
+        class FakeApp:
+            def eval(self, script: str, timeout: float = 30.0):
+                calls.append(script)
+                if script == "return !!window.axe":
+                    return True
+                return [{"id": "color-contrast", "impact": "serious", "help": "h", "nodes": 1, "sample": [".x"]}]
+
+        found = a11y.run_axe(FakeApp(), theme="riso")
+        self.assertEqual(found["color-contrast"]["nodes"], 1)
+        axe_call = calls[-1]
+        self.assertIn('document.documentElement.dataset.theme = "riso"', axe_call)
+        self.assertIn("finally {", axe_call)
+        self.assertIn("document.documentElement.dataset.theme = __prevTheme", axe_call)
+
+    def test_check_with_theme_tags_regression_against_view_baseline(self):
+        baseline = {"/logs": {"color-contrast": 1}}
+        worse, _ = a11y.check("/logs", self._found(**{"color-contrast": 2}), baseline, theme="riso")
+        self.assertEqual(len(worse), 1)
+        self.assertTrue(worse[0].startswith("/logs [riso]: color-contrast"))
+
+    def test_merge_violations_keeps_worst_count_across_themes(self):
+        merged = a11y.merge_violations(
+            self._found(**{"color-contrast": 0}),
+            self._found(**{"color-contrast": 2, "label": 1}),
+        )
+        self.assertEqual(merged["color-contrast"]["nodes"], 2)
+        self.assertEqual(merged["label"]["nodes"], 1)
+
+    def test_accessibility_views_evaluates_default_and_riso_themes(self):
+        from e2e.scenarios import accessibility_views
+
+        themes_seen: list[tuple[str, str | None]] = []
+
+        class FakeApp:
+            def __init__(self, artifacts: Path):
+                self.artifacts = artifacts
+                self.current = ""
+
+            def dismiss_hints(self):
+                return 0
+
+            def nav_links(self):
+                return [{"href": "/dashboard", "label": "Dashboard"}]
+
+            def goto(self, href: str):
+                self.current = href
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = FakeApp(Path(tmp))
+            orig_load = a11y.load_baseline
+            orig_run = a11y.run_axe
+            a11y.load_baseline = lambda: {"/dashboard": {"color-contrast": 1}}
+
+            def fake_run(a, theme=None):
+                themes_seen.append((a.current, theme))
+                return self._found(**{"color-contrast": 2}) if theme == "riso" else {}
+
+            a11y.run_axe = fake_run
+            try:
+                with self.assertRaises(AssertionError) as ctx:
+                    accessibility_views.run(None, app)
+            finally:
+                a11y.load_baseline = orig_load
+                a11y.run_axe = orig_run
+
+            self.assertEqual(themes_seen, [("/dashboard", None), ("/dashboard", "riso")])
+            self.assertIn("/dashboard [riso]: color-contrast", str(ctx.exception))
+            self.assertTrue((Path(tmp) / "a11y-riso.json").is_file())
 
 class PerfTest(unittest.TestCase):
     def test_over_budget_reports_excess_and_missing(self):

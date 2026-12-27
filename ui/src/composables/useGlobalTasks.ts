@@ -38,12 +38,105 @@ export interface GlobalTask {
     origin?: 'user' | 'auto'
 }
 
+/** Maximum number of failed download tasks retained in the global tasks Map. */
+export const MAX_FAILED_DOWNLOAD_TASKS = 50
+
+interface PendingDownloadProgress {
+    progress: number
+    description?: string
+}
+
 // Global state (singleton pattern)
 const tasks = ref<Map<string, GlobalTask>>(new Map())
 const initialized = ref(false)
 let unlistenFns: Array<() => void> = []
 /** Pending auto-removals of finished tasks. */
 const removalTimers = new Set<ReturnType<typeof setTimeout>>()
+const pendingDownloadProgress = new Map<string, PendingDownloadProgress>()
+let progressFlushHandle: number | ReturnType<typeof setTimeout> | null = null
+let progressFlushKind: 'raf' | 'timeout' | null = null
+
+function cancelPendingProgressFlush(): void {
+    if (progressFlushHandle !== null) {
+        if (progressFlushKind === 'raf' && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(progressFlushHandle as number)
+        } else {
+            clearTimeout(progressFlushHandle as ReturnType<typeof setTimeout>)
+        }
+        progressFlushHandle = null
+        progressFlushKind = null
+    }
+    pendingDownloadProgress.clear()
+}
+
+function flushPendingDownloadProgress(): void {
+    progressFlushHandle = null
+    progressFlushKind = null
+    if (pendingDownloadProgress.size === 0) return
+
+    const batch = Array.from(pendingDownloadProgress.entries())
+    pendingDownloadProgress.clear()
+
+    let next: Map<string, GlobalTask> | null = null
+    for (const [id, update] of batch) {
+        const current = (next ?? tasks.value).get(id)
+        if (!current || (current.status !== 'running' && current.status !== 'paused')) {
+            continue
+        }
+        const clampedProgress = Math.min(100, Math.max(0, update.progress))
+        const nextDesc = update.description !== undefined ? update.description : current.description
+        if (current.progress === clampedProgress && current.description === nextDesc) {
+            continue
+        }
+        if (!next) {
+            next = new Map(tasks.value)
+        }
+        next.set(id, {
+            ...current,
+            progress: clampedProgress,
+            ...(update.description !== undefined && { description: update.description }),
+        })
+    }
+
+    if (next) {
+        tasks.value = next
+    }
+}
+
+function scheduleDownloadProgressFlush(): void {
+    if (progressFlushHandle !== null) return
+    if (typeof requestAnimationFrame === 'function') {
+        progressFlushKind = 'raf'
+        progressFlushHandle = requestAnimationFrame(() => flushPendingDownloadProgress())
+    } else {
+        progressFlushKind = 'timeout'
+        progressFlushHandle = setTimeout(() => flushPendingDownloadProgress(), 16)
+    }
+}
+
+function enqueueDownloadProgress(id: string, progress: number, description?: string): void {
+    pendingDownloadProgress.set(id, { progress, description })
+    scheduleDownloadProgressFlush()
+}
+
+function pruneExcessFailedDownloads(map: Map<string, GlobalTask>): void {
+    let failedDownloadCount = 0
+    for (const task of map.values()) {
+        if (task.type === 'download' && task.status === 'failed') {
+            failedDownloadCount += 1
+        }
+    }
+    let toEvict = failedDownloadCount - MAX_FAILED_DOWNLOAD_TASKS
+    if (toEvict <= 0) return
+
+    for (const [id, task] of map) {
+        if (toEvict <= 0) break
+        if (task.type === 'download' && task.status === 'failed') {
+            map.delete(id)
+            toEvict -= 1
+        }
+    }
+}
 
 /**
  * Format a service ID into a friendly display name
@@ -125,6 +218,7 @@ export function generateTaskId(type: string, subId?: string | number): string {
  * Reset all global tasks state (primarily for tests)
  */
 export function resetGlobalTasks(): void {
+    cancelPendingProgressFlush()
     removalTimers.forEach(clearTimeout)
     removalTimers.clear()
     tasks.value = new Map()
@@ -291,17 +385,28 @@ export function useGlobalTasks() {
                 ? 'requires_auth'
                 : (success ? 'completed' : 'failed')
 
+            const pendingProgress = pendingDownloadProgress.get(id)
+            pendingDownloadProgress.delete(id)
+
             const next = new Map(tasks.value)
-            next.set(id, {
+            const updatedTask: GlobalTask = {
                 ...task,
                 status,
-                progress: success ? 100 : task.progress,
+                progress: success ? 100 : (pendingProgress?.progress ?? task.progress),
                 error,
                 requiresAuth: !!isAuth,
                 ...(options?.imported !== undefined && { importedCount: options.imported }),
                 ...(options?.favorites !== undefined && { favoriteCount: options.favorites }),
                 ...(options?.message && { description: options.message }),
-            })
+            }
+            if (task.type === 'download' && status === 'failed') {
+                // Move newest failed download to tail so oldest failed downloads evict first
+                next.delete(id)
+                next.set(id, updatedTask)
+                pruneExcessFailedDownloads(next)
+            } else {
+                next.set(id, updatedTask)
+            }
             tasks.value = next
 
             // Auto-remove successful tasks after 3 seconds
@@ -321,6 +426,7 @@ export function useGlobalTasks() {
     }
 
     function removeTask(id: string): void {
+        pendingDownloadProgress.delete(id)
         const next = new Map(tasks.value)
         next.delete(id)
         tasks.value = next
@@ -670,6 +776,7 @@ export function useGlobalTasks() {
             const taskName = title ? `Downloading ${title}` : 'Downloading track'
             const taskDesc = artist ? `${artist} - ${title}` : (message || title)
 
+            let createdNow = false
             if (status === 'started' || !tasks.value.has(taskId)) {
                 if (!tasks.value.has(taskId)) {
                     addTask({
@@ -682,14 +789,23 @@ export function useGlobalTasks() {
                         current: progress_percent || 0,
                         total: 100
                     })
+                    createdNow = true
                 }
             }
 
             // X-31: the same queue item running again (a retry) is not failed.
             const previous = tasks.value.get(taskId)?.status
             const terminal = ['complete', 'completed', 'failed', 'stale_source', 'error', 'rejected_quality', 'cancelled', 'canceled']
+            let retriedNow = false
             if (previous === 'failed' && !terminal.includes(status)) {
-                updateTask(taskId, { status: 'running', error: undefined })
+                pendingDownloadProgress.delete(taskId)
+                updateTask(taskId, {
+                    status: 'running',
+                    error: undefined,
+                    progress: Math.min(100, Math.max(0, progress_percent || 0)),
+                    ...(taskDesc !== undefined && { description: taskDesc }),
+                })
+                retriedNow = true
             }
 
             if (status === 'cancelled' || status === 'canceled') {
@@ -699,8 +815,8 @@ export function useGlobalTasks() {
             } else if (status === 'failed' || status === 'stale_source' || status === 'error' || status === 'rejected_quality') {
                 const errMsg = error || message || 'Download failed'
                 completeTask(taskId, false, errMsg)
-            } else {
-                updateTaskProgress(taskId, progress_percent || 0, undefined, undefined, taskDesc)
+            } else if (!createdNow && !retriedNow) {
+                enqueueDownloadProgress(taskId, progress_percent || 0, taskDesc)
             }
         }).then(unlisten => {
             if (unlisten) unlistenFns.push(unlisten)

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# pre-commit — comprobaciones rápidas sobre los ficheros en stage.
+# Activar por clon con: git config core.hooksPath .githooks
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+cd "$repo"
+
+staged="$(git diff --cached --name-only)"
+if [ -z "$staged" ]; then
+    exit 0
+fi
+
+run_ruff() {
+    if [ -x "$repo/.venv/bin/ruff" ]; then
+        "$repo/.venv/bin/ruff" "$@"
+    elif [ -x "$repo/.venv/bin/python" ] && "$repo/.venv/bin/python" -m ruff --version >/dev/null 2>&1; then
+        "$repo/.venv/bin/python" -m ruff "$@"
+    elif command -v ruff >/dev/null 2>&1; then
+        ruff "$@"
+    elif command -v python3 >/dev/null 2>&1 && python3 -m ruff --version >/dev/null 2>&1; then
+        python3 -m ruff "$@"
+    else
+        echo "ERROR: ruff no está disponible (.venv/bin/ruff, ruff en PATH o python3 -m ruff)." >&2
+        return 1
+    fi
+}
+
+need_rust=0
+need_frontend=0
+need_python=0
+extra_py_files=()
+
+while IFS= read -r path; do
+    [ -z "$path" ] && continue
+    case "$path" in
+        src-tauri/*|crates/*|Cargo.toml|Cargo.lock|rustfmt.toml|.rustfmt.toml|*.rs)
+            need_rust=1
+            ;;
+    esac
+    case "$path" in
+        ui/*)
+            need_frontend=1
+            ;;
+    esac
+    case "$path" in
+        scripts/*|tools/*|ruff.toml)
+            need_python=1
+            ;;
+        *.py)
+            need_python=1
+            if [ -f "$path" ]; then
+                extra_py_files+=("$path")
+            fi
+            ;;
+    esac
+done <<< "$staged"
+
+if [ "$need_rust" -eq 1 ]; then
+    echo "==> [pre-commit] cargo fmt --all -- --check"
+    cargo fmt --all -- --check
+fi
+
+if [ "$need_frontend" -eq 1 ]; then
+    echo "==> [pre-commit] npm --prefix ui run lint"
+    npm --prefix ui run lint
+fi
+
+if [ "$need_python" -eq 1 ]; then
+    echo "==> [pre-commit] ruff check --config ruff.toml scripts tools"
+    run_ruff check --config "$repo/ruff.toml" scripts tools "${extra_py_files[@]}"
+fi
