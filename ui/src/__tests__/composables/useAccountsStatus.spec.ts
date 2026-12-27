@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useAccountsStatus } from '@/composables/useAccountsStatus'
+import { useAccountsStatus, NO_IDENTITY_LABEL } from '@/composables/useAccountsStatus'
 import { accountsApi } from '@/api/accounts'
 import type { Service, Account, ServiceStatus } from '@/api/types'
 
@@ -126,6 +126,51 @@ describe('useAccountsStatus Composable (TASK-16)', () => {
     expect(state.findAccountForService('spotify')?.id).toBe(4)
     expect(state.accountsForService('spotify').map(a => a.id)).toEqual([3, 4])
     expect(state.services.value[0].accounts.map(a => a.id)).toEqual([3, 4])
+  })
+
+  it('falls back to status.account_email when a service has zero account rows and rejects opaque or empty values', async () => {
+    const state = useAccountsStatus(mockToast as never)
+    vi.spyOn(accountsApi, 'getServices').mockResolvedValue([
+      ...sampleServices,
+      { id: 3, name: 'tidal', supports_download: 1, max_quality: 'hires' },
+    ])
+    vi.spyOn(accountsApi, 'getAccounts').mockResolvedValue([])
+    vi.spyOn(accountsApi, 'getServiceStatuses').mockResolvedValue([
+      {
+        ...sampleStatuses[0],
+        name: 'spotify',
+        account_email: 'fallback@spotify.com',
+      },
+      {
+        ...sampleStatuses[1],
+        name: 'qobuz',
+        account_email: '30834759201736548291038475610293847',
+      },
+      {
+        ...sampleStatuses[1],
+        name: 'tidal',
+        account_email: null,
+      },
+    ])
+
+    await state.fetchData()
+
+    const spotifyCard = state.services.value.find(s => s.id === 'spotify')
+    const qobuzCard = state.services.value.find(s => s.id === 'qobuz')
+    const tidalCard = state.services.value.find(s => s.id === 'tidal')
+
+    expect(spotifyCard?.identityLabel).toBe('fallback@spotify.com')
+    expect(spotifyCard?.identityEmail).toBe('fallback@spotify.com')
+    expect(spotifyCard?.identitySource).toBe('email')
+    expect(spotifyCard?.primaryAccountId).toBeNull()
+
+    expect(qobuzCard?.identityLabel).toBe(NO_IDENTITY_LABEL)
+    expect(qobuzCard?.identityEmail).toBeNull()
+    expect(qobuzCard?.identitySource).toBe('none')
+
+    expect(tidalCard?.identityLabel).toBe(NO_IDENTITY_LABEL)
+    expect(tidalCard?.identityEmail).toBeNull()
+    expect(tidalCard?.identitySource).toBe('none')
   })
 
 })

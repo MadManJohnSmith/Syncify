@@ -970,11 +970,21 @@
         <!-- `data-playback-shortcuts="off"`: this editor owns Space and the
              arrows while it is open; the window playback shortcuts stay out
              (P04, #135). -->
-        <div v-if="showSyncEditor" data-playback-shortcuts="off" class="sync-editor fixed inset-0 bg-base flex flex-col z-50" tabindex="-1" @keydown="onSyncEditorKeydown">
+        <div
+          v-if="showSyncEditor"
+          ref="syncEditorRef"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lyrics-sync-editor-title"
+          data-playback-shortcuts="off"
+          class="sync-editor fixed inset-0 bg-base flex flex-col z-50"
+          tabindex="-1"
+          @keydown="onSyncEditorKeydown"
+        >
           <!-- Header -->
           <div class="px-6 py-4 border-b border-line flex items-center justify-between bg-shell">
             <div class="flex items-center gap-4">
-              <h3 class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
+              <h3 id="lyrics-sync-editor-title" class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
               <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
@@ -1285,6 +1295,7 @@
 import { rangeIds } from '@/utils/rangeSelection'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useDensity } from '@/composables/useDensity'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
@@ -1355,6 +1366,8 @@ const isFetching = ref(false)
 const showQualityReport = ref(false)
 const showProviderSettings = ref(false)
 const showSyncEditor = ref(false)
+const syncEditorRef = ref<HTMLElement | null>(null)
+useFocusTrap(syncEditorRef, showSyncEditor)
 const showLyricsHistory = ref(false)
 const showFetchDropdown = ref(false)
 const showExportDropdown = ref(false)

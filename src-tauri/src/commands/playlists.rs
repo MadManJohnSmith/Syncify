@@ -1228,179 +1228,30 @@ pub fn get_allowed_m3u_directories() -> Vec<std::path::PathBuf> {
     bases
 }
 
+fn disallowed_m3u_extension_error(ext: &str) -> String {
+    format!(
+        "Access denied: '.{}' files aren't allowed, only .m3u or .m3u8",
+        ext
+    )
+}
+
 /// Validates that an M3U export path conforms to sandbox confinement, path traversal
 /// restrictions, and file extension whitelisting (.m3u / .m3u8).
 pub fn validate_safe_m3u_write_path_with_bases(
     target_path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    // 1. Must be an absolute path
-    if !target_path.is_absolute() {
-        return Err("Access denied: the path must be absolute".to_string());
-    }
-
-    // 2. Reject path traversal sequences (.. or ParentDir)
-    for component in target_path.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err("Access denied: the path contains '..'".to_string());
-        }
-    }
-
-    // 3. Reject hidden files
-    let file_name = target_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
-
-    if file_name.starts_with('.') {
-        return Err("Access denied: hidden or configuration files can't be written".to_string());
-    }
-
-    // 4. Strict extension check: .m3u or .m3u8 (case-insensitive)
-    let ext = target_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-
-    let ext_str = match &ext {
-        Some(e) => e.as_str(),
-        None => {
-            return Err("Access denied: the file must end in .m3u or .m3u8".to_string());
-        }
+    let policy = super::path_confinement::WritePathPolicy {
+        allowed_extensions: ALLOWED_M3U_EXTENSIONS,
+        missing_extension_error: "Access denied: the file must end in .m3u or .m3u8",
+        disallowed_extension_error: disallowed_m3u_extension_error,
+        check_protected_system_paths: true,
     };
-
-    if !ALLOWED_M3U_EXTENSIONS.contains(&ext_str) {
-        return Err(format!(
-            "Access denied: '.{}' files aren't allowed, only .m3u or .m3u8",
-            ext_str
-        ));
-    }
-
-    // 5. Defense in depth: reject sensitive system directories
-    if crate::commands::tools::is_protected_system_path(target_path) {
-        return Err("Access denied: that is a protected system folder".to_string());
-    }
-
-    if allowed_bases.is_empty() {
-        return Err("Access denied: no allowed folders are defined".to_string());
-    }
-
-    // 6. Lexical containment check against allowed bases
-    let matches_lexical = allowed_bases
-        .iter()
-        .any(|base| target_path.starts_with(base));
-    if !matches_lexical {
-        return Err("Access denied: the path is outside the allowed folders".to_string());
-    }
-
-    // 7. Parent directory resolution and creation
-    let parent = target_path
-        .parent()
-        .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
-
-    let mut canonical_allowed_bases = Vec::new();
-    for b in allowed_bases {
-        if let Ok(c) = std::fs::canonicalize(b) {
-            canonical_allowed_bases.push(c);
-        }
-        canonical_allowed_bases.push(b.clone());
-    }
-
-    // Resolve nearest existing ancestor before creating any directories so a
-    // symlinked ancestor cannot redirect create_dir_all into a protected or
-    // out-of-sandbox location.
-    let mut existing_ancestor = parent;
-    while !existing_ancestor.exists() {
-        existing_ancestor = existing_ancestor
-            .parent()
-            .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
-    }
-    let canonical_ancestor = std::fs::canonicalize(existing_ancestor).map_err(|e| {
-        format!(
-            "Could not resolve the folder {}: {}",
-            existing_ancestor.display(),
-            e
-        )
-    })?;
-    if crate::commands::tools::is_protected_system_path(&canonical_ancestor) {
-        return Err("Access denied: that is a protected system folder".to_string());
-    }
-    if allowed_bases
-        .iter()
-        .any(|base| existing_ancestor.starts_with(base))
-        && !canonical_allowed_bases
-            .iter()
-            .any(|base| canonical_ancestor.starts_with(base))
-    {
-        return Err(
-            "Access denied: the destination folder resolves outside the allowed folders"
-                .to_string(),
-        );
-    }
-
-    if !parent.exists() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create the directory {}: {}", parent.display(), e))?;
-    }
-
-    // 8. Canonicalize parent directory and verify protected-path + containment
-    let canonical_parent = std::fs::canonicalize(parent)
-        .map_err(|e| format!("Could not resolve the folder {}: {}", parent.display(), e))?;
-
-    if crate::commands::tools::is_protected_system_path(&canonical_parent) {
-        return Err("Access denied: that is a protected system folder".to_string());
-    }
-
-    let mut canonical_allowed_bases = Vec::new();
-    for b in allowed_bases {
-        if let Ok(c) = std::fs::canonicalize(b) {
-            canonical_allowed_bases.push(c);
-        }
-        canonical_allowed_bases.push(b.clone());
-    }
-
-    if !canonical_allowed_bases
-        .iter()
-        .any(|base| canonical_parent.starts_with(base))
-    {
-        return Err(
-            "Access denied: the destination folder resolves outside the allowed folders"
-                .to_string(),
-        );
-    }
-
-    let safe_target = canonical_parent.join(file_name);
-
-    if crate::commands::tools::is_protected_system_path(&safe_target) {
-        return Err("Access denied: that is a protected system folder".to_string());
-    }
-
-    // 9. Prevent symlink overwriting or escaping via existing symlinks
-    if safe_target.is_symlink()
-        || std::fs::symlink_metadata(&safe_target)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
-    {
-        return Err("Access denied: symbolic links can't be overwritten".to_string());
-    }
-
-    if safe_target.exists() {
-        let canonical_target = std::fs::canonicalize(&safe_target)
-            .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
-        if crate::commands::tools::is_protected_system_path(&canonical_target) {
-            return Err("Access denied: that is a protected system folder".to_string());
-        }
-        if !canonical_allowed_bases
-            .iter()
-            .any(|base| canonical_target.starts_with(base))
-        {
-            return Err(
-                "Access denied: the existing file resolves outside the allowed folders".to_string(),
-            );
-        }
-    }
-
-    Ok(safe_target)
+    super::path_confinement::validate_safe_write_path_with_policy(
+        target_path,
+        allowed_bases,
+        &policy,
+    )
 }
 
 /// Helper to validate an M3U export path against default allowed directories.

@@ -1819,14 +1819,16 @@ async fn run_gapless_prefetch<R: tauri::Runtime>(
 /// Cliente HTTP para streaming: sin timeout global (una pista puede tardar
 /// minutos) pero con timeout de conexión.
 fn stream_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .user_agent(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
-             Chrome/120.0.0.0 Safari/537.36",
-        )
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    crate::download::http_client::apply_ssrf_guards(
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                 Chrome/120.0.0.0 Safari/537.36",
+            ),
+    )
+    .build()
+    .expect("failed to initialize SSRF-safe stream HTTP client")
 }
 
 /// Carga en el motor la caché en curso, validando que siga siendo la
