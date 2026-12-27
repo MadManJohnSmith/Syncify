@@ -594,5 +594,84 @@ class PayloadSchemaAndRollingTests(unittest.TestCase):
         self.assertTrue(parsed["schema_validation"]["compatible"])
 
 
+class SubprocessSecretScopingTests(unittest.TestCase):
+    def test_scoped_subprocess_env_isolates_stitch_and_gh_secrets(self) -> None:
+        base_env = {
+            "PATH": "/usr/bin",
+            "STITCH_API_KEY": "stitch-secret-value",
+            "GH_TOKEN": "gh-secret-value",
+            "GITHUB_TOKEN": "github-secret-value",
+            "GH_ENTERPRISE_TOKEN": "ghe-secret-value",
+            "LANG": "C.UTF-8",
+        }
+
+        for stitch_cmd in (
+            ["stitch", "find", "context", "--json"],
+            ["/workspace/tools/stitch-cli/node_modules/.bin/stitch", "create", "context"],
+            ["C:\\repo\\tools\\stitch-cli\\node_modules\\.bin\\stitch.cmd", "edit", "context"],
+        ):
+            with self.subTest(cmd=stitch_cmd[0]):
+                env = MOD.scoped_subprocess_env(stitch_cmd, base_env=base_env)
+                self.assertEqual(env.get("STITCH_API_KEY"), "stitch-secret-value")
+                self.assertEqual(env.get("PATH"), "/usr/bin")
+                self.assertNotIn("GH_TOKEN", env)
+                self.assertNotIn("GITHUB_TOKEN", env)
+                self.assertNotIn("GH_ENTERPRISE_TOKEN", env)
+
+        for gh_cmd in (
+            ["gh", "run", "list", "--workflow", "ci.yml"],
+            ["/usr/bin/gh", "issue", "list"],
+        ):
+            with self.subTest(cmd=gh_cmd[0]):
+                env = MOD.scoped_subprocess_env(gh_cmd, base_env=base_env)
+                self.assertEqual(env.get("GH_TOKEN"), "gh-secret-value")
+                self.assertEqual(env.get("GITHUB_TOKEN"), "github-secret-value")
+                self.assertNotIn("STITCH_API_KEY", env)
+
+        other_env = MOD.scoped_subprocess_env(["sccache", "--show-stats"], base_env=base_env)
+        self.assertNotIn("STITCH_API_KEY", other_env)
+        self.assertNotIn("GH_TOKEN", other_env)
+        self.assertNotIn("GITHUB_TOKEN", other_env)
+        self.assertNotIn("GH_ENTERPRISE_TOKEN", other_env)
+        self.assertEqual(other_env.get("PATH"), "/usr/bin")
+
+    def test_default_run_cmd_passes_scoped_env_to_subprocess(self) -> None:
+        from unittest import mock
+
+        captured_envs: list[dict[str, str]] = []
+
+        def fake_subprocess_run(*args: Any, **kwargs: Any) -> Any:
+            captured_envs.append(dict(kwargs.get("env") or {}))
+            return mock.Mock(returncode=0, stdout="ok", stderr="")
+
+        fake_parent_env = {
+            "PATH": "/usr/bin",
+            "STITCH_API_KEY": "stitch-secret",
+            "GH_TOKEN": "gh-secret",
+            "GITHUB_TOKEN": "github-secret",
+        }
+        with (
+            mock.patch.dict(MOD.os.environ, fake_parent_env, clear=True),
+            mock.patch.object(MOD.subprocess, "run", side_effect=fake_subprocess_run),
+        ):
+            stitch_res = MOD.default_run_cmd(
+                ["/workspace/tools/stitch-cli/node_modules/.bin/stitch", "find", "context"]
+            )
+            gh_res = MOD.default_run_cmd(["gh", "pr", "list"])
+
+        self.assertEqual(stitch_res.returncode, 0)
+        self.assertEqual(gh_res.returncode, 0)
+        self.assertEqual(len(captured_envs), 2)
+
+        stitch_env, gh_env = captured_envs
+        self.assertEqual(stitch_env.get("STITCH_API_KEY"), "stitch-secret")
+        self.assertNotIn("GH_TOKEN", stitch_env)
+        self.assertNotIn("GITHUB_TOKEN", stitch_env)
+
+        self.assertEqual(gh_env.get("GH_TOKEN"), "gh-secret")
+        self.assertEqual(gh_env.get("GITHUB_TOKEN"), "github-secret")
+        self.assertNotIn("STITCH_API_KEY", gh_env)
+
+
 if __name__ == "__main__":
     unittest.main()
