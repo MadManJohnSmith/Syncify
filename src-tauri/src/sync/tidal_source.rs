@@ -11,49 +11,18 @@
 //! `Retry-After` (con el techo de `rate_limiter`); si persiste, se devuelve
 //! `Retryable` para el backoff del job.
 
-use super::source::{CollectionPage, FavoritesPage, LibrarySource, SourceError, SourceErrorKind};
+use super::source::{
+    classify_provider_error, serialize_source_items, source_error_from_message, CollectionPage,
+    FavoritesPage, LibrarySource, SourceError, SourceErrorKind,
+};
 
 /// Tamaño de página del adaptador Tidal. La API acepta hasta 100; 50 mantiene
 /// el mismo ritmo conservador que los demás brazos.
 pub const TIDAL_PAGE_SIZE: i64 = 50;
 
-/// Estado HTTP embebido en los errores de `TidalClient` (`Tidal API error 429:
-/// …`). Los rechazos de sesión llegan con el prefijo `RequiresAuth:`.
-fn tidal_error_status(message: &str) -> Option<u16> {
-    let rest = message
-        .strip_prefix("Tidal API error ")
-        .or_else(|| message.split_once("HTTP ").map(|(_, rest)| rest))?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
 /// Taxonomía del contrato para los errores de Tidal.
 pub fn classify_tidal_error(message: &str) -> SourceErrorKind {
-    if message.contains("RequiresAuth") {
-        return SourceErrorKind::AuthExpired;
-    }
-    match tidal_error_status(message) {
-        Some(401 | 403) => SourceErrorKind::AuthExpired,
-        Some(400 | 404 | 422) => SourceErrorKind::Permanent,
-        _ => SourceErrorKind::Retryable,
-    }
-}
-
-fn source_error(message: String) -> SourceError {
-    SourceError::new(classify_tidal_error(&message), message)
-}
-
-fn serialized_items<T: serde::Serialize>(
-    items: Vec<T>,
-) -> Result<Vec<serde_json::Value>, SourceError> {
-    items
-        .into_iter()
-        .map(|item| {
-            serde_json::to_value(item).map_err(|error| {
-                SourceError::permanent(format!("Tidal item serialization failed: {}", error))
-            })
-        })
-        .collect()
+    classify_provider_error(message, "Tidal API error ", &["HTTP "])
 }
 
 pub struct TidalLibrarySource<'a> {
@@ -71,9 +40,9 @@ impl<'a> TidalLibrarySource<'a> {
             .client
             .get_favorite_albums(offset as i32, TIDAL_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_tidal_error))?;
         Ok(CollectionPage {
-            items: serialized_items(page.items)?,
+            items: serialize_source_items("Tidal", page.items)?,
             reported_total: (page.total >= 0).then_some(page.total as i64),
             fingerprints: Vec::new(),
             next_cursor: None,
@@ -86,9 +55,9 @@ impl<'a> TidalLibrarySource<'a> {
             .client
             .get_favorite_artists(offset as i32, TIDAL_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_tidal_error))?;
         Ok(CollectionPage {
-            items: serialized_items(page.items)?,
+            items: serialize_source_items("Tidal", page.items)?,
             reported_total: (page.total >= 0).then_some(page.total as i64),
             fingerprints: Vec::new(),
             next_cursor: None,
@@ -104,14 +73,14 @@ impl<'a> TidalLibrarySource<'a> {
             .client
             .get_playlists(offset as i32, TIDAL_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_tidal_error))?;
         let fingerprints = page
             .items
             .iter()
             .map(|playlist| Some(playlist.track_count.to_string()))
             .collect();
         Ok(CollectionPage {
-            items: serialized_items(page.items)?,
+            items: serialize_source_items("Tidal", page.items)?,
             reported_total: (page.total >= 0).then_some(page.total as i64),
             fingerprints,
             next_cursor: None,
@@ -133,9 +102,9 @@ impl LibrarySource for TidalLibrarySource<'_> {
             .client
             .get_favorites(offset as i32, TIDAL_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_tidal_error))?;
         Ok(FavoritesPage {
-            items: serialized_items(page.items)?,
+            items: serialize_source_items("Tidal", page.items)?,
             reported_total: (page.total >= 0).then_some(page.total as i64),
         })
     }

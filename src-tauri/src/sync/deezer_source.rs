@@ -18,51 +18,18 @@
 //! y las corridas de cuentas del mismo servicio se serializan en
 //! `concurrency_manager::acquire_service_sync_gate`.
 
-use super::source::{CollectionPage, FavoritesPage, LibrarySource, SourceError, SourceErrorKind};
+use super::source::{
+    classify_provider_error, serialize_source_items, source_error_from_message, CollectionPage,
+    FavoritesPage, LibrarySource, SourceError, SourceErrorKind,
+};
 
 /// Tamaño de página del adaptador: el mismo valor que usaba el brazo de sync
 /// antes de mover la lectura al adaptador, para que la cuota no cambie.
 pub const DEEZER_PAGE_SIZE: i64 = 100;
 
-/// Estado HTTP embebido en los errores de `DeezerClient`
-/// (`Deezer API error (429 Too Many Requests): …`).
-fn deezer_error_status(message: &str) -> Option<u16> {
-    let rest = message.strip_prefix("Deezer API error (")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.len() == 3 {
-        digits.parse().ok()
-    } else {
-        None
-    }
-}
-
 /// Taxonomía del contrato para los errores del cliente Deezer.
 pub fn classify_deezer_error(message: &str) -> SourceErrorKind {
-    if message.contains("RequiresAuth") {
-        return SourceErrorKind::AuthExpired;
-    }
-    match deezer_error_status(message) {
-        Some(401 | 403) => SourceErrorKind::AuthExpired,
-        Some(400 | 404 | 422) => SourceErrorKind::Permanent,
-        _ => SourceErrorKind::Retryable,
-    }
-}
-
-fn source_error(message: String) -> SourceError {
-    SourceError::new(classify_deezer_error(&message), message)
-}
-
-fn serialized_items<T: serde::Serialize>(
-    items: Vec<T>,
-) -> Result<Vec<serde_json::Value>, SourceError> {
-    items
-        .into_iter()
-        .map(|item| {
-            serde_json::to_value(item).map_err(|error| {
-                SourceError::permanent(format!("Deezer item serialization failed: {}", error))
-            })
-        })
-        .collect()
+    classify_provider_error(message, "Deezer API error (", &[])
 }
 
 pub struct DeezerLibrarySource<'a> {
@@ -90,9 +57,9 @@ impl<'a> DeezerLibrarySource<'a> {
             .client
             .get_user_albums_public(&user_id, offset as i32, DEEZER_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_deezer_error))?;
         Ok(CollectionPage {
-            items: serialized_items(albums)?,
+            items: serialize_source_items("Deezer", albums)?,
             reported_total: (total > 0).then_some(total),
             fingerprints: Vec::new(),
             next_cursor: None,
@@ -106,9 +73,9 @@ impl<'a> DeezerLibrarySource<'a> {
             .client
             .get_user_artists_public(&user_id, offset as i32, DEEZER_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_deezer_error))?;
         Ok(CollectionPage {
-            items: serialized_items(artists)?,
+            items: serialize_source_items("Deezer", artists)?,
             reported_total: (total > 0).then_some(total),
             fingerprints: Vec::new(),
             next_cursor: None,
@@ -127,13 +94,13 @@ impl<'a> DeezerLibrarySource<'a> {
             .client
             .get_user_playlists_public(&user_id, offset as i32, DEEZER_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_deezer_error))?;
         let fingerprints = playlists
             .iter()
             .map(|playlist| playlist.nb_tracks.map(|count| count.max(0).to_string()))
             .collect();
         Ok(CollectionPage {
-            items: serialized_items(playlists)?,
+            items: serialize_source_items("Deezer", playlists)?,
             reported_total: (total > 0).then_some(total),
             fingerprints,
             next_cursor: None,
@@ -153,9 +120,9 @@ impl<'a> DeezerLibrarySource<'a> {
             .client
             .get_playlist_tracks_public(playlist_id, offset as i32, DEEZER_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_deezer_error))?;
         Ok(CollectionPage {
-            items: serialized_items(tracks)?,
+            items: serialize_source_items("Deezer", tracks)?,
             reported_total: (total > 0).then_some(total),
             fingerprints: Vec::new(),
             next_cursor: None,
@@ -178,9 +145,9 @@ impl LibrarySource for DeezerLibrarySource<'_> {
             .client
             .get_favorites_public(&user_id, offset as i32, DEEZER_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_deezer_error))?;
         Ok(FavoritesPage {
-            items: serialized_items(tracks)?,
+            items: serialize_source_items("Deezer", tracks)?,
             // `0` significa «no publicado», no «colección vacía»: la cobertura
             // queda `unknown` en vez de inventar un 100 %.
             reported_total: (total > 0).then_some(total as i64),

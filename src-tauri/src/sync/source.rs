@@ -113,6 +113,83 @@ impl fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
+/// Extrae un código de estado HTTP ASCII exacto de tres dígitos al inicio de `rest`.
+fn parse_leading_http_status(rest: &str) -> Option<u16> {
+    let digit_len = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digit_len == 3 {
+        rest[..3].parse().ok()
+    } else {
+        None
+    }
+}
+
+/// Extrae un código de estado HTTP de tres dígitos anclado a un prefijo del mensaje.
+pub(crate) fn extract_http_status_with_prefix(message: &str, prefix: &str) -> Option<u16> {
+    message
+        .strip_prefix(prefix)
+        .and_then(parse_leading_http_status)
+}
+
+/// Extrae un código de estado HTTP de tres dígitos tras cualquiera de los marcadores dados.
+pub(crate) fn extract_http_status_after_markers(message: &str, markers: &[&str]) -> Option<u16> {
+    markers.iter().find_map(|marker| {
+        message
+            .split_once(marker)
+            .and_then(|(_, rest)| parse_leading_http_status(rest))
+    })
+}
+
+/// Mapea un código de estado HTTP opcional a la taxonomía del contrato (`SourceErrorKind`).
+pub(crate) fn classify_http_status(status: Option<u16>) -> SourceErrorKind {
+    match status {
+        Some(401 | 403) => SourceErrorKind::AuthExpired,
+        Some(400 | 404 | 422) => SourceErrorKind::Permanent,
+        _ => SourceErrorKind::Retryable,
+    }
+}
+
+/// Clasifica un mensaje de error de proveedor comprobando `RequiresAuth`,
+/// luego el prefijo estructurado y finalmente los marcadores de respaldo.
+pub(crate) fn classify_provider_error(
+    message: &str,
+    prefix: &str,
+    fallback_markers: &[&str],
+) -> SourceErrorKind {
+    if message.contains("RequiresAuth") {
+        return SourceErrorKind::AuthExpired;
+    }
+    let status = extract_http_status_with_prefix(message, prefix)
+        .or_else(|| extract_http_status_after_markers(message, fallback_markers));
+    classify_http_status(status)
+}
+
+/// Construye un `SourceError` aplicando la función de clasificación sobre el mensaje.
+pub(crate) fn source_error_from_message(
+    message: String,
+    classify: impl FnOnce(&str) -> SourceErrorKind,
+) -> SourceError {
+    SourceError::new(classify(&message), message)
+}
+
+/// Serializa una lista de ítems tipados a `serde_json::Value`, devolviendo un
+/// error `Permanent` con el prefijo del proveedor si falla la serialización.
+pub(crate) fn serialize_source_items<T: serde::Serialize>(
+    provider: &str,
+    items: Vec<T>,
+) -> Result<Vec<serde_json::Value>, SourceError> {
+    items
+        .into_iter()
+        .map(|item| {
+            serde_json::to_value(item).map_err(|error| {
+                SourceError::permanent(format!("{} item serialization failed: {}", provider, error))
+            })
+        })
+        .collect()
+}
+
 /// Una página de favoritos: ítems crudos del proveedor y el total que este
 /// reporta para la colección, si lo publica (decisión de cobertura: un total
 /// ausente es «desconocido», nunca un 100 % inventado). El total se asigna
@@ -205,5 +282,153 @@ where
                 return Err(error);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Serializer;
+
+    struct FailingItem;
+
+    impl Serialize for FailingItem {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            Err(serde::ser::Error::custom("boom"))
+        }
+    }
+
+    #[test]
+    fn extract_http_status_validates_exact_three_digits() {
+        assert_eq!(
+            extract_http_status_with_prefix(
+                "Deezer API error (429 Too Many Requests): slow down",
+                "Deezer API error ("
+            ),
+            Some(429)
+        );
+        assert_eq!(
+            extract_http_status_with_prefix("Deezer API error (40): short", "Deezer API error ("),
+            None
+        );
+        assert_eq!(
+            extract_http_status_with_prefix(
+                "Deezer API error (4012): too long",
+                "Deezer API error ("
+            ),
+            None
+        );
+        assert_eq!(
+            extract_http_status_with_prefix("Deezer parse error: track 401", "Deezer API error ("),
+            None
+        );
+        assert_eq!(
+            extract_http_status_after_markers(
+                "upstream failed (HTTP 503 Service Unavailable)",
+                &["HTTP status ", "HTTP "]
+            ),
+            Some(503)
+        );
+        assert_eq!(
+            extract_http_status_after_markers("upstream failed (HTTP 5030)", &["HTTP "]),
+            None
+        );
+    }
+
+    #[test]
+    fn classify_provider_error_handles_requires_auth_status_codes_and_track_ids() {
+        assert_eq!(
+            classify_provider_error("RequiresAuth: session expired", "Deezer API error (", &[]),
+            SourceErrorKind::AuthExpired
+        );
+        assert_eq!(
+            classify_provider_error(
+                "Deezer API error (401 Unauthorized)",
+                "Deezer API error (",
+                &[]
+            ),
+            SourceErrorKind::AuthExpired
+        );
+        assert_eq!(
+            classify_provider_error(
+                "Deezer API error (403 Forbidden)",
+                "Deezer API error (",
+                &[]
+            ),
+            SourceErrorKind::AuthExpired
+        );
+        assert_eq!(
+            classify_provider_error(
+                "Deezer API error (400 Bad Request)",
+                "Deezer API error (",
+                &[]
+            ),
+            SourceErrorKind::Permanent
+        );
+        assert_eq!(
+            classify_provider_error(
+                "Deezer API error (404 Not Found)",
+                "Deezer API error (",
+                &[]
+            ),
+            SourceErrorKind::Permanent
+        );
+        assert_eq!(
+            classify_provider_error(
+                "Deezer API error (422 Unprocessable)",
+                "Deezer API error (",
+                &[]
+            ),
+            SourceErrorKind::Permanent
+        );
+        assert_eq!(
+            classify_provider_error(
+                "Deezer API error (429 Too Many Requests)",
+                "Deezer API error (",
+                &[]
+            ),
+            SourceErrorKind::Retryable
+        );
+        assert_eq!(
+            classify_provider_error(
+                "Deezer API error (500 Server Error)",
+                "Deezer API error (",
+                &[]
+            ),
+            SourceErrorKind::Retryable
+        );
+        assert_eq!(
+            classify_provider_error("Deezer parse error: track 401", "Deezer API error (", &[]),
+            SourceErrorKind::Retryable
+        );
+        assert_eq!(
+            classify_provider_error("fallback failure HTTP 403", "Tidal API error ", &["HTTP "]),
+            SourceErrorKind::AuthExpired
+        );
+    }
+
+    #[test]
+    fn source_error_from_message_preserves_message_and_kind() {
+        let error =
+            source_error_from_message("Spotify API error (401 Unauthorized)".to_string(), |msg| {
+                classify_provider_error(msg, "Spotify API error (", &[])
+            });
+        assert_eq!(error.kind, SourceErrorKind::AuthExpired);
+        assert_eq!(error.message, "Spotify API error (401 Unauthorized)");
+    }
+
+    #[test]
+    fn serialize_source_items_formats_provider_error_and_serializes_values() {
+        let ok = serialize_source_items("Deezer", vec![serde_json::json!({"id": 1})])
+            .expect("valid items serialize");
+        assert_eq!(ok, vec![serde_json::json!({"id": 1})]);
+
+        let err = serialize_source_items("Spotify", vec![FailingItem])
+            .expect_err("failing serializer returns SourceError");
+        assert_eq!(err.kind, SourceErrorKind::Permanent);
+        assert_eq!(err.message, "Spotify item serialization failed: boom");
     }
 }
