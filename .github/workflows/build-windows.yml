@@ -96,6 +96,13 @@ jobs:
       # proveedor (scripts/dependency_manager.py): un repin es un commit alli,
       # no aqui. Descarga, verificacion y colocacion con triple es lo que hace
       # el modulo; bin/ queda poblado para el paso del portable.
+      - id: extbin-cache
+        name: Restaurar caché de binarios externos (bin/)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: bin
+          key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
+
       - name: Descargar y colocar binarios externos (ffmpeg, ffprobe, fpcalc)
         shell: powershell
         run: |
@@ -106,6 +113,13 @@ jobs:
           Write-Host ">>> Binarios colocados en src-tauri/binaries/:"
           Get-ChildItem -Path "src-tauri/binaries"
 
+      - name: Guardar caché de binarios externos (solo main)
+        if: github.ref == 'refs/heads/main' && steps.extbin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: bin
+          key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
+
       # Runtime Python autónomo para el instalador NSIS y el portable. El
       # proveedor (scripts/dependency_manager.py) descarga el embed 3.11.9,
       # verifica el SHA-256 de la tabla de pines, habilita `import site` en el
@@ -115,6 +129,17 @@ jobs:
       # yaml, musicbrainzngs y m3u8 frente a los 6 que se verificaban antes).
       # Produce python/, el árbol que consume el overlay de Tauri
       # (../python/**) y los pasos de packaging de abajo.
+      - id: pip-cache
+        name: Restaurar caché de pip
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # Equivale a %LOCALAPPDATA%\pip\Cache (actions/cache expande ~ vía os.homedir()).
+          path: '~\AppData\Local\pip\Cache'
+          key: pip-v1-${{ runner.os }}-${{ hashFiles('scripts/requirements.txt') }}
+          restore-keys: |
+            pip-v1-${{ runner.os }}-
+            setup-python-${{ runner.os }}-
+
       - name: Preparar entorno Python embebido autónomo
         shell: powershell
         run: |
@@ -122,6 +147,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "install-runtime fallo con codigo $LASTEXITCODE" }
           Write-Host ">>> Runtime Python listo en python/:"
           Get-ChildItem -Path "python" | Select-Object -First 12
+
+      - name: Guardar caché de pip (solo main)
+        if: github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: '~\AppData\Local\pip\Cache'
+          key: pip-v1-${{ runner.os }}-${{ hashFiles('scripts/requirements.txt') }}
 
       - name: Instalar dependencias de UI
         working-directory: ui
