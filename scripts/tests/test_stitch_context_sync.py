@@ -17,14 +17,15 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "tools" / "stitch-context-sync.py"
-FIXED_NOW = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+FIXED_NOW = datetime(2026, 12, 26, 12, 0, 0, tzinfo=UTC)
 
 
 def _load_sync_module() -> ModuleType:

@@ -17,7 +17,7 @@ import sys
 import os
 import re
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Any
 import asyncio
 
 # Ensure scripts directory is in sys.path
@@ -77,7 +77,7 @@ def get_spotify_client():
     return spotipy.Spotify(auth_manager=auth_manager)
 
 
-def get_spotify_playlists() -> List[Dict[str, Any]]:
+def get_spotify_playlists() -> list[dict[str, Any]]:
     """Get playlists from Spotify."""
     try:
         sp = get_spotify_client()
@@ -113,7 +113,7 @@ def get_spotify_playlists() -> List[Dict[str, Any]]:
         raise Exception(f"Spotify error: {e}")
 
 
-def get_spotify_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
+def get_spotify_playlist_tracks(playlist_id: str) -> list[dict[str, Any]]:
     """Get tracks from a Spotify playlist."""
     try:
         sp = get_spotify_client()
@@ -197,7 +197,7 @@ async def _with_qobuz_service(operation):
         await service.close()
 
 
-def get_qobuz_playlists() -> List[Dict[str, Any]]:
+def get_qobuz_playlists() -> list[dict[str, Any]]:
     """Get playlists from Qobuz using the current service contract."""
     try:
         return asyncio.run(_with_qobuz_service(lambda service: service.get_user_playlists()))
@@ -205,7 +205,7 @@ def get_qobuz_playlists() -> List[Dict[str, Any]]:
         raise Exception(f"Qobuz error: {e}")
 
 
-def get_qobuz_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
+def get_qobuz_playlist_tracks(playlist_id: str) -> list[dict[str, Any]]:
     """Get tracks from a Qobuz playlist."""
     async def fetch(service):
         tracks_meta = await service.get_playlist_tracks(playlist_id)
@@ -275,7 +275,7 @@ async def _with_tidal_service(operation):
         await service.close()
 
 
-def get_tidal_playlists() -> List[Dict[str, Any]]:
+def get_tidal_playlists() -> list[dict[str, Any]]:
     """Get playlists from Tidal using the current service contract."""
     try:
         return asyncio.run(_with_tidal_service(lambda service: service.get_user_playlists()))
@@ -283,7 +283,7 @@ def get_tidal_playlists() -> List[Dict[str, Any]]:
         raise Exception(f"Tidal error: {e}")
 
 
-def get_tidal_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
+def get_tidal_playlist_tracks(playlist_id: str) -> list[dict[str, Any]]:
     """Get tracks from a Tidal playlist."""
     try:
         tracks_meta = asyncio.run(
@@ -342,7 +342,7 @@ async def _with_deezer_service(operation):
         await service.close()
 
 
-def get_deezer_playlists() -> List[Dict[str, Any]]:
+def get_deezer_playlists() -> list[dict[str, Any]]:
     """Get playlists from Deezer."""
     try:
         return asyncio.run(_with_deezer_service(lambda service: service.get_user_playlists()))
@@ -350,7 +350,7 @@ def get_deezer_playlists() -> List[Dict[str, Any]]:
         raise Exception(f"Deezer error: {e}")
 
 
-def get_deezer_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
+def get_deezer_playlist_tracks(playlist_id: str) -> list[dict[str, Any]]:
     """Get tracks from a Deezer playlist."""
     async def fetch(service):
         tracks_meta = await service.get_playlist_tracks(playlist_id)
@@ -406,7 +406,7 @@ async def _with_soundcloud_service(operation):
         await service.close()
 
 
-def get_soundcloud_playlists() -> List[Dict[str, Any]]:
+def get_soundcloud_playlists() -> list[dict[str, Any]]:
     """Get playlists from SoundCloud."""
     try:
         return asyncio.run(_with_soundcloud_service(lambda service: service.get_user_playlists()))
@@ -414,7 +414,7 @@ def get_soundcloud_playlists() -> List[Dict[str, Any]]:
         raise Exception(f"SoundCloud error: {e}")
 
 
-def get_soundcloud_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
+def get_soundcloud_playlist_tracks(playlist_id: str) -> list[dict[str, Any]]:
     """Get tracks from a SoundCloud playlist."""
     async def fetch(service):
         tracks_meta = await service.get_playlist_tracks(playlist_id)
@@ -442,7 +442,7 @@ def get_soundcloud_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
 # LOCAL PLAYLIST & DATABASE INTEGRATION
 # ==============================================================================
 
-def _app_data_db_candidates() -> List[Path]:
+def _app_data_db_candidates() -> list[Path]:
     """OS-native locations of the app profile database, per platform.
 
     Mirrors Tauri's `app_local_data_dir` for the `com.syncify.app` identifier:
@@ -450,7 +450,7 @@ def _app_data_db_candidates() -> List[Path]:
     XDG_DATA_HOME (~/.local/share) on Linux. The Rust host also publishes
     `SYNCIFY_DB_PATH`, which find_syncify_db() prefers before these.
     """
-    candidates: List[Path] = []
+    candidates: list[Path] = []
 
     local_appdata = os.getenv("LOCALAPPDATA")
     if local_appdata:
@@ -468,7 +468,7 @@ def _app_data_db_candidates() -> List[Path]:
     return candidates
 
 
-def find_syncify_db() -> Optional[Path]:
+def find_syncify_db() -> Path | None:
     """Find syncify.db on the local machine."""
     env_path = os.getenv("SYNCIFY_DB_PATH")
     if env_path and Path(env_path).is_file():
@@ -485,7 +485,7 @@ def find_syncify_db() -> Optional[Path]:
     return None
 
 
-def get_local_playlists() -> List[Dict[str, Any]]:
+def get_local_playlists() -> list[dict[str, Any]]:
     """Get local playlists from SQLite database."""
     db_path = find_syncify_db()
     if not db_path:
@@ -514,10 +514,10 @@ def get_local_playlists() -> List[Dict[str, Any]]:
         return []
 
 
-def parse_m3u_file(path: Path) -> List[Dict[str, Any]]:
+def parse_m3u_file(path: Path) -> list[dict[str, Any]]:
     """Parse an existing M3U or M3U8 file into unified track dictionaries."""
     tracks = []
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         lines = [line.strip() for line in f if line.strip()]
 
     current_title = "Unknown"
@@ -567,13 +567,13 @@ def parse_m3u_file(path: Path) -> List[Dict[str, Any]]:
     return tracks
 
 
-def get_local_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
+def get_local_playlist_tracks(playlist_id: str) -> list[dict[str, Any]]:
     """Get tracks from a local file (JSON / M3U / M3U8) or from the local SQLite database."""
     p = Path(playlist_id)
     if p.is_file():
         suffix = p.suffix.lower()
         if suffix == ".json":
-            with open(p, "r", encoding="utf-8") as f:
+            with open(p, encoding="utf-8") as f:
                 data = json.load(f)
             raw = data if isinstance(data, list) else data.get("tracks", [])
             tracks = []
@@ -645,7 +645,7 @@ def get_local_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
 # DISPATCHER & EXPORT FUNCTIONS
 # ==============================================================================
 
-def get_tracks_for_service(service: str, playlist_id: str) -> List[Dict[str, Any]]:
+def get_tracks_for_service(service: str, playlist_id: str) -> list[dict[str, Any]]:
     """Retrieve tracks for any supported streaming service or local playlist."""
     svc = service.lower()
     if svc == "spotify":
@@ -664,7 +664,7 @@ def get_tracks_for_service(service: str, playlist_id: str) -> List[Dict[str, Any
         raise ValueError(f"Unsupported service: {service}")
 
 
-def build_m3u_content(tracks: List[Dict[str, Any]]) -> str:
+def build_m3u_content(tracks: list[dict[str, Any]]) -> str:
     """Generate valid M3U / M3U8 formatted playlist text with #EXTM3U and file paths."""
     lines = ["#EXTM3U"]
     for track in tracks:
@@ -696,8 +696,8 @@ def export_playlist_data(
     service: str,
     playlist_id: str,
     format_type: str = "json",
-    output_path: Optional[str] = None,
-) -> Dict[str, Any]:
+    output_path: str | None = None,
+) -> dict[str, Any]:
     """Retrieve tracks and generate export payload in the requested format (json, m3u, m3u8)."""
     service_norm = service.lower()
     fmt_norm = format_type.lower()
@@ -785,7 +785,7 @@ def get_playlist(service: str, playlist_id: str):
         raise BridgeFailure(str(e))
 
 
-def export_playlist(service: str, playlist_id: str, format_type: str = "json", output_path: Optional[str] = None):
+def export_playlist(service: str, playlist_id: str, format_type: str = "json", output_path: str | None = None):
     """Export playlist to a file format (json, m3u, m3u8)."""
     try:
         data = export_playlist_data(service, playlist_id, format_type, output_path)
@@ -811,7 +811,7 @@ def normalize_isrc(value: Any) -> str:
     return re.sub(r"[\s\-_]", "", str(value)).upper()
 
 
-def classify_playlist_by_isrc(playlist_file: str, target_service: str) -> Dict[str, Any]:
+def classify_playlist_by_isrc(playlist_file: str, target_service: str) -> dict[str, Any]:
     """
     Split the entries of a playlist file into those carrying an ISRC and those that do not.
 
@@ -835,7 +835,7 @@ def classify_playlist_by_isrc(playlist_file: str, target_service: str) -> Dict[s
     if p.suffix.lower() in (".m3u", ".m3u8"):
         tracks = parse_m3u_file(p)
     else:
-        with open(p, "r", encoding="utf-8") as f:
+        with open(p, encoding="utf-8") as f:
             playlist_data = json.load(f)
         tracks = playlist_data.get("tracks", []) if isinstance(playlist_data, dict) else playlist_data
 
@@ -922,7 +922,7 @@ def _handle(args):
         return export_playlist(args.service, args.playlist_id, args.format, args.output)
     elif args.command == "match":
         return match_playlist_tracks(args.playlist_file, args.target_service)
-    raise BridgeFailure("Unknown command: %s" % args.command)
+    raise BridgeFailure(f"Unknown command: {args.command}")
 
 
 if __name__ == "__main__":

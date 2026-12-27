@@ -3,10 +3,11 @@
  * Tests real-time event logs, zero hardcoded mocks, honest empty state,
  * tab persistence across unmount/remount, level/provider filtering, and toolbar actions.
  */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import LogsView from '../../views/LogsView.vue'
 import { useLogs, resetLogs } from '@/composables/useLogs'
+import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 
 describe('LogsView.vue', () => {
@@ -74,6 +75,52 @@ describe('LogsView.vue', () => {
     await flushPromises()
     expect(historyCalls).toHaveLength(2)
     expect(historyCalls[1]?.level).toBe('error')
+  })
+
+  it('shows a persistent retryable error toast when toggleWorkerPause rejects', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { clearAllHistory, toasts, dismiss } = useToast()
+    clearAllHistory()
+    toasts.value.forEach(t => dismiss(t.id))
+
+    let pauseAttempts = 0
+    let isPaused = false
+    mockInvoke((command) => {
+      if (command === 'get_enrichment_status') {
+        return { is_paused: isPaused, pending_count: 5, completed_count: 20, failed_count: 1 }
+      }
+      if (command === 'pause_enrichment_worker') {
+        pauseAttempts++
+        if (pauseAttempts === 1) throw new Error('Worker IPC busy')
+        isPaused = true
+        return null
+      }
+      if (command === 'get_system_logs') return []
+      return null
+    })
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    const pauseBtn = wrapper.findAll('button').find(b => b.text().includes('Pause Worker'))
+    expect(pauseBtn).toBeDefined()
+    await pauseBtn!.trigger('click')
+    await flushPromises()
+
+    expect(pauseAttempts).toBe(1)
+    expect(toasts.value).toHaveLength(1)
+    expect(toasts.value[0].type).toBe('error')
+    expect(toasts.value[0].autoDismiss).toBe(false)
+    expect(toasts.value[0].description).toBe('Worker IPC busy')
+    expect(toasts.value[0].actions?.[0]?.kind).toBe('retry')
+
+    await toasts.value[0].actions?.[0]?.handler()
+    await flushPromises()
+    expect(pauseAttempts).toBe(2)
+    expect(isPaused).toBe(true)
+
+    errorSpy.mockRestore()
+    wrapper.unmount()
   })
 })
 
