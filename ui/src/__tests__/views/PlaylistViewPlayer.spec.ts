@@ -85,6 +85,7 @@ describe('PlaylistView Player Integration', () => {
                 artist: 'Artist 1',
                 album: 'Album 1',
                 coverUrl: 'http://img1.jpg',
+                durationMs: 180000,
             },
             {
                 id: 302,
@@ -92,6 +93,7 @@ describe('PlaylistView Player Integration', () => {
                 artist: 'Artist 2',
                 album: 'Album 2',
                 coverUrl: 'http://img2.jpg',
+                durationMs: 200000,
             },
         ]);
         // El orden de la playlist se conserva en la cola (fase 1 corrige la
@@ -208,5 +210,22 @@ describe('PlaylistView Player Integration', () => {
 
         expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1);
         expect(mockPlayerReplaceQueue.mock.calls[0][0].map((track: { id: number }) => track.id)).toEqual([201]);
+    });
+
+    it('C-39: cada fila tiene un corazón que fija el favorito sin reproducir', async () => {
+        const sent: unknown[] = [];
+        const wrapper = await setupPlaylistViewWithTracks();
+        mockInvoke((cmd, args) => {
+            if (cmd !== 'set_favorite') return null;
+            sent.push(args);
+            return { entityType: 'track', entityId: 301, isFavorite: true, localOnly: false, pushed: ['qobuz'], failed: [], unsupported: [] };
+        });
+        const heart = wrapper.find('[data-track-id="301"] [data-testid="favorite-button"]');
+        await heart.trigger('click');
+        await flushPromises();
+        expect(sent).toEqual([{ entityType: 'track', entityId: 301, isFavorite: true }]);
+        expect(heart.attributes('aria-pressed')).toBe('true');
+        expect(mockPlayerPlay).not.toHaveBeenCalled();
+        expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
     });
 });
