@@ -479,3 +479,76 @@ async fn test_apply_catalog_identity_repair_safety_and_backup() {
         "Applied repair must be recorded in append-only repair_history"
     );
 }
+
+/// «GhostAlbum» solo borra filas sin nada que perder, y con copia previa.
+#[tokio::test]
+async fn test_repair_keeps_albums_with_identity_and_backs_up_before_deleting() {
+    use syncify_tauri_lib::services::catalog_identity_repair::{
+        apply_catalog_identity_repair, plan_catalog_identity_repair, CatalogRepairPlanItem,
+    };
+
+    let temp_dir = TempDir::new().unwrap();
+    let db_path = temp_dir.path().join("ghost_albums.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .expect("Connect to DB");
+    for sql in [
+        "INSERT INTO albums (id, title) VALUES (1, 'Ghost')",
+        "INSERT INTO albums (id, title, upc) VALUES (2, 'Upc', '123')",
+        "INSERT INTO albums (id, title, tidal_id) VALUES (3, 'Tidal', 't3')",
+        "INSERT INTO albums (id, title, musicbrainz_id) VALUES (4, 'Mb', 'mb4')",
+        "INSERT INTO albums (id, title, is_favorite) VALUES (5, 'Fav', 1)",
+        "INSERT INTO albums (id, title, is_stub) VALUES (6, 'Stub', 1)",
+        "INSERT INTO albums (id, title) VALUES (7, 'Saved')",
+        "INSERT INTO tracks (id, title) VALUES (900, 'Loose')",
+        "INSERT INTO accounts (id, service_id, email, is_active) VALUES (50, 1, 'a@example.invalid', 1)",
+        "INSERT INTO library_memberships (account_id, track_id, collection_type, collection_id) \
+         VALUES (50, 900, 'album', 7)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.expect(sql);
+    }
+    let album_ids = || async {
+        sqlx::query_scalar::<_, i64>("SELECT id FROM albums ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+
+    let mut plan = plan_catalog_identity_repair(&pool, None).await.unwrap();
+    let planned: Vec<i64> = plan
+        .items_to_repair
+        .iter()
+        .filter(|item| item.anomaly_category == "GhostAlbum")
+        .filter_map(|item| item.entity_id)
+        .collect();
+    assert_eq!(planned, [1]);
+
+    // Un plan viejo que nombre un álbum protegido tampoco lo borra.
+    let stale = CatalogRepairPlanItem {
+        entity_id: Some(2),
+        ..plan
+            .items_to_repair
+            .iter()
+            .find(|item| item.entity_id == Some(1) && item.anomaly_category == "GhostAlbum")
+            .cloned()
+            .unwrap()
+    };
+    plan.items_to_repair
+        .retain(|item| item.anomaly_category == "GhostAlbum");
+    plan.items_to_repair.push(stale);
+
+    // Sin carpeta de copias: la copia queda junto a la base viva.
+    let report = apply_catalog_identity_repair(&pool, &plan, true, None)
+        .await
+        .unwrap();
+
+    assert_eq!(report.items_succeeded, 1);
+    assert_eq!(report.items_failed, 1);
+    assert!(std::path::Path::new(report.db_backup_path.as_deref().unwrap()).is_file());
+    assert_eq!(album_ids().await, [2, 3, 4, 5, 6, 7]);
+}

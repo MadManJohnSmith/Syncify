@@ -489,6 +489,11 @@ pub struct Playlist {
     #[sqlx(default)]
     #[serde(default)]
     pub linked_services: Option<String>,
+    /// P-29: playlist principal que representa a esta tras unir a mano un par
+    /// casi duplicado.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub merged_into: Option<i64>,
 }
 
 /// Per-account provider collection snapshot. Counts include overlaps across accounts.

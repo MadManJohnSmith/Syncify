@@ -1,7 +1,7 @@
 <template>
   <BaseModal
     :open="modelValue"
-    title="Create Download Job"
+    title="Download Favorites"
     subtitle="The job is created in the background; you can close this window once it starts."
     :icon="ICONS.action.download"
     size="lg"
@@ -347,7 +347,6 @@ const sourceOptions = [
 const destinationOptions = [
   { value: 'qobuz', label: 'Qobuz' },
   { value: 'tidal', label: 'Tidal' },
-  { value: 'deezer', label: 'Deezer' },
   { value: 'soundcloud', label: 'SoundCloud' },
   { value: 'amazon', label: 'Amazon Music' },
 ]
@@ -373,13 +372,27 @@ const qualityOptions = computed(() => [
   }),
 ])
 
-const limitOptions = [
+/** D-33: cuántas pistas son «All» con el origen y tipo elegidos; sin dato, nada. */
+const allCount = ref<number | null>(null)
+let allCountSeq = 0
+async function loadAllCount(): Promise<void> {
+  const seq = ++allCountSeq
+  allCount.value = null
+  try {
+    const estimate = await estimateDownloadJob({ ...buildRequest(), limit: undefined })
+    if (seq === allCountSeq) allCount.value = estimate?.total ?? null
+  } catch {
+    // La estimación al crear el trabajo enseña el error.
+  }
+}
+
+const limitOptions = computed(() => [
   { value: 5, label: '5', sub: 'Sample' },
   { value: 25, label: '25', sub: 'Quick' },
   { value: 50, label: '50', sub: 'Medium' },
   { value: 100, label: '100', sub: 'Large' },
-  { value: undefined, label: 'All', sub: '10k+' },
-]
+  { value: undefined, label: 'All', sub: allCount.value === null ? 'favorites' : `${allCount.value.toLocaleString()} tracks` },
+])
 
 const accountOptions = computed(() => {
   if (!selectedDestination.value) return accounts.value
@@ -596,6 +609,10 @@ function loadAccounts(): Promise<boolean> {
   return accountsLoad
 }
 
+watch([selectedService, selectedType, selectedDestination], () => {
+  if (props.modelValue) void loadAllCount()
+})
+
 watch(
   () => props.modelValue,
   (open) => {
@@ -603,6 +620,7 @@ watch(
     resetForm()
     void loadAccounts()
     void loadQualityCeiling()
+    void loadAllCount()
   },
   { immediate: true },
 )
