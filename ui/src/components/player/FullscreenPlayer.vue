@@ -64,14 +64,13 @@
           <span v-else data-testid="fullscreen-up-next-empty" class="now-playing-upnext-wrap mr-auto text-xs text-ink-3 px-2">End of queue</span>
 
           <!-- Center view selector (Stitch 14 pill tablist) -->
-          <div class="now-playing-header__tabs flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
+          <div class="now-playing-header__tabs flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views" @keydown="playerTabs.onKeydown">
             <button
               type="button"
-              role="tab"
               data-testid="tab-lyrics"
+              v-bind="playerTabs.getTabAttrs('lyrics')"
               aria-label="Lyrics Stage"
               title="Lyrics Stage"
-              :aria-selected="activeTab === 'lyrics'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'lyrics'
@@ -86,11 +85,10 @@
 
             <button
               type="button"
-              role="tab"
               data-testid="tab-metadata"
+              v-bind="playerTabs.getTabAttrs('metadata')"
               aria-label="Track Metadata"
               title="Track Metadata"
-              :aria-selected="activeTab === 'metadata'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'metadata'
@@ -105,11 +103,10 @@
 
             <button
               type="button"
-              role="tab"
               data-testid="tab-queue"
+              v-bind="playerTabs.getTabAttrs('queue')"
               :aria-label="`Playback Queue (${queue.length})`"
               :title="`Playback Queue (${queue.length})`"
-              :aria-selected="activeTab === 'queue'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'queue'
@@ -125,10 +122,9 @@
             <button
               v-if="hasBooklet"
               type="button"
-              role="tab"
               data-testid="tab-booklet"
+              v-bind="playerTabs.getTabAttrs('booklet')"
               aria-label="Booklet"
-              :aria-selected="activeTab === 'booklet'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'booklet'
@@ -327,6 +323,7 @@
           <!-- Side Panel: Track Metadata -->
           <div
             v-if="activeTab === 'metadata'"
+            v-bind="playerTabs.getPanelAttrs('metadata')"
             data-testid="panel-metadata"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -478,6 +475,7 @@
           <!-- Side Panel: Playback Queue (#614 virtualized) -->
           <div
             v-else-if="activeTab === 'queue'"
+            v-bind="playerTabs.getPanelAttrs('queue')"
             data-testid="panel-queue"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -650,6 +648,7 @@
           <!-- Full-width Digital Booklet viewer (PL-05) -->
           <section
             v-else-if="activeTab === 'booklet'"
+            v-bind="playerTabs.getPanelAttrs('booklet')"
             data-testid="panel-booklet"
             class="now-playing-booklet flex flex-col min-h-0 rounded-lg bg-surface border border-line shadow-card overflow-hidden"
           >
@@ -726,6 +725,7 @@
           <!-- Open Immersive Lyrics Stage: same place on every view but the booklet -->
           <section
             v-if="activeTab !== 'booklet'"
+            v-bind="playerTabs.getPanelAttrs('lyrics')"
             data-testid="panel-lyrics"
             class="now-playing-lyrics fullscreen-enter-stage min-w-0 min-h-0 flex flex-col"
           >
@@ -995,6 +995,7 @@ import { useFocusTrap } from '../../composables/useFocusTrap'
 import TrackCover from '../TrackCover.vue'
 import FavoriteButton from '../FavoriteButton.vue'
 import { AppBadge, AppIcon, EmptyState, ExplicitBadge, SeekBar, SelectionBar, ServiceLogo, ShellBanner } from '../ui'
+import { useTablist } from '../../composables/useTablist'
 import { ICONS } from '../../design/icons'
 import { glideElements, morphSharedElements } from '../../design/motion'
 
@@ -1300,6 +1301,15 @@ const hasBooklet = ref(false)
 const bookletUrl = ref<string | null>(null)
 const bookletPath = ref<string | null>(null)
 const bookletLoadFailed = ref(false)
+
+const playerTabs = useTablist<'lyrics' | 'metadata' | 'queue' | 'booklet'>({
+  tabs: () =>
+    hasBooklet.value
+      ? [{ value: 'lyrics' }, { value: 'metadata' }, { value: 'queue' }, { value: 'booklet' }]
+      : [{ value: 'lyrics' }, { value: 'metadata' }, { value: 'queue' }],
+  active: activeTab,
+  idPrefix: 'fullscreen-player',
+})
 
 // Metadata & Lyrics
 const metadata = ref<TrackMetadataWithSources | null>(null)

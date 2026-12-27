@@ -29,7 +29,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute, type RouteLocationRaw } from 'vue-router'
 import { getPendingPlaylistDuplicates, listPlaylistConflictReviews } from '@/api/playlists'
 import { listMetadataReviews } from '@/api/metadataReviews'
@@ -53,6 +53,7 @@ import {
   type EmptyUpcAlbumChoice,
 } from '@/api/emptyUpcAlbums'
 import { TauriError } from '@/api/tauri'
+import { useTablist } from '@/composables/useTablist'
 
 defineOptions({ name: 'IdentityReviewsView' })
 
@@ -126,6 +127,13 @@ const tabs = computed(() => [
   { id: 'album' as const, label: 'Albums', count: albumTotal.value },
   { id: 'quality' as const, label: 'Quality', count: signalTotal.value },
 ])
+
+const reviewTabs = useTablist<ReviewKind>({
+  tabs: () => tabs.value.map((tab) => ({ value: tab.id })),
+  active: kind,
+  onSelect: selectTab,
+  idPrefix: 'identity-reviews',
+})
 const showSignals = computed(() => (kind.value === 'all' || kind.value === 'quality') && signals.value.length > 0)
 const showIdentity = computed(() => (kind.value === 'all' || kind.value === 'identity') && reviews.value.length > 0)
 const showDownloads = computed(() => (kind.value === 'all' || kind.value === 'download') && downloadReviews.value.length > 0)
@@ -170,24 +178,6 @@ function openQueueItem(item: QueueItem): void {
 function selectTab(tab: ReviewKind): void {
   kind.value = tab
   void router.replace({ query: { ...route?.query, tab } })
-}
-
-// C-55: flechas, Inicio y Fin recorren las pestañas y mueven el foco.
-async function onTabKeydown(event: KeyboardEvent, index: number): Promise<void> {
-  const last = tabs.value.length - 1
-  const next: Record<string, number> = {
-    ArrowRight: index === last ? 0 : index + 1,
-    ArrowLeft: index === 0 ? last : index - 1,
-    Home: 0,
-    End: last,
-  }
-  const target = next[event.key]
-  if (target === undefined) return
-  event.preventDefault()
-  const list = (event.currentTarget as HTMLElement).parentElement
-  selectTab(tabs.value[target].id)
-  await nextTick()
-  list?.querySelectorAll<HTMLElement>('[role="tab"]')[target]?.focus()
 }
 
 function albumDetail(row: EmptyUpcAlbum): string {
@@ -624,20 +614,15 @@ onMounted(load)
           <AppBadge tone="warn" data-testid="identity-reviews-pending">{{ totalPending }} pending</AppBadge>
         </template>
         <template #actions>
-          <div role="tablist" aria-label="Review types" class="view-tabs">
+          <div role="tablist" aria-label="Review types" class="view-tabs" @keydown="reviewTabs.onKeydown">
             <button
-              v-for="(tab, index) in tabs"
-              :id="`reviews-tab-${tab.id}`"
+              v-for="tab in tabs"
               :key="tab.id"
               type="button"
-              role="tab"
-              aria-controls="reviews-tabpanel"
-              :tabindex="kind === tab.id ? 0 : -1"
-              :aria-selected="kind === tab.id"
+              v-bind="reviewTabs.getTabAttrs(tab.id)"
               :data-testid="`reviews-tab-${tab.id}`"
               class="view-tab target-min"
               @click="selectTab(tab.id)"
-              @keydown="onTabKeydown($event, index)"
             >
               {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
             </button>
@@ -657,9 +642,7 @@ onMounted(load)
     </div>
 
     <div
-      id="reviews-tabpanel"
-      role="tabpanel"
-      :aria-labelledby="`reviews-tab-${kind}`"
+      v-bind="reviewTabs.getPanelAttrs(kind)"
       class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar"
     >
       <div v-if="resolutionError" data-testid="identity-resolution-error" class="mb-3">

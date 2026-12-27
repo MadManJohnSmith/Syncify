@@ -1,3 +1,13 @@
+<script lang="ts">
+export function segmentedTabId(idPrefix: string, value: string): string {
+  return `${idPrefix}-tab-${value}`
+}
+
+export function segmentedPanelId(idPrefix: string, value: string): string {
+  return `${idPrefix}-panel-${value}`
+}
+</script>
+
 <script setup lang="ts">
 /**
  * Accessible segmented tab strip (pill tray or underline tabs) with roving
@@ -6,6 +16,7 @@
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
 import type { IconName } from '@/design/icons'
+import { useTablist } from '@/composables/useTablist'
 
 export interface SegmentedTabItem {
   value: string
@@ -21,9 +32,11 @@ const props = withDefaults(
     items: SegmentedTabItem[]
     label: string
     variant?: 'pill' | 'underline'
+    idPrefix?: string
   }>(),
   {
     variant: 'pill',
+    idPrefix: undefined,
   },
 )
 
@@ -41,50 +54,12 @@ const formattedItems = computed(() =>
   })),
 )
 
-function tabIndexFor(item: SegmentedTabItem): number {
-  if (item.disabled) return -1
-  const selectedEnabled = props.items.find(
-    (entry) => entry.value === model.value && !entry.disabled,
-  )
-  if (selectedEnabled) return item.value === selectedEnabled.value ? 0 : -1
-  const firstEnabled = props.items.find((entry) => !entry.disabled)
-  return firstEnabled && item.value === firstEnabled.value ? 0 : -1
-}
-
-function selectValue(value: string, event?: KeyboardEvent) {
-  model.value = value
-  const container = (event?.currentTarget as HTMLElement | null)?.parentElement
-  const target = Array.from(
-    container?.querySelectorAll<HTMLElement>('[data-tab-value]') ?? [],
-  ).find((el) => el.dataset.tabValue === value)
-  target?.focus()
-}
-
-function onKeydown(event: KeyboardEvent, index: number) {
-  const enabled = props.items.filter((item) => !item.disabled)
-  if (!enabled.length) return
-  const current = props.items[index]
-  const currentPos = Math.max(
-    0,
-    enabled.findIndex((item) => item.value === current?.value),
-  )
-
-  let nextItem: SegmentedTabItem | undefined
-  if (event.key === 'ArrowRight') {
-    nextItem = enabled[(currentPos + 1) % enabled.length]
-  } else if (event.key === 'ArrowLeft') {
-    nextItem = enabled[(currentPos - 1 + enabled.length) % enabled.length]
-  } else if (event.key === 'Home') {
-    nextItem = enabled[0]
-  } else if (event.key === 'End') {
-    nextItem = enabled[enabled.length - 1]
-  } else {
-    return
-  }
-
-  event.preventDefault()
-  selectValue(nextItem.value, event)
-}
+const { getTabAttrs, onKeydown } = useTablist({
+  tabs: () => props.items,
+  active: model,
+  idPrefix: () => props.idPrefix,
+  controlsPanels: () => Boolean(props.idPrefix),
+})
 </script>
 
 <template>
@@ -93,20 +68,17 @@ function onKeydown(event: KeyboardEvent, index: number) {
     :class="`is-${variant}`"
     role="tablist"
     :aria-label="label"
+    @keydown="onKeydown"
   >
     <button
-      v-for="(item, index) in formattedItems"
+      v-for="item in formattedItems"
       :key="item.value"
       type="button"
-      role="tab"
       class="segmented-tab target-min"
-      :data-tab-value="item.value"
+      v-bind="getTabAttrs(item.value)"
       :data-testid="item.testid"
-      :aria-selected="model === item.value"
-      :tabindex="tabIndexFor(item)"
       :disabled="item.disabled"
       @click="model = item.value"
-      @keydown="onKeydown($event, index)"
     >
       <AppIcon v-if="item.icon" :name="item.icon" size="xs" />
       <span>{{ item.label }}</span>

@@ -112,7 +112,7 @@ describe('SearchView', () => {
 
     function currentRow() {
         return [...modal().querySelectorAll('[data-testid="search-result-row"]')]
-            .findIndex(row => row.getAttribute('aria-current') === 'true');
+            .findIndex(row => row.querySelector('[role="option"]')?.getAttribute('aria-selected') === 'true');
     }
 
     it('moves the selection with the arrows and plays it with Enter (X-05)', async () => {

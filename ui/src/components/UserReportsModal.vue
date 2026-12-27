@@ -11,13 +11,12 @@
   >
     <div class="flex flex-col gap-4">
       <!-- Mode switch -->
-      <div role="tablist" aria-label="Report type" class="view-tabs self-start">
+      <div role="tablist" aria-label="Report type" class="view-tabs self-start" @keydown="reportTabs.onKeydown">
         <button
-          role="tab"
           type="button"
           class="view-tab"
           data-testid="user-reports-tab-bug"
-          :aria-selected="mode === 'bug'"
+          v-bind="reportTabs.getTabAttrs('bug')"
           :data-autofocus="mode === 'bug' || undefined"
           @click="switchMode('bug')"
         >
@@ -25,11 +24,10 @@
           Bug report
         </button>
         <button
-          role="tab"
           type="button"
           class="view-tab"
           data-testid="user-reports-tab-feedback"
-          :aria-selected="mode === 'feedback'"
+          v-bind="reportTabs.getTabAttrs('feedback')"
           :data-autofocus="mode === 'feedback' || undefined"
           @click="switchMode('feedback')"
         >
@@ -38,6 +36,7 @@
         </button>
       </div>
 
+      <div v-bind="reportTabs.getPanelAttrs(mode)" class="flex flex-col gap-4">
       <!-- Saved confirmation -->
       <div v-if="savedPath" data-testid="user-reports-saved" class="notice-banner is-ok">
         <AppIcon :name="ICONS.status.success" size="md" />
@@ -144,6 +143,7 @@
           <span class="select-text">{{ error }}</span>
         </p>
       </template>
+      </div>
     </div>
 
     <template #footer>
@@ -188,6 +188,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import { toolsApi, type UserReportInput } from '@/api/tools'
 import { useToast } from '@/composables/useToast'
+import { useTablist } from '@/composables/useTablist'
 
 const props = defineProps<{
   /** Whether the modal is visible. */
@@ -243,6 +244,13 @@ function switchMode(next: 'bug' | 'feedback') {
   savedPath.value = ''
   error.value = ''
 }
+
+const reportTabs = useTablist<'bug' | 'feedback'>({
+  tabs: [{ value: 'bug' }, { value: 'feedback' }],
+  active: mode,
+  onSelect: switchMode,
+  idPrefix: 'user-reports',
+})
 
 // Focus moves to the selected tab ([data-autofocus]) and back to the opener
 // through BaseModal's focus trap.

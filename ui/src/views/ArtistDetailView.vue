@@ -17,13 +17,11 @@
         </div>
         <!-- Pestañas dentro de la tarjeta de título (regla del usuario, 22 dic: en
              toda vista con pestañas van dentro de la tarjeta de título). -->
-        <div v-if="artist" role="tablist" aria-label="Artist sections" class="view-tabs ml-auto shrink-0" @keydown="onArtistTabKeydown">
+        <div v-if="artist" role="tablist" aria-label="Artist sections" class="view-tabs ml-auto shrink-0" @keydown="artistTabs.onKeydown">
           <button
             type="button"
-            role="tab"
             data-tab="albums"
-            :aria-selected="activeTab === 'albums'"
-            :tabindex="activeTab === 'albums' ? 0 : -1"
+            v-bind="artistTabs.getTabAttrs('albums')"
             class="view-tab target-min"
             @click="activeTab = 'albums'"
           >
@@ -31,10 +29,8 @@
           </button>
           <button
             type="button"
-            role="tab"
             data-tab="tracks"
-            :aria-selected="activeTab === 'tracks'"
-            :tabindex="activeTab === 'tracks' ? 0 : -1"
+            v-bind="artistTabs.getTabAttrs('tracks')"
             class="view-tab target-min"
             @click="activeTab = 'tracks'"
           >
@@ -43,10 +39,8 @@
           <button
             v-if="appearances.length > 0"
             type="button"
-            role="tab"
             data-tab="appears"
-            :aria-selected="activeTab === 'appears'"
-            :tabindex="activeTab === 'appears' ? 0 : -1"
+            v-bind="artistTabs.getTabAttrs('appears')"
             class="view-tab target-min"
             data-testid="artist-tab-appears"
             @click="activeTab = 'appears'"
@@ -155,7 +149,7 @@
         </div>
 
         <!-- Albums tab -->
-        <section v-if="activeTab === 'albums'" class="page-body flex-1 min-h-0 overflow-y-auto" data-testid="artist-albums">
+        <section v-if="activeTab === 'albums'" v-bind="artistTabs.getPanelAttrs('albums')" class="page-body flex-1 min-h-0 overflow-y-auto" data-testid="artist-albums">
           <div v-if="(!artist.albums || artist.albums.length === 0) && missingReleases.length === 0 && !discographyLoading" class="py-8">
             <EmptyState :icon="ICONS.media.album" title="No albums found for this artist" />
           </div>
@@ -240,7 +234,7 @@
         </section>
 
         <!-- C-50: Appears on, pistas del artista en discos de otros artistas. -->
-        <section v-if="activeTab === 'appears'" class="page-body flex-1 min-h-0 overflow-y-auto" data-testid="artist-appears">
+        <section v-if="activeTab === 'appears'" v-bind="artistTabs.getPanelAttrs('appears')" class="page-body flex-1 min-h-0 overflow-y-auto" data-testid="artist-appears">
           <div
             v-for="(track, index) in appearances"
             :key="track.id"
@@ -298,6 +292,7 @@
         <section
           v-if="activeTab === 'tracks'"
           ref="containerRef"
+          v-bind="artistTabs.getPanelAttrs('tracks')"
           data-testid="artist-tracks-scroll"
           class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-line"
           @scroll="handleScroll"
@@ -431,6 +426,7 @@ import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
+import { useTablist } from '@/composables/useTablist'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, ShellBanner } from '@/components/ui'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
@@ -1013,20 +1009,14 @@ onMounted(() => {
 })
 
 /** C-55: flechas, Inicio y Fin mueven entre pestañas, como en las demás vistas. */
-function onArtistTabKeydown(event: KeyboardEvent): void {
-  const order = (appearances.value.length > 0 ? ['albums', 'tracks', 'appears'] : ['albums', 'tracks']) as Array<'albums' | 'tracks' | 'appears'>
-  const idx = order.indexOf(activeTab.value)
-  let next: 'albums' | 'tracks' | 'appears' | null = null
-  if (event.key === 'ArrowRight') next = order[(idx + 1) % order.length]
-  else if (event.key === 'ArrowLeft') next = order[(idx - 1 + order.length) % order.length]
-  else if (event.key === 'Home') next = order[0]
-  else if (event.key === 'End') next = order[order.length - 1]
-  if (!next) return
-  event.preventDefault()
-  activeTab.value = next
-  const target = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
-  target?.focus()
-}
+const artistTabs = useTablist<'albums' | 'tracks' | 'appears'>({
+  tabs: () =>
+    appearances.value.length > 0
+      ? [{ value: 'albums' }, { value: 'tracks' }, { value: 'appears' }]
+      : [{ value: 'albums' }, { value: 'tracks' }],
+  active: activeTab,
+  idPrefix: 'artist-detail',
+})
 </script>
 
 <style scoped>
