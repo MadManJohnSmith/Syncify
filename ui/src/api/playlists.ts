@@ -726,6 +726,40 @@ export async function exportPlaylistM3u(
     };
 }
 
+export interface PlaylistFileExportResult {
+    playlist_id: number;
+    playlist_name: string;
+    format: string;
+    track_count: number;
+    file_path: string;
+    bytes_written: number;
+}
+
+/**
+ * Exports any playlist to a portable `.csv`, `.json`, or `.txt` file without
+ * requiring locally downloaded audio files on disk.
+ */
+export async function exportPlaylistFile(
+    playlistId: number,
+    filePath: string,
+    grantToken?: string | null,
+): Promise<PlaylistFileExportResult> {
+    const raw = await invokeCommand<unknown>('export_playlist_file', {
+        playlistId,
+        filePath,
+        grantToken: grantToken ?? null,
+    });
+    const rec = asRecord(raw);
+    return {
+        playlist_id: asNumber(rec?.playlist_id, playlistId),
+        playlist_name: asString(rec?.playlist_name),
+        format: asString(rec?.format),
+        track_count: asNumber(rec?.track_count),
+        file_path: asString(rec?.file_path, filePath),
+        bytes_written: asNumber(rec?.bytes_written),
+    };
+}
+
 /**
  * #874: rewrite the library `Playlists/<name>.m3u8` for a local playlist when
  * no download job will close to write it (every track was already downloaded).
@@ -1007,6 +1041,7 @@ export const playlistsApi = {
     importTidalMix,
     exportPlaylist,
     exportPlaylistM3u,
+    exportPlaylistFile,
     writePlaylistM3u8,
     syncPlaylists,
     previewSmartPlaylistCount,

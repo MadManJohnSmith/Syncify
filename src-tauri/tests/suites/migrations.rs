@@ -68,6 +68,8 @@ mod migration_service_mode_test;
 mod migration_source_service_scope_and_paging_test;
 #[path = "../migration_template_roundtrip_test.rs"]
 mod migration_template_roundtrip_test;
+#[path = "../migration_unmatched_csv_export_test.rs"]
+mod migration_unmatched_csv_export_test;
 #[path = "../mirror_metadata_and_album_totals_0088_test.rs"]
 mod mirror_metadata_and_album_totals_0088_test;
 #[path = "../p01_advance_decision_0132_test.rs"]

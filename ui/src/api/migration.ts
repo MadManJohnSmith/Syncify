@@ -52,6 +52,36 @@ export async function getMigrationItemsByStatus(
     return asArray<MigrationItem>(raw);
 }
 
+export interface MigrationUnmatchedExportResult {
+    job_id: string;
+    item_count: number;
+    failed_count: number;
+    skipped_count: number;
+    file_path: string;
+    bytes_written: number;
+}
+
+export async function exportMigrationUnmatchedCsv(
+    jobId: string,
+    filePath: string,
+    grantToken?: string | null,
+): Promise<MigrationUnmatchedExportResult> {
+    const raw = await invoke<unknown>('export_migration_unmatched_csv', {
+        jobId,
+        filePath,
+        grantToken: grantToken ?? null,
+    });
+    const rec = asRecord(raw);
+    return {
+        job_id: asString(rec?.job_id, jobId),
+        item_count: asNumber(rec?.item_count),
+        failed_count: asNumber(rec?.failed_count),
+        skipped_count: asNumber(rec?.skipped_count),
+        file_path: asString(rec?.file_path, filePath),
+        bytes_written: asNumber(rec?.bytes_written),
+    };
+}
+
 export async function deleteMigration(jobId: string): Promise<string> {
     return invoke('delete_migration', { jobId });
 }
@@ -614,6 +644,7 @@ export const migrationApi = {
     getMigrationHistory,
     getMigrationDetails,
     getMigrationItemsByStatus,
+    exportMigrationUnmatchedCsv,
     deleteMigration,
     getMigrationDestinations,
     previewMigration,

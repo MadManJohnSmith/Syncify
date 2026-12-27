@@ -1091,6 +1091,43 @@
             <span class="block text-xs text-ink-2 mt-1">Queues only the tracks you don't have yet in the regular download queue. Requires a connection.</span>
           </span>
         </button>
+        <!-- Portable export (CSV / JSON / TXT, works without local downloads) -->
+        <div class="rounded-xl border border-line bg-elevated p-3 flex gap-3" data-testid="portable-playlist-export">
+          <AppIcon :name="ICONS.sync.export" class="text-accent mt-1 shrink-0" />
+          <div class="min-w-0 flex-1">
+            <span class="block text-sm font-medium text-ink">Export track list (portable)</span>
+            <span class="block text-xs text-ink-2 mt-1">Exports all playlist tracks as CSV, JSON, or TXT without needing local audio files.</span>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="export-playlist-csv"
+                :disabled="isDownloadBusy"
+                class="btn btn--secondary btn--compact"
+                @click="exportPlaylistAs('csv')"
+              >
+                Export CSV
+              </button>
+              <button
+                type="button"
+                data-testid="export-playlist-json"
+                :disabled="isDownloadBusy"
+                class="btn btn--secondary btn--compact"
+                @click="exportPlaylistAs('json')"
+              >
+                Export JSON
+              </button>
+              <button
+                type="button"
+                data-testid="export-playlist-txt"
+                :disabled="isDownloadBusy"
+                class="btn btn--secondary btn--compact"
+                @click="exportPlaylistAs('txt')"
+              >
+                Export TXT
+              </button>
+            </div>
+          </div>
+        </div>
         <p v-if="isDownloadBusy" class="text-xs text-ink-2 flex items-center gap-2" role="status">
           <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
           Processing…
@@ -1199,7 +1236,7 @@ import { normalizeText, useUnsavedChangesGuard } from '@/composables/useUnsavedC
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { libraryApi } from '@/api/library'
 import { toolsApi } from '@/api/tools'
-import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylistUrl, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import { playlistsApi, exportPlaylistM3u, exportPlaylistFile, writePlaylistM3u8, importPlaylistUrl, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
@@ -1321,8 +1358,9 @@ const pendingDuplicates = computed(() =>
 // S201: "Download Playlist" — two modes
 const showDownloadModal = ref(false)
 const isExportingM3u = ref(false)
+const isExportingFile = ref(false)
 const isQueueingMissing = ref(false)
-const isDownloadBusy = computed(() => isExportingM3u.value || isQueueingMissing.value)
+const isDownloadBusy = computed(() => isExportingM3u.value || isExportingFile.value || isQueueingMissing.value)
 
 type DownloadPlaylistBanner =
   | { mode: 'm3u'; total: number; verified: number; missing: MissingPlaylistFile[]; filePath?: string | null }
@@ -3020,6 +3058,35 @@ async function downloadExistingAsM3u() {
     toast.error('Could not export M3U', String(error?.message || error || ''))
   } finally {
     isExportingM3u.value = false
+  }
+}
+
+async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
+  const playlistId = selectedNumericPlaylistId()
+  if (playlistId === null) return
+  const filterLabels: Record<'csv' | 'json' | 'txt', string> = {
+    csv: 'CSV Playlist',
+    json: 'JSON Playlist',
+    txt: 'Text Playlist',
+  }
+  isExportingFile.value = true
+  try {
+    const target = await toolsApi.pickSaveFilePath({
+      title: `Export Playlist (.${format})`,
+      defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? 'playlist')}.${format}`,
+      filters: [{ name: filterLabels[format], extensions: [format] }],
+    })
+    if (!target) return
+    const res = await exportPlaylistFile(playlistId, target.path, target.grantToken)
+    toast.success(
+      `${res.format.toUpperCase()} exported`,
+      `${res.track_count} tracks saved to ${res.file_path}`,
+    )
+    showDownloadModal.value = false
+  } catch (error: unknown) {
+    toast.error(`Could not export ${format.toUpperCase()}`, error instanceof Error ? error.message : String(error ?? ''))
+  } finally {
+    isExportingFile.value = false
   }
 }
 

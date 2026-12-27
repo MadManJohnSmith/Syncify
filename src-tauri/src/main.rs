@@ -1700,6 +1700,7 @@ fn main() {
             commands::get_migration_history,
             commands::get_migration_details,
             commands::get_migration_items_by_status,
+            commands::export_migration_unmatched_csv,
             commands::preview_migration,
             commands::preflight_migration,
             commands::preview_migration_page,
@@ -1767,6 +1768,7 @@ fn main() {
             commands::get_local_playlist_tracks,
             // S201: playlist download mode A (verify + M3U export)
             commands::export_playlist_m3u,
+            commands::export_playlist_file,
             // #874: library .m3u8 on demand when no download job will close.
             commands::write_playlist_m3u8,
             // FE-6: import de playlists desde archivo (.m3u/.m3u8/.csv/.txt)
