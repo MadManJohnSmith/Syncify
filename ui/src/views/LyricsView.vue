@@ -67,8 +67,9 @@
         title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
-        Sidecars .lrc
+        {{ isMaterializingSidecars ? `Sidecars ${sweepLabel('lrc_sidecars')}` : 'Sidecars .lrc' }}
       </button>
+      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
       <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
       <button
         @click="materializeCoverSidecars"
@@ -970,11 +971,21 @@
         <!-- `data-playback-shortcuts="off"`: this editor owns Space and the
              arrows while it is open; the window playback shortcuts stay out
              (P04, #135). -->
-        <div v-if="showSyncEditor" data-playback-shortcuts="off" class="sync-editor fixed inset-0 bg-base flex flex-col z-50" tabindex="-1" @keydown="onSyncEditorKeydown">
+        <div
+          v-if="showSyncEditor"
+          ref="syncEditorRef"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lyrics-sync-editor-title"
+          data-playback-shortcuts="off"
+          class="sync-editor fixed inset-0 bg-base flex flex-col z-50"
+          tabindex="-1"
+          @keydown="onSyncEditorKeydown"
+        >
           <!-- Header -->
           <div class="px-6 py-4 border-b border-line flex items-center justify-between bg-shell">
             <div class="flex items-center gap-4">
-              <h3 class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
+              <h3 id="lyrics-sync-editor-title" class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
               <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
@@ -1285,6 +1296,7 @@
 import { rangeIds } from '@/utils/rangeSelection'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useDensity } from '@/composables/useDensity'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
@@ -1318,6 +1330,7 @@ import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDire
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
+import { reportActionError } from '@/composables/useActionError'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -1356,6 +1369,8 @@ const isFetching = ref(false)
 const showQualityReport = ref(false)
 const showProviderSettings = ref(false)
 const showSyncEditor = ref(false)
+const syncEditorRef = ref<HTMLElement | null>(null)
+useFocusTrap(syncEditorRef, showSyncEditor)
 const showLyricsHistory = ref(false)
 const showFetchDropdown = ref(false)
 const showExportDropdown = ref(false)
@@ -1995,14 +2010,16 @@ function showSavedLyrics(trackId: number, lyrics: Lyrics | null): boolean {
 }
 
 /** S200: sweep the disk for lyrics this app never saw (sidecars + embedded). */
-type SweepKind = 'lyrics' | 'covers'
+type SweepKind = 'lyrics' | 'covers' | 'lrc_sidecars'
 const SWEEP_TASK: Record<SweepKind, { id: string; name: string }> = {
   lyrics: { id: 'library-sweep-lyrics', name: 'Scan disk for lyrics' },
   covers: { id: 'library-sweep-covers', name: 'Write cover sidecars' },
+  lrc_sidecars: { id: 'library-sweep-lrc-sidecars', name: 'Write .lrc sidecars' },
 }
 const sweepProgress = ref<Record<SweepKind, { current: number; total: number }>>({
   lyrics: { current: 0, total: 0 },
   covers: { current: 0, total: 0 },
+  lrc_sidecars: { current: 0, total: 0 },
 })
 
 function sweepLabel(kind: SweepKind): string {
@@ -2082,9 +2099,11 @@ async function materializeLrcSidecars() {
   if (isMaterializingSidecars.value) return
   isMaterializingSidecars.value = true
   try {
-    const r = await lyricsApi.materializeMissingLrcSidecars()
+    const r = await runLibrarySweep('lrc_sidecars', () => lyricsApi.materializeMissingLrcSidecars())
     notify(
-      r.materialized > 0
+      r.cancelled
+        ? `.lrc sidecars stopped: ${r.materialized} written before Cancel (${r.scanned} checked)`
+        : r.materialized > 0
         ? `.lrc sidecars: ${r.materialized} written, ${r.already_present} already present, ${r.failed} failed`
         : `.lrc sidecars: nothing to write (${r.scanned} tracks checked, ${r.failed} failed)`,
       r.materialized > 0 ? 'success' : 'info'
@@ -2211,7 +2230,12 @@ async function cancelKaraokeRefetchAction(): Promise<void> {
     await lyricsApi.cancelKaraokeRefetch()
     notify('Cancelling after the current track…', 'info')
   } catch (err) {
-    console.error('Cancel failed:', err)
+    reportActionError({
+      title: 'Could not cancel karaoke refetch',
+      error: err,
+      context: 'Cancel failed:',
+      retry: () => cancelKaraokeRefetchAction(),
+    })
   }
 }
 
