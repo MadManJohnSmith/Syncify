@@ -5,7 +5,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
+import { createRouter, createMemoryHistory } from 'vue-router';
 import LyricsView from '@/views/LyricsView.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import { useGlobalTasks } from '@/composables/useGlobalTasks';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack, Lyrics } from '@/api/types';
@@ -617,5 +620,134 @@ describe('selección por rango (#747)', () => {
         await click(2, { shiftKey: true });
 
         expect(wrapper.text()).toContain('3 tracks selected');
+    });
+});
+
+describe('LyricsView error and empty states', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    it('renders ErrorMessage with retry when initial load fails and recovers on retry', async () => {
+        let shouldFail = true;
+        let loadCalls = 0;
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') {
+                loadCalls++;
+                if (shouldFail) throw new Error('lyrics db unavailable');
+                return { tracks: [createTestTrack({ id: 1, title: 'Loaded Song' })], total: 1, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 0, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+
+        const errorContainer = wrapper.find('[data-testid="lyrics-load-error"]');
+        expect(errorContainer.exists()).toBe(true);
+        expect(wrapper.find('[data-testid="lyrics-empty-library"]').exists()).toBe(false);
+        const errorComponent = errorContainer.findComponent(ErrorMessage);
+        expect(errorComponent.exists()).toBe(true);
+        expect(errorComponent.props('retryLabel')).toBe('Try Again');
+
+        shouldFail = false;
+        await wrapper.find('[data-testid="lyrics-load-retry"]').trigger('click');
+        await flushPromises();
+
+        expect(loadCalls).toBe(2);
+        expect(wrapper.find('[data-testid="lyrics-load-error"]').exists()).toBe(false);
+        expect(wrapper.findAll('.lyrics-track-list input[type="checkbox"]')).toHaveLength(1);
+    });
+
+    it('keeps loaded tracks visible and shows retryable ErrorMessage when refreshTracks fails', async () => {
+        let loadCalls = 0;
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') {
+                loadCalls++;
+                if (loadCalls === 2) throw new Error('refresh failed');
+                return { tracks: [createTestTrack({ id: 1, title: 'Song One', lyrics_type: 'none' })], total: 1, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_lyrics') return null;
+            if (cmd === 'probe_track_lyrics') return { ...lrcLyrics(1), source: 'sidecar' };
+            if (cmd === 'get_track_lyrics_versions') return [];
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 0, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+        expect(wrapper.findAll('.lyrics-track-list input[type="checkbox"]')).toHaveLength(1);
+
+        // Selecting a track whose local probe succeeds triggers refreshTracks()
+        await wrapper.findAll('.lyrics-track-list .cursor-pointer')[0].trigger('click');
+        await flushPromises();
+
+        expect(loadCalls).toBe(2);
+        expect(wrapper.find('[data-testid="lyrics-refresh-error"]').exists()).toBe(true);
+        expect(wrapper.findAll('.lyrics-track-list input[type="checkbox"]')).toHaveLength(1);
+
+        await wrapper.find('[data-testid="lyrics-load-retry"]').trigger('click');
+        await flushPromises();
+
+        expect(loadCalls).toBe(3);
+        expect(wrapper.find('[data-testid="lyrics-refresh-error"]').exists()).toBe(false);
+        expect(wrapper.findAll('.lyrics-track-list input[type="checkbox"]')).toHaveLength(1);
+    });
+
+    it('routes to /accounts from empty library state and clears filter from filtered empty state', async () => {
+        let rows: LibraryTrack[] = [];
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') {
+                return { tracks: rows, total: rows.length, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_lyrics_stats') return { total_tracks: rows.length, with_lyrics: 0, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const router = createRouter({
+            history: createMemoryHistory(),
+            routes: [
+                { path: '/lyrics', component: LyricsView },
+                { path: '/accounts', component: { template: '<div data-testid="accounts-stub" />' } },
+            ],
+        });
+        await router.push('/lyrics');
+        await router.isReady();
+
+        const wrapper = mount(LyricsView, { global: { plugins: [router] } });
+        await flushPromises();
+
+        const emptyContainer = wrapper.find('[data-testid="lyrics-empty-library"]');
+        expect(emptyContainer.exists()).toBe(true);
+        const emptyState = emptyContainer.findComponent(EmptyState);
+        expect(emptyState.props('kind')).toBe('empty');
+        expect(emptyState.props('actionLabel')).toBe('Connect Services');
+
+        await emptyContainer.find('button').trigger('click');
+        await flushPromises();
+        expect(router.currentRoute.value.path).toBe('/accounts');
+
+        // Filtered empty state when tracks exist but none match the selected filter tab
+        rows = [createTestTrack({ id: 1, lyrics_type: 'none' })];
+        const filteredWrapper = mount(LyricsView, { global: { plugins: [router] } });
+        await flushPromises();
+        await filteredWrapper.find('[data-testid="lyrics-filter-synced"]').trigger('click');
+        await flushPromises();
+
+        const filteredEmpty = filteredWrapper.findComponent(EmptyState);
+        expect(filteredEmpty.exists()).toBe(true);
+        expect(filteredEmpty.props('kind')).toBe('filtered');
+        await filteredEmpty.find('button').trigger('click');
+        await flushPromises();
+        expect(filteredWrapper.findAll('.lyrics-track-list input[type="checkbox"]')).toHaveLength(1);
     });
 });

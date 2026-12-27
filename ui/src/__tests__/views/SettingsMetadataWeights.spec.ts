@@ -60,6 +60,17 @@ describe('Settings → Metadata: pesos de la puntuación (#886)', () => {
         expect(onInvalidated).toHaveBeenCalledWith('metadata');
         off();
     });
+
+    it('renders no historical repair sections or modals in everyday metadata settings', async () => {
+        stored = { ...FACTORY };
+        const wrapper = mount(SettingsMetadata, { shallow: true });
+        await flushPromises();
+        expect(wrapper.findComponent({ name: 'TidalRepairReviewModal' }).exists()).toBe(false);
+        expect(wrapper.findComponent({ name: 'DisambiguationRepairReviewModal' }).exists()).toBe(false);
+        expect(wrapper.findComponent({ name: 'UuidRenameRevertModal' }).exists()).toBe(false);
+        expect(wrapper.findComponent({ name: 'RepairHistoryModal' }).exists()).toBe(false);
+        wrapper.unmount();
+    });
 });
 
 describe('Settings → Metadata: opciones del análisis de tempo', () => {

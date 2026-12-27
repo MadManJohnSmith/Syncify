@@ -74,6 +74,7 @@ servicio. Se definen igual que los estándar (bloque `[data-theme]` en
 | `--surface-lowest` / `--surface-highest` | `bg-lowest` / `bg-highest` | Pozos de filtros y superficies elevadas |
 | `--border` / `--border-hover` / `--border-strong` | `border-line` / `border-line-hover` / `border-line-strong` | Bordes semánticos |
 | `--border-field` | `border-line-field` | Contorno de campos (3:1); `forms.css` lo aplica a `--border` en inputs, selects y textareas |
+| `--border-control` | `border-line-control` | Contorno de controles interactivos (≥ 3:1, WCAG 1.4.11): inputs, selects, textareas, botones secundarios/outline y pills |
 | `--text-1` / `--text-2` / `--text-3` | `text-ink` / `text-ink-2` / `text-ink-3` | Texto primario / secundario / terciario |
 | `--accent` / `--accent-hover` | `bg-accent`, `text-accent`, `bg-accent-hover` | Color interactivo |
 | `--accent-soft` / `--accent-tint` / `--accent-ink` | `bg-accent-soft` / `bg-accent-tint` / `text-accent-ink` | Selección, tiles y acento legible |

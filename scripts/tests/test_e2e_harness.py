@@ -501,8 +501,8 @@ class A11yTest(unittest.TestCase):
                 del body, timeout
                 return True
 
-        def fake_run_axe(app, context=None, tags=None):
-            del app
+        def fake_run_axe(app, theme=None, context=None, tags=None):
+            del app, theme
             scanned_calls.append((context, tags))
             return {}
 
@@ -521,6 +521,100 @@ class A11yTest(unittest.TestCase):
         self.assertIn((None, None), scanned_calls)
         self.assertIn((".status-popover", a11y.OVERLAY_TAGS), scanned_calls)
         self.assertIn(("[data-testid='fullscreen-player']", a11y.OVERLAY_TAGS), scanned_calls)
+
+    def test_run_axe_switches_to_riso_and_restores_previous_theme(self):
+        calls: list[str] = []
+
+        class FakeApp:
+            def eval(self, script: str, timeout: float = 30.0):
+                calls.append(script)
+                if script == "return !!window.axe":
+                    return True
+                return [{"id": "color-contrast", "impact": "serious", "help": "h", "nodes": 1, "sample": [".x"]}]
+
+        found = a11y.run_axe(FakeApp(), theme="riso")
+        self.assertEqual(found["color-contrast"]["nodes"], 1)
+        axe_call = calls[-1]
+        self.assertIn('document.documentElement.dataset.theme = "riso"', axe_call)
+        self.assertIn("finally {", axe_call)
+        self.assertIn("document.documentElement.dataset.theme = __prevTheme", axe_call)
+
+    def test_check_with_theme_tags_regression_against_view_baseline(self):
+        baseline = {"/logs": {"color-contrast": 1}}
+        worse, _ = a11y.check("/logs", self._found(**{"color-contrast": 2}), baseline, theme="riso")
+        self.assertEqual(len(worse), 1)
+        self.assertTrue(worse[0].startswith("/logs [riso]: color-contrast"))
+
+    def test_merge_violations_keeps_worst_count_across_themes(self):
+        merged = a11y.merge_violations(
+            self._found(**{"color-contrast": 0}),
+            self._found(**{"color-contrast": 2, "label": 1}),
+        )
+        self.assertEqual(merged["color-contrast"]["nodes"], 2)
+        self.assertEqual(merged["label"]["nodes"], 1)
+
+    def test_accessibility_views_evaluates_default_and_riso_themes(self):
+        from e2e.scenarios import accessibility_views
+
+        themes_seen: list[tuple[str, str | None]] = []
+
+        class FakeApp:
+            def __init__(self, artifacts: Path):
+                self.artifacts = artifacts
+                self.current = ""
+
+            def dismiss_hints(self):
+                return 0
+
+            def nav_links(self):
+                return [{"href": "/dashboard", "label": "Dashboard"}]
+
+            def goto(self, href: str):
+                self.current = href
+
+            def exists(self, selector=None, text=None, exact=False):
+                del selector, text, exact
+                return False
+
+            def click(self, text=None, selector=None, exact=False, within=None, timeout=10.0):
+                del text, selector, exact, within, timeout
+                return {}
+
+            def wait_for(self, body, timeout=15.0, interval=0.2, what=None):
+                del body, timeout, interval, what
+                return True
+
+            def settle(self, seconds=0.5):
+                del seconds
+
+            def eval(self, body, timeout=30.0):
+                del body, timeout
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = FakeApp(Path(tmp))
+            orig_load = a11y.load_baseline
+            orig_run = a11y.run_axe
+            a11y.load_baseline = lambda: {"/dashboard": {"color-contrast": 1}}
+
+            def fake_run(a, theme=None, context=None, tags=None):
+                del tags
+                if context is None:
+                    themes_seen.append((a.current, theme))
+                    return self._found(**{"color-contrast": 2}) if theme == "riso" else {}
+                return {}
+
+            a11y.run_axe = fake_run
+            try:
+                with self.assertRaises(AssertionError) as ctx:
+                    accessibility_views.run(None, app)
+            finally:
+                a11y.load_baseline = orig_load
+                a11y.run_axe = orig_run
+
+            self.assertEqual(themes_seen, [("/dashboard", None), ("/dashboard", "riso")])
+            self.assertIn("/dashboard [riso]: color-contrast", str(ctx.exception))
+            self.assertTrue((Path(tmp) / "a11y-riso.json").is_file())
 
 class PerfTest(unittest.TestCase):
     def test_over_budget_reports_excess_and_missing(self):

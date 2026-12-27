@@ -23,10 +23,21 @@ def _record(key, found, baseline, report, worse, better):
 def run(session, app):
     app.dismiss_hints()
     baseline = a11y.load_baseline()
-    report, worse, better = {}, [], []
+    report, riso_report, worse, better = {}, {}, [], []
     for href in dict.fromkeys(link["href"] for link in app.nav_links()):
         app.goto(href)
-        _record(href, a11y.run_axe(app), baseline, report, worse, better)
+        per_theme = []
+        for theme in a11y.EVAL_THEMES:
+            found = a11y.run_axe(app, theme=theme)
+            per_theme.append(found)
+            if theme == "riso":
+                riso_report[href] = found
+            w, _ = a11y.check(href, found, baseline, theme=theme)
+            worse += w
+        merged = a11y.merge_violations(*per_theme)
+        report[href] = merged
+        _, b = a11y.check(href, merged, baseline)
+        better += b
 
     for key, trigger in STATUS_POPOVERS:
         if not app.exists(selector=trigger):
@@ -58,8 +69,8 @@ def run(session, app):
     )
     app.click(selector="[data-testid='close-fullscreen-player']")
     app.wait_for("return !document.querySelector('[data-testid=\"fullscreen-player\"]')", what="cerrar fullscreen-player")
-
     (app.artifacts / "a11y.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    (app.artifacts / "a11y-riso.json").write_text(json.dumps(riso_report, indent=2, ensure_ascii=False), encoding="utf-8")
     if better:
         (app.artifacts / "a11y-better.txt").write_text(
             "Mejoras: baja el techo con `python -m e2e.a11y --lower-baseline <ejecución>`\n" + "\n".join(better) + "\n",
