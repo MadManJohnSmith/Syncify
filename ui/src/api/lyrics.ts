@@ -417,6 +417,8 @@ export interface LrcMaterializationResult {
     already_present: number;
     missing_audio_file: number;
     failed: number;
+    /** #885: el usuario paró el barrido. */
+    cancelled?: boolean;
 }
 
 /**
@@ -433,6 +435,7 @@ export async function materializeMissingLrcSidecars(limit?: number): Promise<Lrc
         already_present: num(rec?.already_present),
         missing_audio_file: num(rec?.missing_audio_file),
         failed: num(rec?.failed),
+        cancelled: rec?.cancelled === true,
     };
 }
 
@@ -449,7 +452,7 @@ export interface CoverMaterializationResult {
 }
 
 /** #885: pide parar un barrido de la biblioteca tras el elemento en curso. */
-export async function cancelLibrarySweep(kind: 'lyrics' | 'covers'): Promise<void> {
+export async function cancelLibrarySweep(kind: 'lyrics' | 'covers' | 'lrc_sidecars'): Promise<void> {
     await invokeCommand<void>('cancel_library_sweep', { kind });
 }
 

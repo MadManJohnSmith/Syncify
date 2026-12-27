@@ -56,6 +56,8 @@ const worker = { running: true, paused: false, active_downloads: 0, max_concurre
 interface QueueCall {
     statusFilter: string | undefined
     limit: number | undefined
+    afterId: number | undefined
+    orderById: boolean | undefined
     beforeId: number | undefined
     history: { beforeId?: number; search?: string } | undefined
 }
@@ -67,6 +69,8 @@ interface QueueCall {
 function installBackend(handlers: {
     active?: unknown[]
     queued?: unknown[]
+    queuedPage?: (call: QueueCall) => unknown[] | Promise<unknown[]>
+    afterIdRows?: (call: QueueCall) => unknown[] | Promise<unknown[]>
     completePage?: (call: QueueCall, index: number) => unknown[] | Promise<unknown[]>
     failedPage?: (call: QueueCall, index: number) => unknown[] | Promise<unknown[]>
     stats?: Record<string, number>
@@ -81,12 +85,15 @@ function installBackend(handlers: {
             const call: QueueCall = {
                 statusFilter: a.statusFilter as string | undefined,
                 limit: a.limit as number | undefined,
+                afterId: a.afterId as number | undefined,
+                orderById: a.orderById as boolean | undefined,
                 beforeId: (a.history as { beforeId?: number } | undefined)?.beforeId,
                 history: a.history as QueueCall['history'],
             }
             calls.push(call)
             if (call.statusFilter === 'downloading') return handlers.active ?? []
-            if (call.statusFilter === 'queued') return handlers.queued ?? []
+            if (call.statusFilter === 'queued') return handlers.queuedPage ? handlers.queuedPage(call) : (handlers.queued ?? [])
+            if (call.statusFilter === undefined && call.afterId !== undefined) return handlers.afterIdRows ? handlers.afterIdRows(call) : []
             if (call.history?.search) return handlers.searchRows ?? []
             if (call.statusFilter === 'retry_scheduled' || call.statusFilter === 'cancelled') return []
             const page = (call.statusFilter === 'complete' ? handlers.completePage : handlers.failedPage)
@@ -332,7 +339,10 @@ describe('DownloadsView — historial paginado (#609)', () => {
 
                 expect(wrapper.find('[data-testid="active-download-5"]').exists()).toBe(true)
                 const workReads = calls.filter(
-                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.beforeId === undefined && c.limit === undefined,
+                    (c) =>
+                        c.beforeId === undefined &&
+                        ((c.statusFilter === 'downloading' && c.limit === undefined) ||
+                            (c.statusFilter === 'queued' && c.limit === 250)),
                 )
                 expect(workReads.length).toBeGreaterThan(2) // 2 de la carga inicial + releído
                 wrapper.unmount()
@@ -387,7 +397,10 @@ describe('DownloadsView — historial paginado (#609)', () => {
 
                 expect(wrapper.text()).toContain('Retried Track')
                 const workReads = calls.filter(
-                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.beforeId === undefined && c.limit === undefined,
+                    (c) =>
+                        c.beforeId === undefined &&
+                        ((c.statusFilter === 'downloading' && c.limit === undefined) ||
+                            (c.statusFilter === 'queued' && c.limit === 250)),
                 )
                 expect(workReads.length).toBeGreaterThan(2)
                 wrapper.unmount()
@@ -444,6 +457,76 @@ describe('DownloadsView — historial paginado (#609)', () => {
 
         const ids = wrapper.findAll('.queue-row').map((row) => Number(row.attributes('data-row-id')))
         expect(ids[ids.length - 1]).toBe(351)
+        wrapper.unmount()
+    })
+
+    function queuedRow(id: number): Record<string, unknown> {
+        return {
+            id,
+            track_id: 5000 + id,
+            status: 'queued',
+            target_title: `Queued ${id}`,
+            target_artist: 'Artist',
+            target_album: 'Album',
+            service_name: 'tidal',
+            quality_preference: 'lossless',
+            progress_percent: 0,
+            error_message: null,
+            created_at: '2026-12-01T00:00:00Z',
+            completed_at: null,
+        }
+    }
+
+    it('acota las lecturas de queued y afterId a HISTORY_PAGE (250) y pagina queued bajo demanda', async () => {
+        const allQueued = Array.from({ length: 300 }, (_, i) => queuedRow(i + 1))
+        const calls = installBackend({
+            queuedPage: (call) => {
+                const start = call.afterId ? allQueued.findIndex((r) => Number(r.id) > call.afterId!) : 0
+                if (start === -1) return []
+                return allQueued.slice(start, start + (call.limit ?? 250))
+            },
+            afterIdRows: (call) => [queuedRow((call.afterId ?? 0) + 1)],
+            stats: { total: 10_000, queued: 10_000, downloading: 0, completed: 0, failed: 0, paused: 0 },
+        })
+        const wrapper = mount(DownloadsView)
+        await flushPromises()
+
+        // Lectura inicial: queued acotado a 250 y conserva orden por prioridad/posición (sin orderById).
+        const initialQueued = calls.find((c) => c.statusFilter === 'queued')
+        expect(initialQueued?.limit).toBe(250)
+        expect(initialQueued?.orderById).toBeUndefined()
+
+        // El contador de la pestaña Queued sale de get_queue_stats (10,000), no de las 250 cargadas.
+        const queuedTab = wrapper.find('[data-testid="tab-queued"]')
+        expect(queuedTab.text()).toMatch(/10[,.]000/)
+
+        // «Show more queued» aparece y pide páginas siguientes con afterId y orderById=true.
+        const showMoreQueued = wrapper.find('[data-testid="show-more-queued"]')
+        expect(showMoreQueued.exists()).toBe(true)
+        await showMoreQueued.trigger('click')
+        await flushPromises()
+
+        const pagedQueued = calls.filter((c) => c.statusFilter === 'queued' && c.orderById === true)
+        expect(pagedQueued.length).toBeGreaterThanOrEqual(1)
+        expect(pagedQueued.every((c) => c.limit === 250)).toBe(true)
+        expect(pagedQueued.some((c) => c.afterId === 250)).toBe(true)
+        expect(wrapper.find('[data-testid="show-more-queued"]').exists()).toBe(false)
+
+        // Un evento de progreso para un id desconocido > maxKnownQueueId dispara fetchNewRows acotado a 250 + orderById=true.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        emitMockEvent('syncify:download_progress', {
+            queue_id: 9999,
+            status: 'downloading',
+            percent: 5,
+            phase: 'transfer',
+        })
+        await vi.runAllTimersAsync()
+        await flushPromises()
+
+        const incremental = calls.find((c) => c.statusFilter === undefined && c.afterId !== undefined)
+        expect(incremental?.limit).toBe(250)
+        expect(incremental?.orderById).toBe(true)
+        expect(incremental?.afterId).toBe(300)
         wrapper.unmount()
     })
 })
