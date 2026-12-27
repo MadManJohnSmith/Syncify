@@ -1034,7 +1034,8 @@ impl SpotifyClient {
     /// Save an album to user's Spotify library (PUT /v1/me/albums?ids=...)
     pub async fn save_album(&self, id: &str) -> Result<(), String> {
         let url = format!(
-            "https://api.spotify.com/v1/me/albums?ids={}",
+            "{}/me/albums?ids={}",
+            self.api_base,
             urlencoding::encode(id)
         );
         self.rate_limiter.acquire("spotify").await;
@@ -1084,7 +1085,8 @@ impl SpotifyClient {
     /// Follow an artist on Spotify (PUT /v1/me/following?type=artist&ids=...)
     pub async fn follow_artist(&self, id: &str) -> Result<(), String> {
         let url = format!(
-            "https://api.spotify.com/v1/me/following?type=artist&ids={}",
+            "{}/me/following?type=artist&ids={}",
+            self.api_base,
             urlencoding::encode(id)
         );
         self.rate_limiter.acquire("spotify").await;
@@ -1874,7 +1876,193 @@ pub struct SpotifySearchResponse {
     pub tracks: Option<SpotifyPaginated<SpotifyTrack>>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct SpotifyAlbumSearchResponse {
+    #[serde(default)]
+    albums: Option<SpotifyPaginated<SpotifyAlbum>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SpotifyArtistSearchResponse {
+    #[serde(default)]
+    artists: Option<SpotifyPaginated<SpotifyArtist>>,
+}
+
+/// Album candidate returned by Spotify catalogue search (`/v1/search?type=album`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotifyAlbumSearchResult {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub upc: Option<String>,
+    pub total_tracks: Option<i32>,
+}
+
+/// Artist candidate returned by Spotify catalogue search (`/v1/search?type=artist`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotifyArtistSearchResult {
+    pub id: String,
+    pub name: String,
+}
+
 impl SpotifyClient {
+    async fn send_search_get_with_429_retry(&self, url: &str) -> Result<reqwest::Response, String> {
+        let mut retries = 0;
+        let max_retries = crate::services::network_settings::retries(3);
+
+        loop {
+            self.rate_limiter.acquire("spotify").await;
+
+            let response = self
+                .client
+                .get(url)
+                .bearer_auth(&self.access_token)
+                .send()
+                .await
+                .map_err(|e| format!("Search request failed: {}", e))?;
+
+            let status = response.status();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                crate::services::rate_limiter::penalize_on_rate_limit(
+                    "spotify",
+                    status,
+                    response.headers(),
+                )
+                .await;
+
+                if retries >= max_retries {
+                    return Err("Rate limited: max retries exceeded".into());
+                }
+                let retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(1 << retries);
+                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(
+                    tokio::time::Duration::from_secs(retry_after),
+                ))
+                .await;
+                retries += 1;
+                continue;
+            }
+
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                return Err(format!(
+                    "Spotify search failed ({}): {}",
+                    status,
+                    &text[..text.len().min(200)]
+                ));
+            }
+
+            return Ok(response);
+        }
+    }
+
+    /// Search the Spotify catalogue for albums (`GET /v1/search?type=album`).
+    pub async fn search_albums(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<Vec<SpotifyAlbumSearchResult>, String> {
+        let url = format!(
+            "{}/search?q={}&type=album&limit={}",
+            self.api_base,
+            urlencoding::encode(query),
+            limit
+        );
+        let response = self.send_search_get_with_429_retry(&url).await?;
+        let search_resp: SpotifyAlbumSearchResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Parse album search response: {}", e))?;
+
+        Ok(search_resp
+            .albums
+            .map(|a| a.items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|album| !album.id.trim().is_empty())
+            .map(|album| {
+                let artist = album
+                    .artists
+                    .first()
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default();
+                let upc = album
+                    .external_ids
+                    .and_then(|ids| ids.upc.or(ids.ean))
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty());
+                SpotifyAlbumSearchResult {
+                    id: album.id,
+                    title: album.name,
+                    artist,
+                    upc,
+                    total_tracks: album.total_tracks,
+                }
+            })
+            .collect())
+    }
+
+    /// Search the Spotify catalogue for albums by UPC (`q=upc:<upc>&type=album`).
+    ///
+    /// Spotify's simplified album search payloads often omit `external_ids`, so
+    /// when a candidate returned for a `upc:` query has no explicit `upc` field
+    /// we carry forward the queried UPC while preserving any explicit UPC the
+    /// payload already reported.
+    pub async fn search_albums_by_upc(
+        &self,
+        upc: &str,
+        limit: i32,
+    ) -> Result<Vec<SpotifyAlbumSearchResult>, String> {
+        let clean: String = upc.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        if clean.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = format!("upc:{}", clean);
+        let mut results = self.search_albums(&query, limit).await?;
+        for candidate in &mut results {
+            if candidate.upc.is_none() {
+                candidate.upc = Some(clean.clone());
+            }
+        }
+        Ok(results)
+    }
+
+    /// Search the Spotify catalogue for artists (`GET /v1/search?type=artist`).
+    pub async fn search_artists(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<Vec<SpotifyArtistSearchResult>, String> {
+        let url = format!(
+            "{}/search?q={}&type=artist&limit={}",
+            self.api_base,
+            urlencoding::encode(query),
+            limit
+        );
+        let response = self.send_search_get_with_429_retry(&url).await?;
+        let search_resp: SpotifyArtistSearchResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Parse artist search response: {}", e))?;
+
+        Ok(search_resp
+            .artists
+            .map(|a| a.items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|artist| !artist.id.trim().is_empty())
+            .map(|artist| SpotifyArtistSearchResult {
+                id: artist.id,
+                name: artist.name,
+            })
+            .collect())
+    }
+
     /// Search for tracks by query string
     pub async fn search_track(
         &self,
@@ -2165,6 +2353,162 @@ mod favorite_album_artist_tests {
         assert_eq!(
             album("compilation", &["Queen"]).favorite_artist_name(),
             "Queen"
+        );
+    }
+}
+
+#[cfg(test)]
+mod catalog_search_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn search_albums_upc_and_artists_retry_429_and_parse_candidates() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upc_calls = Arc::new(AtomicUsize::new(0));
+        let upc_calls_server = Arc::clone(&upc_calls);
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let upc_calls_req = Arc::clone(&upc_calls_server);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = raw
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+
+                    let (status_line, extra_headers, body) = if target.contains("type=album")
+                        && target.contains("upc%3A")
+                    {
+                        let attempt = upc_calls_req.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            (
+                                "HTTP/1.1 429 Too Many Requests",
+                                "Retry-After: 0\r\n",
+                                r#"{"error":{"status":429,"message":"Rate limited"}}"#.to_string(),
+                            )
+                        } else {
+                            // Simplified Spotify album payload omits external_ids.
+                            (
+                                "HTTP/1.1 200 OK",
+                                "",
+                                serde_json::json!({
+                                    "albums": {
+                                        "items": [{
+                                            "id": "sp-alb-upc",
+                                            "name": "Discovery (Deluxe Edition)",
+                                            "total_tracks": 14,
+                                            "artists": [{"id": "sp-art-1", "name": "Daft Punk"}]
+                                        }],
+                                        "total": 1,
+                                        "limit": 10,
+                                        "offset": 0,
+                                        "next": null
+                                    }
+                                })
+                                .to_string(),
+                            )
+                        }
+                    } else if target.contains("type=album") {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "",
+                            serde_json::json!({
+                                "albums": {
+                                    "items": [{
+                                        "id": "sp-alb-text",
+                                        "name": "Homework",
+                                        "total_tracks": 16,
+                                        "external_ids": {"upc": "0724384260927"},
+                                        "artists": [{"id": "sp-art-1", "name": "Daft Punk"}]
+                                    }],
+                                    "total": 1,
+                                    "limit": 10,
+                                    "offset": 0,
+                                    "next": null
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else if target.contains("type=artist") {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "",
+                            serde_json::json!({
+                                "artists": {
+                                    "items": [
+                                        {"id": "sp-art-1", "name": "Daft Punk"}
+                                    ],
+                                    "total": 1,
+                                    "limit": 10,
+                                    "offset": 0,
+                                    "next": null
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        ("HTTP/1.1 404 Not Found", "", "{}".to_string())
+                    };
+
+                    let response = format!(
+                        "{status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let client =
+            SpotifyClient::new("test-token".to_string(), None, 9_999_999_999).with_api_base(base);
+
+        let by_upc = client
+            .search_albums_by_upc("072438-4960650", 10)
+            .await
+            .unwrap();
+        assert_eq!(upc_calls.load(Ordering::SeqCst), 2, "retried once on 429");
+        assert_eq!(
+            by_upc,
+            vec![SpotifyAlbumSearchResult {
+                id: "sp-alb-upc".to_string(),
+                title: "Discovery (Deluxe Edition)".to_string(),
+                artist: "Daft Punk".to_string(),
+                upc: Some("0724384960650".to_string()),
+                total_tracks: Some(14),
+            }]
+        );
+
+        let by_text = client
+            .search_albums("Daft Punk Homework", 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            by_text,
+            vec![SpotifyAlbumSearchResult {
+                id: "sp-alb-text".to_string(),
+                title: "Homework".to_string(),
+                artist: "Daft Punk".to_string(),
+                upc: Some("0724384260927".to_string()),
+                total_tracks: Some(16),
+            }]
+        );
+
+        let artists = client.search_artists("Daft Punk", 10).await.unwrap();
+        assert_eq!(
+            artists,
+            vec![SpotifyArtistSearchResult {
+                id: "sp-art-1".to_string(),
+                name: "Daft Punk".to_string(),
+            }]
         );
     }
 }
