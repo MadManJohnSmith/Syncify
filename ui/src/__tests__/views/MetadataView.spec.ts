@@ -6,13 +6,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import MetadataView from '@/views/MetadataView.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import { useDialog, useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack } from '@/api/types';
 import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes';
 
+const mockRouterPush = vi.fn();
+
 vi.mock('vue-router', () => ({
-    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+    useRouter: () => ({ push: mockRouterPush, replace: vi.fn() }),
     useRoute: () => ({ query: {}, params: {} }),
 }));
 
@@ -530,6 +534,7 @@ describe('WP-14 metadata fixes', () => {
             if (cmd === 'get_library') return { tracks: rows(), total: rows().length, offset: 0, limit: 500, has_more: false };
             if (cmd === 'get_metadata_stats') return STATS;
             if (cmd === 'get_metadata_preferences') return PREFS;
+            if (cmd === 'pick_save_file_path') return { path: '/Users/tardis/Music/metadata-export.json', grantToken: 'grant-meta-1' };
             return null;
         });
         return calls;
@@ -934,5 +939,115 @@ describe('WP-14 metadata fixes', () => {
         await buttonByText(wrapper, 'Save Changes').trigger('click');
         await flushPromises();
         expect(calls.filter(c => c.cmd === 'read_track_tags' || c.cmd === 'write_track_tags')).toEqual([]);
+    });
+});
+
+describe('MetadataView error and empty states', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    it('renders ErrorMessage with retry instead of empty library when initial load fails', async () => {
+        let shouldFail = true;
+        let loadCalls = 0;
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') {
+                loadCalls++;
+                if (shouldFail) throw new Error('database busy');
+                return { tracks: [createTestTrack({ id: 1, title: 'Recovered Track' })], total: 1, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+
+        const errorContainer = wrapper.find('[data-testid="metadata-load-error"]');
+        expect(errorContainer.exists()).toBe(true);
+        expect(wrapper.find('[data-testid="metadata-empty-library"]').exists()).toBe(false);
+        const errorComponent = errorContainer.findComponent(ErrorMessage);
+        expect(errorComponent.exists()).toBe(true);
+        expect(errorComponent.props('retryLabel')).toBe('Try Again');
+
+        shouldFail = false;
+        await wrapper.find('[data-testid="metadata-load-retry"]').trigger('click');
+        await flushPromises();
+
+        expect(loadCalls).toBe(2);
+        expect(wrapper.find('[data-testid="metadata-load-error"]').exists()).toBe(false);
+        expect(wrapper.findAll('.track-row')).toHaveLength(1);
+    });
+
+    it('keeps loaded tracks visible and shows retryable ErrorMessage when background refresh fails', async () => {
+        let shouldFail = false;
+        let loadCalls = 0;
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') {
+                loadCalls++;
+                if (shouldFail) throw new Error('refresh timeout');
+                return { tracks: [createTestTrack({ id: 1, title: 'Visible Track' })], total: 1, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        expect(wrapper.findAll('.track-row')).toHaveLength(1);
+
+        shouldFail = true;
+        emitMockEvent('background-enrichment-status', { type: 'musicbrainz', status: 'waiting', message: 'done' });
+        await vi.waitFor(() => expect(loadCalls).toBe(2), { timeout: 3000 });
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="metadata-refresh-error"]').exists()).toBe(true);
+        expect(wrapper.findAll('.track-row')).toHaveLength(1);
+
+        shouldFail = false;
+        await wrapper.find('[data-testid="metadata-load-retry"]').trigger('click');
+        await flushPromises();
+
+        expect(loadCalls).toBe(3);
+        expect(wrapper.find('[data-testid="metadata-refresh-error"]').exists()).toBe(false);
+        expect(wrapper.findAll('.track-row')).toHaveLength(1);
+    });
+
+    it('routes to /accounts from the unfiltered empty library state and resets filters from filtered empty state', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library' || cmd === 'query_library') {
+                return { tracks: [], total: 0, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_metadata_stats') return { ...STATS, total_tracks: 0 };
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+
+        const emptyContainer = wrapper.find('[data-testid="metadata-empty-library"]');
+        expect(emptyContainer.exists()).toBe(true);
+        const emptyState = emptyContainer.findComponent(EmptyState);
+        expect(emptyState.props('kind')).toBe('empty');
+        expect(emptyState.props('actionLabel')).toBe('Connect Services');
+
+        await emptyContainer.find('button').trigger('click');
+        expect(mockRouterPush).toHaveBeenCalledWith('/accounts');
+
+        await wrapper.find('[data-testid="metadata-filter-no-art"]').trigger('click');
+        await flushPromises();
+
+        const noMatches = wrapper.find('[data-testid="metadata-no-matches"]');
+        expect(noMatches.exists()).toBe(true);
+        expect(noMatches.findComponent(EmptyState).props('kind')).toBe('filtered');
+
+        await noMatches.find('button').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="metadata-empty-library"]').exists()).toBe(true);
     });
 });

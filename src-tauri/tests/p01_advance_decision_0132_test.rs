@@ -277,7 +277,7 @@ async fn el_rebuild_con_entrada_desconocida_falla_sin_dejar_estado_a_mitad() {
     let err = perform_rebuild_cycle(&pool, &order)
         .await
         .expect_err("entrada fantasma rechazada");
-    assert!(err.contains("entry-fantasma") || err.contains("no está"));
+    assert!(err.contains("QUEUE_ENTRY_NOT_PLAYABLE_STATE"), "{err}");
 
     // Rollback: el agregado queda EXACTAMENTE como antes del rebuild
     // (A actual; B, que ya era pendiente, sigue pendiente e intacto).
