@@ -286,7 +286,7 @@ const canSave = computed(() => {
   return idOk && secretOk
 })
 
-/** Canonical error extraction (same pattern as OnboardingWizard/useAccounts). */
+/** Canonical error extraction (same pattern as OnboardingWizard). */
 function toUserMessage(e: unknown, fallback: string): string {
   if (e instanceof Error && e.message.trim() !== '') return e.message
   return fallback
