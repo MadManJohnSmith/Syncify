@@ -114,3 +114,8 @@ export function resetFavoriteStateForTests(): void {
     inFlight.clear()
     watching = false
 }
+
+if (import.meta.env.MODE === 'test') {
+    (globalThis as { __syncifyResetFavoriteState?: () => void }).__syncifyResetFavoriteState =
+        resetFavoriteStateForTests
+}

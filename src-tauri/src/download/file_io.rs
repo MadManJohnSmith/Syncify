@@ -14,6 +14,25 @@ use syncify_lyrics_domain::LyricsResolution;
 use super::audio_inspector::{inspect_physical_audio_file, PhysicalAudioMetadata};
 use crate::services::mp4_writer::{Mp4Metadata, Mp4TagVerification};
 
+/// Bounded concurrency semaphore for blocking FLAC file rewrites.
+/// Keeps at least 3 concurrent slots (matching default download concurrency)
+/// while capping bursty batch lyrics/tagging jobs so disk I/O and the blocking
+/// thread pool are never saturated.
+fn flac_write_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SEMAPHORE.get_or_init(|| {
+        let permits = flac_write_concurrency_limit();
+        std::sync::Arc::new(tokio::sync::Semaphore::new(permits))
+    })
+}
+
+pub(crate) fn flac_write_concurrency_limit() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(3, 8))
+        .unwrap_or(4)
+}
+
 /// Un pánico del trabajo llega como error: la entrega falla con su causa en vez
 /// de seguir como si el fichero estuviera bien.
 async fn blocking<T: Send + 'static>(
@@ -24,13 +43,29 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|error| Err(format!("File task did not finish: {error}")))
 }
 
+/// Executes a synchronous FLAC write/rewrite operation on Tokio's blocking pool,
+/// guarded by the process-wide bounded FLAC write semaphore.
+pub async fn run_flac_write_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let permit = std::sync::Arc::clone(flac_write_semaphore())
+        .acquire_owned()
+        .await
+        .map_err(|error| format!("FLAC write semaphore closed: {error}"))?;
+    blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+}
+
 pub async fn tag_flac(
     path: &Path,
     metadata: FlacMetadata,
     options: TagWriteOptions,
 ) -> Result<TagVerification, String> {
     let path = path.to_path_buf();
-    blocking(move || {
+    run_flac_write_blocking(move || {
         syncify_flac_writer::apply_and_verify_flac_tags_with_options(&path, &metadata, &options)
     })
     .await
@@ -43,7 +78,23 @@ pub async fn tag_mp4(path: &Path, metadata: Mp4Metadata) -> Result<Mp4TagVerific
 
 pub async fn embed_flac_lyrics(path: &Path, lyrics: &LyricsResolution) -> Result<bool, String> {
     let (path, lyrics) = (path.to_path_buf(), lyrics.clone());
-    blocking(move || crate::download::lyrics::validate_and_embed_flac_lyrics(&path, &lyrics)).await
+    run_flac_write_blocking(move || {
+        crate::download::lyrics::validate_and_embed_flac_lyrics(&path, &lyrics)
+    })
+    .await
+}
+
+/// Reads FLAC STREAMINFO `(bits_per_sample, sample_rate)` on the blocking pool.
+pub async fn read_flac_streaminfo(path: &Path) -> Option<(i32, f64)> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let tag = metaflac::Tag::read_from_path(&path).ok()?;
+        let info = tag.get_streaminfo()?;
+        Some((info.bits_per_sample as i32, info.sample_rate as f64))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Regenera desde la portada incrustada los sidecars que falten o estén vacíos.

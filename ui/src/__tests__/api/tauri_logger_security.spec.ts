@@ -29,16 +29,19 @@ import {
 describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => {
     let debugSpy: ReturnType<typeof vi.spyOn>;
     const originalProd = import.meta.env.PROD;
+    const originalMode = import.meta.env.MODE;
 
     beforeEach(() => {
         debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
         (import.meta.env as any).PROD = false;
+        (import.meta.env as Record<string, unknown>).MODE = 'development';
         vi.mocked(invoke).mockReset();
     });
 
     afterEach(() => {
         debugSpy.mockRestore();
         (import.meta.env as any).PROD = originalProd;
+        (import.meta.env as Record<string, unknown>).MODE = originalMode;
     });
 
     describe('1. isSensitiveKey unit evaluations', () => {
@@ -289,6 +292,18 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(res).toEqual({ secret: 'should_not_log_anything' });
 
             // In production, debug logs must NOT be emitted at all
+            expect(debugSpy).not.toHaveBeenCalled();
+        });
+
+        it('completely suppresses console.debug when import.meta.env.MODE === "test"', async () => {
+            (import.meta.env as Record<string, unknown>).MODE = 'test';
+
+            vi.mocked(invoke).mockResolvedValueOnce({ status: 'ok' });
+
+            const res = await invokeCommand('get_status_in_test', { token: 'secret_tok' });
+            expect(res).toEqual({ status: 'ok' });
+
+            // In test mode, debug logs must NOT be emitted at all
             expect(debugSpy).not.toHaveBeenCalled();
         });
     });

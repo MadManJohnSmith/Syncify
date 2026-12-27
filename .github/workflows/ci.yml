@@ -33,7 +33,7 @@ jobs:
       # requerido por la proteccion de main (#368). test: test_rust_matrix.py.
       rust_os: ${{ steps.rust_matrix.outputs.rust_os }}
     steps:
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - id: filter
       uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
       with:
@@ -92,7 +92,7 @@ jobs:
         '
     - name: Checkout del repositorio
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
-      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     # El incidente del 2026-11-07 (corrida 42216381025) murio a los 60
     # minutos descargando .deb de un mirror lento. Dos defensas baratas:
     # 1) Acquire::Retries: viaja en cada invocacion de apt-get del script
@@ -117,7 +117,7 @@ jobs:
         sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
     - name: Cache de paquetes apt descargados
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /var/cache/apt/archives
         key: apt-v1-ci-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
@@ -351,7 +351,7 @@ jobs:
         '
     - name: Checkout del repositorio
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
-      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Configurar Node.js 20 con cache npm
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
@@ -367,8 +367,8 @@ jobs:
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     # ESLint (#259): `@eslint/js` recommended + `typescript-eslint` recommended +
     # `eslint-plugin-vue` `flat/recommended` + reglas locales de `ui/eslint-local`.
-    # `--max-warnings 770` es un ratchet que solo baja (763 avisos JS/TS previos
-    # + 7 sleeps de #258); cualquier error o aviso nuevo rompe el job.
+    # `--max-warnings 763` es un ratchet que solo baja (763 avisos JS/TS previos;
+    # `syncify/no-sleep-in-tests` en error); cualquier error o aviso nuevo rompe el job.
     - name: Lint (eslint, tope de avisos)
       run: npm run lint
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
@@ -403,7 +403,7 @@ jobs:
         '
     - name: Checkout del repositorio
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
-      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         # #368: la suite Python incluye `test_agents_claims`; se mide el árbol
         # del head del PR, no el merge, para que un test Python añadido en otro
@@ -479,7 +479,7 @@ jobs:
         '
     - name: Checkout del repositorio
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         # El HEAD del PR, no el merge con la base (#368). En push,
         # `github.event.pull_request` no existe y se mide el commit empujado.
@@ -507,6 +507,9 @@ jobs:
     - name: Cifras del AGENTS.md
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
+    - name: Ratchets de calidad (Rust, UI y SQLx)
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
+      run: python -m unittest -v scripts/tests/test_allow_and_copy_ratchets.py scripts/tests/test_dead_code_allow_ratchet.py scripts/tests/test_silent_write_ratchet.py
     - name: Verificar freeze del protocolo de audio
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       # Un cambio solo en docs/DT-M-protocolo-audio-identidad.md o en su
