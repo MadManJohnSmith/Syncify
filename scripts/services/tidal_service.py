@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import random
-from typing import List, Optional
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 import aiohttp
@@ -404,7 +403,7 @@ class TidalService(MusicService):
         cache_file = Path(__file__).parent.parent / ".gui_credentials_cache.json"
         try:
             if cache_file.exists():
-                with open(cache_file, 'r') as f:
+                with open(cache_file) as f:
                     cache = json.load(f)
                     tidal_data = cache.get("tidal", {})
                     if tidal_data.get("access_token"):

@@ -19,7 +19,6 @@ import logging
 import random
 import re
 from dataclasses import dataclass
-from typing import Optional
 
 import aiohttp
 

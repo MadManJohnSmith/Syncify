@@ -5,7 +5,7 @@ All service implementations (Qobuz, Tidal, Deezer, etc.) must inherit from this.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Optional, Dict, Any
+from typing import Any
 from enum import Enum
 
 

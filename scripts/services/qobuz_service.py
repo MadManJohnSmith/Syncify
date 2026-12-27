@@ -7,7 +7,6 @@ import asyncio
 import aiohttp
 import hashlib
 import os
-from typing import List, Optional
 import logging
 
 
@@ -160,7 +159,7 @@ class QobuzService(MusicService):
                     self._log(f"Authentication failed (HTTP {response.status}): {error_msg}", "error")
                     return False
         
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._log("Authentication timeout", "error")
             return False
         except Exception as e:

@@ -9,7 +9,7 @@ Rust.
 """
 
 import aiohttp
-from typing import List, Optional, Dict, Any
+from typing import Any
 import logging
 from random import randint
 
@@ -83,7 +83,7 @@ class DeezerService(MusicService):
         """Whether service supports lossless audio."""
         return True
     
-    async def _api_call(self, method: str, payload: Dict | None = None) -> dict[str, Any]:
+    async def _api_call(self, method: str, payload: dict | None = None) -> dict[str, Any]:
         """
         Make a call to the Deezer Gateway API.
         
