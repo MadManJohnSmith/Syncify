@@ -31,7 +31,7 @@
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                         FRONTEND (Vue 3)                              │
-│  useAccounts.ts → invoke("start_auth_and_save", { service })         │
+│  api/accounts.ts → invoke("start_auth_and_save", { service })        │
 └───────────────────────────────┬────────────────────────────────────────┘
                                 │
                                 ▼

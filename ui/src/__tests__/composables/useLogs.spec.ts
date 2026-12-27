@@ -5,7 +5,17 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
-import { useLogs, resetLogs, formatLogTime, normalizeProviderName, mapSystemLogToLogEntry } from '@/composables/useLogs'
+import {
+  useLogs,
+  resetLogs,
+  formatLogTime,
+  normalizeProviderName,
+  mapSystemLogToLogEntry,
+  persistToSessionStorage,
+  redactSecretString,
+  redactSensitiveData,
+  SESSION_STORAGE_KEY,
+} from '@/composables/useLogs'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 
 describe('useLogs Composable', () => {
@@ -166,5 +176,82 @@ describe('useLogs Composable', () => {
     expect(exported[0].args?.destPath).toBe('/tmp/syncify-history.txt')
     expect(exported[0].args?.level).toBe('warn')
     expect(exported[0].args?.from).toBe('2026-10-04')
+  })
+
+  it('redacts signed URL parameters and provider cookies before sessionStorage persistence', () => {
+    const signedUrlError =
+      'error sending request for url (https://audio.tidal.com/stream?Signature=dummy_sig&Expires=1789000000&Key-Pair-Id=K12345&code=oauth_code_999)'
+    const redactedError = redactSecretString(signedUrlError)
+    expect(redactedError).not.toContain('dummy_sig')
+    expect(redactedError).not.toContain('1789000000')
+    expect(redactedError).not.toContain('K12345')
+    expect(redactedError).not.toContain('oauth_code_999')
+    expect(redactedError).toContain('Signature=[REDACTED]')
+    expect(redactedError).toContain('Expires=[REDACTED]')
+    expect(redactedError).toContain('Key-Pair-Id=[REDACTED]')
+    expect(redactedError).toContain('code=[REDACTED]')
+
+    const redactedCookieString = redactSecretString('arl=deezer_arl_secret sp_dc=spotify_dc_secret sp_key=spotify_key_secret')
+    expect(redactedCookieString).not.toContain('deezer_arl_secret')
+    expect(redactedCookieString).not.toContain('spotify_dc_secret')
+    expect(redactedCookieString).not.toContain('spotify_key_secret')
+
+    const redactedDetails = redactSensitiveData({
+      arl: 'dummy_arl_secret',
+      sp_dc: 'dummy_sp_dc_secret',
+      sp_key: 'dummy_sp_key_secret',
+      early_exit: false,
+      segment_idx: 3,
+      attempt: 2,
+      error: signedUrlError,
+    })
+    expect(redactedDetails.arl).toBe('[REDACTED]')
+    expect(redactedDetails.sp_dc).toBe('[REDACTED]')
+    expect(redactedDetails.sp_key).toBe('[REDACTED]')
+    expect(redactedDetails.early_exit).toBe(false)
+    expect(redactedDetails.segment_idx).toBe(3)
+    expect(redactedDetails.attempt).toBe(2)
+
+    const mapped = mapSystemLogToLogEntry({
+      id: 'backend-signed-url',
+      timestamp: '2026-08-23T15:05:00Z',
+      level: 'warn',
+      target: 'syncify_tidal_downloader',
+      module: 'Tidal',
+      message: 'DASH segment retry failed',
+      fields: {
+        arl: 'dummy_arl_secret',
+        sp_dc: 'dummy_sp_dc_secret',
+        sp_key: 'dummy_sp_key_secret',
+        segment_idx: 5,
+        error: signedUrlError,
+      },
+    })
+
+    persistToSessionStorage([mapped], true)
+
+    const storedRaw = window.sessionStorage.getItem(SESSION_STORAGE_KEY)
+    expect(storedRaw).not.toBeNull()
+    for (const secret of [
+      'dummy_arl_secret',
+      'dummy_sp_dc_secret',
+      'dummy_sp_key_secret',
+      'dummy_sig',
+      '1789000000',
+      'K12345',
+      'oauth_code_999',
+    ]) {
+      expect(storedRaw).not.toContain(secret)
+    }
+
+    const parsed = JSON.parse(storedRaw!)
+    expect(parsed[0].details.arl).toBe('[REDACTED]')
+    expect(parsed[0].details.sp_dc).toBe('[REDACTED]')
+    expect(parsed[0].details.sp_key).toBe('[REDACTED]')
+    expect(parsed[0].details.segment_idx).toBe(5)
+    expect(parsed[0].details.error).toContain('Signature=[REDACTED]')
+    expect(parsed[0].details.error).toContain('Expires=[REDACTED]')
+    expect(parsed[0].details.error).toContain('Key-Pair-Id=[REDACTED]')
+    expect(parsed[0].details.error).toContain('code=[REDACTED]')
   })
 })

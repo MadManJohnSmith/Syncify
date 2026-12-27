@@ -352,6 +352,7 @@ async fn seed_offline_edges(pool: &SqlitePool) {
             releases: None,
             genres: None,
             tags: None,
+            isrcs: None,
         }),
     );
     // La portada animada se resuelve contra Apple Music; una entrada de caché
@@ -423,6 +424,7 @@ async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
     let jpeg = build_jpeg();
     let mock = spawn_mock(flac, jpeg).await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
 
     let output_dir = TempDir::new().expect("output dir");
     let request = delivery_request(
@@ -615,6 +617,7 @@ async fn deliver_with_synced_lyrics_into(
     )
     .await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
 
     let request = delivery_request(queue_id, track_id, &output_dir, artifact_policy);
     let result = QobuzDownloader::new()
@@ -839,6 +842,8 @@ async fn max_retries_guardado_manda_en_los_intentos_de_la_descarga() {
 
         let mock = spawn_mock_with_stream_status(Vec::new(), build_jpeg(), 503).await;
         std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+        let _loopback_covers =
+            syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
 
         DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
             .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
@@ -921,6 +926,7 @@ async fn deliver_with_replaygain(mode: &str) -> (TempDir, PathBuf, SqlitePool, i
 
     let mock = spawn_mock(sine_flac(), build_jpeg()).await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
 
     DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
         .process_download_claimed(queue_id, track_id, TITLE, ARTIST)

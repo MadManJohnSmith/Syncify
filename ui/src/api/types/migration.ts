@@ -590,6 +590,8 @@ export interface DisambiguationRepairReport {
     errors: string[];
     applied_actions: string[];
     rollback_state?: string | null;
+    /** #885: true when execution stopped early between tracks after cancel. */
+    cancelled?: boolean;
 }
 
 /** #716: a file the #712 bug renamed to `NN - Title [<uuid>].ext` (or only its DB row) */

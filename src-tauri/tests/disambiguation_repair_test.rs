@@ -9,9 +9,11 @@
 use std::path::PathBuf;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::disambiguation_repair::{
-    compute_file_sha256, execute_disambiguation_repair, plan_disambiguation_repair,
-    plan_disambiguation_repair_with, resolve_disambiguated_target_path, DisambiguationRepairReport,
-    PlanCancellation, PLAN_CANCELLED,
+    compute_file_sha256, execute_disambiguation_repair,
+    execute_disambiguation_repair_with_progress, plan_disambiguation_repair,
+    plan_disambiguation_repair_with, plan_disambiguation_repair_with_progress,
+    resolve_disambiguated_target_path, DisambiguationRepairReport, PlanCancellation,
+    PLAN_CANCELLED,
 };
 use tempfile::TempDir;
 
@@ -617,4 +619,132 @@ async fn cancel_during_the_last_row_returns_cancelled() {
     .await;
     assert!(checks.get() >= 2, "se volvió a mirar antes de publicar");
     assert_eq!(result.err().as_deref(), Some(PLAN_CANCELLED));
+}
+
+/// #885: plan and execute emit per-item progress, and cooperative execution
+/// cancellation stops between tracks while preserving already-committed tracks.
+#[tokio::test]
+async fn progress_emission_and_cooperative_between_track_execution_cancel() {
+    let (pool, temp) = setup_test_db().await;
+    let music_dir = temp.path().join("Gorillaz").join("Gorillaz");
+    tokio::fs::create_dir_all(&music_dir).await.unwrap();
+
+    let flac_1 = music_dir.join("17 - 19-2000.flac");
+    let flac_2 = music_dir.join("18 - 19-2000.flac");
+    tokio::fs::write(&flac_1, b"AUDIO-TRACK-1").await.unwrap();
+    tokio::fs::write(&flac_2, b"AUDIO-TRACK-2").await.unwrap();
+
+    sqlx::query(
+        "INSERT INTO tracks (id, title, album_id, track_number, isrc, file_disambiguator)
+         VALUES (3501, '19-2000', 1, 17, 'GBAYE1400480', 'Soulchild Remix'),
+                (3502, '19-2000', 1, 18, 'GBAYE1400481', 'Wiseguys Remix')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO downloads (id, track_id, source_service_id, file_path, file_format)
+         VALUES (9501, 3501, 2, ?, 'FLAC'),
+                (9502, 3502, 2, ?, 'FLAC')",
+    )
+    .bind(flac_1.to_string_lossy().to_string())
+    .bind(flac_2.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut plan_events: Vec<(String, usize, usize, bool)> = Vec::new();
+    let plan = plan_disambiguation_repair_with_progress(
+        &pool,
+        || false,
+        None,
+        |phase, current, total, cancelled| {
+            plan_events.push((phase.to_string(), current, total, cancelled));
+        },
+    )
+    .await
+    .expect("plan should succeed");
+
+    assert_eq!(plan.items.len(), 2);
+    assert!(!plan.cancelled);
+    assert_eq!(
+        plan_events,
+        vec![
+            ("plan".to_string(), 0, 2, false),
+            ("plan".to_string(), 1, 2, false),
+            ("plan".to_string(), 2, 2, false),
+        ]
+    );
+
+    let first_target = PathBuf::from(&plan.items[0].target_audio_path);
+    let second_target = PathBuf::from(&plan.items[1].target_audio_path);
+
+    // Cancel after track 1 finishes, before track 2 starts.
+    let checks = std::cell::Cell::new(0usize);
+    let mut exec_events: Vec<(String, usize, usize, bool)> = Vec::new();
+    let report = execute_disambiguation_repair_with_progress(
+        &pool,
+        plan,
+        || {
+            let n = checks.get();
+            checks.set(n + 1);
+            n >= 1
+        },
+        None,
+        |phase, current, total, cancelled| {
+            exec_events.push((phase.to_string(), current, total, cancelled));
+        },
+    )
+    .await
+    .expect("partial execution should succeed");
+
+    assert!(report.cancelled, "report must be marked cancelled=true");
+    assert_eq!(report.total_renamed, 1, "first track must remain committed");
+    assert_eq!(
+        report.total_skipped, 1,
+        "second track must be counted as skipped"
+    );
+    assert_eq!(report.items.len(), 2);
+    assert_eq!(report.items[0].status, "repaired_success");
+    assert!(!report.items[0].applied_actions.is_empty());
+    assert_eq!(
+        report.items[1].status, "ready",
+        "second track remains untouched"
+    );
+
+    assert!(
+        first_target.exists(),
+        "first track rename must be preserved on disk"
+    );
+    assert!(
+        flac_2.exists(),
+        "second track original file must remain untouched"
+    );
+    assert!(
+        !second_target.exists(),
+        "second track target must not be created"
+    );
+
+    let db_path_1: String =
+        sqlx::query_scalar("SELECT file_path FROM downloads WHERE track_id = 3501")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let db_path_2: String =
+        sqlx::query_scalar("SELECT file_path FROM downloads WHERE track_id = 3502")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(db_path_1, first_target.to_string_lossy().to_string());
+    assert_eq!(db_path_2, flac_2.to_string_lossy().to_string());
+
+    assert_eq!(
+        exec_events,
+        vec![
+            ("execute".to_string(), 0, 2, false),
+            ("execute".to_string(), 1, 2, false),
+            ("execute".to_string(), 1, 2, true),
+        ]
+    );
 }

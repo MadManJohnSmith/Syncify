@@ -15,7 +15,7 @@ import IdentityReviewsView from '@/views/IdentityReviewsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
 const push = vi.fn()
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => ({ query: {} }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push, replace: vi.fn() }), useRoute: () => ({ query: {} }) }))
 
 interface ReviewFixture {
     id: number
@@ -282,7 +282,7 @@ describe('IdentityReviewsView — cola unificada (Stitch 05)', () => {
         await flushPromises()
         await wrapper.find('[data-testid="reviews-tab-metadata"]').trigger('click')
         await wrapper.find('[data-testid="reviews-queue-item"] button').trigger('click')
-        expect(push).toHaveBeenCalledWith({ name: 'Metadata' })
+        expect(push).toHaveBeenCalledWith({ name: 'Metadata', query: { reviews: 'pending', review: expect.any(String) } })
     })
 
     it('si una fuente falla, las demás colas siguen y se avisa de que el recuento puede ser parcial', async () => {

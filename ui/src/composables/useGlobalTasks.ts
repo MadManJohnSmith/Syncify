@@ -42,6 +42,8 @@ export interface GlobalTask {
 const tasks = ref<Map<string, GlobalTask>>(new Map())
 const initialized = ref(false)
 let unlistenFns: Array<() => void> = []
+/** Pending auto-removals of finished tasks. */
+const removalTimers = new Set<ReturnType<typeof setTimeout>>()
 
 /**
  * Format a service ID into a friendly display name
@@ -123,6 +125,8 @@ export function generateTaskId(type: string, subId?: string | number): string {
  * Reset all global tasks state (primarily for tests)
  */
 export function resetGlobalTasks(): void {
+    removalTimers.forEach(clearTimeout)
+    removalTimers.clear()
     tasks.value = new Map()
     unlistenFns.forEach(fn => fn())
     unlistenFns = []
@@ -302,13 +306,15 @@ export function useGlobalTasks() {
 
             // Auto-remove successful tasks after 3 seconds
             if (success) {
-                setTimeout(() => {
+                const timer = setTimeout(() => {
+                    removalTimers.delete(timer)
                     // Only remove if it hasn't been re-started
                     const current = tasks.value.get(id)
                     if (current && current.status === 'completed') {
                         removeTask(id)
                     }
                 }, 3000)
+                removalTimers.add(timer)
             }
         }
         syncTrayDownloadState()
@@ -355,7 +361,8 @@ export function useGlobalTasks() {
      */
     async function retryTask(id: string): Promise<boolean> {
         const task = tasks.value.get(id)
-        if (!task || task.status !== 'failed') return false
+        // A run that needs sign-in is not retried: it would only fail again.
+        if (!task || task.status !== 'failed' || task.requiresAuth) return false
 
         if (task.type === 'download') {
             const queueId = Number(id.slice('download-'.length))
@@ -372,13 +379,16 @@ export function useGlobalTasks() {
 
         if (task.type === 'sync') {
             const service = id.slice('sync-'.length)
-            startSyncTask(service)
+            startSyncTask(service, undefined, task.accountId)
             try {
                 const result = await syncService(service, task.accountId)
                 if (tasks.value.get(id)?.status === 'running') {
                     const failed = result?.success === false
+                    const reason = failed ? result.errors?.join('; ') || 'Sync failed' : undefined
                     completeSyncTask(service, !failed, {
-                        error: failed ? result.errors?.join('; ') || 'Sync failed' : undefined,
+                        error: reason,
+                        // Only the backend's own marker: a provider ID with «401» is not sign-in.
+                        requiresAuth: !!reason?.includes('RequiresAuth'),
                     })
                 }
                 return result?.success !== false
@@ -409,7 +419,11 @@ export function useGlobalTasks() {
         })
     }
 
-    function startSyncTask(serviceName: string, initialPhase?: string): string {
+    function startSyncTask(
+        serviceName: string,
+        initialPhase?: string,
+        accountId?: number | null
+    ): string {
         const { rootService, phase, formattedName } = parseServiceAndPhase(serviceName, initialPhase)
         const taskId = generateTaskId('sync', rootService)
 
@@ -424,6 +438,8 @@ export function useGlobalTasks() {
                 description: `Syncing ${formattedName}...`,
                 error: undefined,
                 requiresAuth: false,
+                // The previous run's account must not survive into this one.
+                accountId,
             })
             return taskId
         }
@@ -439,6 +455,7 @@ export function useGlobalTasks() {
             total: 0,
             service: formattedName,
             phase: initialPhase || 'Initializing',
+            accountId,
         })
     }
 
