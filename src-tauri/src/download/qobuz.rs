@@ -3150,12 +3150,24 @@ impl QobuzDownloader {
                             || g.file_format_id == Some(1);
                         if is_pdf {
                             if let Some(g_url) = g.url.as_deref().or(g.original_url.as_deref()) {
+                                if let Err(err) =
+                                    crate::download::http_client::validate_outbound_url(
+                                        g_url,
+                                        syncify_core_domain::url_guard::OutboundUrlPolicy::strict(),
+                                    )
+                                    .await
+                                {
+                                    warn!(
+                                        url = %crate::download::cover_art::redact_url_queries(g_url),
+                                        error = %err,
+                                        "[Qobuz] Rejected unsafe digital booklet URL"
+                                    );
+                                    continue;
+                                }
                                 if let Ok(resp) = self.client.get(g_url).send().await {
                                     if resp.status().is_success() {
                                         if let Ok(bytes) = resp.bytes().await {
-                                            if !bytes.is_empty()
-                                                && (bytes.starts_with(b"%PDF") || bytes.len() > 100)
-                                            {
+                                            if bytes.starts_with(b"%PDF") {
                                                 let booklet_staging = staging_dir.join(format!(
                                                     "{}.booklet.pdf",
                                                     sanitize_filename(item_id)
@@ -4096,7 +4108,9 @@ fn qobuz_mp3_extra_tags(
         genre: owned(genre).map(|g| {
             crate::services::tag_writer::join_multi_value_genre(&g, &prefs.multi_value_separator)
         }),
-        label: owned(label).filter(|_| prefs.write_label),
+        label: owned(label).filter(|_| prefs.write_label).map(|l| {
+            crate::services::tag_writer::join_multi_value_label(&l, &prefs.multi_value_separator)
+        }),
         composer: owned(composer),
         musicbrainz_recording_id: owned(musicbrainz_recording_id)
             .filter(|_| prefs.write_musicbrainz_ids),
@@ -4150,6 +4164,14 @@ mod tests {
         assert_eq!(tags.label, None);
         assert_eq!(tags.musicbrainz_recording_id, None);
         assert_eq!(tags.composer, None);
+
+        let piped = crate::models::MetadataPreferences {
+            multi_value_separator: "|".to_string(),
+            ..Default::default()
+        };
+        let label = Some("Label A; Label B");
+        let tags = qobuz_mp3_extra_tags(&track, None, None, label, None, &piped);
+        assert_eq!(tags.label.as_deref(), Some("Label A|Label B"));
     }
     use crate::download::promotion::promote_by_verified_copy;
 

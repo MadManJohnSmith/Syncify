@@ -1,6 +1,6 @@
 <template>
   <aside
-    class="download-detail w-[340px] shrink-0 overflow-y-auto border-l border-line bg-base p-4 text-xs"
+    class="download-detail w-[340px] max-w-full shrink-0 overflow-y-auto border-l border-line bg-base p-4 text-xs"
     data-testid="download-detail"
     aria-label="Track details"
   >
