@@ -22,7 +22,7 @@ import re
 import shutil
 import string
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any
 
 # .env is loaded only in development runs (SYNCIFY_ENV=development);
 # release builds rely on the OS environment / keyring for credentials.
@@ -120,7 +120,7 @@ def _sanitize_unbalanced_braces(template: str) -> str:
     return ''.join(parts)
 
 
-def safe_format_template(template: str, tags: Dict[str, Any], fallback_filename: str = "") -> str:
+def safe_format_template(template: str, tags: dict[str, Any], fallback_filename: str = "") -> str:
     """
     Safely format a file/folder naming template using a tags dictionary.
 
@@ -171,7 +171,7 @@ def safe_format_template(template: str, tags: Dict[str, Any], fallback_filename:
     return "/".join(clean_components)
 
 
-def extract_tags(file_path: Path) -> Dict[str, Any]:
+def extract_tags(file_path: Path) -> dict[str, Any]:
     """Extract metadata tags from audio file."""
     tags = {
         "title": None,
@@ -259,7 +259,7 @@ def extract_tags(file_path: Path) -> Dict[str, Any]:
     return tags
 
 
-def format_path(pattern: str, tags: Dict[str, Any], file_path: Path) -> str:
+def format_path(pattern: str, tags: dict[str, Any], file_path: Path) -> str:
     """Format a path using the pattern and tags."""
     context = dict(tags) if tags else {}
     artist = sanitize_filename(tags.get("album_artist") or tags.get("artist") or "Unknown Artist")

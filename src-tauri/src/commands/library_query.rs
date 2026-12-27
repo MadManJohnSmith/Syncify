@@ -504,15 +504,6 @@ async fn metadata_score_sql(db: &SqlitePool) -> String {
 /// manda la columna en la relevancia.
 const FTS_BM25_WEIGHTS: &str = "10.0, 5.0, 3.0, 2.0, 1.0";
 
-/// Normaliza un ISRC: sin guiones ni espacios, en mayúsculas (la columna
-/// indexada aplica la misma normalización en los triggers de 0107).
-fn normalize_isrc(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !matches!(c, '-' | ' ' | '\t'))
-        .flat_map(char::to_uppercase)
-        .collect()
-}
-
 /// ¿Tiene forma de ISRC tras normalizar? 12 caracteres: 2 letras, 5
 /// alfanuméricos y 5 dígitos (CC-XXX-YY-NNNNN).
 fn looks_like_isrc(normalized: &str) -> bool {
@@ -534,7 +525,7 @@ fn looks_like_isrc(normalized: &str) -> bool {
 /// - los tokens sin ningún alfanumérico se descartan. `None` = texto sin
 ///   tokens de búsqueda: se comporta como texto vacío.
 pub(crate) fn build_fts_match_query(raw: &str) -> Option<String> {
-    let normalized = normalize_isrc(raw);
+    let normalized = crate::services::track_identity::normalize_isrc(raw);
     if looks_like_isrc(&normalized) {
         return Some(format!("\"{normalized}\""));
     }
@@ -564,7 +555,7 @@ fn search_plan(query: &LibraryQuery) -> Option<SearchPlan> {
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())?;
-    let normalized = normalize_isrc(text);
+    let normalized = crate::services::track_identity::normalize_isrc(text);
     let isrc_exact = looks_like_isrc(&normalized).then_some(normalized);
     let fts_query = build_fts_match_query(text)?;
     Some(SearchPlan {

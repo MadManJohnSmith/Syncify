@@ -10,7 +10,6 @@
  */
 import { getVersion } from '@tauri-apps/api/app'
 import { downloadDir } from '@tauri-apps/api/path'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { dashboardApi } from '@/api/dashboard'
 import { queueApi } from '@/api/queue'
 import { accountsApi } from '@/api/accounts'
@@ -77,12 +76,12 @@ export async function exportDiagnosticReport(): Promise<DiagnosticExportResult> 
   } catch {
     // Sin plugin de rutas se queda el nombre suelto; el diálogo manda igual.
   }
-  const target = await saveDialog({
+  const target = await toolsApi.pickSaveFilePath({
     title: 'Export diagnostic report',
     defaultPath,
     filters: [{ name: 'JSON', extensions: ['json'] }],
   })
   if (!target) return { status: 'cancelled' }
-  const bytes = await toolsApi.writeTextFile(target, JSON.stringify(report, null, 2))
-  return { status: 'saved', path: target, bytes }
+  const bytes = await toolsApi.writeTextFile(target.path, JSON.stringify(report, null, 2), target.grantToken)
+  return { status: 'saved', path: target.path, bytes }
 }

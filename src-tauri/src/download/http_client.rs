@@ -8,7 +8,7 @@ use reqwest::{header, Client, ClientBuilder, Response, StatusCode};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 use syncify_core_domain::url_guard::{
     check_ip_allowed, redact_url_queries, validate_resolved_ips, validate_url_syntax,
@@ -52,9 +52,8 @@ pub fn get_user_agent() -> &'static str {
 }
 
 // Centralized Global HTTP Client Singleton
-lazy_static::lazy_static! {
-    pub static ref SHARED_HTTP_CLIENT: Client = build_central_http_client(DEFAULT_TIMEOUT);
-}
+pub static SHARED_HTTP_CLIENT: LazyLock<Client> =
+    LazyLock::new(|| build_central_http_client(DEFAULT_TIMEOUT));
 
 /// DNS resolver that rejects any host resolving to loopback, link-local,
 /// RFC 1918 private, CGNAT, IPv6 ULA, or other non-global addresses at connect
@@ -526,13 +525,16 @@ impl RateLimiter {
 }
 
 // Default rate limiters for each service
-lazy_static::lazy_static! {
-    pub static ref QOBUZ_LIMITER: RateLimiter = RateLimiter::with_service_name("qobuz");
-    pub static ref TIDAL_LIMITER: RateLimiter = RateLimiter::with_service_name("tidal");
-    pub static ref AMAZON_LIMITER: RateLimiter = RateLimiter::with_service_name("amazon");
-    pub static ref SONGLINK_LIMITER: RateLimiter = RateLimiter::with_service_name("songlink");
-    pub static ref LRCLIB_LIMITER: RateLimiter = RateLimiter::with_service_name("lrclib");
-}
+pub static QOBUZ_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("qobuz"));
+pub static TIDAL_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("tidal"));
+pub static AMAZON_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("amazon"));
+pub static SONGLINK_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("songlink"));
+pub static LRCLIB_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("lrclib"));
 
 #[cfg(test)]
 mod tests {
