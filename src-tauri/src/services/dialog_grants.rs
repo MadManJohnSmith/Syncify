@@ -397,7 +397,7 @@ fn directory_grant_contains(canonical_base: &Path, target_path: &Path) -> bool {
         let norm = |p: &Path| {
             PathBuf::from(strip_windows_verbatim_prefix(&p.to_string_lossy()).replace('/', r"\"))
         };
-        return norm(target_path).starts_with(norm(canonical_base));
+        norm(target_path).starts_with(norm(canonical_base))
     }
 
     #[cfg(not(windows))]
