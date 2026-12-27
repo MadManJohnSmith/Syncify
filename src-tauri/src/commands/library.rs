@@ -116,6 +116,10 @@ pub struct TrackMetadata {
     pub release_date: Option<String>,
     #[sqlx(default)]
     pub total_tracks: Option<i32>,
+    /// Corazón de la pista, para el reproductor.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub is_favorite: bool,
     #[sqlx(default)]
     pub total_discs: Option<i32>,
     #[sqlx(default)]
@@ -200,7 +204,8 @@ pub(crate) async fn fetch_track_metadata(
             d.bit_depth,
             d.sample_rate,
             d.downloaded_at,
-            al.animated_cover_path
+            al.animated_cover_path,
+            COALESCE(t.is_favorite, 0) <> 0 as is_favorite
         FROM tracks t
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN downloads d ON d.track_id = t.id
@@ -1025,6 +1030,9 @@ pub struct ArtistAppearanceTrack {
     pub album_artist: Option<String>,
     pub duration_ms: Option<i64>,
     pub role: Option<String>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug)]
@@ -1161,7 +1169,8 @@ pub async fn fetch_artist_appearances(
              JOIN album_artists aa ON ar.id = aa.artist_id
              WHERE aa.album_id = al.id AND aa.is_primary = 1) as album_artist,
             t.duration_ms,
-            ta.role
+            ta.role,
+            COALESCE(t.explicit, 0) <> 0 as explicit
         FROM tracks t
         JOIN track_artists ta ON ta.track_id = t.id AND ta.artist_id = ?
         LEFT JOIN albums al ON al.id = t.album_id
@@ -1216,6 +1225,9 @@ pub struct AlbumTrack {
     pub duration_ms: Option<i64>,
     pub track_number: Option<i64>,
     pub disc_number: Option<i64>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
 }
 
 /// Retrieve album details and tracks
@@ -1456,6 +1468,7 @@ async fn release_track_rows(
             t.duration_ms,
             {track_number} as track_number,
             {disc_number} as disc_number,
+            COALESCE(t.explicit, 0) <> 0 as explicit,
             t.genre
         FROM tracks t
         WHERE (t.album_id IN ({ids})
@@ -2019,6 +2032,11 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "track_merges",
     "track_duplicate_dismissals",
     "empty_upc_album_decisions",
+    // 0167: elecciones de edición e historial de exportación de esta biblioteca.
+    "album_edition_preferences",
+    "album_edition_track_choices",
+    "album_export_items",
+    "album_export_operations",
     "track_album_links",
     "edition_item_tracks",
     "edition_provider_items",
@@ -2365,7 +2383,23 @@ pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, 
             (SELECT COALESCE(SUM(d.file_size_bytes), 0) FROM playlist_tracks pt
              JOIN downloads d ON d.track_id = pt.track_id WHERE pt.playlist_id = p.id) AS downloaded_size_bytes,
             (SELECT GROUP_CONCAT(DISTINCT s2.name) FROM playlist_sources ps
-             JOIN services s2 ON s2.id = ps.service_id WHERE ps.playlist_id = p.id) AS linked_services
+             JOIN services s2 ON s2.id = ps.service_id WHERE ps.playlist_id = p.id) AS linked_services,
+            NULLIF((
+                SELECT head.playlist_id
+                FROM playlist_canonical_members me
+                JOIN playlist_canonical_members head ON head.canonical_id = me.canonical_id
+                JOIN playlists hp ON hp.id = head.playlist_id AND hp.deleted_at IS NULL
+                WHERE me.playlist_id = p.id
+                  AND EXISTS (
+                      SELECT 1 FROM playlist_duplicate_reviews r
+                      JOIN playlist_canonical_members l
+                        ON l.playlist_id = r.playlist_low_id AND l.canonical_id = me.canonical_id
+                      JOIN playlist_canonical_members h
+                        ON h.playlist_id = r.playlist_high_id AND h.canonical_id = me.canonical_id
+                      WHERE r.status = 'merged')
+                ORDER BY COALESCE(hp.created_at, '9999-12-31 23:59:59'), hp.id
+                LIMIT 1
+            ), p.id) AS merged_into
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id
@@ -2851,22 +2885,41 @@ pub async fn show_in_folder(state: State<'_, AppState>, track_id: i64) -> Result
 /// "execute any local path" entry point reachable from the webview.
 const OPENABLE_SIDECAR_EXTENSIONS: [&str; 7] = ["pdf", "jpg", "jpeg", "png", "webp", "mp4", "lrc"];
 
-/// Open a local sidecar file (booklet PDF, cover image/video, lyrics) with the
-/// system's default application. Only existing files with a known sidecar
-/// extension are accepted; everything else is refused with an honest message.
-#[tauri::command]
-pub async fn open_local_sidecar(path: String) -> Result<(), String> {
-    let trimmed = path.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("There is no file to open".to_string());
+fn has_disallowed_windows_prefix(path: &std::path::Path) -> bool {
+    for component in path.components() {
+        if let std::path::Component::Prefix(prefix) = component {
+            if matches!(
+                prefix.kind(),
+                std::path::Prefix::UNC(..)
+                    | std::path::Prefix::VerbatimUNC(..)
+                    | std::path::Prefix::DeviceNS(..)
+            ) {
+                return true;
+            }
+        }
     }
 
-    let candidate = std::path::Path::new(&trimmed);
-    if !candidate.is_file() {
-        return Err(format!("El archivo no existe: {}", trimmed));
+    // On non-Windows platforms, std::path::Path does not parse Windows UNC or
+    // device-namespace prefixes into Component::Prefix; reject them explicitly
+    // before touching the filesystem.
+    let raw = path.to_string_lossy();
+    if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\unc\"))
+        || raw.starts_with(r"\\.\")
+        || raw.starts_with("//")
+    {
+        return true;
+    }
+    if raw.starts_with(r"\\") && !raw.starts_with(r"\\?\") {
+        return true;
     }
 
-    let extension = candidate
+    false
+}
+
+fn has_allowed_sidecar_extension(path: &std::path::Path) -> Result<(), String> {
+    let extension = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
@@ -2877,9 +2930,186 @@ pub async fn open_local_sidecar(path: String) -> Result<(), String> {
             extension
         ));
     }
+    Ok(())
+}
 
-    tracing::info!("open_local_sidecar: abriendo {}", trimmed);
-    opener::open(candidate).map_err(|e| format!("No se pudo abrir el archivo: {}", e))
+/// Validates that a local sidecar path is safe to hand to the OS default
+/// handler: non-empty, non-UNC/device, absolute, free of `..` traversal,
+/// non-hidden, carrying an allowed sidecar extension on both the requested
+/// path and its canonical target, pointing to an existing regular file, and
+/// confined inside at least one canonicalized allowed root directory.
+pub(crate) fn validate_safe_sidecar_open_path_with_bases(
+    path: &std::path::Path,
+    allowed_bases: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    // 1. Reject empty or whitespace-only paths before touching the filesystem.
+    if path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty()) {
+        return Err("There is no file to open".to_string());
+    }
+
+    // 2. Reject Windows UNC and device prefixes before any filesystem I/O
+    //    (prevents outbound SMB auth attempts on Windows).
+    if has_disallowed_windows_prefix(path) {
+        return Err("Access denied: UNC and device paths are not allowed".to_string());
+    }
+
+    // 3. Must be an absolute path.
+    if !path.is_absolute() {
+        return Err("Access denied: the path must be absolute".to_string());
+    }
+
+    // 4. Reject path traversal segments (`..`).
+    for component in path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err("Access denied: the path can't contain '..'".to_string());
+        }
+    }
+
+    // 5. Reject protected system/credential folders.
+    if crate::commands::tools::is_protected_system_path(path) {
+        return Err("Access denied: this is a protected system folder".to_string());
+    }
+
+    // 6. Reject hidden filenames starting with `.`.
+    let file_name = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
+    if file_name.starts_with('.') {
+        return Err("Access denied: hidden files can't be opened".to_string());
+    }
+
+    // 7. Enforce sidecar extension allowlist on the requested path.
+    has_allowed_sidecar_extension(path)?;
+
+    // 8. Canonicalize and verify target is an existing regular file.
+    let canonical_path = std::fs::canonicalize(path)
+        .map_err(|_| format!("El archivo no existe: {}", path.display()))?;
+    if !canonical_path.is_file() {
+        return Err(format!("El archivo no existe: {}", path.display()));
+    }
+
+    // 9. Re-check protected folders, hidden filename, and extension on the
+    //    canonical target (blocks symlinks redirecting to hidden or disallowed files).
+    if crate::commands::tools::is_protected_system_path(&canonical_path) {
+        return Err("Access denied: this is a protected system folder".to_string());
+    }
+    let canonical_name = canonical_path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
+    if canonical_name.starts_with('.') {
+        return Err("Access denied: hidden files can't be opened".to_string());
+    }
+    has_allowed_sidecar_extension(&canonical_path)?;
+
+    // 10. Require the canonical path to stay inside at least one canonicalized allowed root.
+    if allowed_bases.is_empty() {
+        return Err("Access denied: no allowed directories configured".to_string());
+    }
+    let canonical_bases: Vec<std::path::PathBuf> = allowed_bases
+        .iter()
+        .filter_map(|base| std::fs::canonicalize(base).ok())
+        .collect();
+    if !canonical_bases
+        .iter()
+        .any(|base| canonical_path.starts_with(base))
+    {
+        return Err(
+            "Access denied: sidecar path is outside allowed library directories".to_string(),
+        );
+    }
+
+    Ok(canonical_path)
+}
+
+/// Collects the allowed root directories for opening local sidecars:
+/// default user/app directories (matching lyrics confinement), configured
+/// library/download directories in settings, and parent directories (plus
+/// multi-disc album roots) of known downloaded tracks.
+pub(crate) async fn get_allowed_sidecar_open_directories(db: &DbPool) -> Vec<std::path::PathBuf> {
+    let mut bases = crate::commands::lyrics::get_allowed_lyrics_read_directories();
+
+    let push_dir = |bases: &mut Vec<std::path::PathBuf>, dir: &std::path::Path| {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            bases.push(canon);
+        }
+        bases.push(dir.to_path_buf());
+    };
+
+    if let Ok(Some(base_folder)) = sqlx::query_scalar::<_, String>(
+        "SELECT base_folder FROM folder_settings WHERE id = 1 AND base_folder IS NOT NULL AND TRIM(base_folder) != ''",
+    )
+    .fetch_optional(db)
+    .await
+    {
+        let trimmed = base_folder.trim();
+        if !trimmed.is_empty() {
+            push_dir(&mut bases, std::path::Path::new(trimmed));
+        }
+    }
+
+    if let Ok(setting_paths) = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM settings WHERE key IN ('dl_download_path', 'download_dir', 'download_path') AND value IS NOT NULL AND TRIM(value) != ''",
+    )
+    .fetch_all(db)
+    .await
+    {
+        for raw in setting_paths {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                push_dir(&mut bases, std::path::Path::new(trimmed));
+            }
+        }
+    }
+
+    if let Ok(download_paths) = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT file_path FROM downloads WHERE file_path IS NOT NULL AND TRIM(file_path) != ''",
+    )
+    .fetch_all(db)
+    .await
+    {
+        for raw in download_paths {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(parent) = std::path::Path::new(trimmed).parent() {
+                push_dir(&mut bases, parent);
+                // Multi-disc albums place booklets at the album root above `Disc N` / `CD N`.
+                if let Some(name) = parent.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.starts_with("disc") || lower.starts_with("cd") {
+                        if let Some(album_root) = parent.parent() {
+                            push_dir(&mut bases, album_root);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    bases.sort();
+    bases.dedup();
+    bases
+}
+
+/// Open a local sidecar file (booklet PDF, cover image/video, lyrics) with the
+/// system's default application. Only canonicalized existing regular files with
+/// a known sidecar extension inside allowed library/download roots are accepted.
+#[tauri::command]
+pub async fn open_local_sidecar(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("There is no file to open".to_string());
+    }
+
+    let allowed_bases = get_allowed_sidecar_open_directories(&state.db).await;
+    let canonical_path =
+        validate_safe_sidecar_open_path_with_bases(std::path::Path::new(trimmed), &allowed_bases)?;
+
+    tracing::info!("open_local_sidecar: abriendo {}", canonical_path.display());
+    opener::open(&canonical_path).map_err(|e| format!("No se pudo abrir el archivo: {}", e))
 }
 
 #[cfg(test)]
@@ -3925,6 +4155,203 @@ mod library_tests {
                 "{ext} must never be handed to the OS handler"
             );
         }
+    }
+
+    #[test]
+    fn open_local_sidecar_allows_valid_sidecar_inside_allowed_root() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let album = root.path().join("Artist").join("Album");
+        std::fs::create_dir_all(&album).expect("create album dir");
+        let booklet = album.join("booklet.PDF");
+        std::fs::write(&booklet, b"%PDF-1.4").expect("write booklet");
+
+        let allowed = vec![root.path().to_path_buf()];
+        let resolved = validate_safe_sidecar_open_path_with_bases(&booklet, &allowed)
+            .expect("valid sidecar inside allowed root must succeed");
+
+        assert_eq!(resolved, std::fs::canonicalize(&booklet).unwrap());
+    }
+
+    #[test]
+    fn open_local_sidecar_rejects_out_of_tree_pdf() {
+        let allowed_root = tempfile::tempdir().expect("allowed tempdir");
+        let outside_root = tempfile::tempdir().expect("outside tempdir");
+        let outside_pdf = outside_root.path().join("secret.pdf");
+        std::fs::write(&outside_pdf, b"%PDF-1.4").expect("write outside pdf");
+
+        let allowed = vec![allowed_root.path().to_path_buf()];
+        let err = validate_safe_sidecar_open_path_with_bases(&outside_pdf, &allowed)
+            .expect_err("out-of-tree pdf must be rejected");
+        assert!(
+            err.contains("outside allowed"),
+            "unexpected error for out-of-tree pdf: {err}"
+        );
+    }
+
+    #[test]
+    fn open_local_sidecar_rejects_empty_relative_and_traversal_paths() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let booklet = root.path().join("booklet.pdf");
+        std::fs::write(&booklet, b"%PDF-1.4").expect("write booklet");
+        let allowed = vec![root.path().to_path_buf()];
+
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(std::path::Path::new(""), &allowed).is_err()
+        );
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(std::path::Path::new("   "), &allowed)
+                .is_err()
+        );
+        assert!(validate_safe_sidecar_open_path_with_bases(
+            std::path::Path::new("booklet.pdf"),
+            &allowed
+        )
+        .is_err());
+
+        let traversal = root.path().join("sub").join("..").join("booklet.pdf");
+        let err = validate_safe_sidecar_open_path_with_bases(&traversal, &allowed)
+            .expect_err("path with '..' must be rejected");
+        assert!(
+            err.contains(".."),
+            "unexpected error for traversal path: {err}"
+        );
+    }
+
+    #[test]
+    fn open_local_sidecar_rejects_hidden_files_directories_and_disallowed_extensions() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let allowed = vec![root.path().to_path_buf()];
+
+        let hidden = root.path().join(".hidden.pdf");
+        std::fs::write(&hidden, b"%PDF-1.4").expect("write hidden pdf");
+        let err = validate_safe_sidecar_open_path_with_bases(&hidden, &allowed)
+            .expect_err("hidden file must be rejected");
+        assert!(
+            err.contains("hidden"),
+            "unexpected error for hidden file: {err}"
+        );
+
+        let dir_pdf = root.path().join("folder.pdf");
+        std::fs::create_dir(&dir_pdf).expect("create dir.pdf");
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(&dir_pdf, &allowed).is_err(),
+            "directory with .pdf suffix must be rejected"
+        );
+
+        let script = root.path().join("payload.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").expect("write script");
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(&script, &allowed).is_err(),
+            "disallowed extension must be rejected"
+        );
+    }
+
+    #[test]
+    fn open_local_sidecar_rejects_windows_unc_and_device_paths() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let allowed = vec![root.path().to_path_buf()];
+
+        for unc in [
+            r"\\attacker\share\booklet.pdf",
+            r"\\?\UNC\attacker\share\booklet.pdf",
+            r"\\.\C:\Users\victim\booklet.pdf",
+            "//attacker/share/booklet.pdf",
+        ] {
+            let err =
+                validate_safe_sidecar_open_path_with_bases(std::path::Path::new(unc), &allowed)
+                    .expect_err(&format!("UNC/device path must be rejected: {unc}"));
+            assert!(
+                err.contains("UNC"),
+                "unexpected error for UNC/device path {unc}: {err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_local_sidecar_rejects_symlink_escaping_root_or_changing_extension() {
+        use std::os::unix::fs::symlink;
+
+        let allowed_root = tempfile::tempdir().expect("allowed tempdir");
+        let outside_root = tempfile::tempdir().expect("outside tempdir");
+        let allowed = vec![allowed_root.path().to_path_buf()];
+
+        // 1. Symlink inside allowed root pointing to a .pdf outside allowed root.
+        let outside_pdf = outside_root.path().join("outside.pdf");
+        std::fs::write(&outside_pdf, b"%PDF-1.4").expect("write outside pdf");
+        let escape_link = allowed_root.path().join("escape.pdf");
+        symlink(&outside_pdf, &escape_link).expect("create escape symlink");
+        let err = validate_safe_sidecar_open_path_with_bases(&escape_link, &allowed)
+            .expect_err("symlink escaping root must be rejected");
+        assert!(
+            err.contains("outside allowed"),
+            "unexpected error for escaping symlink: {err}"
+        );
+
+        // 2. Symlink inside allowed root with .pdf name pointing to a .sh file inside root.
+        let script = allowed_root.path().join("script.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").expect("write script");
+        let ext_swap_link = allowed_root.path().join("innocent.pdf");
+        symlink(&script, &ext_swap_link).expect("create ext-swap symlink");
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(&ext_swap_link, &allowed).is_err(),
+            "symlink redirecting to disallowed extension must be rejected"
+        );
+
+        // 3. Symlink inside allowed root pointing to a hidden file inside root.
+        let hidden = allowed_root.path().join(".secret.pdf");
+        std::fs::write(&hidden, b"%PDF-1.4").expect("write hidden pdf");
+        let hidden_link = allowed_root.path().join("visible.pdf");
+        symlink(&hidden, &hidden_link).expect("create hidden symlink");
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(&hidden_link, &allowed).is_err(),
+            "symlink redirecting to hidden file must be rejected"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_local_sidecar_allowed_directories_include_settings_and_downloaded_tracks() {
+        let pool = setup_test_db().await;
+        let configured_root = tempfile::tempdir().expect("configured root");
+        let custom_album_root = tempfile::tempdir().expect("custom album root");
+        let disc_dir = custom_album_root.path().join("Disc 1");
+        std::fs::create_dir_all(&disc_dir).expect("create Disc 1");
+
+        let track_path = disc_dir.join("01 - Track.flac");
+        std::fs::write(&track_path, b"fLaC").expect("write track");
+        let album_booklet = custom_album_root.path().join("booklet.pdf");
+        std::fs::write(&album_booklet, b"%PDF-1.4").expect("write booklet");
+        let configured_booklet = configured_root.path().join("cover.jpg");
+        std::fs::write(&configured_booklet, b"jpg").expect("write cover");
+
+        sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
+            .bind(configured_root.path().to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .expect("update folder_settings");
+
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Sidecar Track') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .expect("insert track");
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+            .bind(track_id)
+            .bind(track_path.to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .expect("insert download");
+
+        let allowed = get_allowed_sidecar_open_directories(&pool).await;
+
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(&configured_booklet, &allowed).is_ok(),
+            "sidecar in configured folder_settings.base_folder must be allowed"
+        );
+        assert!(
+            validate_safe_sidecar_open_path_with_bases(&album_booklet, &allowed).is_ok(),
+            "sidecar at multi-disc album root of downloaded track must be allowed"
+        );
     }
 }
 

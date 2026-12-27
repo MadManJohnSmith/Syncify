@@ -784,6 +784,14 @@ pub async fn perform_reset_account_sync_data(
         .map_err(|e| e.to_string())?
         .rows_affected() as i64;
 
+    // Stale memberships would keep a favorite alive when another account is
+    // removed later (L-66). `release_account_favorites` has already read them.
+    sqlx::query("DELETE FROM library_memberships WHERE account_id = ?")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
     // Cross-service playlist links are account-scoped; delete them explicitly
     // before the playlists they may point at.
     sqlx::query("DELETE FROM playlist_sources WHERE account_id = ?")

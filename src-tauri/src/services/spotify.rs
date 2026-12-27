@@ -327,6 +327,8 @@ pub const SPOTIFY_SCOPES: &[&str] = &[
     // tokens granted without it get 403 "Insufficient client scope" on that
     // endpoint.
     "user-follow-read",
+    // Seguir o dejar de seguir artistas (corazón de artista).
+    "user-follow-modify",
     // #888: enviar playlists a la cuenta. Un token emitido antes de pedirlos
     // recibe 403 y hay que volver a conectar la cuenta.
     "playlist-modify-private",
@@ -349,6 +351,16 @@ pub fn spotify_can_write_playlists(credentials: &serde_json::Value) -> bool {
     SPOTIFY_PLAYLIST_WRITE_SCOPES
         .iter()
         .all(|scope| granted.contains(scope))
+}
+
+/// Si el `scope` guardado permite seguir artistas. Sin `scope` guardado, no:
+/// esas credenciales son anteriores a pedirlo.
+pub fn spotify_can_follow(credentials: &serde_json::Value) -> bool {
+    credentials["scope"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .any(|scope| scope == "user-follow-modify")
 }
 
 /// Scope guardado con la credencial de la cuenta (`account_id` 0: la única que

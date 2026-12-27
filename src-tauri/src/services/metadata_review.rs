@@ -147,6 +147,8 @@ impl ReviewStatusFilter {
 pub struct MetadataReview {
     pub id: i64,
     pub track_id: i64,
+    pub track_title: Option<String>,
+    pub track_artist: Option<String>,
     pub field: String,
     pub service_id: i64,
     pub service_name: String,
@@ -336,8 +338,13 @@ pub async fn list_reviews(
         "SELECT r.id, r.track_id, r.field, r.service_id, s.name AS service_name, \
                 r.account_id, a.display_name AS account_name, r.service_track_id, \
                 r.local_value, r.provider_value, r.status, r.resolved_value, \
-                r.created_at, r.updated_at, r.resolved_at \
+                r.created_at, r.updated_at, r.resolved_at, t.title AS track_title, \
+                (SELECT ar.name FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id \
+                 WHERE ta.track_id = r.track_id \
+                 ORDER BY CASE WHEN ta.role = 'primary' THEN 0 ELSE 1 END, ar.name LIMIT 1) \
+                    AS track_artist \
          FROM metadata_reviews r \
+         LEFT JOIN tracks t ON t.id = r.track_id \
          JOIN services s ON s.id = r.service_id \
          LEFT JOIN accounts a ON a.id = r.account_id \
          WHERE {} AND (?1 IS NULL OR r.track_id = ?1) \
