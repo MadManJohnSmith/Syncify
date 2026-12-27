@@ -46,17 +46,79 @@ function coalescedProbe(command: string): Promise<BridgeResult> {
     return request
 }
 
+export interface DialogFilter {
+    name: string
+    extensions: string[]
+}
+
+export interface DialogPathOptions {
+    title?: string
+    defaultPath?: string
+    filters?: DialogFilter[]
+}
+
+export interface DialogPathSelection {
+    path: string
+    grantToken: string
+}
+
+function normalizeDialogSelection(raw: unknown): DialogPathSelection | null {
+    if (!raw || typeof raw !== 'object') return null
+    const rec = raw as Record<string, unknown>
+    const path = typeof rec.path === 'string' ? rec.path : ''
+    const grantToken =
+        typeof rec.grantToken === 'string'
+            ? rec.grantToken
+            : typeof rec.grant_token === 'string'
+              ? rec.grant_token
+              : ''
+    if (!path || !grantToken) return null
+    return { path, grantToken }
+}
+
 export const toolsApi = {
     checkFfmpeg: async (): Promise<BridgeResult> => coalescedProbe('check_ffmpeg_available'),
 
     checkFingerprint: async (): Promise<BridgeResult> => coalescedProbe('check_fingerprint_available'),
 
     /**
-     * Persist UTF-8 text to a user-resolved path (dialog plugin on the caller).
+     * Open the native OS save-file dialog from the Rust backend and return the
+     * selected path paired with a single-use backend write grant token.
+     */
+    pickSaveFilePath: async (options?: DialogPathOptions): Promise<DialogPathSelection | null> => {
+        const raw = await invoke<unknown>('pick_save_file_path', { options: options ?? null })
+        return normalizeDialogSelection(raw)
+    },
+
+    /**
+     * Open the native OS open-file dialog from the Rust backend and return the
+     * selected path paired with a single-use backend read grant token.
+     */
+    pickOpenFilePath: async (options?: DialogPathOptions): Promise<DialogPathSelection | null> => {
+        const raw = await invoke<unknown>('pick_open_file_path', { options: options ?? null })
+        return normalizeDialogSelection(raw)
+    },
+
+    /**
+     * Open the native OS folder picker from the Rust backend and return the
+     * selected folder path paired with a short-lived backend write directory grant token.
+     */
+    pickExportDirectoryPath: async (options?: DialogPathOptions): Promise<DialogPathSelection | null> => {
+        const raw = await invoke<unknown>('pick_export_directory_path', { options: options ?? null })
+        return normalizeDialogSelection(raw)
+    },
+
+    /**
+     * Persist UTF-8 text to a destination path (either inside default allowed
+     * directories or authorized by a backend dialog grant token).
      * Returns the number of bytes written by the backend command.
      */
-    writeTextFile: async (path: string, contents: string): Promise<number> => {
-        const written = await invoke<unknown>('write_text_file', { path, contents })
+    writeTextFile: async (path: string, contents: string, grantToken?: string | null): Promise<number> => {
+        const written = await invoke<unknown>('write_text_file', {
+            path,
+            contents,
+            grantToken: grantToken ?? null,
+        })
         return typeof written === 'number' ? written : 0
     },
 

@@ -11,6 +11,8 @@ name: Mutants
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   mutants:
     name: Mutation testing (${{ matrix.crate }})
@@ -26,15 +28,15 @@ jobs:
         - syncify-fmp4-flac
         - syncify-flac-writer
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     - name: Instalar toolchain Rust fijado 1.98.1
-      uses: dtolnay/rust-toolchain@1.98.1
+      uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
     - name: Instalar cargo-mutants fijado
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
       with:
         tool: cargo-mutants@25.3.1
     - name: Cache de artefactos cargo
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         workspaces: ". -> target"
         shared-key: mutants-${{ matrix.crate }}
@@ -51,7 +53,7 @@ jobs:
         sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
     - name: Cache de paquetes apt descargados
       if: matrix.crate == 'syncify-flac-writer'
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: /var/cache/apt/archives
         key: apt-v1-mutants-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
@@ -65,7 +67,7 @@ jobs:
       run: tools/mutants.sh --no-gate "${{ matrix.crate }}"
     - name: Subir salidas del crate
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: mutants-${{ matrix.crate }}
         path: |
@@ -87,9 +89,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     - name: Descargar salidas de los crates
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         pattern: mutants-*
         path: mutants-out
@@ -140,7 +142,7 @@ jobs:
       run: cat mutants-out/MUTANTS.md >> "$GITHUB_STEP_SUMMARY" || true
     - name: Subir informe y salidas combinadas
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: mutants
         path: |

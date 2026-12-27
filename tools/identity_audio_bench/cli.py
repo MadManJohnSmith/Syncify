@@ -127,7 +127,7 @@ def command_freeze(arguments: argparse.Namespace) -> int:
             return 1
         print(f"congelado: {len(freeze.manifest_paths(root))} fichero(s) verificados")
         return 0
-    date = arguments.date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    date = arguments.date or dt.datetime.now(dt.UTC).strftime("%Y-%m-%d")
     target = root / freeze.FREEZE_REL
     target.write_text(freeze.render(root, date), encoding="utf-8")
     print(f"escrito {freeze.FREEZE_REL}: {len(freeze.manifest_paths(root))} fichero(s)")
