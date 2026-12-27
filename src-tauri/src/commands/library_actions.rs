@@ -1083,18 +1083,25 @@ fn parse_metadata_edit(fields: &BTreeMap<String, Value>) -> Result<ParsedMetadat
             MetadataFieldRule::Editable(field) => {
                 let value = parse_metadata_field_value(field, key, value)?;
                 if parsed.fields.insert(field, value).is_some() {
-                    return Err(format!(
-                        "el campo '{}' llega más de una vez con alias distintos",
+                    return Err(crate::ipc_error::IpcError::new(
+                        crate::ipc_error::IpcErrorCode::MetadataFieldDuplicateAlias,
+                    )
+                    .with_param("field", field.as_str())
+                    .with_detail(format!(
+                        "duplicate alias for metadata field '{}'",
                         field.as_str()
-                    ));
+                    ))
+                    .into_ipc_json("parse_metadata_edit"));
                 }
             }
             MetadataFieldRule::Protected => parsed.protected.push(key.clone()),
             MetadataFieldRule::Unknown => {
-                return Err(format!(
-                    "campo de metadatos desconocido '{key}'; la edición por lotes solo acepta \
-                     title, artist, album, year, genre, label, track_number, disc_number y explicit"
-                ));
+                return Err(crate::ipc_error::IpcError::new(
+                    crate::ipc_error::IpcErrorCode::MetadataFieldUnknown,
+                )
+                .with_param("field", key)
+                .with_detail(format!("unknown batch metadata field '{key}'"))
+                .into_ipc_json("parse_metadata_edit"));
             }
         }
     }
@@ -1106,6 +1113,8 @@ fn parse_metadata_field_value(
     key: &str,
     value: &Value,
 ) -> Result<MetadataFieldValue, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     match field {
         EditableMetadataField::Title
         | EditableMetadataField::Artist
@@ -1114,26 +1123,48 @@ fn parse_metadata_field_value(
         | EditableMetadataField::Label => {
             let text = value
                 .as_str()
-                .ok_or_else(|| format!("el campo '{key}' debe ser texto"))?
+                .ok_or_else(|| {
+                    IpcError::new(IpcErrorCode::MetadataFieldInvalidText)
+                        .with_param("field", key)
+                        .with_detail(format!("metadata field '{key}' must be text"))
+                        .into_ipc_json("parse_metadata_field_value")
+                })?
                 .trim();
             if text.is_empty() {
-                return Err(format!("The field '{key}' can't be empty"));
+                return Err(IpcError::new(IpcErrorCode::MetadataFieldEmpty)
+                    .with_param("field", key)
+                    .with_detail(format!("metadata field '{key}' cannot be empty"))
+                    .into_ipc_json("parse_metadata_field_value"));
             }
             Ok(MetadataFieldValue::Text(text.to_string()))
         }
         EditableMetadataField::Year => {
-            let year = metadata_integer(value)
-                .ok_or_else(|| format!("el campo '{key}' debe ser un año numérico"))?;
+            let year = metadata_integer(value).ok_or_else(|| {
+                IpcError::new(IpcErrorCode::MetadataFieldInvalidYear)
+                    .with_param("field", key)
+                    .with_detail(format!("metadata field '{key}' must be a numeric year"))
+                    .into_ipc_json("parse_metadata_field_value")
+            })?;
             if !(1000..=9999).contains(&year) {
-                return Err(format!("The year {year} must be between 1000 and 9999"));
+                return Err(IpcError::new(IpcErrorCode::MetadataFieldYearOutOfRange)
+                    .with_param("field", key)
+                    .with_detail(format!("year {year} out of range 1000..=9999"))
+                    .into_ipc_json("parse_metadata_field_value"));
             }
             Ok(MetadataFieldValue::Number(year))
         }
         EditableMetadataField::TrackNumber | EditableMetadataField::DiscNumber => {
-            let number = metadata_integer(value)
-                .ok_or_else(|| format!("el campo '{key}' debe ser un número entero"))?;
+            let number = metadata_integer(value).ok_or_else(|| {
+                IpcError::new(IpcErrorCode::MetadataFieldInvalidInteger)
+                    .with_param("field", key)
+                    .with_detail(format!("metadata field '{key}' must be an integer"))
+                    .into_ipc_json("parse_metadata_field_value")
+            })?;
             if !(0..=i32::MAX as i64).contains(&number) {
-                return Err(format!("The field '{key}' is out of range: {number}"));
+                return Err(IpcError::new(IpcErrorCode::MetadataFieldOutOfRange)
+                    .with_param("field", key)
+                    .with_detail(format!("metadata field '{key}' out of range: {number}"))
+                    .into_ipc_json("parse_metadata_field_value"));
             }
             Ok(MetadataFieldValue::Number(number))
         }
@@ -1145,9 +1176,15 @@ fn parse_metadata_field_value(
             Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
                 "true" | "1" => Ok(MetadataFieldValue::Bool(true)),
                 "false" | "0" => Ok(MetadataFieldValue::Bool(false)),
-                _ => Err(format!("el campo '{key}' debe ser booleano")),
+                _ => Err(IpcError::new(IpcErrorCode::MetadataFieldInvalidBoolean)
+                    .with_param("field", key)
+                    .with_detail(format!("metadata field '{key}' must be boolean"))
+                    .into_ipc_json("parse_metadata_field_value")),
             },
-            _ => Err(format!("el campo '{key}' debe ser booleano")),
+            _ => Err(IpcError::new(IpcErrorCode::MetadataFieldInvalidBoolean)
+                .with_param("field", key)
+                .with_detail(format!("metadata field '{key}' must be boolean"))
+                .into_ipc_json("parse_metadata_field_value")),
         },
     }
 }
@@ -1256,7 +1293,13 @@ async fn plan_metadata_edit(
     .bind(track_id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| format!("metadata edit: no se pudo leer la pista {track_id}: {e}"))?;
+    .map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::MetadataUpdateFailed)
+            .with_detail(format!(
+                "metadata edit: failed to read track {track_id}: {e}"
+            ))
+            .into_ipc_json("plan_metadata_edit")
+    })?;
     let Some(snapshot) = snapshot else {
         return Ok(MetadataEditDecision::Missing);
     };
@@ -1276,7 +1319,13 @@ async fn plan_metadata_edit(
     .bind(track_id)
     .fetch_all(&mut *conn)
     .await
-    .map_err(|e| format!("metadata edit: no se pudieron leer las revisiones: {e}"))?;
+    .map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::MetadataUpdateFailed)
+            .with_detail(format!(
+                "metadata edit: failed to read reviews for {track_id}: {e}"
+            ))
+            .into_ipc_json("plan_metadata_edit")
+    })?;
 
     let mut plan = MetadataEditPlan::default();
     let mut blocked_review = false;
@@ -1456,12 +1505,19 @@ async fn apply_metadata_plan(
         }
     }
     update.push(" WHERE id = ").push_bind(track_id);
-    let updated =
-        update.build().execute(&mut *conn).await.map_err(|e| {
-            format!("metadata edit: no se pudo actualizar la pista {track_id}: {e}")
-        })?;
+    let updated = update.build().execute(&mut *conn).await.map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::MetadataUpdateFailed)
+            .with_detail(format!(
+                "metadata edit: failed to update track {track_id}: {e}"
+            ))
+            .into_ipc_json("apply_metadata_edit_plan")
+    })?;
     if updated.rows_affected() == 0 {
-        return Err(format!("metadata edit: la pista {track_id} ya no existe"));
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::MetadataTrackNotFound,
+        )
+        .with_detail(format!("metadata edit: track {track_id} no longer exists"))
+        .into_ipc_json("apply_metadata_edit_plan"));
     }
 
     if let Some(name) = artist {
@@ -1481,6 +1537,8 @@ async fn apply_metadata_artist(
     track_id: i64,
     name: &str,
 ) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let artist_id = find_or_create_metadata_artist(conn, name).await?;
     sqlx::query(
         "DELETE FROM track_artists WHERE track_id = ? \
@@ -1489,13 +1547,25 @@ async fn apply_metadata_artist(
     .bind(track_id)
     .execute(&mut *conn)
     .await
-    .map_err(|e| format!("metadata edit: no se pudo reemplazar el artista: {e}"))?;
+    .map_err(|e| {
+        IpcError::new(IpcErrorCode::MetadataUpdateFailed)
+            .with_detail(format!(
+                "metadata edit: failed to replace artist for {track_id}: {e}"
+            ))
+            .into_ipc_json("apply_metadata_artist")
+    })?;
     sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
         .bind(track_id)
         .bind(artist_id)
         .execute(&mut *conn)
         .await
-        .map_err(|e| format!("metadata edit: no se pudo guardar el artista: {e}"))?;
+        .map_err(|e| {
+            IpcError::new(IpcErrorCode::MetadataUpdateFailed)
+                .with_detail(format!(
+                    "metadata edit: failed to save artist for {track_id}: {e}"
+                ))
+                .into_ipc_json("apply_metadata_artist")
+        })?;
     Ok(())
 }
 
@@ -1503,13 +1573,19 @@ async fn find_or_create_metadata_artist(
     conn: &mut SqliteConnection,
     name: &str,
 ) -> Result<i64, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let existing: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1",
     )
     .bind(name)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| format!("metadata edit: no se pudo buscar el artista: {e}"))?;
+    .map_err(|e| {
+        IpcError::new(IpcErrorCode::MetadataUpdateFailed)
+            .with_detail(format!("metadata edit: failed to look up artist: {e}"))
+            .into_ipc_json("find_or_create_metadata_artist")
+    })?;
     if let Some(id) = existing {
         return Ok(id);
     }
@@ -1517,7 +1593,11 @@ async fn find_or_create_metadata_artist(
         .bind(name)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| format!("metadata edit: no se pudo crear el artista: {e}"))
+        .map_err(|e| {
+            IpcError::new(IpcErrorCode::MetadataUpdateFailed)
+                .with_detail(format!("metadata edit: failed to create artist: {e}"))
+                .into_ipc_json("find_or_create_metadata_artist")
+        })
 }
 
 async fn apply_metadata_album(
@@ -1525,15 +1605,25 @@ async fn apply_metadata_album(
     track_id: i64,
     title: &str,
 ) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let album_id = find_or_create_metadata_album(conn, title).await?;
     let updated = sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
         .bind(album_id)
         .bind(track_id)
         .execute(&mut *conn)
         .await
-        .map_err(|e| format!("metadata edit: no se pudo guardar el álbum: {e}"))?;
+        .map_err(|e| {
+            IpcError::new(IpcErrorCode::MetadataUpdateFailed)
+                .with_detail(format!(
+                    "metadata edit: failed to save album for {track_id}: {e}"
+                ))
+                .into_ipc_json("apply_metadata_album")
+        })?;
     if updated.rows_affected() == 0 {
-        return Err(format!("metadata edit: la pista {track_id} ya no existe"));
+        return Err(IpcError::new(IpcErrorCode::MetadataTrackNotFound)
+            .with_detail(format!("metadata edit: track {track_id} no longer exists"))
+            .into_ipc_json("apply_metadata_album"));
     }
     Ok(())
 }
@@ -1542,13 +1632,19 @@ async fn find_or_create_metadata_album(
     conn: &mut SqliteConnection,
     title: &str,
 ) -> Result<i64, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let existing: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM albums WHERE LOWER(TRIM(title)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1",
     )
     .bind(title)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| format!("metadata edit: no se pudo buscar el álbum: {e}"))?;
+    .map_err(|e| {
+        IpcError::new(IpcErrorCode::MetadataUpdateFailed)
+            .with_detail(format!("metadata edit: failed to look up album: {e}"))
+            .into_ipc_json("find_or_create_metadata_album")
+    })?;
     if let Some(id) = existing {
         return Ok(id);
     }
@@ -1556,7 +1652,11 @@ async fn find_or_create_metadata_album(
         .bind(title)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| format!("metadata edit: no se pudo crear el álbum: {e}"))
+        .map_err(|e| {
+            IpcError::new(IpcErrorCode::MetadataUpdateFailed)
+                .with_detail(format!("metadata edit: failed to create album: {e}"))
+                .into_ipc_json("find_or_create_metadata_album")
+        })
 }
 
 // ==========================================================================
@@ -1596,9 +1696,15 @@ async fn apply_action(
         LibraryBatchAction::EditMetadata { fields } => apply_metadata_edit(conn, fields, ids).await,
         LibraryBatchAction::DeleteAudio
         | LibraryBatchAction::Restore
-        | LibraryBatchAction::QuarantineTouch => {
-            Err("This destructive action works one track at a time, after confirmation".to_string())
-        }
+        | LibraryBatchAction::QuarantineTouch => Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::LibraryActionPerTrackOnly,
+        )
+        .with_param("action", action.id())
+        .with_detail(format!(
+            "destructive action '{}' is per-track only",
+            action.id()
+        ))
+        .into_ipc_json("apply_action")),
     }
 }
 
@@ -1617,7 +1723,11 @@ async fn apply_queue_download(
     )
     .fetch_one(&mut *conn)
     .await
-    .map_err(|e| format!("posición de la cola: {e}"))?;
+    .map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+            .with_detail(format!("download queue position query failed: {e}"))
+            .into_ipc_json("apply_queue_download")
+    })?;
 
     // Una sola sentencia: la pista, la mejor fuente descargable y la posición
     // se resuelven en SQL, no con una consulta por pista. Las entradas de la
@@ -1664,7 +1774,11 @@ async fn apply_queue_download(
         .execute(&mut *conn)
         .await
         .map(|result| result.rows_affected() as i64)
-        .map_err(|e| format!("encolando descargas: {e}"))
+        .map_err(|e| {
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+                .with_detail(format!("failed enqueuing batch downloads: {e}"))
+                .into_ipc_json("apply_queue_download")
+        })
 }
 
 async fn apply_favorite(
@@ -1689,7 +1803,11 @@ async fn apply_favorite(
     ))
     .execute(&mut *conn)
     .await
-    .map_err(|e| format!("actualizando favoritos: {e}"))?
+    .map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+            .with_detail(format!("updating favorites failed: {e}"))
+            .into_ipc_json("apply_favorite")
+    })?
     .rows_affected() as i64;
 
     if let Some(account_id) = account_id {
@@ -1702,7 +1820,11 @@ async fn apply_favorite(
             .bind(account_id)
             .execute(&mut *conn)
             .await
-            .map_err(|e| format!("pertenencia de favorito: {e}"))?;
+            .map_err(|e| {
+                crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+                    .with_detail(format!("updating favorite entry failed: {e}"))
+                    .into_ipc_json("apply_favorite")
+            })?;
 
             // Índice único de 0112: repetir el favorito no duplica la fila.
             sqlx::query(&format!(
@@ -1714,7 +1836,11 @@ async fn apply_favorite(
             .bind(account_id)
             .execute(&mut *conn)
             .await
-            .map_err(|e| format!("pertenencia de favorito (memberships): {e}"))?;
+            .map_err(|e| {
+                crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+                    .with_detail(format!("updating favorite membership failed: {e}"))
+                    .into_ipc_json("apply_favorite")
+            })?;
         } else {
             sqlx::query(&format!(
                 "UPDATE library_entries SET is_liked = 0 \
@@ -1723,7 +1849,11 @@ async fn apply_favorite(
             .bind(account_id)
             .execute(&mut *conn)
             .await
-            .map_err(|e| format!("retirando favorito: {e}"))?;
+            .map_err(|e| {
+                crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+                    .with_detail(format!("removing favorite entry failed: {e}"))
+                    .into_ipc_json("apply_favorite")
+            })?;
 
             sqlx::query(&format!(
                 "DELETE FROM library_memberships \
@@ -1733,7 +1863,11 @@ async fn apply_favorite(
             .bind(account_id)
             .execute(&mut *conn)
             .await
-            .map_err(|e| format!("retirando pertenencia de favorito: {e}"))?;
+            .map_err(|e| {
+                crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+                    .with_detail(format!("removing favorite membership failed: {e}"))
+                    .into_ipc_json("apply_favorite")
+            })?;
         }
 
         sqlx::query(&format!(
@@ -1741,7 +1875,11 @@ async fn apply_favorite(
         ))
         .execute(&mut *conn)
         .await
-        .map_err(|e| format!("recalculando library_added_at: {e}"))?;
+        .map_err(|e| {
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+                .with_detail(format!("recalculating library_added_at failed: {e}"))
+                .into_ipc_json("apply_favorite")
+        })?;
     }
 
     Ok(updated)
@@ -1758,7 +1896,13 @@ async fn apply_add_to_playlist(
     .bind(playlist_id)
     .fetch_one(&mut *conn)
     .await
-    .map_err(|e| format!("posición de la playlist: {e}"))?;
+    .map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+            .with_detail(format!(
+                "playlist position query failed for {playlist_id}: {e}"
+            ))
+            .into_ipc_json("apply_add_to_playlist")
+    })?;
 
     // `NOT EXISTS` es la idempotencia de pertenencia: la misma pista no entra
     // dos veces aunque el usuario repita la acción. La posición usa
@@ -1783,7 +1927,13 @@ async fn apply_add_to_playlist(
         .bind(playlist_id)
         .execute(&mut *conn)
         .await
-        .map_err(|e| format!("añadiendo a la playlist: {e}"))?
+        .map_err(|e| {
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+                .with_detail(format!(
+                    "adding tracks to playlist {playlist_id} failed: {e}"
+                ))
+                .into_ipc_json("apply_add_to_playlist")
+        })?
         .rows_affected() as i64;
 
     // PL02 (#367): el alta por lote comparte el contrato de posiciones 1..N.
@@ -1805,14 +1955,24 @@ async fn apply_add_to_playlist(
     .bind(playlist_id)
     .execute(&mut *conn)
     .await
-    .map_err(|e| format!("pertenencia de playlist: {e}"))?;
+    .map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+            .with_detail(format!(
+                "updating playlist membership for {playlist_id} failed: {e}"
+            ))
+            .into_ipc_json("apply_add_to_playlist")
+    })?;
 
     sqlx::query(&format!(
         "UPDATE tracks SET {LIBRARY_ADDED_AT_SET_SQL} WHERE id IN ({ids_sql})"
     ))
     .execute(&mut *conn)
     .await
-    .map_err(|e| format!("recalculando library_added_at: {e}"))?;
+    .map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::LibraryActionFailed)
+            .with_detail(format!("recalculating library_added_at failed: {e}"))
+            .into_ipc_json("apply_add_to_playlist")
+    })?;
 
     Ok(inserted)
 }
@@ -1823,11 +1983,12 @@ async fn apply_add_to_playlist(
 
 fn validate_action(action: &LibraryBatchAction) -> Result<(), String> {
     if action.per_track_only() {
-        return Err(format!(
-            "'{}' es una acción por pista con confirmación: no se ofrece en \
-             «seleccionar todo» ni se ejecuta por lotes.",
-            action.id()
-        ));
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::LibraryActionPerTrackOnly,
+        )
+        .with_param("action", action.id())
+        .with_detail(format!("action '{}' cannot run in batch mode", action.id()))
+        .into_ipc_json("validate_action"));
     }
     if let LibraryBatchAction::EditMetadata { fields } = action {
         parse_metadata_edit(fields)?;
@@ -1836,15 +1997,25 @@ fn validate_action(action: &LibraryBatchAction) -> Result<(), String> {
 }
 
 async fn ensure_playlist(db: &SqlitePool, playlist_id: i64) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let deleted_at: Option<Option<String>> =
         sqlx::query_scalar("SELECT deleted_at FROM playlists WHERE id = ?")
             .bind(playlist_id)
             .fetch_optional(db)
             .await
-            .map_err(|e| format!("comprobando la playlist: {e}"))?;
+            .map_err(|e| {
+                IpcError::new(IpcErrorCode::LibraryActionFailed)
+                    .with_detail(format!("checking playlist {playlist_id} failed: {e}"))
+                    .into_ipc_json("ensure_playlist")
+            })?;
     match deleted_at {
-        None => Err(format!("La playlist {playlist_id} no existe")),
-        Some(Some(_)) => Err(format!("Playlist {playlist_id} was deleted")),
+        None => Err(IpcError::new(IpcErrorCode::PlaylistNotFound)
+            .with_detail(format!("playlist {playlist_id} does not exist"))
+            .into_ipc_json("ensure_playlist")),
+        Some(Some(_)) => Err(IpcError::new(IpcErrorCode::PlaylistDeleted)
+            .with_detail(format!("playlist {playlist_id} was deleted"))
+            .into_ipc_json("ensure_playlist")),
         Some(None) => Ok(()),
     }
 }
