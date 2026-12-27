@@ -57,7 +57,12 @@ def run(session, app):
     target = App(app.bridge, app.artifacts, window=label)
     written = target.eval(_echo(SHORT_TOKEN) + "; return document.title")
     assert written.startswith("SYNCIFY_ARTIFACT::"), written
-    time.sleep(1.5)
+    target.settle(0.3)
+    alive_after_short = app.eval(
+        "return await window.__TAURI_INTERNALS__.invoke('account_login_active', "
+        f"{{ profileKey: '{started['profile_key']}' }})"
+    )
+    assert alive_after_short, "un token corto no debería completar el login"
     after = _wait_for(app, lambda w: w["label"] == label, "la ventana sigue abierta")
     assert "SYNCIFY_ARTIFACT" not in (after["title"] or ""), after
     assert after["title"] == "Connect Qobuz", after
@@ -65,7 +70,7 @@ def run(session, app):
     # #599: el eco sí llega a la captura. Con un token viable el intento
     # termina solo; sin el manejador de título seguiría vivo hasta el plazo.
     target.eval(
-        f"setTimeout(() => {{ {_echo(VIABLE_TOKEN)} }}, 500); return true"
+        f"requestAnimationFrame(() => {{ {_echo(VIABLE_TOKEN)} }}); return true"
     )
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
