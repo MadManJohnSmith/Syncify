@@ -869,31 +869,16 @@ impl DeezerClient {
     }
 
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let row: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(row.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM artists WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-        {
-            return Ok(row.0);
-        }
-
-        let artist_id: i64 =
-            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
-                .bind(name)
-                .fetch_one(db)
-                .await
-                .map_err(|e| format!("Insert failed: {}", e))?;
-
-        Ok(artist_id)
+        crate::services::catalog_upsert::get_or_create_artist(
+            db,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::DEEZER,
+        )
+        .await
     }
 
     pub async fn get_or_create_album_by_title(
@@ -902,34 +887,13 @@ impl DeezerClient {
         title: &str,
         primary_artist_id: i64,
     ) -> Result<i64, String> {
-        // Try to find existing by title
-        if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM albums WHERE title = ?")
-            .bind(title)
-            .fetch_one(db)
-            .await
-        {
-            return Ok(row.0);
-        }
-
-        // Create new album
-        let album_id: i64 =
-            sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
-                .bind(title)
-                .fetch_one(db)
-                .await
-                .map_err(|e| format!("Album insert failed: {}", e))?;
-
-        // Link album to artist
-        let _ = crate::db::write_or_log("get_or_create_album_by_title", sqlx::query(
-            "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)"
+        crate::services::catalog_upsert::get_or_create_album_by_title(
+            db,
+            title,
+            primary_artist_id,
+            "get_or_create_album_by_title",
         )
-        .bind(album_id)
-        .bind(primary_artist_id)
-        .execute(db)
-        )
-        .await;
-
-        Ok(album_id)
+        .await
     }
 
     pub async fn get_or_create_track(
@@ -938,49 +902,17 @@ impl DeezerClient {
         track: &DeezerTrack,
         album_id: Option<i64>,
     ) -> Result<i64, String> {
-        // Try to find by ISRC
         let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
-        if let Some(ref isrc) = isrc {
-            if let Ok(row) =
-                sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc IN (?, ?) LIMIT 1")
-                    .bind(isrc)
-                    .bind(track.isrc.as_deref())
-                    .fetch_one(db)
-                    .await
-            {
-                // Update album_id if not set
-                if album_id.is_some() {
-                    let _ = crate::db::write_or_log(
-                        "get_or_create_track",
-                        sqlx::query(
-                            "UPDATE tracks SET album_id = ? WHERE id = ? AND album_id IS NULL",
-                        )
-                        .bind(album_id)
-                        .bind(row.0)
-                        .execute(db),
-                    )
-                    .await;
-                }
-                return Ok(row.0);
-            }
-        }
-
-        // Parse duration
         let duration_ms: i64 = track.duration.parse::<i64>().unwrap_or(0) * 1000;
-
-        // Create new track with album_id
-        let track_id: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, album_id, duration_ms, isrc) VALUES (?, ?, ?, ?) RETURNING id",
+        crate::services::catalog_upsert::get_or_create_basic_track_by_isrc(
+            db,
+            &track.title,
+            album_id,
+            Some(duration_ms),
+            isrc.as_deref(),
+            track.isrc.as_deref(),
         )
-        .bind(&track.title)
-        .bind(album_id)
-        .bind(duration_ms)
-        .bind(&isrc)
-        .fetch_one(db)
         .await
-        .map_err(|e| format!("Insert failed: {}", e))?;
-
-        Ok(track_id)
     }
 
     /// Search for tracks by query string using public API
