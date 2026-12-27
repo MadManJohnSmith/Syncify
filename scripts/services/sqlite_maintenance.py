@@ -185,10 +185,11 @@ def create_safety_backup(
         print(
             f"[{task_tag}] VACUUM INTO fallback ({exc}), attempting sqlite3 backup API..."
         )
-        _cleanup_partial_file(backup_path)
     finally:
         if src_conn is not None:
             src_conn.close()
+    if not created:
+        _cleanup_partial_file(backup_path)
 
     # Tier 2: sqlite3 online backup API
     if not created:
@@ -207,12 +208,13 @@ def create_safety_backup(
             print(
                 f"[{task_tag}] Backup API fallback ({exc}), attempting shutil.copy2..."
             )
-            _cleanup_partial_file(backup_path)
         finally:
             if dst_conn is not None:
                 dst_conn.close()
             if src_conn is not None:
                 src_conn.close()
+        if not created:
+            _cleanup_partial_file(backup_path)
 
     # Tier 3: direct file copy
     if not created:

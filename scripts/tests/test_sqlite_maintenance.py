@@ -77,11 +77,11 @@ class CandidateResolutionTests(unittest.TestCase):
             fourth.write_bytes(b"fourth")
 
             candidates = [str(dir_candidate), str(second), str(third), str(fourth)]
-            self.assertEqual(find_default_db(candidates), str(third.resolve()))
+            self.assertEqual(find_default_db(candidates), os.path.abspath(str(third)))
 
             second.parent.mkdir(parents=True)
             second.write_bytes(b"second")
-            self.assertEqual(find_default_db(candidates), str(second.resolve()))
+            self.assertEqual(find_default_db(candidates), os.path.abspath(str(second)))
 
     def test_find_default_db_falls_back_to_first_candidate_when_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,7 +89,7 @@ class CandidateResolutionTests(unittest.TestCase):
             second = Path(tmp) / "second.db"
             self.assertEqual(
                 find_default_db([str(first), str(second)]),
-                str(first.resolve()),
+                os.path.abspath(str(first)),
             )
 
 
