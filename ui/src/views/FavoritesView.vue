@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { matchesQuery } from '@/utils/searchText'
 import { onViewTabsKeydown } from '@/utils/viewTabsKeyboard'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 /**
@@ -28,10 +27,20 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ShellBanner from '@/components/ui/ShellBanner.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import { useDensity } from '@/composables/useDensity'
+import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getFavoritesTracks, getAlbum, syncFavorites } from '@/api/library'
+import { getFavoritesCounts, type FavoriteKind, type FavoritesCounts } from '@/api/favorites'
+import { favoriteMark, favoriteState, seedFavorites } from '@/composables/favoriteState'
+import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { FavoriteAlbumItem, FavoriteArtistItem, FavoriteTrackItem } from '@/api/library'
 import { getAccounts, getServices } from '@/api/accounts'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
@@ -64,6 +73,72 @@ const route = useRoute()
 const router = useRouter()
 const player = usePlayer()
 const toast = useToast()
+const entityActions = useEntityActions()
+const { density } = useDensity()
+
+const favoritesContextMenu = ref<
+  | { kind: 'track'; x: number; y: number; track: FavoriteTrackItem }
+  | { kind: 'album'; x: number; y: number; album: FavoriteAlbumItem }
+  | { kind: 'artist'; x: number; y: number; artist: FavoriteArtistItem }
+  | null
+>(null)
+
+function openFavoriteTrackMenu(event: MouseEvent, track: FavoriteTrackItem): void {
+  favoritesContextMenu.value = { kind: 'track', x: event.clientX, y: event.clientY, track }
+}
+function openFavoriteAlbumMenu(event: MouseEvent, album: FavoriteAlbumItem): void {
+  favoritesContextMenu.value = { kind: 'album', x: event.clientX, y: event.clientY, album }
+}
+function openFavoriteArtistMenu(event: MouseEvent, artist: FavoriteArtistItem): void {
+  favoritesContextMenu.value = { kind: 'artist', x: event.clientX, y: event.clientY, artist }
+}
+
+const favoritesContextMenuItems = computed<MenuItem[]>(() => {
+  const menu = favoritesContextMenu.value
+  if (!menu) return []
+  if (menu.kind === 'album') {
+    const album = menu.album
+    return albumMenu({
+      ...entityActions.albumHandlers({ id: album.id, title: album.title }),
+      isFavorite: true,
+      play: () => playAlbum(album),
+      addToPlayQueue: () => queueAlbum(album),
+      download: () => downloadAlbum(album),
+      open: () => openAlbum(album.id),
+    })
+  }
+  if (menu.kind === 'artist') {
+    const artist = menu.artist
+    return artistMenu({
+      ...entityActions.artistHandlers({ id: artist.id, name: artist.name || 'Unknown artist' }),
+      isFavorite: true,
+      open: () => openArtist(artist.id),
+    })
+  }
+  const t = menu.track
+  const subject = {
+    id: t.id,
+    title: t.title || 'Untitled track',
+    artist: t.artist || 'Unknown artist',
+    album: t.album ?? null,
+    coverUrl: t.cover_art_url ?? null,
+    durationMs: t.duration_ms ?? null,
+    explicit: t.explicit === true,
+    services: t.favorite_services ?? (t.service ? [t.service] : []),
+    isFavorite: true,
+  }
+  const base = entityActions.trackHandlers(subject)
+  return trackMenu(subject, {
+    ...base,
+    playNow: () => playTrack(t),
+    playFromHere: () => playTrack(t),
+    addToPlayQueue: () => queueTrack(t),
+    toggleFavorite: async () => {
+      await base.toggleFavorite?.()
+      reload()
+    },
+  })
+})
 
 // P17 (#148): descarga como job D07, con acuse de estado en la propia vista.
 const {
@@ -74,9 +149,6 @@ const {
 const downloadError = ref<string | null>(null)
 const downloadingAlbumId = ref<number | null>(null)
 
-const tracks = ref<FavoriteTrackItem[]>([])
-const albums = ref<FavoriteAlbumItem[]>([])
-const artists = ref<FavoriteArtistItem[]>([])
 const services = ref<Service[]>([])
 /** L-79: servicios con una cuenta activa; «Local» ya tiene su propia pestaña. */
 const connectedServiceNames = ref<Set<string>>(new Set())
@@ -95,27 +167,20 @@ function queryString(key: string): string {
   return typeof v === 'string' ? v : ''
 }
 const service = ref(queryString('service'))
-const loadingTracks = ref(true)
-const loadingAlbums = ref(true)
-const loadingArtists = ref(true)
-const loadingMoreTracks = ref(false)
-const loadingMoreAlbums = ref(false)
-const loadingMoreArtists = ref(false)
-const tracksError = ref<string | null>(null)
-const albumsError = ref<string | null>(null)
-const artistsError = ref<string | null>(null)
-/** Una página completa devuelve `true`: puede haber más, nunca se afirma un total. */
-const tracksMayHaveMore = ref(false)
-const albumsMayHaveMore = ref(false)
-const artistsMayHaveMore = ref(false)
-
-let tracksRequestSeq = 0
-let albumsRequestSeq = 0
-let artistsRequestSeq = 0
 
 function serviceArg(): string | undefined {
   return service.value === '' ? undefined : service.value
 }
+
+// La búsqueda y el orden viajan al backend: abarcan todos los favoritos, no
+// solo las filas cargadas (C-51, X-13, L-76).
+type TrackSort = 'recent' | 'title' | 'artist'
+const trackQuery = ref(queryString('q'))
+const trackSort = ref<TrackSort>(
+  queryString('sort') === 'title' ? 'title' : queryString('sort') === 'artist' ? 'artist' : 'recent',
+)
+const searchArg = (): string | undefined => trackQuery.value.trim() || undefined
+const sortArg = (): string | undefined => (trackSort.value === 'recent' ? undefined : trackSort.value)
 
 /** Un fallo de las facetas no bloquea la vista: el filtro degrada a «All». */
 async function loadServices(): Promise<void> {
@@ -133,114 +198,124 @@ async function loadServices(): Promise<void> {
   }
 }
 
-async function loadTracks(refresh: boolean, quiet = false): Promise<void> {
-  const seq = ++tracksRequestSeq
-  // L-83: una recarga silenciosa no enseña esqueletos y conserva lo cargado.
-  const limit = quiet ? Math.max(PAGE_SIZE, tracks.value.length) : PAGE_SIZE
-  if (refresh && !quiet) {
-    loadingTracks.value = true
-    tracksError.value = null
-  } else {
-    loadingMoreTracks.value = true
-  }
-  try {
-    const page = await getFavoritesTracks(serviceArg(), refresh ? 0 : tracks.value.length, limit)
-    if (seq !== tracksRequestSeq) return
-    tracks.value = refresh ? page : tracks.value.concat(page)
-    tracksMayHaveMore.value = page.length === limit
-  } catch (e) {
-    if (seq !== tracksRequestSeq) return
-    tracksError.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    if (seq === tracksRequestSeq) {
-      loadingTracks.value = false
-      loadingMoreTracks.value = false
+/** Tope de filas por petición del backend. */
+const MAX_PAGE = 500
+
+/**
+ * `reset`: primera página con esqueletos; `replace`: primera página sin ellos
+ * (búsqueda u orden); `quiet`: vuelve a pedir todo lo cargado (L-83); `more`:
+ * la página siguiente.
+ */
+type LoadMode = 'reset' | 'replace' | 'quiet' | 'more'
+
+function pagedList<T extends { id: number }>(kind: FavoriteKind, fetch: (offset: number, limit: number) => Promise<T[]>) {
+  const items = ref([]) as Ref<T[]>
+  const loading = ref(true)
+  const loadingMore = ref(false)
+  const error = ref<string | null>(null)
+  const mayHaveMore = ref(false)
+  /** Sin las que se han quitado de favoritos desde que llegaron. */
+  const visible = computed(() => items.value.filter((i) => favoriteState(kind, i.id) !== false))
+  let requestSeq = 0
+
+  async function load(mode: LoadMode): Promise<void> {
+    const seq = ++requestSeq
+    const target = mode === 'quiet' ? Math.max(PAGE_SIZE, items.value.length) : PAGE_SIZE
+    const start = mode === 'more' ? visible.value.length : 0
+    if (mode === 'reset') loading.value = true
+    else loadingMore.value = true
+    if (mode !== 'more') error.value = null
+    try {
+      let rows: T[] = []
+      let full = true
+      while (full && rows.length < target) {
+        const limit = Math.min(MAX_PAGE, target - rows.length)
+        const mark = favoriteMark()
+        const page = (await fetch(start + rows.length, limit)) ?? []
+        if (seq !== requestSeq) return
+        seedFavorites(kind, page.map((i) => i.id), mark)
+        rows = rows.concat(page)
+        full = page.length === limit
+      }
+      if (mode === 'more') {
+        const seen = new Set(visible.value.map((i) => i.id))
+        items.value = visible.value.concat(rows.filter((i) => !seen.has(i.id)))
+      } else {
+        items.value = rows
+      }
+      mayHaveMore.value = full
+    } catch (e) {
+      if (seq !== requestSeq) return
+      error.value = e instanceof Error ? e.message : String(e)
+    } finally {
+      if (seq === requestSeq) {
+        loading.value = false
+        loadingMore.value = false
+      }
     }
+  }
+
+  return { items, visible, loading, loadingMore, error, mayHaveMore, load }
+}
+
+const trackList = pagedList<FavoriteTrackItem>('track', (offset, limit) =>
+  getFavoritesTracks(serviceArg(), offset, limit, searchArg(), sortArg()))
+const albumList = pagedList<FavoriteAlbumItem>('album', (offset, limit) =>
+  getFavoritesAlbums(serviceArg(), offset, limit, true, searchArg()))
+const artistList = pagedList<FavoriteArtistItem>('artist', (offset, limit) =>
+  getFavoritesArtists(serviceArg(), offset, limit, searchArg()))
+
+const { visible: visibleTracks, loading: loadingTracks, loadingMore: loadingMoreTracks, error: tracksError, mayHaveMore: tracksMayHaveMore } = trackList
+const { visible: visibleAlbums, loading: loadingAlbums, loadingMore: loadingMoreAlbums, error: albumsError, mayHaveMore: albumsMayHaveMore } = albumList
+const { visible: visibleArtists, loading: loadingArtists, loadingMore: loadingMoreArtists, error: artistsError, mayHaveMore: artistsMayHaveMore } = artistList
+
+/** Totales del backend (C-21); sin ellos, lo cargado y un «+». */
+const counts = ref<FavoritesCounts | null>(null)
+let countsSeq = 0
+async function loadCounts(): Promise<void> {
+  const seq = ++countsSeq
+  try {
+    const next = await getFavoritesCounts(serviceArg(), searchArg())
+    if (seq === countsSeq) counts.value = next
+  } catch {
+    if (seq === countsSeq) counts.value = null
   }
 }
 
-async function loadAlbums(refresh: boolean, quiet = false): Promise<void> {
-  const seq = ++albumsRequestSeq
-  // L-83: una recarga silenciosa no enseña esqueletos y conserva lo cargado.
-  const limit = quiet ? Math.max(PAGE_SIZE, albums.value.length) : PAGE_SIZE
-  if (refresh && !quiet) {
-    loadingAlbums.value = true
-    albumsError.value = null
-  } else {
-    loadingMoreAlbums.value = true
-  }
-  try {
-    const page = await getFavoritesAlbums(serviceArg(), refresh ? 0 : albums.value.length, limit, true)
-    if (seq !== albumsRequestSeq) return
-    albums.value = refresh ? page : albums.value.concat(page)
-    albumsMayHaveMore.value = page.length === limit
-  } catch (e) {
-    if (seq !== albumsRequestSeq) return
-    albumsError.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    if (seq === albumsRequestSeq) {
-      loadingAlbums.value = false
-      loadingMoreAlbums.value = false
-    }
-  }
-}
-
-async function loadArtists(refresh: boolean, quiet = false): Promise<void> {
-  const seq = ++artistsRequestSeq
-  // L-83: una recarga silenciosa no enseña esqueletos y conserva lo cargado.
-  const limit = quiet ? Math.max(PAGE_SIZE, artists.value.length) : PAGE_SIZE
-  if (refresh && !quiet) {
-    loadingArtists.value = true
-    artistsError.value = null
-  } else {
-    loadingMoreArtists.value = true
-  }
-  try {
-    const page = await getFavoritesArtists(serviceArg(), refresh ? 0 : artists.value.length, limit)
-    if (seq !== artistsRequestSeq) return
-    artists.value = refresh ? page : artists.value.concat(page)
-    artistsMayHaveMore.value = page.length === limit
-  } catch (e) {
-    if (seq !== artistsRequestSeq) return
-    artistsError.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    if (seq === artistsRequestSeq) {
-      loadingArtists.value = false
-      loadingMoreArtists.value = false
-    }
-  }
+function loadAll(mode: LoadMode): Promise<unknown> {
+  void loadCounts()
+  return Promise.all([trackList.load(mode), albumList.load(mode), artistList.load(mode)])
 }
 
 function reload(): void {
   downloadError.value = null
-  void loadTracks(true)
-  void loadAlbums(true)
-  void loadArtists(true)
+  void loadAll('reset')
 }
 
-// El filtro es la única entrada compartida: cualquier cambio recarga ambas
-// rejillas desde offset 0 (las respuestas viejas se descartan por seq).
+// El filtro de servicio recarga las tres pestañas desde offset 0 (las
+// respuestas viejas se descartan por seq).
 watch(service, () => {
   reload()
 })
 
-// El conteo es honesto: sin total del backend, «100+» marca que la lista
-// está truncada en la página cargada.
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+watch(trackQuery, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => void loadAll('replace'), 200)
+})
+watch(trackSort, () => void trackList.load('replace'))
+
+function countLabel(total: number | undefined, loading: boolean, loaded: number, mayHaveMore: boolean): string {
+  if (loading && loaded === 0) return '…'
+  if (total !== undefined) return String(total)
+  return mayHaveMore ? `${loaded}+` : String(loaded)
+}
 const tracksCountLabel = computed(() =>
-  loadingTracks.value && tracks.value.length === 0
-    ? '…'
-    : tracksMayHaveMore.value ? `${tracks.value.length}+` : String(tracks.value.length),
-)
+  countLabel(counts.value?.tracks, loadingTracks.value, visibleTracks.value.length, tracksMayHaveMore.value))
 const albumsCountLabel = computed(() =>
-  loadingAlbums.value && albums.value.length === 0
-    ? '…'
-    : albumsMayHaveMore.value ? `${albums.value.length}+` : String(albums.value.length),
-)
+  countLabel(counts.value?.albums, loadingAlbums.value, visibleAlbums.value.length, albumsMayHaveMore.value))
 const artistsCountLabel = computed(() =>
-  loadingArtists.value && artists.value.length === 0
-    ? '…'
-    : artistsMayHaveMore.value ? `${artists.value.length}+` : String(artists.value.length),
-)
+  countLabel(counts.value?.artists, loadingArtists.value, visibleArtists.value.length, artistsMayHaveMore.value))
 
 // La pestaña activa vive en la URL: esta vista no está en KeepAlive y sin
 // esto volver desde la ficha de un artista caía otra vez en «Albums».
@@ -264,14 +339,6 @@ function selectTab(tab: FavoritesTab): void {
   void router.replace({ query: { ...route.query, tab } })
 }
 
-// Pestaña Tracks: filtro y orden sobre las filas ya cargadas (el backend
-// entrega «más reciente primero»; no hay total ni calidad por pista, así que
-// no se inventan columnas que el contrato no trae).
-type TrackSort = 'recent' | 'title' | 'artist'
-const trackQuery = ref(queryString('q'))
-const trackSort = ref<TrackSort>(
-  queryString('sort') === 'title' ? 'title' : queryString('sort') === 'artist' ? 'artist' : 'recent',
-)
 watch([service, trackQuery, trackSort, viewMode], () => {
   const query: Record<string, string | undefined> = { ...route.query } as Record<string, string | undefined>
   query.service = service.value || undefined
@@ -280,21 +347,16 @@ watch([service, trackQuery, trackSort, viewMode], () => {
   query.view = viewMode.value === 'grid' ? undefined : viewMode.value
   void router.replace({ query })
 })
-const visibleTracks = computed(() => {
-  const rows = tracks.value.filter((t) => matchesQuery(trackQuery.value, t.title, t.artist, t.album))
-  if (trackSort.value === 'title') rows.sort((a, b) => (a.title ?? '').localeCompare(b.title ?? ''))
-  else if (trackSort.value === 'artist') rows.sort((a, b) => (a.artist ?? '').localeCompare(b.artist ?? ''))
-  return rows
-})
-
 function toTrackPlayerTrack(track: FavoriteTrackItem): PlayerTrack {
-  return {
+  return buildPlayerTrack({
     id: track.id,
     title: track.title || 'Untitled track',
     artist: track.artist || 'Unknown Artist',
     album: track.album ?? null,
     coverUrl: track.cover_art_url ?? null,
-  }
+    durationMs: track.duration_ms ?? null,
+    explicit: track.explicit,
+  })
 }
 
 async function playTrack(track: FavoriteTrackItem): Promise<void> {
@@ -322,7 +384,7 @@ async function playAllTracks(shuffle: boolean): Promise<void> {
   playingAllTracks.value = true
   try {
     for (let pages = 0; tracksMayHaveMore.value && !tracksError.value && pages < 50; pages++) {
-      await loadTracks(false)
+      await trackList.load('more')
     }
     const rows = visibleTracks.value.map(toTrackPlayerTrack)
     if (rows.length === 0) return
@@ -573,7 +635,7 @@ async function restoreScroll(): Promise<void> {
         return
       }
       // La página inicial no llega al offset guardado: se cargan más.
-      await (tab === 'tracks' ? loadTracks(false) : tab === 'albums' ? loadAlbums(false) : loadArtists(false))
+      await (tab === 'tracks' ? trackList : tab === 'albums' ? albumList : artistList).load('more')
     }
   } finally {
     restoring = false
@@ -582,7 +644,7 @@ async function restoreScroll(): Promise<void> {
 
 onMounted(() => {
   void loadServices()
-  void Promise.all([loadTracks(true), loadAlbums(true), loadArtists(true)]).then(() => restoreScroll())
+  void loadAll('reset').then(() => restoreScroll())
 })
 
 // Una sincronización de favoritos lanzada desde Accounts (o la automática)
@@ -594,14 +656,19 @@ function scheduleQuietRefresh(): void {
   if (syncRefreshTimer) clearTimeout(syncRefreshTimer)
   syncRefreshTimer = setTimeout(() => {
     syncRefreshTimer = null
-    void loadTracks(true, true)
-    void loadAlbums(true, true)
-    void loadArtists(true, true)
+    void loadAll('quiet')
   }, 400)
 }
-onBeforeUnmount(() => {
-  if (syncRefreshTimer) clearTimeout(syncRefreshTimer)
+// Un corazón tocado en cualquier sitio (o un lote en Library) refresca listas y totales.
+const stopListening = onLibraryPagesInvalidated((reason) => {
+  if (reason === 'favorite' || reason === 'library-action') scheduleQuietRefresh()
 })
+onBeforeUnmount(() => {
+  stopListening()
+  if (syncRefreshTimer) clearTimeout(syncRefreshTimer)
+  if (searchTimer) clearTimeout(searchTimer)
+})
+
 void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietRefresh())
 </script>
 
@@ -664,18 +731,18 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
         data-testid="favorites-filter-service"
       >
         <template #controls>
+          <div class="filter-search">
+            <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+            <input
+              v-model="trackQuery"
+              type="search"
+              data-testid="favorites-tracks-filter"
+              class="filter-field"
+              :placeholder="activeTab === 'artists' ? 'Search by name…' : 'Search by title, artist…'"
+              aria-label="Search favorites"
+            />
+          </div>
           <template v-if="activeTab === 'tracks'">
-            <div class="filter-search">
-              <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
-              <input
-                v-model="trackQuery"
-                type="search"
-                data-testid="favorites-tracks-filter"
-                class="filter-field"
-                placeholder="Filter by title, artist…"
-                aria-label="Filter favorite tracks"
-              />
-            </div>
             <select
               v-model="trackSort"
               data-testid="favorites-tracks-sort"
@@ -780,30 +847,44 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               :key="track.id"
               data-testid="favorites-track-row"
               :data-track-id="track.id"
-              :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+              :class="[
+                'row-height group px-4 flex items-center gap-3 hover:bg-elevated transition-colors',
+                density === 'compact' ? 'py-0.5' : 'py-2',
+                { 'is-now-playing': player.current?.value?.id === track.id },
+              ]"
               :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
-              class="group px-4 py-2.5 flex items-center gap-3 hover:bg-elevated transition-colors"
+              @dblclick="playTrack(track)"
+              @contextmenu.prevent="openFavoriteTrackMenu($event, track)" 
             >
               <span class="w-8 text-right text-xs text-ink-3 tabular-nums shrink-0">{{ index + 1 }}</span>
               <TrackCover
                 :src="track.cover_art_url"
                 :item-id="track.id"
                 :alt="track.title ?? ''"
-                size-class="w-10 h-10 shrink-0"
+                :size-class="density === 'compact' ? 'w-7 h-7 shrink-0' : 'w-10 h-10 shrink-0'"
                 rounded="rounded-md"
                 icon="music_note"
               />
               <div class="min-w-0 flex-1">
-                <h4 class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</h4>
+                <div class="flex items-center gap-1 min-w-0">
+                  <h4 class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</h4>
+                  <ExplicitBadge :explicit="track.explicit" />
+                </div>
                 <p class="text-xs text-ink-2 truncate">
                   {{ track.artist || 'Unknown artist' }}<span v-if="track.album"> · {{ track.album }}</span>
                 </p>
               </div>
               <FavoriteOriginLogos :origins="track.favorite_services" :service="track.service" :local-only="track.local_only" data-testid="favorites-track-service" />
+              <span
+                v-if="track.duration_ms"
+                data-testid="favorites-track-duration"
+                class="hidden sm:block w-12 text-xs font-mono text-ink-3 text-right tabular-nums shrink-0"
+              >{{ formatTrackDuration(track.duration_ms) }}</span>
               <span class="hidden md:block w-24 text-xs text-ink-3 text-right shrink-0" data-testid="favorites-track-date">
                 {{ formatFavoritedAt(track.favorited_at) }}
               </span>
               <span class="flex items-center gap-1 shrink-0">
+                <FavoriteButton :id="track.id" :name="track.title || 'this track'" :initial="true" />
                 <button
                   type="button"
                   data-testid="favorites-track-play"
@@ -833,7 +914,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               data-testid="favorites-tracks-more"
               class="btn btn--secondary target-min"
               :disabled="loadingMoreTracks"
-              @click="loadTracks(false)"
+              @click="trackList.load('more')"
             >
               {{ loadingMoreTracks ? 'Loading more tracks…' : 'Load more tracks' }}
             </button>
@@ -859,11 +940,11 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
           <SkeletonRows variant="grid" :count="10" label="Loading favorite albums…" />
         </div>
 
-        <div v-else-if="albums.length === 0" class="py-8" data-testid="favorites-albums-empty">
+        <div v-else-if="visibleAlbums.length === 0" class="py-8" data-testid="favorites-albums-empty">
           <EmptyState
-            :kind="service ? 'filtered' : 'empty'"
-            :icon="service ? undefined : ICONS.media.album"
-            :title="service ? 'No favorite albums match this filter.' : 'No favorite albums yet.'"
+            :kind="service || trackQuery ? 'filtered' : 'empty'"
+            :icon="service || trackQuery ? undefined : ICONS.media.album"
+            :title="service || trackQuery ? 'No favorite albums match this filter.' : 'No favorite albums yet.'"
             hint="Favorite albums from your library or sync them from a service."
           />
         </div>
@@ -872,10 +953,10 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
           <div
             :class="viewMode === 'grid'
               ? 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap'
-              : 'rounded-xl bg-surface border border-line divide-y divide-line/60 overflow-hidden'"
+              : 'rounded-xl bg-surface border border-line divide-y divide-line/60'"
           >
             <div
-              v-for="album in albums"
+              v-for="album in visibleAlbums"
               :key="album.id"
               data-testid="favorites-album-card"
               :data-album-id="album.id"
@@ -886,6 +967,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               tabindex="0"
               :aria-label="`Open album ${album.title || 'Untitled album'}`"
               @click="openAlbum(album.id, $event)"
+              @contextmenu.prevent="openFavoriteAlbumMenu($event, album)" 
               @keydown.enter.self="openAlbum(album.id, $event)"
               @keydown.space.self.prevent="openAlbum(album.id, $event)"
             >
@@ -912,6 +994,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               <div :class="viewMode === 'grid' ? 'flex items-center justify-between mt-2.5 pt-2 border-t border-line/60' : 'flex items-center gap-3 shrink-0'">
                 <FavoriteOriginLogos :origins="album.favorite_services" :service="album.service" :local-only="album.local_only" data-testid="favorites-album-service" />
                 <span class="flex items-center gap-1">
+                  <FavoriteButton kind="album" :id="album.id" :name="album.title || 'this album'" :initial="true" />
                   <button
                     type="button"
                     data-testid="favorites-album-play"
@@ -936,7 +1019,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                     <QualitySplitButton
                       testid="favorites-album-download"
                       title="Download album"
-                      placement="up"
+                      placement="auto"
                       :disabled="downloadingAlbumId === album.id"
                       button-class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                       @choose="downloadAlbum(album, $event)"
@@ -958,7 +1041,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               data-testid="favorites-albums-more"
               class="btn btn--secondary target-min"
               :disabled="loadingMoreAlbums"
-              @click="loadAlbums(false)"
+              @click="albumList.load('more')"
             >
               {{ loadingMoreAlbums ? 'Loading more albums…' : 'Load more albums' }}
             </button>
@@ -984,11 +1067,11 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
           <SkeletonRows variant="avatars" :count="8" label="Loading favorite artists…" />
         </div>
 
-        <div v-else-if="artists.length === 0" class="py-8" data-testid="favorites-artists-empty">
+        <div v-else-if="visibleArtists.length === 0" class="py-8" data-testid="favorites-artists-empty">
           <EmptyState
-            :kind="service ? 'filtered' : 'empty'"
-            :icon="service ? undefined : ICONS.media.artist"
-            :title="service ? 'No favorite artists match this filter.' : 'No favorite artists yet.'"
+            :kind="service || trackQuery ? 'filtered' : 'empty'"
+            :icon="service || trackQuery ? undefined : ICONS.media.artist"
+            :title="service || trackQuery ? 'No favorite artists match this filter.' : 'No favorite artists yet.'"
             hint="Favorite artists from your library or sync them from a service."
           />
         </div>
@@ -1000,7 +1083,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               : 'rounded-xl bg-surface border border-line divide-y divide-line/60 overflow-hidden'"
           >
             <div
-              v-for="artist in artists"
+              v-for="artist in visibleArtists"
               :key="artist.id"
               data-testid="favorites-artist-card"
               :data-artist-id="artist.id"
@@ -1011,6 +1094,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               tabindex="0"
               :aria-label="`Open artist ${artist.name || 'Unknown artist'}`"
               @click="openArtist(artist.id, $event)"
+              @contextmenu.prevent="openFavoriteArtistMenu($event, artist)" 
               @keydown.enter.self="openArtist(artist.id, $event)"
               @keydown.space.self.prevent="openArtist(artist.id, $event)"
             >
@@ -1027,13 +1111,15 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                   {{ artist.name || 'Unknown artist' }}
                 </h4>
               </div>
-              <FavoriteOriginLogos
-                :origins="artist.favorite_services"
-                :service="artist.service"
-                :local-only="artist.local_only"
-                :class="viewMode === 'grid' ? 'mt-2' : 'shrink-0'"
-                data-testid="favorites-artist-service"
-              />
+              <div :class="viewMode === 'grid' ? 'flex items-center justify-center gap-2 mt-2' : 'flex items-center gap-3 shrink-0'">
+                <FavoriteOriginLogos
+                  :origins="artist.favorite_services"
+                  :service="artist.service"
+                  :local-only="artist.local_only"
+                  data-testid="favorites-artist-service"
+                />
+                <FavoriteButton kind="artist" :id="artist.id" :name="artist.name || 'this artist'" :initial="true" />
+              </div>
             </div>
           </div>
           <div v-if="artistsMayHaveMore" class="py-3 text-center">
@@ -1042,7 +1128,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               data-testid="favorites-artists-more"
               class="btn btn--secondary target-min"
               :disabled="loadingMoreArtists"
-              @click="loadArtists(false)"
+              @click="artistList.load('more')"
             >
               {{ loadingMoreArtists ? 'Loading more artists…' : 'Load more artists' }}
             </button>
@@ -1061,6 +1147,14 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
       :initial-quality="downloadModalQuality"
       :initial-type="activeTab"
       :initial-service="service"
+    />
+    <ContextMenu
+      :open="!!favoritesContextMenu"
+      :x="favoritesContextMenu?.x ?? 0"
+      :y="favoritesContextMenu?.y ?? 0"
+      :items="favoritesContextMenuItems"
+      testid-prefix="favorites-context"
+      @close="favoritesContextMenu = null"
     />
   </div>
 </template>

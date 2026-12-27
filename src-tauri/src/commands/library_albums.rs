@@ -189,47 +189,52 @@ fn album_track_filter(query: &LibraryAlbumQuery) -> LibraryQuery {
 fn album_rows_cte(track_where: &str) -> String {
     let download_status = DOWNLOAD_STATUS_SQL;
     format!(
-        "WITH matched AS ( \
-             SELECT t.id AS track_id, t.album_id AS album_id, \
+        "WITH matched AS MATERIALIZED ( \
+             SELECT t.id AS track_id, \
+                    al.id AS album_id, \
+                    al.title AS title, \
+                    al.release_date AS release_date, \
+                    al.declared_total_tracks AS declared_total_tracks, \
+                    al.cover_art_url AS cover_art_url, \
                     NULLIF(t.library_added_at, '') AS library_added_at, \
                     NULLIF(t.release_year, 0) AS release_year, \
                     {download_status} AS download_status \
-             FROM tracks t \
-             WHERE ({track_where}) AND t.album_id IS NOT NULL \
+             FROM albums al \
+             CROSS JOIN tracks t ON t.album_id = al.id \
+             WHERE ({track_where}) \
          ), album_rows AS ( \
-             SELECT al.id AS album_id, \
-                 al.title AS title, \
+             SELECT m.album_id AS album_id, \
+                 m.title AS title, \
                  COALESCE( \
                      (SELECT ar.name FROM album_artists aa \
                       JOIN artists ar ON ar.id = aa.artist_id \
-                      WHERE aa.album_id = al.id \
+                      WHERE aa.album_id = m.album_id \
                       ORDER BY aa.is_primary DESC, ar.name COLLATE NOCASE \
                       LIMIT 1), \
                      (SELECT ar2.name FROM matched m2 \
                       JOIN track_artists ta ON ta.track_id = m2.track_id AND ta.role = 'primary' \
                       JOIN artists ar2 ON ar2.id = ta.artist_id \
-                      WHERE m2.album_id = al.id \
+                      WHERE m2.album_id = m.album_id \
                       GROUP BY ar2.id \
                       ORDER BY COUNT(*) DESC, ar2.name COLLATE NOCASE \
                       LIMIT 1) \
                  ) AS artist_name, \
                  COALESCE( \
-                     NULLIF(CAST(SUBSTR(al.release_date, 1, 4) AS INTEGER), 0), \
+                     NULLIF(CAST(SUBSTR(m.release_date, 1, 4) AS INTEGER), 0), \
                      MAX(m.release_year) \
                  ) AS release_year, \
-                 COUNT(DISTINCT m.track_id) AS track_count, \
-                 NULLIF(al.declared_total_tracks, 0) AS declared_tracks, \
-                 COUNT(DISTINCT CASE WHEN m.download_status = 'downloaded' THEN m.track_id END) AS downloaded_count, \
-                 COUNT(DISTINCT CASE WHEN m.download_status = 'queued' THEN m.track_id END) AS queued_count, \
-                 COUNT(DISTINCT CASE WHEN m.download_status = 'downloading' THEN m.track_id END) AS downloading_count, \
-                 COUNT(DISTINCT CASE WHEN m.download_status = 'failed' THEN m.track_id END) AS failed_count, \
-                 COUNT(DISTINCT CASE WHEN m.download_status = 'not_downloaded' THEN m.track_id END) AS not_downloaded_count, \
+                 COUNT(*) AS track_count, \
+                 NULLIF(m.declared_total_tracks, 0) AS declared_tracks, \
+                 SUM(CASE WHEN m.download_status = 'downloaded' THEN 1 ELSE 0 END) AS downloaded_count, \
+                 SUM(CASE WHEN m.download_status = 'queued' THEN 1 ELSE 0 END) AS queued_count, \
+                 SUM(CASE WHEN m.download_status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count, \
+                 SUM(CASE WHEN m.download_status = 'failed' THEN 1 ELSE 0 END) AS failed_count, \
+                 SUM(CASE WHEN m.download_status = 'not_downloaded' THEN 1 ELSE 0 END) AS not_downloaded_count, \
                  MAX(m.library_added_at) AS date_added, \
-                 al.cover_art_url AS cover_art_url \
+                 m.cover_art_url AS cover_art_url \
              FROM matched m \
-             JOIN albums al ON al.id = m.album_id \
-             GROUP BY al.id \
-             HAVING COUNT(DISTINCT m.track_id) > 0 \
+             GROUP BY m.album_id \
+             HAVING COUNT(*) > 0 \
          )"
     )
 }
@@ -308,6 +313,7 @@ struct AlbumRowBase {
     not_downloaded_count: i64,
     date_added: Option<String>,
     cover_art_url: Option<String>,
+    total_rows: i64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -343,22 +349,12 @@ pub async fn query_library_albums_inner(
     let coverage_filter = where_coverage(&query.coverage);
     let order = order_clause(&query);
 
-    // Total exacto del filtro: álbumes DISTINTOS con al menos una pista viva.
-    let total_sql = format!("{cte} SELECT COUNT(*) FROM album_rows{coverage_filter}");
-    let mut total_query = sqlx::query_as::<_, (i64,)>(&total_sql);
-    for bind in &binds {
-        total_query = total_query.bind(bind);
-    }
-    let (total,): (i64,) = total_query
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("query_library_albums: error contando: {e}"))?;
-
-    // Página agregada y ordenada en servidor.
+    // Página agregada y ordenada en servidor, con total exacto en la misma pasada.
     let page_sql = format!(
         "{cte} SELECT album_id, title, artist_name, release_year, track_count, \
          declared_tracks, downloaded_count, queued_count, downloading_count, failed_count, \
-         not_downloaded_count, date_added, cover_art_url \
+         not_downloaded_count, date_added, cover_art_url, \
+         COUNT(*) OVER() AS total_rows \
          FROM album_rows{coverage_filter} ORDER BY {order} LIMIT {limit} OFFSET {offset}"
     );
     let mut page_query = sqlx::query_as::<_, AlbumRowBase>(&page_sql);
@@ -369,6 +365,25 @@ pub async fn query_library_albums_inner(
         .fetch_all(db)
         .await
         .map_err(|e| format!("query_library_albums: error paginando: {e}"))?;
+
+    // Con offset fuera de rango sobre un filtro no vacío, la página viene vacía
+    // y COUNT(*) OVER() no devuelve filas: solo entonces se cuenta aparte.
+    let total = if let Some(first) = rows.first() {
+        first.total_rows
+    } else if offset == 0 {
+        0
+    } else {
+        let total_sql = format!("{cte} SELECT COUNT(*) FROM album_rows{coverage_filter}");
+        let mut total_query = sqlx::query_as::<_, (i64,)>(&total_sql);
+        for bind in &binds {
+            total_query = total_query.bind(bind);
+        }
+        let (total,): (i64,) = total_query
+            .fetch_one(db)
+            .await
+            .map_err(|e| format!("query_library_albums: error contando: {e}"))?;
+        total
+    };
 
     let mut albums: Vec<LibraryAlbumRow> = rows
         .into_iter()
@@ -400,19 +415,23 @@ pub async fn query_library_albums_inner(
             .map(|album| album.album_id.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        // #656: los badges solo leen las pistas de los albums de la página. Con
-        // el CTE completo, cada consulta de badges volvía a evaluar el filtro
-        // de pertenencia viva sobre toda la tabla.
-        let cte = album_rows_cte(&format!("({track_where}) AND t.album_id IN ({page_ids})"));
+        // #656: los badges solo leen las pistas de los albums de la página sin
+        // evaluar DOWNLOAD_STATUS_SQL ni escanear tablas de pertenencia enteras.
+        let page_tracks_cte = format!(
+            "WITH page_tracks AS MATERIALIZED ( \
+                 SELECT t.id AS track_id, t.album_id AS album_id \
+                 FROM tracks t \
+                 WHERE ({track_where}) AND t.album_id IN ({page_ids}) \
+             )"
+        );
 
         let service_sql = format!(
-            "{cte} SELECT m.album_id, s.id AS service_id, s.name AS service_name \
-             FROM matched m \
-             JOIN track_sources ts ON ts.track_id = m.track_id \
+            "{page_tracks_cte} SELECT pt.album_id, s.id AS service_id, s.name AS service_name \
+             FROM page_tracks pt \
+             JOIN track_sources ts ON ts.track_id = pt.track_id \
              JOIN services s ON s.id = ts.service_id \
-             WHERE m.album_id IN ({page_ids}) \
-             GROUP BY m.album_id, s.id, s.name \
-             ORDER BY m.album_id, s.name COLLATE NOCASE"
+             GROUP BY pt.album_id, s.id, s.name \
+             ORDER BY pt.album_id, s.name COLLATE NOCASE"
         );
         let mut service_query = sqlx::query_as::<_, AlbumServiceBadgeRow>(&service_sql);
         for bind in &binds {
@@ -435,25 +454,26 @@ pub async fn query_library_albums_inner(
         }
 
         let account_sql = format!(
-            "{cte} SELECT m.album_id, a.id AS account_id, a.display_name, \
+            "{page_tracks_cte} SELECT pa.album_id, a.id AS account_id, a.display_name, \
                 sv.name AS service_name \
-             FROM matched m \
-             JOIN ( \
-                 SELECT le.account_id AS account_id, le.track_id AS track_id \
-                 FROM library_entries le \
-                 UNION \
-                 SELECT pl.account_id, pt.track_id \
-                 FROM playlist_tracks pt \
-                 JOIN playlists pl ON pl.id = pt.playlist_id \
-                 UNION \
-                 SELECT lm.account_id, lm.track_id \
-                 FROM library_memberships lm \
-             ) membership ON membership.track_id = m.track_id \
-             JOIN accounts a ON a.id = membership.account_id \
+             FROM ( \
+                 SELECT pt.album_id, le.account_id \
+                 FROM page_tracks pt \
+                 JOIN library_entries le ON le.track_id = pt.track_id \
+                 UNION ALL \
+                 SELECT pt.album_id, pl.account_id \
+                 FROM page_tracks pt \
+                 JOIN playlist_tracks plt ON plt.track_id = pt.track_id \
+                 JOIN playlists pl ON pl.id = plt.playlist_id \
+                 UNION ALL \
+                 SELECT pt.album_id, lm.account_id \
+                 FROM page_tracks pt \
+                 JOIN library_memberships lm ON lm.track_id = pt.track_id \
+             ) pa \
+             JOIN accounts a ON a.id = pa.account_id \
              JOIN services sv ON sv.id = a.service_id \
-             WHERE m.album_id IN ({page_ids}) \
-             GROUP BY m.album_id, a.id, a.display_name, sv.name \
-             ORDER BY m.album_id, sv.name COLLATE NOCASE, a.id"
+             GROUP BY pa.album_id, a.id, a.display_name, sv.name \
+             ORDER BY pa.album_id, sv.name COLLATE NOCASE, a.id"
         );
         let mut account_query = sqlx::query_as::<_, AlbumAccountBadgeRow>(&account_sql);
         for bind in &binds {

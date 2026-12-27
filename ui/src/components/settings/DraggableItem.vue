@@ -12,6 +12,7 @@
     @dragstart="handleDragStart"
     @dragend="handleDragEnd"
     @dragover.prevent="handleDragOver"
+    @dragleave="handleDragLeave"
     @drop.prevent="handleDrop"
   >
     <div
@@ -88,6 +89,12 @@ function handleDragStart(event: DragEvent) {
 
 function handleDragOver() {
   isDropTarget.value = true
+}
+
+// Passing over a child also fires dragleave: only leaving the row counts.
+function handleDragLeave(event: DragEvent) {
+  const row = event.currentTarget as HTMLElement
+  if (!row.contains(event.relatedTarget as Node | null)) isDropTarget.value = false
 }
 
 function handleDrop() {

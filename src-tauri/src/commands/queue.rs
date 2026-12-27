@@ -3247,6 +3247,13 @@ async fn perform_cancel_queue_item(
     worker: &crate::worker::DownloadWorkerState,
     queue_id: i64,
 ) -> Result<(), String> {
+    let track_id: Option<i64> =
+        sqlx::query_scalar("SELECT track_id FROM download_queue WHERE id = ?")
+            .bind(queue_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
     let result = sqlx::query("UPDATE download_queue SET status = 'cancelled' WHERE id = ? AND status IN ('queued', 'downloading')")
         .bind(queue_id)
         .execute(db)
@@ -3258,6 +3265,12 @@ async fn perform_cancel_queue_item(
     // comprobación de estado del worker evita iniciarlo entonces.
     if result.rows_affected() > 0 {
         worker.cancellations().cancel(queue_id);
+        if let Some(track_id) = track_id {
+            let db = db.clone();
+            tokio::spawn(async move {
+                crate::services::download_replaygain::refresh_album_gain(&db, track_id).await;
+            });
+        }
     }
 
     Ok(())
@@ -3492,12 +3505,27 @@ async fn cancel_queued_rows(db: &crate::DbPool) -> Result<i64, String> {
     .map_err(|e| e.to_string())?
     .rows_affected() as i64;
 
+    let cancelled_tracks: Vec<i64> =
+        sqlx::query_scalar("SELECT DISTINCT track_id FROM download_queue WHERE status = 'queued'")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
     let cancelled =
         sqlx::query("UPDATE download_queue SET status = 'cancelled' WHERE status = 'queued'")
             .execute(db)
             .await
             .map_err(|e| e.to_string())?
             .rows_affected() as i64;
+
+    if cancelled > 0 && !cancelled_tracks.is_empty() {
+        let db = db.clone();
+        tokio::spawn(async move {
+            for track_id in cancelled_tracks {
+                crate::services::download_replaygain::refresh_album_gain(&db, track_id).await;
+            }
+        });
+    }
 
     for job_id in jobs {
         crate::download::jobs::refresh_job_status(db, job_id, Some(true))

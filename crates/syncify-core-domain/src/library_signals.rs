@@ -424,9 +424,17 @@ fn has_non_latin(text: &str) -> bool {
         .any(|c| c.is_alphabetic() && !matches!(u32::from(c), 0..=0x24F | 0x1E00..=0x1EFF))
 }
 
-/// Códigos de lo que parece mal en una letra: `lyrics_filler` (anuncio, aviso o
-/// relleno), `lyrics_translation` y `lyrics_other_song`.
-pub fn lyrics_issues(content: &str, title: &str) -> Vec<&'static str> {
+/// Resultado de analizar una letra en una sola pasada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsAnalysis {
+    pub issues: Vec<&'static str>,
+    pub has_explicit_word: bool,
+}
+
+/// Analiza una letra en una sola pasada de `lyric_lines` y normalización NFC:
+/// detecta los códigos de problema y, si `check_explicit` es verdadero,
+/// corta en cuanto encuentra la primera palabra explícita.
+pub fn analyze_lyrics(content: &str, title: &str, check_explicit: bool) -> LyricsAnalysis {
     let mut issues = Vec::new();
     let lines = lyric_lines(content);
     let head = words(&lines.iter().take(3).cloned().collect::<Vec<_>>().join(" "));
@@ -478,7 +486,20 @@ pub fn lyrics_issues(content: &str, title: &str) -> Vec<&'static str> {
             issues.push("lyrics_other_song");
         }
     }
-    issues
+
+    let has_explicit_word =
+        check_explicit && all.split_whitespace().any(|w| EXPLICIT_WORDS.contains(&w));
+
+    LyricsAnalysis {
+        issues,
+        has_explicit_word,
+    }
+}
+
+/// Códigos de lo que parece mal en una letra: `lyrics_filler` (anuncio, aviso o
+/// relleno), `lyrics_translation` y `lyrics_other_song`.
+pub fn lyrics_issues(content: &str, title: &str) -> Vec<&'static str> {
+    analyze_lyrics(content, title, false).issues
 }
 
 // ── DT-10: explícito sin la marca del proveedor ─────────────────────────────
@@ -721,5 +742,44 @@ mod tests {
             2
         );
         assert_eq!(explicit_word_count("Scunthorpe computa"), 0);
+    }
+
+    #[test]
+    fn single_pass_analyze_lyrics_matches_issues_and_explicit_across_formats() {
+        let cases = [
+            (
+                "[00:01.00]Look at the stars\n[00:05.00]Look how they shine for you",
+                "Yellow",
+            ),
+            (
+                "[ti:Fix You]\n[00:01.00]What the fuck\n[00:05.00]Visit www.example.com",
+                "Yellow",
+            ),
+            (
+                "<tt><body><div><p begin=\"00:01.00\">English Translation</p><p begin=\"00:05.00\">Eres un cabro\u{301}n</p></div></body></tt>",
+                "Amarillo",
+            ),
+            (
+                "<tt><body><div><p>Scunthorpe computa</p><p>Clean verse</p></div></body></tt>",
+                "Clean",
+            ),
+            (
+                "cabro\u{301}n\ncabro\u{301}n\ncabro\u{301}n\ncabro\u{301}n\ncabro\u{301}n\ncabro\u{301}n\ncabro\u{301}n\ncabro\u{301}n",
+                "Other Title",
+            ),
+        ];
+
+        for (content, title) in cases {
+            let with_explicit = analyze_lyrics(content, title, true);
+            assert_eq!(with_explicit.issues, lyrics_issues(content, title));
+            assert_eq!(
+                with_explicit.has_explicit_word,
+                explicit_word_count(content) > 0
+            );
+
+            let without_explicit = analyze_lyrics(content, title, false);
+            assert_eq!(without_explicit.issues, lyrics_issues(content, title));
+            assert!(!without_explicit.has_explicit_word);
+        }
     }
 }

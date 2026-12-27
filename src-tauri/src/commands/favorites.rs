@@ -26,6 +26,9 @@ pub struct FavoriteTrackItem {
     /// C-43: la pista es explícita.
     #[serde(default)]
     pub explicit: bool,
+    /// L-85: duración en milisegundos para la fila de Favoritos.
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -160,7 +163,8 @@ pub async fn perform_get_favorites_tracks(
             al.cover_art_url,
             {service_expr} as service,
             t.favorite_at as favorited_at,
-            COALESCE(t.explicit, 0) <> 0 as explicit
+            COALESCE(t.explicit, 0) <> 0 as explicit,
+            t.duration_ms
         FROM tracks t
         LEFT JOIN albums al ON al.id = t.album_id
         WHERE t.is_favorite = 1
@@ -215,6 +219,14 @@ pub(crate) async fn favorite_origins(
         ),
         "album" | "artist" => {
             let table = if entity_type == "album" { "albums" } else { "artists" };
+            let apple = if entity_type == "album" {
+                " OR (LOWER(s.name) = 'apple_music'
+                       AND LOWER(TRIM(f.title)) = LOWER(TRIM(e.title))
+                       AND EXISTS (SELECT 1 FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                                   WHERE aa.album_id = e.id AND LOWER(TRIM(ar.name)) = LOWER(TRIM(f.artist_name))))"
+            } else {
+                ""
+            };
             format!(
                 "SELECT DISTINCT e.id, LOWER(s.name) FROM {table} e
                    JOIN favorites f ON f.item_type = '{entity_type}'
@@ -222,7 +234,7 @@ pub(crate) async fn favorite_origins(
                   WHERE e.id IN ({list})
                     AND ((LOWER(s.name) = 'qobuz' AND f.service_item_id = e.qobuz_id)
                       OR (LOWER(s.name) = 'tidal' AND f.service_item_id = e.tidal_id)
-                      OR (LOWER(s.name) = 'spotify' AND f.service_item_id = e.spotify_id))
+                      OR (LOWER(s.name) = 'spotify' AND f.service_item_id = e.spotify_id){apple})
                   ORDER BY 2"
             )
         }
@@ -249,6 +261,197 @@ pub(crate) async fn favorite_origins(
     Ok(out)
 }
 
+/// Búsqueda y orden de Favoritos sobre TODOS los favoritos, no solo la
+/// página cargada (C-51, X-13, L-76).
+#[derive(Debug, Clone, Default)]
+pub struct FavoritesFilter {
+    pub search: Option<String>,
+    /// `title` | `artist`; cualquier otro valor: favorito más reciente primero.
+    pub sort: Option<String>,
+}
+
+impl FavoritesFilter {
+    fn needle(&self) -> String {
+        fold_text(self.search.as_deref().unwrap_or_default().trim())
+    }
+
+    fn sort_key(&self) -> Option<&str> {
+        self.sort
+            .as_deref()
+            .filter(|s| matches!(*s, "title" | "artist"))
+    }
+
+    fn is_plain(&self) -> bool {
+        self.needle().is_empty() && self.sort_key().is_none()
+    }
+}
+
+/// La misma regla que `foldText` en la interfaz: sin mayúsculas ni tildes.
+fn fold_text(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
+}
+
+trait FavoriteRow {
+    fn title(&self) -> &str;
+    fn artist(&self) -> &str;
+    fn album(&self) -> &str {
+        ""
+    }
+}
+
+impl FavoriteRow for FavoriteTrackItem {
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn artist(&self) -> &str {
+        &self.artist
+    }
+    fn album(&self) -> &str {
+        self.album.as_deref().unwrap_or_default()
+    }
+}
+
+impl FavoriteRow for FavoriteAlbumItem {
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn artist(&self) -> &str {
+        &self.artist
+    }
+}
+
+impl FavoriteRow for FavoriteArtistItem {
+    fn title(&self) -> &str {
+        &self.name
+    }
+    fn artist(&self) -> &str {
+        &self.name
+    }
+}
+
+fn narrow<T: FavoriteRow>(mut rows: Vec<T>, filter: &FavoritesFilter) -> Vec<T> {
+    let needle = filter.needle();
+    if !needle.is_empty() {
+        rows.retain(|row| {
+            [row.title(), row.artist(), row.album()]
+                .iter()
+                .any(|field| fold_text(field).contains(&needle))
+        });
+    }
+    match filter.sort_key() {
+        Some("title") => rows.sort_by_cached_key(|row| fold_text(row.title())),
+        Some("artist") => rows.sort_by_cached_key(|row| fold_text(row.artist())),
+        _ => {}
+    }
+    rows
+}
+
+fn page_of<T>(rows: Vec<T>, offset: Option<i64>, limit: Option<i64>) -> Vec<T> {
+    let offset = offset.unwrap_or(0).max(0) as usize;
+    let limit = limit.unwrap_or(100).clamp(0, 500) as usize;
+    rows.into_iter().skip(offset).take(limit).collect()
+}
+
+/// `LIMIT -1` de SQLite: todas las filas, para buscar, ordenar o contar.
+const ALL_ROWS: Option<i64> = Some(-1);
+
+pub async fn perform_search_favorites_tracks(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<String>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+    filter: &FavoritesFilter,
+) -> Result<Vec<FavoriteTrackItem>, String> {
+    if filter.is_plain() {
+        return perform_get_favorites_tracks(db, service, offset, limit).await;
+    }
+    let all = perform_get_favorites_tracks(db, service, None, ALL_ROWS).await?;
+    Ok(page_of(narrow(all, filter), offset, limit))
+}
+
+pub async fn perform_search_favorites_albums(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<String>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+    include_stubs: bool,
+    filter: &FavoritesFilter,
+) -> Result<Vec<FavoriteAlbumItem>, String> {
+    if filter.is_plain() {
+        return perform_get_favorites_albums_with_options(
+            db,
+            service,
+            offset,
+            limit,
+            include_stubs,
+        )
+        .await;
+    }
+    let all = perform_get_favorites_albums_with_options(db, service, None, ALL_ROWS, include_stubs)
+        .await?;
+    Ok(page_of(narrow(all, filter), offset, limit))
+}
+
+pub async fn perform_search_favorites_artists(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<String>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+    filter: &FavoritesFilter,
+) -> Result<Vec<FavoriteArtistItem>, String> {
+    if filter.is_plain() {
+        return perform_get_favorites_artists(db, service, offset, limit).await;
+    }
+    let all = perform_get_favorites_artists(db, service, None, ALL_ROWS).await?;
+    Ok(page_of(narrow(all, filter), offset, limit))
+}
+
+/// Totales exactos de cada pestaña con el mismo filtro que sus listas (C-21).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FavoritesCounts {
+    pub tracks: i64,
+    pub albums: i64,
+    pub artists: i64,
+}
+
+pub async fn perform_get_favorites_counts(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<String>,
+    search: Option<String>,
+    include_stubs: bool,
+) -> Result<FavoritesCounts, String> {
+    let filter = FavoritesFilter { search, sort: None };
+    let tracks = perform_get_favorites_tracks(db, service.clone(), None, ALL_ROWS).await?;
+    let albums = perform_get_favorites_albums_with_options(
+        db,
+        service.clone(),
+        None,
+        ALL_ROWS,
+        include_stubs,
+    )
+    .await?;
+    let artists = perform_get_favorites_artists(db, service, None, ALL_ROWS).await?;
+    Ok(FavoritesCounts {
+        tracks: narrow(tracks, &filter).len() as i64,
+        albums: narrow(albums, &filter).len() as i64,
+        artists: narrow(artists, &filter).len() as i64,
+    })
+}
+
+#[tauri::command]
+pub async fn get_favorites_counts(
+    state: State<'_, AppState>,
+    service: Option<String>,
+    search: Option<String>,
+    include_stubs: Option<bool>,
+) -> Result<FavoritesCounts, String> {
+    perform_get_favorites_counts(&state.db, service, search, include_stubs.unwrap_or(false)).await
+}
+
 /// Fetch favorite tracks with multi-service support and pagination
 #[tauri::command]
 pub async fn get_favorites_tracks(
@@ -256,8 +459,11 @@ pub async fn get_favorites_tracks(
     service: Option<String>,
     offset: Option<i64>,
     limit: Option<i64>,
+    search: Option<String>,
+    sort: Option<String>,
 ) -> Result<Vec<FavoriteTrackItem>, String> {
-    perform_get_favorites_tracks(&state.db, service, offset, limit).await
+    let filter = FavoritesFilter { search, sort };
+    perform_search_favorites_tracks(&state.db, service, offset, limit, &filter).await
 }
 
 #[allow(dead_code)] // Cubierta por `tests/album_stubs_and_placeholders_test.rs` y `tests/favorites_service_filtering_test.rs`.
@@ -445,13 +651,16 @@ pub async fn get_favorites_albums(
     offset: Option<i64>,
     limit: Option<i64>,
     include_stubs: Option<bool>,
+    search: Option<String>,
 ) -> Result<Vec<FavoriteAlbumItem>, String> {
-    perform_get_favorites_albums_with_options(
+    let filter = FavoritesFilter { search, sort: None };
+    perform_search_favorites_albums(
         &state.db,
         service,
         offset,
         limit,
         include_stubs.unwrap_or(false),
+        &filter,
     )
     .await
 }
@@ -607,8 +816,10 @@ pub async fn get_favorites_artists(
     service: Option<String>,
     offset: Option<i64>,
     limit: Option<i64>,
+    search: Option<String>,
 ) -> Result<Vec<FavoriteArtistItem>, String> {
-    perform_get_favorites_artists(&state.db, service, offset, limit).await
+    let filter = FavoritesFilter { search, sort: None };
+    perform_search_favorites_artists(&state.db, service, offset, limit, &filter).await
 }
 
 /// Invierte el favorito de un álbum. Desde L-65 pasa por [`set_favorite`]:
@@ -697,6 +908,20 @@ pub async fn perform_push_favorite_to_service(
     service_item_id: &str,
     is_favorite: bool,
 ) -> Result<PushFavoriteResponse, String> {
+    perform_push_favorite_to_account(db, service, item_type, service_item_id, is_favorite, None)
+        .await
+}
+
+/// [`perform_push_favorite_to_service`] sobre una cuenta concreta (`None`: la
+/// activa).
+pub(crate) async fn perform_push_favorite_to_account(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: &str,
+    item_type: &str,
+    service_item_id: &str,
+    is_favorite: bool,
+    account: Option<i64>,
+) -> Result<PushFavoriteResponse, String> {
     let service_lower = service.to_lowercase();
     let item_type_lower = item_type.to_lowercase();
     let service_item_id = service_item_id.to_string();
@@ -709,7 +934,10 @@ pub async fn perform_push_favorite_to_service(
         is_favorite
     );
 
-    let (account_id, creds) = load_service_credentials(db, &service_lower).await?;
+    let (account_id, creds) = match account {
+        Some(id) => load_service_credentials_for_account(db, &service_lower, id).await?,
+        None => load_service_credentials(db, &service_lower).await?,
+    };
     let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = ?")
         .bind(&service_lower)
         .fetch_one(db)
@@ -811,6 +1039,10 @@ pub async fn perform_push_favorite_to_service(
             }
         }
         "spotify" => {
+            if item_type_lower == "artist" && !crate::services::spotify::spotify_can_follow(&creds)
+            {
+                return Err(SPOTIFY_FOLLOW_SCOPE_MISSING.to_string());
+            }
             let access_token = get_or_refresh_spotify_token(db, account_id, &creds).await?;
             let refresh_token = creds["refresh_token"].as_str().map(|s| s.to_string());
             let expires_at = creds["expires_at"].as_i64().unwrap_or(0);
@@ -970,6 +1202,9 @@ pub async fn perform_push_favorite_to_service(
     })
 }
 
+const SPOTIFY_FOLLOW_SCOPE_MISSING: &str =
+    "RequiresAuth: Spotify has not allowed following artists. Reconnect Spotify in Accounts (missing permission user-follow-modify).";
+
 pub async fn perform_push_favorite_sync(
     db: &sqlx::Pool<sqlx::Sqlite>,
     account_id: i64,
@@ -1013,28 +1248,14 @@ pub async fn perform_push_favorite_sync(
 
     match item_type_lower.as_str() {
         "track" => {
-            let mut track_id_opt: Option<i64> = sqlx::query_scalar(
+            let track_id_opt: Option<i64> = sqlx::query_scalar(
                 "SELECT track_id FROM track_sources WHERE service_id = ? AND service_track_id = ?",
             )
             .bind(service_id)
             .bind(service_item_id)
             .fetch_optional(db)
             .await
-            .unwrap_or(None);
-
-            if track_id_opt.is_none() {
-                if let Ok(num_id) = service_item_id.parse::<i64>() {
-                    let exists: bool =
-                        sqlx::query_scalar("SELECT COUNT(*) > 0 FROM tracks WHERE id = ?")
-                            .bind(num_id)
-                            .fetch_one(db)
-                            .await
-                            .unwrap_or(false);
-                    if exists {
-                        track_id_opt = Some(num_id);
-                    }
-                }
-            }
+            .map_err(|e| format!("Failed to resolve the favorite track: {}", e))?;
 
             if let Some(track_id) = track_id_opt {
                 if is_favorite {
@@ -1101,7 +1322,7 @@ pub async fn perform_push_favorite_sync(
             }
         }
         "album" => {
-            let mut album_id_opt: Option<i64> = match service_lower.as_str() {
+            let album_id_opt: Option<i64> = match service_lower.as_str() {
                 "spotify" => sqlx::query_scalar("SELECT id FROM albums WHERE spotify_id = ?")
                     .bind(service_item_id)
                     .fetch_optional(db)
@@ -1119,20 +1340,6 @@ pub async fn perform_push_favorite_sync(
                     .unwrap_or(None),
                 _ => None,
             };
-
-            if album_id_opt.is_none() {
-                if let Ok(num_id) = service_item_id.parse::<i64>() {
-                    let exists: bool =
-                        sqlx::query_scalar("SELECT COUNT(*) > 0 FROM albums WHERE id = ?")
-                            .bind(num_id)
-                            .fetch_one(db)
-                            .await
-                            .unwrap_or(false);
-                    if exists {
-                        album_id_opt = Some(num_id);
-                    }
-                }
-            }
 
             if let Some(album_id) = album_id_opt {
                 if is_favorite {
@@ -1176,21 +1383,9 @@ pub async fn perform_push_favorite_sync(
                 _ => None,
             };
 
-            if artist_id_opt.is_none() {
-                if let Ok(num_id) = service_item_id.parse::<i64>() {
-                    let exists: bool =
-                        sqlx::query_scalar("SELECT COUNT(*) > 0 FROM artists WHERE id = ?")
-                            .bind(num_id)
-                            .fetch_one(db)
-                            .await
-                            .unwrap_or(false);
-                    if exists {
-                        artist_id_opt = Some(num_id);
-                    }
-                }
-            }
-
-            if artist_id_opt.is_none() {
+            // Por nombre solo con ids que son nombres: un id numérico de
+            // proveedor no es ni una fila local ni el artista «1975».
+            if artist_id_opt.is_none() && service_item_id.trim().parse::<i64>().is_err() {
                 let clean_item_id = service_item_id.trim();
                 artist_id_opt = sqlx::query_scalar(
                     "SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1",
@@ -1515,6 +1710,7 @@ pub async fn sync_favorites(
     fav_type: Option<String>,
     account_id: Option<i64>,
 ) -> Result<FavoritesSyncResult, String> {
+    super::retry_pending_favorites_before_sync(&state.db, &service).await;
     let result =
         perform_sync_favorites(&state.db, &service, fav_type.as_deref(), account_id).await?;
 

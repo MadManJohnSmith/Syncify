@@ -282,8 +282,10 @@ describe('AlbumDetailView — full album on demand', () => {
 
     it('the heart on a missing track adds it, favorites it and reloads the album', async () => {
         const calls = await heart(() => favorite());
-        expect(calls.map((c) => c.cmd).slice(0, 2)).toEqual(['add_missing_album_tracks', 'set_favorite']);
-        expect(calls[1].args).toEqual({ entityType: 'track', entityId: 704, isFavorite: true });
+        // La fila recién añadida pregunta por su corazón (C-39): no es parte del flujo.
+        const flow = calls.filter((c) => c.cmd !== 'get_favorite_ids');
+        expect(flow.map((c) => c.cmd).slice(0, 2)).toEqual(['add_missing_album_tracks', 'set_favorite']);
+        expect(flow[1].args).toEqual({ entityType: 'track', entityId: 704, isFavorite: true });
         expect(calls.some((c) => c.cmd === 'get_full_album_tracklist')).toBe(true);
         expect(toast.success).toHaveBeenCalled();
     });
