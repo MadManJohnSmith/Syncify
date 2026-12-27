@@ -26,6 +26,9 @@ pub struct FavoriteTrackItem {
     /// C-43: la pista es explícita.
     #[serde(default)]
     pub explicit: bool,
+    /// L-85: duración en milisegundos para la fila de Favoritos.
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -160,7 +163,8 @@ pub async fn perform_get_favorites_tracks(
             al.cover_art_url,
             {service_expr} as service,
             t.favorite_at as favorited_at,
-            COALESCE(t.explicit, 0) <> 0 as explicit
+            COALESCE(t.explicit, 0) <> 0 as explicit,
+            t.duration_ms
         FROM tracks t
         LEFT JOIN albums al ON al.id = t.album_id
         WHERE t.is_favorite = 1

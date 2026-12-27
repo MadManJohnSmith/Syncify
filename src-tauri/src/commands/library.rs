@@ -1030,6 +1030,9 @@ pub struct ArtistAppearanceTrack {
     pub album_artist: Option<String>,
     pub duration_ms: Option<i64>,
     pub role: Option<String>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug)]
@@ -1166,7 +1169,8 @@ pub async fn fetch_artist_appearances(
              JOIN album_artists aa ON ar.id = aa.artist_id
              WHERE aa.album_id = al.id AND aa.is_primary = 1) as album_artist,
             t.duration_ms,
-            ta.role
+            ta.role,
+            COALESCE(t.explicit, 0) <> 0 as explicit
         FROM tracks t
         JOIN track_artists ta ON ta.track_id = t.id AND ta.artist_id = ?
         LEFT JOIN albums al ON al.id = t.album_id
@@ -1221,6 +1225,9 @@ pub struct AlbumTrack {
     pub duration_ms: Option<i64>,
     pub track_number: Option<i64>,
     pub disc_number: Option<i64>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
 }
 
 /// Retrieve album details and tracks
@@ -1461,6 +1468,7 @@ async fn release_track_rows(
             t.duration_ms,
             {track_number} as track_number,
             {disc_number} as disc_number,
+            COALESCE(t.explicit, 0) <> 0 as explicit,
             t.genre
         FROM tracks t
         WHERE (t.album_id IN ({ids})

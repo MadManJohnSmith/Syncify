@@ -251,6 +251,7 @@
                 tabindex="0"
                 @click="selectedId = row.id"
                 @keydown="onRowKeydown($event, row)"
+                @contextmenu.prevent="openRowMenu($event, row)"
                 @dragstart="draggedId = row.id"
                 @dragover.prevent
                 @drop="onDrop(row)"
@@ -367,6 +368,14 @@
       :initial-quality="favoritesQuality"
       @enqueued="handleFavoritesEnqueued"
     />
+    <ContextMenu
+      :open="!!rowMenuAt"
+      :x="rowMenuAt?.x ?? 0"
+      :y="rowMenuAt?.y ?? 0"
+      :items="downloadRowMenuItems"
+      testid-prefix="downloads-context"
+      @close="rowMenuAt = null"
+    />
   </div>
 </template>
 
@@ -402,6 +411,9 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import { ICONS } from '@/design/icons'
 import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
 import { hasServiceLogo } from '@/utils/serviceLogos'
@@ -472,6 +484,49 @@ export interface DownloadProgressPayload {
 export type DownloadProgressEventPayload = DownloadProgressPayload & Partial<ProgressEvent>
 
 const router = useRouter()
+const entityActions = useEntityActions()
+const rowMenuAt = ref<{ x: number; y: number; row: DownloadRow } | null>(null)
+function openRowMenu(event: MouseEvent, row: DownloadRow) {
+  selectedId.value = row.id
+  rowMenuAt.value = { x: event.clientX, y: event.clientY, row }
+}
+const downloadRowMenuItems = computed<MenuItem[]>(() => {
+  const row = rowMenuAt.value?.row
+  if (!row) return []
+  const leading: MenuItem[] = [
+    { id: 'show-details', label: 'Show details', icon: 'info', run: () => { selectedId.value = row.id } },
+  ]
+  if (row.status === 'failed') {
+    leading.push({ id: 'retry-download', label: 'Retry', icon: 'refresh', run: () => retryItem(row.id) })
+  } else if (row.status === 'cancelled' && canRequeue(row.id)) {
+    leading.push({ id: 'requeue-download', label: 'Queue again', icon: 'replay', run: () => requeueCancelled(row.id) })
+  } else if (row.status === 'downloading') {
+    leading.push({ id: 'cancel-download', label: 'Cancel download', icon: 'cancel', danger: true, run: () => cancelActiveItem(row.id) })
+  }
+  const trailing: MenuItem[] = [
+    { id: 'remove-from-queue', label: 'Remove from queue', icon: 'close', danger: true, separatorBefore: true, run: () => removeQueueItem(row.id) },
+  ]
+  if (!row.trackId) return [...leading, ...trailing]
+  const subject = {
+    id: row.trackId,
+    title: row.title,
+    artist: row.artist,
+    album: row.album,
+    downloadStatus: row.status === 'complete' && !row.missing ? 'downloaded' : row.status,
+  }
+  const base = entityActions.trackHandlers(subject)
+  return trackMenu(subject, {
+    playNow: base.playNow,
+    playNext: base.playNext,
+    addToPlayQueue: base.addToPlayQueue,
+    goToAlbum: base.goToAlbum,
+    goToArtist: base.goToArtist,
+    showMetadata: base.showMetadata,
+    showInFolder: row.status === 'complete' && !row.missing ? () => showInFolder(row.trackId) : undefined,
+    leading,
+    trailing,
+  })
+})
 const route = useRoute()
 
 // Constants for high performance rendering & IPC throttling

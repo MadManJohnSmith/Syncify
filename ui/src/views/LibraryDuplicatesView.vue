@@ -19,6 +19,7 @@ import { useRoute } from 'vue-router'
 import { duplicatesSnapshot, invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import {
   applyTrackMergeProposals,
   dismissTrackDuplicates,
@@ -596,6 +597,7 @@ onUnmounted(() => {
               >
                 <span class="font-semibold text-ink">{{ track.id === proposal.keep.id ? 'Stays' : 'Merges in' }}:
                   {{ track.title }}</span>
+                <ExplicitBadge :explicit="track.explicit" class="ml-1" />
                 <AppBadge
                   v-if="proposal.rule === 'same_song' && track.id === proposal.keep.id"
                   tone="warn"
@@ -700,7 +702,10 @@ onUnmounted(() => {
                 class="border-t border-line align-top"
               >
                 <td class="px-5 py-3">
-                  <div class="font-semibold text-ink">{{ track.title }}</div>
+                  <div class="font-semibold text-ink flex items-center gap-1 min-w-0">
+                    <span class="truncate">{{ track.title }}</span>
+                    <ExplicitBadge :explicit="track.explicit" />
+                  </div>
                   <div class="text-xs text-ink-2">
                     {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
                     · {{ formatDuration(track.durationMs) }}

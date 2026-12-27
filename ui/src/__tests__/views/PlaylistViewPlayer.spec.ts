@@ -85,6 +85,7 @@ describe('PlaylistView Player Integration', () => {
                 artist: 'Artist 1',
                 album: 'Album 1',
                 coverUrl: 'http://img1.jpg',
+                durationMs: 180000,
             },
             {
                 id: 302,
@@ -92,6 +93,7 @@ describe('PlaylistView Player Integration', () => {
                 artist: 'Artist 2',
                 album: 'Album 2',
                 coverUrl: 'http://img2.jpg',
+                durationMs: 200000,
             },
         ]);
         // El orden de la playlist se conserva en la cola (fase 1 corrige la

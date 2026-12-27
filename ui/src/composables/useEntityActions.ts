@@ -17,6 +17,7 @@ import { defaultDownloadQuality } from '@/api/settings'
 import { openExternal } from '@/utils/openExternal'
 import { ensureFavorite, favoriteState } from './favoriteState'
 import { useFavoriteToggle } from './useFavoriteToggle'
+import { toPlayerTrack } from '@/utils/playerTrack'
 import type { CollectionMenuHandlers, TrackMenuHandlers, TrackMenuSubject } from '@/actions/contextMenu'
 
 const playlistCache = ref<Array<{ id: number; name: string }> | null>(null)
@@ -25,14 +26,14 @@ let playlistLoad: Promise<void> | null = null
 function loadPlaylistsOnce(): Promise<void> {
     if (playlistCache.value || playlistLoad) return playlistLoad ?? Promise.resolve()
     playlistLoad = libraryApi.getPlaylists()
-        .then(list => { playlistCache.value = list.map(p => ({ id: p.id, name: p.name })) })
+        .then(list => {
+            playlistCache.value = list
+                .filter(p => !p.is_smart)
+                .map(p => ({ id: p.id, name: p.name }))
+        })
         .catch(() => { playlistCache.value = [] })
         .finally(() => { playlistLoad = null })
     return playlistLoad
-}
-
-function toPlayerTrack(t: TrackMenuSubject): PlayerTrack {
-    return { id: t.id, title: t.title, artist: t.artist ?? '', album: t.album ?? null, coverUrl: t.coverUrl ?? null }
 }
 
 export function useEntityActions() {
@@ -41,9 +42,12 @@ export function useEntityActions() {
     const toast = useToast()
     const favorites = useFavoriteToggle()
 
-    async function goTo(trackId: number, kind: 'album' | 'artist', before?: () => void) {
-        const meta = await libraryApi.getTrackMetadata(trackId).catch(() => null)
-        const id = kind === 'album' ? meta?.album_id : meta?.artist_id
+    async function goTo(trackId: number, kind: 'album' | 'artist', knownId?: number | null, before?: () => void) {
+        let id = knownId ?? null
+        if (!id) {
+            const meta = await libraryApi.getTrackMetadata(trackId).catch(() => null)
+            id = (kind === 'album' ? meta?.album_id : meta?.artist_id) ?? null
+        }
         if (!id) {
             toast.warning(kind === 'album' ? 'No album for this track' : 'No artist for this track')
             return
@@ -114,8 +118,8 @@ export function useEntityActions() {
                 }
             },
             toggleFavorite: () => favorites.toggle('track', track.id, `"${track.title}"`, track.isFavorite),
-            goToAlbum: () => goTo(track.id, 'album', options.before),
-            goToArtist: () => goTo(track.id, 'artist', options.before),
+            goToAlbum: () => goTo(track.id, 'album', track.albumId, options.before),
+            goToArtist: () => goTo(track.id, 'artist', track.artistId, options.before),
             viewOnSpotify: () => openExternal(`https://open.spotify.com/search/${encodeURIComponent(`${track.title} ${track.artist ?? ''}`.trim())}`)
                 .catch(e => toast.error('Could not open Spotify', String(e))),
             viewOnQobuz: () => openExternal(`https://www.qobuz.com/search?q=${encodeURIComponent(`${track.title} ${track.artist ?? ''}`.trim())}`)
@@ -140,12 +144,11 @@ export function useEntityActions() {
     async function albumTracks(albumId: number): Promise<PlayerTrack[]> {
         const album = await libraryApi.getAlbum(albumId)
         const cover = album.cover_art_url || null
-        return (album.tracks ?? []).map(t => ({
-            id: t.id,
-            title: t.title,
+        return (album.tracks ?? []).map(t => toPlayerTrack(t, {
             artist: album.artist_name || '',
             album: album.title || null,
             coverUrl: cover,
+            albumId: album.id,
         }))
     }
 
@@ -154,7 +157,10 @@ export function useEntityActions() {
         let offset = 0
         for (;;) {
             const page = await libraryApi.queryLibraryArtistTracks({ artistId, offset, limit: 500 })
-            out.push(...page.tracks.map(t => ({ id: t.id, title: t.title, artist: artistName, album: t.album ?? null, coverUrl: null })))
+            out.push(...page.tracks.map(t => toPlayerTrack(t, {
+                artist: artistName,
+                artistId,
+            })))
             if (!page.hasMore || page.tracks.length === 0) break
             offset += page.tracks.length
         }

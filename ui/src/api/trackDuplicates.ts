@@ -89,6 +89,7 @@ function normalizeTrack(raw: unknown): DuplicateTrack {
         genre: (rec.genre ?? null) as string | null,
         releaseYear: (rec.releaseYear ?? rec.release_year ?? null) as number | null,
         musicbrainzId: (rec.musicbrainzId ?? rec.musicbrainz_id ?? null) as string | null,
+        explicit: asBoolean(rec.explicit),
         downloadStatus: asString(rec.downloadStatus ?? rec.download_status, 'not_downloaded'),
         downloadQuality: (rec.downloadQuality ?? rec.download_quality ?? null) as string | null,
         sources: pickArray<unknown>(rec, ['sources']).map(normalizeSource),

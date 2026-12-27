@@ -82,6 +82,9 @@ pub struct IdentityReviewCandidate {
     pub duration_delta_ms: Option<i64>,
     /// S-56: pista viva en la que Duplicates plegó este candidato, si lo hizo.
     pub merged_into: Option<i64>,
+    /// C-43: marca explícita actual de la pista candidata en biblioteca.
+    #[serde(default)]
+    pub explicit: Option<bool>,
 }
 
 /// Una revisión `pending` con los dos lados de la comparación.
@@ -100,6 +103,9 @@ pub struct TrackIdentityReview {
     pub incoming_album: Option<String>,
     pub incoming_duration_ms: Option<i64>,
     pub incoming_isrc: Option<String>,
+    /// C-43: marca explícita actual de la pista enlazada al ítem importado.
+    #[serde(default)]
+    pub incoming_explicit: Option<bool>,
     /// Track al que `track_sources` liga hoy el ítem del proveedor. Es la pista
     /// que se pliega si la persona elige `merged`; `None` si el ítem ya no
     /// está en la biblioteca.
@@ -177,6 +183,7 @@ struct ReviewRow {
     incoming_duration_ms: Option<i64>,
     incoming_isrc: Option<String>,
     linked_track_id: Option<i64>,
+    incoming_explicit: Option<i64>,
     created_at: String,
     updated_at: String,
 }
@@ -191,6 +198,7 @@ struct CandidateRow {
     duration_ms: Option<i64>,
     isrc: Option<String>,
     duration_delta_ms: Option<i64>,
+    explicit: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -272,6 +280,24 @@ pub async fn list_pending(db: &DbPool) -> Result<Vec<TrackIdentityReview>, Strin
                 ORDER BY ts.id
                 LIMIT 1
             ) AS linked_track_id,
+            (
+                SELECT lt.explicit
+                FROM tracks lt
+                WHERE lt.id = (
+                    SELECT ts.track_id
+                    FROM track_sources ts
+                    WHERE ts.service_id = r.service_id
+                      AND ts.service_track_id = r.service_track_id
+                      AND (
+                          SELECT COUNT(DISTINCT other.track_id)
+                          FROM track_sources other
+                          WHERE other.service_id = r.service_id
+                            AND other.service_track_id = r.service_track_id
+                      ) = 1
+                    ORDER BY ts.id
+                    LIMIT 1
+                )
+            ) AS incoming_explicit,
             r.created_at,
             r.updated_at
         FROM track_identity_reviews r
@@ -295,9 +321,11 @@ pub async fn list_pending(db: &DbPool) -> Result<Vec<TrackIdentityReview>, Strin
             c.album,
             c.duration_ms,
             c.isrc,
-            c.duration_delta_ms
+            c.duration_delta_ms,
+            t.explicit AS explicit
         FROM track_identity_review_candidates c
         JOIN track_identity_reviews r ON r.id = c.review_id
+        LEFT JOIN tracks t ON t.id = c.track_id
         WHERE r.status = 'pending'
         ORDER BY c.review_id, c.duration_delta_ms IS NULL, c.duration_delta_ms, c.track_id
         "#,
@@ -328,6 +356,7 @@ pub async fn list_pending(db: &DbPool) -> Result<Vec<TrackIdentityReview>, Strin
                 isrc: c.isrc,
                 duration_delta_ms: c.duration_delta_ms,
                 merged_into: Some(live_track(&folded, c.track_id)).filter(|id| *id != c.track_id),
+                explicit: c.explicit.map(|v| v != 0),
             });
     }
 
@@ -347,6 +376,7 @@ pub async fn list_pending(db: &DbPool) -> Result<Vec<TrackIdentityReview>, Strin
             incoming_album: row.incoming_album,
             incoming_duration_ms: row.incoming_duration_ms,
             incoming_isrc: row.incoming_isrc,
+            incoming_explicit: row.incoming_explicit.map(|v| v != 0),
             linked_track_id: row.linked_track_id,
             candidates: by_review.remove(&row.id).unwrap_or_default(),
             created_at: row.created_at,
@@ -2509,5 +2539,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(audit.ghost_albums_count, 0, "un enlace no es un huérfano");
+    }
+
+    #[tokio::test]
+    async fn list_pending_exposes_explicit_flags_for_incoming_and_candidates() {
+        let pool = pool().await;
+        let (qobuz_id, account_id) = account(&pool, "qobuz").await;
+        let imported = track(&pool, "Artist", "Song", 200_000, None).await;
+        let explicit_cand = track(&pool, "Artist", "Song (Explicit)", 200_000, None).await;
+        let clean_cand = track(&pool, "Artist", "Song (Clean)", 200_000, None).await;
+        sqlx::query("UPDATE tracks SET explicit = 1 WHERE id IN (?, ?)")
+            .bind(imported)
+            .bind(explicit_cand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tracks SET explicit = 0 WHERE id = ?")
+            .bind(clean_cand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        source(&pool, imported, qobuz_id, "incoming-explicit-item", None).await;
+        review(
+            &pool,
+            qobuz_id,
+            account_id,
+            "incoming-explicit-item",
+            &[explicit_cand, clean_cand],
+        )
+        .await;
+
+        let pending = list_pending(&pool).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].incoming_explicit, Some(true));
+        let explicit_flag = pending[0]
+            .candidates
+            .iter()
+            .find(|c| c.track_id == explicit_cand)
+            .unwrap()
+            .explicit;
+        let clean_flag = pending[0]
+            .candidates
+            .iter()
+            .find(|c| c.track_id == clean_cand)
+            .unwrap()
+            .explicit;
+        assert_eq!(explicit_flag, Some(true));
+        assert_eq!(clean_flag, Some(false));
     }
 }

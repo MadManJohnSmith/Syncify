@@ -294,6 +294,7 @@ export function normalizeArtistTrackRow(raw: unknown): ArtistTrackRow {
         album: optionalString(rec.album),
         albumId: optionalNumber(rec.albumId) ?? null,
         durationMs: optionalNumber(rec.durationMs) ?? null,
+        explicit: rec.explicit === true,
         collaborators: asArray(rec.collaborators).map((name) => asString(name, '')),
         sources: asArray(rec.sources).map((source) => {
             const s = asRecord(source) ?? {};
@@ -729,6 +730,10 @@ export interface FavoriteTrackItem {
     favorite_services?: string[];
     /** L-65: corazón guardado solo en Syncify (ningún servicio lo aceptó). */
     local_only?: boolean;
+    /** C-43: la pista es explícita. */
+    explicit?: boolean;
+    /** L-85: duración en milisegundos. */
+    duration_ms?: number | null;
 }
 
 export interface FavoriteAlbumItem {

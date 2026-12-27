@@ -169,7 +169,7 @@ const miniTrackMenu = computed<MenuItem[]>(() => {
     playNow: undefined,
     playNext: undefined,
     addToPlayQueue: undefined,
-    leading: [{ id: 'open-player', label: 'Open Full Player', icon: 'open_in_full', run: () => emit('open') }],
+    leading: [{ id: 'open-player', label: 'Open full player', icon: 'open_in_full', run: () => emit('open') }],
   })
 })
 const fullscreenOpen = computed(() => player.isFullscreenOpen?.value === true)

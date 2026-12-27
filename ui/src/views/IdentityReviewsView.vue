@@ -24,6 +24,7 @@
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
@@ -743,7 +744,10 @@ onMounted(load)
               <dl class="reviews-meta-grid gap-x-6 gap-y-2 text-sm">
                 <div class="flex justify-between gap-3">
                   <dt class="text-ink-2 shrink-0">Title</dt>
-                  <dd class="text-ink text-right font-medium truncate">{{ evidence(selectedReview.incoming_title) }}</dd>
+                  <dd class="text-ink text-right font-medium flex items-center justify-end gap-1 min-w-0">
+                    <span class="truncate">{{ evidence(selectedReview.incoming_title) }}</span>
+                    <ExplicitBadge :explicit="selectedReview.incoming_explicit" />
+                  </dd>
                 </div>
                 <div class="flex justify-between gap-3">
                   <dt class="text-ink-2 shrink-0">Artist</dt>
@@ -795,8 +799,9 @@ onMounted(load)
                         :value="candidate.track_id"
                       />
                       <span class="min-w-0 flex-1">
-                        <span class="block text-sm font-medium text-ink truncate">
-                          {{ candidateLabel(candidate) }}
+                        <span class="flex items-center gap-1 text-sm font-medium text-ink min-w-0">
+                          <span class="truncate">{{ candidateLabel(candidate) }}</span>
+                          <ExplicitBadge :explicit="candidate.explicit" />
                         </span>
                         <span class="block text-xs text-ink-2 truncate">
                           {{ evidence(candidate.album) }} · {{ formatDuration(candidate.duration_ms) }} · track #{{ candidate.track_id }}

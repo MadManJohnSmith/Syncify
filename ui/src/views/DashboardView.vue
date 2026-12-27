@@ -273,6 +273,7 @@
                     class="tp-media-row"
                     data-testid="continue-item"
                     @click="playContinue(item)"
+                    @contextmenu.prevent="openDashboardTrackMenu($event, item.track)"
                   >
                     <div class="tp-media-art relative shrink-0 rounded-[8px] overflow-hidden bg-elevated flex items-center justify-center">
                       <img v-if="item.track.coverUrl" :src="item.track.coverUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -317,6 +318,7 @@
                     class="tp-media-row"
                     data-testid="top-track"
                     @click="playListeningTrack(track)"
+                    @contextmenu.prevent="openDashboardListeningMenu($event, track)"
                   >
                     <span class="w-6 shrink-0 text-xs font-semibold tabular-nums text-ink-3">{{ String(index + 1).padStart(2, '0') }}</span>
                     <div class="tp-media-art shrink-0 rounded-[8px] overflow-hidden bg-elevated">
@@ -361,6 +363,7 @@
                     class="tp-media-row"
                     data-testid="top-artist"
                     @click="openArtist(artist.artist_id, $event)"
+                    @contextmenu.prevent="openDashboardArtistMenu($event, artist.artist_id, artist.name)"
                   >
                     <div class="tp-media-art shrink-0 rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
                       <img v-if="artist.image_url" :src="artist.image_url" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -434,6 +437,7 @@
                     class="tp-tile"
                     data-testid="recent-album"
                     @click="openAlbum(album.albumId, $event)"
+                    @contextmenu.prevent="openDashboardAlbumMenu($event, album.albumId)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
                       <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -458,6 +462,7 @@
                     class="tp-tile"
                     data-testid="rediscover-track"
                     @click="playListeningTrack(track)"
+                    @contextmenu.prevent="openDashboardListeningMenu($event, track)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                       <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -482,6 +487,7 @@
                     class="tp-tile"
                     data-testid="recent-track"
                     @click="playListeningTrack(track)"
+                    @contextmenu.prevent="openDashboardListeningMenu($event, track)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                       <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -611,6 +617,7 @@
                     class="tp-tile"
                     data-testid="random-artist"
                     @click="openArtist(artist.artistId, $event)"
+                    @contextmenu.prevent="openDashboardArtistMenu($event, artist.artistId, artist.name)"
                   >
                     <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
                       <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -645,6 +652,7 @@
                     class="tp-tile"
                     data-testid="random-album"
                     @click="openAlbum(album.albumId, $event)"
+                    @contextmenu.prevent="openDashboardAlbumMenu($event, album.albumId)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
                       <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -663,6 +671,14 @@
     </div>
     </div>
     </div>
+    <ContextMenu
+      :open="!!dashboardMenu"
+      :x="dashboardMenu?.x ?? 0"
+      :y="dashboardMenu?.y ?? 0"
+      :items="dashboardMenuItems"
+      testid-prefix="dashboard-context"
+      @close="dashboardMenu = null"
+    />
   </div>
 </template>
 
@@ -690,6 +706,9 @@ import { listMetadataReviews } from '@/api/metadataReviews'
 import { getStorageStats, type StorageStats } from '@/api/storage'
 import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
@@ -701,6 +720,50 @@ import type {
 } from '@/api/types'
 
 const router = useRouter()
+const entityActions = useEntityActions()
+
+const dashboardMenu = ref<
+  | { kind: 'track'; x: number; y: number; track: PlayerTrack }
+  | { kind: 'album'; x: number; y: number; albumId: number }
+  | { kind: 'artist'; x: number; y: number; artistId: number; name: string }
+  | null
+>(null)
+
+function openDashboardTrackMenu(event: MouseEvent, track: PlayerTrack) {
+  dashboardMenu.value = { kind: 'track', x: event.clientX, y: event.clientY, track }
+}
+function openDashboardListeningMenu(event: MouseEvent, track: ListeningTrack) {
+  dashboardMenu.value = {
+    kind: 'track',
+    x: event.clientX,
+    y: event.clientY,
+    track: {
+      id: track.track_id,
+      title: track.title,
+      artist: track.artist_name ?? 'Unknown Artist',
+      album: track.album_title,
+      coverUrl: track.cover_art_url,
+    },
+  }
+}
+function openDashboardAlbumMenu(event: MouseEvent, albumId: number) {
+  dashboardMenu.value = { kind: 'album', x: event.clientX, y: event.clientY, albumId }
+}
+function openDashboardArtistMenu(event: MouseEvent, artistId: number, name: string) {
+  dashboardMenu.value = { kind: 'artist', x: event.clientX, y: event.clientY, artistId, name }
+}
+
+const dashboardMenuItems = computed<MenuItem[]>(() => {
+  const menu = dashboardMenu.value
+  if (!menu) return []
+  if (menu.kind === 'album') return albumMenu(entityActions.albumHandlers({ id: menu.albumId }))
+  if (menu.kind === 'artist') return artistMenu(entityActions.artistHandlers({ id: menu.artistId, name: menu.name }))
+  const t = menu.track
+  return trackMenu(t, {
+    ...entityActions.trackHandlers(t),
+    playNow: () => playWithFeedback(t),
+  })
+})
 
 // La portada de la tarjeta viaja hasta la cabecera del detalle.
 function openAlbum(albumId: number, event: Event) {

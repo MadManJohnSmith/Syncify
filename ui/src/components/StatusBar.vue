@@ -95,11 +95,38 @@
           </button>
         </div>
 
-        <div v-else-if="syncState === 'error'" class="text-sm">
-          <p class="text-error mb-2">{{ syncErrorMessage }}</p>
-          <button @click="retrySync" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Retry Sync
-          </button>
+        <div v-else-if="syncState === 'error'" class="text-sm space-y-2">
+          <p class="text-error select-text">{{ syncErrorMessage }}</p>
+          <div class="flex items-center gap-2">
+            <button
+              v-if="hasAuthFailedTask"
+              type="button"
+              data-testid="status-bar-reconnect"
+              class="flex-1 py-2 px-3 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-xs font-medium target-min cursor-pointer"
+              @click="openAccountsForAuth"
+            >
+              Reconnect in Accounts
+            </button>
+            <button
+              v-else-if="retryableFailedTasks.length > 0"
+              type="button"
+              data-testid="status-bar-retry-sync"
+              :disabled="isRetryingSync"
+              class="flex-1 py-2 px-3 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-xs font-medium target-min cursor-pointer disabled:opacity-50"
+              @click="retrySync"
+            >
+              {{ isRetryingSync ? 'Retrying…' : 'Retry Sync' }}
+            </button>
+            <button
+              type="button"
+              data-testid="status-bar-dismiss-failed"
+              class="py-2 px-3 bg-elevated text-ink-2 hover:text-ink rounded-lg text-xs font-medium target-min cursor-pointer"
+              :class="hasAuthFailedTask || retryableFailedTasks.length > 0 ? '' : 'flex-1'"
+              @click="dismissFailedTasks"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
 
         <div v-else-if="syncState === 'paused'" class="text-sm">
@@ -209,6 +236,7 @@ Open Accounts to Sync
       v-if="current"
       class="status-center-player flex-1 flex items-center justify-center gap-2 min-w-0 mx-2 text-xs"
       data-testid="status-bar-player"
+      @contextmenu.prevent="openMiniTrackMenu"
     >
       <!-- Desde lg el reproductor vive en el dock de la barra lateral; aquí
            queda la calidad de lo que suena (Stitch «Estructura Base»), el
@@ -485,12 +513,23 @@ Open Accounts to Sync
 
   <!-- PL-04, PL-05, PL-09, PL-10: Large player / fullscreen -->
   <FullscreenPlayer />
+  <ContextMenu
+    :open="!!miniTrackMenuAt"
+    :x="miniTrackMenuAt?.x ?? 0"
+    :y="miniTrackMenuAt?.y ?? 0"
+    :items="miniTrackMenuItems"
+    testid-prefix="status-player-context"
+    @close="miniTrackMenuAt = null"
+  />
 </template>
 
 
 <script setup lang="ts">
 import { useEscapeLayer } from '@/composables/useEscapeLayer'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import { serviceConnectionState, SERVICE_CONNECTION_LABELS, type ServiceConnectionState } from '@/utils/serviceConnection'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
@@ -589,7 +628,24 @@ function networkPopoverStyle(): Record<string, string> {
 }
 
 // Global Tasks Integration
-const { activeTasks, allTasks } = useGlobalTasks()
+const { activeTasks, allTasks, retryTask, clearFailed } = useGlobalTasks()
+const entityActions = useEntityActions()
+const isRetryingSync = ref(false)
+const miniTrackMenuAt = ref<{ x: number; y: number } | null>(null)
+function openMiniTrackMenu(event: MouseEvent) {
+  if (current.value) miniTrackMenuAt.value = { x: event.clientX, y: event.clientY }
+}
+const miniTrackMenuItems = computed<MenuItem[]>(() => {
+  const track = current.value
+  if (!track || !miniTrackMenuAt.value) return []
+  return trackMenu(track, {
+    ...entityActions.trackHandlers(track),
+    playNow: undefined,
+    playNext: undefined,
+    addToPlayQueue: undefined,
+    leading: [{ id: 'open-player', label: 'Open full player', icon: 'open_in_full', run: () => openFullscreen() }],
+  })
+})
 const eventBus = useEventBus()
 const router = useRouter()
 
@@ -775,8 +831,22 @@ watch(() => syncState.value === 'syncing', (syncing) => {
   }
 }, { immediate: true })
 
-// Real error message from the most recent failed sync task (no invented text)
-const syncErrorMessage = computed(() => deriveSyncErrorMessage(backgroundAllTasks.value) ?? 'Background process failed')
+const failedBackgroundTasks = computed(() =>
+  backgroundAllTasks.value.filter(t => t.status === 'failed' || t.status === 'requires_auth')
+)
+const retryableFailedTasks = computed(() =>
+  backgroundAllTasks.value.filter(t => t.status === 'failed' && t.type === 'sync')
+)
+const hasAuthFailedTask = computed(() =>
+  backgroundAllTasks.value.some(t => t.status === 'requires_auth')
+)
+
+// Real error message from the most recent failed background task (no invented text)
+const syncErrorMessage = computed(() =>
+  deriveSyncErrorMessage(backgroundAllTasks.value)
+  ?? failedBackgroundTasks.value.find(t => t.error && t.error.trim())?.error?.trim()
+  ?? 'Background process failed'
+)
 
 const syncTooltip = computed(() => {
   switch (syncState.value) {
@@ -942,9 +1012,35 @@ function syncAll() {
   router.push('/accounts')
 }
 
-function retrySync() {
+function openAccountsForAuth() {
   showSyncPopover.value = false
-  router.push('/downloads')
+  router.push('/accounts')
+}
+
+async function retrySync() {
+  if (isRetryingSync.value) return
+  if (hasAuthFailedTask.value) {
+    openAccountsForAuth()
+    return
+  }
+  const tasks = retryableFailedTasks.value
+  if (tasks.length === 0) return
+  isRetryingSync.value = true
+  try {
+    let allSucceeded = true
+    for (const task of tasks) {
+      const ok = await retryTask(task.id)
+      if (!ok) allSucceeded = false
+    }
+    if (allSucceeded) showSyncPopover.value = false
+  } finally {
+    isRetryingSync.value = false
+  }
+}
+
+function dismissFailedTasks() {
+  clearFailed()
+  showSyncPopover.value = false
 }
 
 function goToDownloads() {
