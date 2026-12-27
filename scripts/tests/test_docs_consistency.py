@@ -138,11 +138,11 @@ RUST_REQUIRED_RUNS = {
     ),
     "Suite de tests completa": (
         "cargo nextest run --workspace --locked --no-fail-fast"
-        " --failure-output final --status-level fail"
+        " --profile ci --failure-output final --status-level fail"
     ),
     "Suite de tests completa (sin red)": (
         "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace"
-        " --locked --no-fail-fast --failure-output final --status-level fail --offline'"
+        " --locked --no-fail-fast --profile ci --failure-output final --status-level fail --offline'"
     ),
     "Doctests": "cargo test --workspace --locked --doc",
 }
@@ -275,7 +275,7 @@ class CiNarrativeTests(unittest.TestCase):
         """
         suite = (
             "      run: cargo nextest run --workspace --locked --no-fail-fast"
-            " --failure-output final --status-level fail\n"
+            " --profile ci --failure-output final --status-level fail\n"
         )
         cases = [
             (

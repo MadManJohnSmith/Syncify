@@ -79,7 +79,7 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
     localStorage.clear()
     vi.mocked(libraryApi.searchTracks).mockResolvedValue({
       tracks: [], total: 0, offset: 0, limit: 10, has_more: false,
-    } as any)
+    } as unknown as Awaited<ReturnType<typeof libraryApi.searchTracks>>)
     vi.mocked(accountsApi.getServiceStatuses).mockResolvedValue([])
   })
 
@@ -214,9 +214,10 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
         { name: 'qobuz', connected: true, account_email: 'a@b.c', library_count: 10, favorites_count: 2, playlists_count: 1, last_synced: null, credentials_invalid: false },
       ])
 
-      let resolveSync!: (value: any) => void
+      type SyncResult = Awaited<ReturnType<typeof accountsApi.syncService>>
+      let resolveSync!: (value: SyncResult) => void
       vi.mocked(accountsApi.syncService).mockImplementation(
-        () => new Promise((resolve) => { resolveSync = resolve }) as any,
+        () => new Promise<SyncResult>((resolve) => { resolveSync = resolve }),
       )
 
       const wrapper = await openPaletteWith('/sync qobuz')
@@ -241,7 +242,7 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       expect(accountsApi.syncService).toHaveBeenCalledTimes(1)
       expect(useToast().toasts.value.some((t) => t.title.includes('already in progress'))).toBe(true)
 
-      resolveSync({ success: true, imported_tracks_total: 4, message: 'ok' })
+      resolveSync({ success: true, imported_tracks_total: 4, message: 'ok' } as unknown as SyncResult)
       await flushPromises()
       expect(tasks.value.get('sync-qobuz')?.status).toBe('completed')
 
@@ -249,9 +250,10 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
     })
 
     it('cancels Download all favorites cleanly between pagination pages', async () => {
-      let resolveFirstPage!: (value: any) => void
+      type FavoritesPage = Awaited<ReturnType<typeof libraryApi.getFavoriteTracks>>
+      let resolveFirstPage!: (value: FavoritesPage) => void
       vi.mocked(libraryApi.getFavoriteTracks).mockImplementationOnce(
-        () => new Promise((resolve) => { resolveFirstPage = resolve }) as any,
+        () => new Promise<FavoritesPage>((resolve) => { resolveFirstPage = resolve }),
       )
 
       const wrapper = await openPaletteWith('/Download all favorites')
@@ -264,7 +266,7 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       expect(task?.cancellable).toBe(true)
 
       await cancelTask(PALETTE_TASK_IDS.downloadFavorites)
-      resolveFirstPage({ tracks: [{ id: 1 }], total: 400, offset: 0, limit: 200, has_more: true })
+      resolveFirstPage({ tracks: [{ id: 1 }], total: 400, offset: 0, limit: 200, has_more: true } as unknown as FavoritesPage)
       await flushPromises()
 
       expect(libraryApi.getFavoriteTracks).toHaveBeenCalledTimes(1)
@@ -285,11 +287,12 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
         offset: 0,
         limit: 200,
         has_more: false,
-      } as any)
+      } as unknown as Awaited<ReturnType<typeof libraryApi.getLibrary>>)
 
-      let resolveBatch!: (value: any) => void
+      type BatchLyricsResult = Awaited<ReturnType<typeof lyricsApi.batchFetchLyricsWithProgress>>
+      let resolveBatch!: (value: BatchLyricsResult) => void
       vi.mocked(lyricsApi.batchFetchLyricsWithProgress).mockImplementationOnce(
-        () => new Promise((resolve) => { resolveBatch = resolve }) as any,
+        () => new Promise<BatchLyricsResult>((resolve) => { resolveBatch = resolve }),
       )
       vi.mocked(lyricsApi.cancelBatchFetchLyrics).mockResolvedValue(true)
 
@@ -316,7 +319,7 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       await cancelTask(PALETTE_TASK_IDS.fetchLyrics)
       expect(lyricsApi.cancelBatchFetchLyrics).toHaveBeenCalledWith(9001)
 
-      resolveBatch({ fetched: 1, failed: 0, skipped: 0, cancelled: true })
+      resolveBatch({ fetched: 1, failed: 0, skipped: 0, cancelled: true } as unknown as BatchLyricsResult)
       await flushPromises()
       expect(tasks.value.has(PALETTE_TASK_IDS.fetchLyrics)).toBe(false)
 
@@ -324,9 +327,10 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
     })
 
     it('tracks Export library in useGlobalTasks and prevents duplicate runs', async () => {
-      let resolveExport!: (value: any) => void
+      type ExportResult = Awaited<ReturnType<typeof libraryApi.exportLibrary>>
+      let resolveExport!: (value: ExportResult) => void
       vi.mocked(libraryApi.exportLibrary).mockImplementationOnce(
-        () => new Promise((resolve) => { resolveExport = resolve }) as any,
+        () => new Promise<ExportResult>((resolve) => { resolveExport = resolve }),
       )
 
       const wrapper = await openPaletteWith('/Export library')
@@ -348,7 +352,7 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       await flushPromises()
       expect(libraryApi.exportLibrary).toHaveBeenCalledTimes(1)
 
-      resolveExport({ tracks_count: 42, file_path: '/tmp/library.json' })
+      resolveExport({ tracks_count: 42, file_path: '/tmp/library.json' } as unknown as ExportResult)
       await flushPromises()
       expect(tasks.value.get(PALETTE_TASK_IDS.exportLibrary)?.status).toBe('completed')
 
