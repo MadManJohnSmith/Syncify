@@ -202,7 +202,10 @@
               <span class="w-8 text-center text-sm text-ink-2 tabular-nums" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
               <div class="w-9 h-9 rounded-md bg-elevated shrink-0" aria-hidden="true" />
               <div class="flex-1 min-w-0">
-                <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                <div class="flex items-center gap-1 min-w-0">
+                  <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                  <ExplicitBadge :explicit="row.explicit" />
+                </div>
                 <p v-if="row.artist_name" class="text-sm text-ink-2 truncate">{{ row.artist_name }}</p>
               </div>
               <AppBadge v-if="row.service" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
@@ -243,10 +246,15 @@
             </div>
             <div
               v-else
-              :class="{ 'is-now-playing': player.current?.value?.id === row.ownId }"
+              :class="[
+                'row-height flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 group',
+                density === 'compact' ? 'py-0.5' : 'py-2',
+                { 'is-now-playing': player.current?.value?.id === row.ownId },
+              ]"
               :aria-current="player.current?.value?.id === row.ownId ? 'true' : undefined"
               data-testid="album-track-row"
-              class="flex items-center gap-4 px-4 py-3 hover:bg-elevated transition-colors border-b border-line last:border-0 group"
+              @dblclick="playFromRow(row)"
+              @contextmenu.prevent="openTrackMenu($event, row)"
             >
               <!-- L-43/L-47: número de pista real; al pasar por la fila, reproducir desde aquí. -->
               <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
@@ -264,10 +272,13 @@
                 :src="album.cover_art_url"
                 :item-id="row.ownId"
                 :alt="album.title"
-                size-class="w-9 h-9"
+                :size-class="density === 'compact' ? 'w-7 h-7' : 'w-9 h-9'"
               />
               <div class="flex-1 min-w-0">
-                <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                <div class="flex items-center gap-1 min-w-0">
+                  <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                  <ExplicitBadge :explicit="row.explicit" />
+                </div>
                 <button
                   v-if="row.artist_name"
                   type="button"
@@ -307,6 +318,14 @@
         </section>
       </div>
     </main>
+    <ContextMenu
+      :open="!!trackMenuAt"
+      :x="trackMenuAt?.x ?? 0"
+      :y="trackMenuAt?.y ?? 0"
+      :items="albumTrackMenuItems"
+      testid-prefix="album-track-context"
+      @close="trackMenuAt = null"
+    />
   </div>
 </template>
 
@@ -333,7 +352,12 @@ import type { JobQuality } from '@/utils/downloadQuality'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { AppBadge, AppIcon, EmptyState, ErrorMessage } from '@/components/ui'
+import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge } from '@/components/ui'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import { useDensity } from '@/composables/useDensity'
+import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
 import type { AlbumDetail } from '@/api/types'
@@ -342,6 +366,8 @@ const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const player = usePlayer()
+const entityActions = useEntityActions()
+const { density } = useDensity()
 
 const album = ref<AlbumDetail | null>(null)
 const isLoading = ref(true)
@@ -412,6 +438,7 @@ interface AlbumRow {
   service: string | null
   serviceId: number | null
   serviceTrackId: string | null
+  explicit: boolean
   adding: boolean
 }
 
@@ -444,6 +471,7 @@ const rows = computed<AlbumRow[]>(() => {
         service: t.service,
         serviceId: t.serviceId,
         serviceTrackId: t.serviceTrackId,
+        explicit: t.explicit === true,
         adding: adding.value.has(key),
       }
     })
@@ -460,6 +488,7 @@ const rows = computed<AlbumRow[]>(() => {
     service: null,
     serviceId: null,
     serviceTrackId: null,
+    explicit: t.explicit === true,
     adding: false,
   }))
 })
@@ -598,6 +627,33 @@ async function favoriteMissingTrack(row: AlbumRow) {
   }
 }
 
+const trackMenuAt = ref<{ x: number; y: number; row: AlbumRow & { ownId: number } } | null>(null)
+function openTrackMenu(event: MouseEvent, row: AlbumRow) {
+  if (row.ownId === null) return
+  trackMenuAt.value = { x: event.clientX, y: event.clientY, row: row as AlbumRow & { ownId: number } }
+}
+const albumTrackMenuItems = computed<MenuItem[]>(() => {
+  const row = trackMenuAt.value?.row
+  if (!row) return []
+  const subject = {
+    id: row.ownId,
+    title: row.title,
+    artist: row.artist_name || album.value?.artist_name || 'Unknown Artist',
+    album: album.value?.title || null,
+    albumId: album.value?.id ?? null,
+    coverUrl: album.value?.cover_art_url || null,
+    durationMs: row.duration_ms ?? null,
+    explicit: row.explicit,
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject),
+    playNow: () => playFromRow(row),
+    playFromHere: () => playFromRow(row),
+    download: () => downloadTrack(row.ownId, row.title),
+    showMetadata: () => showMetadata(row.ownId),
+  })
+})
+
 /** L-47: reproducir desde una fila, con el resto del álbum detrás. */
 async function playFromRow(row: AlbumRow) {
   const index = ownedRows.value.findIndex((r) => r.key === row.key)
@@ -609,11 +665,14 @@ async function playAlbum(startIndex = 0) {
   if (!album.value || ownedRows.value.length === 0) return
   const cover = album.value.cover_art_url || null
   // L-57: cada pista lleva su propio artista en la cola, no el del álbum.
-  const toPlayerTrack = (t: { id: number; title: string; artist_name?: string | null }) => ({
-    id: t.id,
+  const toPlayerTrack = (t: AlbumRow & { ownId: number }) => buildPlayerTrack({
+    id: t.ownId,
     title: t.title,
     artist: t.artist_name || album.value?.artist_name || 'Unknown Artist',
     album: album.value?.title || null,
+    albumId: album.value?.id ?? null,
+    durationMs: t.duration_ms ?? null,
+    explicit: t.explicit,
     coverUrl: cover,
   })
 
@@ -621,7 +680,7 @@ async function playAlbum(startIndex = 0) {
     // Phase 1: play the first track and queue the rest IN ORDER (playNext
     // inserts at the front; the previous chaining reversed the tracklist).
     // L-44: una pista sin fuente no corta el álbum; se salta, como en Library.
-    const queue = ownedRows.value.slice(startIndex).map((r) => toPlayerTrack({ id: r.ownId, title: r.title, artist_name: r.artist_name }))
+    const queue = ownedRows.value.slice(startIndex).map(toPlayerTrack)
     await player.playFrom(queue)
     toast.success('Playing album', `${album.value.title} · ${ownedRows.value.length} tracks queued`)
   } catch (err: any) {

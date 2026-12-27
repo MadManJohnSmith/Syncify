@@ -28,6 +28,12 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ShellBanner from '@/components/ui/ShellBanner.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import { useDensity } from '@/composables/useDensity'
+import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -64,6 +70,72 @@ const route = useRoute()
 const router = useRouter()
 const player = usePlayer()
 const toast = useToast()
+const entityActions = useEntityActions()
+const { density } = useDensity()
+
+const favoritesContextMenu = ref<
+  | { kind: 'track'; x: number; y: number; track: FavoriteTrackItem }
+  | { kind: 'album'; x: number; y: number; album: FavoriteAlbumItem }
+  | { kind: 'artist'; x: number; y: number; artist: FavoriteArtistItem }
+  | null
+>(null)
+
+function openFavoriteTrackMenu(event: MouseEvent, track: FavoriteTrackItem): void {
+  favoritesContextMenu.value = { kind: 'track', x: event.clientX, y: event.clientY, track }
+}
+function openFavoriteAlbumMenu(event: MouseEvent, album: FavoriteAlbumItem): void {
+  favoritesContextMenu.value = { kind: 'album', x: event.clientX, y: event.clientY, album }
+}
+function openFavoriteArtistMenu(event: MouseEvent, artist: FavoriteArtistItem): void {
+  favoritesContextMenu.value = { kind: 'artist', x: event.clientX, y: event.clientY, artist }
+}
+
+const favoritesContextMenuItems = computed<MenuItem[]>(() => {
+  const menu = favoritesContextMenu.value
+  if (!menu) return []
+  if (menu.kind === 'album') {
+    const album = menu.album
+    return albumMenu({
+      ...entityActions.albumHandlers({ id: album.id }),
+      isFavorite: true,
+      play: () => playAlbum(album),
+      addToPlayQueue: () => queueAlbum(album),
+      download: () => downloadAlbum(album),
+      open: () => openAlbum(album.id),
+    })
+  }
+  if (menu.kind === 'artist') {
+    const artist = menu.artist
+    return artistMenu({
+      ...entityActions.artistHandlers({ id: artist.id, name: artist.name || 'Unknown artist' }),
+      isFavorite: true,
+      open: () => openArtist(artist.id),
+    })
+  }
+  const t = menu.track
+  const subject = {
+    id: t.id,
+    title: t.title || 'Untitled track',
+    artist: t.artist || 'Unknown artist',
+    album: t.album ?? null,
+    coverUrl: t.cover_art_url ?? null,
+    durationMs: t.duration_ms ?? null,
+    explicit: t.explicit === true,
+    services: t.favorite_services ?? (t.service ? [t.service] : []),
+    isFavorite: true,
+  }
+  const base = entityActions.trackHandlers(subject)
+  return trackMenu(subject, {
+    ...base,
+    playNow: () => playTrack(t),
+    playFromHere: () => playTrack(t),
+    addToPlayQueue: () => queueTrack(t),
+    toggleFavorite: async () => {
+      await base.toggleFavorite?.()
+      reload()
+    },
+  })
+})
 
 // P17 (#148): descarga como job D07, con acuse de estado en la propia vista.
 const {
@@ -288,13 +360,15 @@ const visibleTracks = computed(() => {
 })
 
 function toTrackPlayerTrack(track: FavoriteTrackItem): PlayerTrack {
-  return {
+  return buildPlayerTrack({
     id: track.id,
     title: track.title || 'Untitled track',
     artist: track.artist || 'Unknown Artist',
     album: track.album ?? null,
     coverUrl: track.cover_art_url ?? null,
-  }
+    durationMs: track.duration_ms ?? null,
+    explicit: track.explicit,
+  })
 }
 
 async function playTrack(track: FavoriteTrackItem): Promise<void> {
@@ -780,26 +854,39 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               :key="track.id"
               data-testid="favorites-track-row"
               :data-track-id="track.id"
-              :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+              :class="[
+                'row-height group px-4 flex items-center gap-3 hover:bg-elevated transition-colors',
+                density === 'compact' ? 'py-0.5' : 'py-2',
+                { 'is-now-playing': player.current?.value?.id === track.id },
+              ]"
               :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
-              class="group px-4 py-2.5 flex items-center gap-3 hover:bg-elevated transition-colors"
+              @dblclick="playTrack(track)"
+              @contextmenu.prevent="openFavoriteTrackMenu($event, track)"
             >
               <span class="w-8 text-right text-xs text-ink-3 tabular-nums shrink-0">{{ index + 1 }}</span>
               <TrackCover
                 :src="track.cover_art_url"
                 :item-id="track.id"
                 :alt="track.title ?? ''"
-                size-class="w-10 h-10 shrink-0"
+                :size-class="density === 'compact' ? 'w-7 h-7 shrink-0' : 'w-10 h-10 shrink-0'"
                 rounded="rounded-md"
                 icon="music_note"
               />
               <div class="min-w-0 flex-1">
-                <h4 class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</h4>
+                <div class="flex items-center gap-1 min-w-0">
+                  <h4 class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</h4>
+                  <ExplicitBadge :explicit="track.explicit" />
+                </div>
                 <p class="text-xs text-ink-2 truncate">
                   {{ track.artist || 'Unknown artist' }}<span v-if="track.album"> · {{ track.album }}</span>
                 </p>
               </div>
               <FavoriteOriginLogos :origins="track.favorite_services" :service="track.service" :local-only="track.local_only" data-testid="favorites-track-service" />
+              <span
+                v-if="track.duration_ms"
+                data-testid="favorites-track-duration"
+                class="hidden sm:block w-12 text-xs font-mono text-ink-3 text-right tabular-nums shrink-0"
+              >{{ formatTrackDuration(track.duration_ms) }}</span>
               <span class="hidden md:block w-24 text-xs text-ink-3 text-right shrink-0" data-testid="favorites-track-date">
                 {{ formatFavoritedAt(track.favorited_at) }}
               </span>
@@ -886,6 +973,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               tabindex="0"
               :aria-label="`Open album ${album.title || 'Untitled album'}`"
               @click="openAlbum(album.id, $event)"
+              @contextmenu.prevent="openFavoriteAlbumMenu($event, album)"
               @keydown.enter.self="openAlbum(album.id, $event)"
               @keydown.space.self.prevent="openAlbum(album.id, $event)"
             >
@@ -1011,6 +1099,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               tabindex="0"
               :aria-label="`Open artist ${artist.name || 'Unknown artist'}`"
               @click="openArtist(artist.id, $event)"
+              @contextmenu.prevent="openFavoriteArtistMenu($event, artist)"
               @keydown.enter.self="openArtist(artist.id, $event)"
               @keydown.space.self.prevent="openArtist(artist.id, $event)"
             >
@@ -1061,6 +1150,14 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
       :initial-quality="downloadModalQuality"
       :initial-type="activeTab"
       :initial-service="service"
+    />
+    <ContextMenu
+      :open="!!favoritesContextMenu"
+      :x="favoritesContextMenu?.x ?? 0"
+      :y="favoritesContextMenu?.y ?? 0"
+      :items="favoritesContextMenuItems"
+      testid-prefix="favorites-context"
+      @close="favoritesContextMenu = null"
     />
   </div>
 </template>

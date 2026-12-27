@@ -90,6 +90,9 @@ pub struct DuplicateTrack {
     pub genre: Option<String>,
     pub release_year: Option<i32>,
     pub musicbrainz_id: Option<String>,
+    /// C-43: la pista es explícita (clave para elegir versión y comparar lado a lado).
+    #[serde(default)]
+    pub explicit: bool,
     pub download_status: String,
     pub download_quality: Option<String>,
     pub sources: Vec<DuplicateTrackSource>,
@@ -113,6 +116,7 @@ struct DuplicateTrackRow {
     genre: Option<String>,
     release_year: Option<i32>,
     musicbrainz_id: Option<String>,
+    explicit: bool,
     download_status: String,
     download_quality: Option<String>,
 }
@@ -133,6 +137,7 @@ impl From<DuplicateTrackRow> for DuplicateTrack {
             genre: row.genre,
             release_year: row.release_year,
             musicbrainz_id: row.musicbrainz_id,
+            explicit: row.explicit,
             download_status: row.download_status,
             download_quality: row.download_quality,
             sources: Vec::new(),
@@ -229,6 +234,7 @@ async fn load_tracks(
                 t.duration_ms, t.track_number, t.disc_number, t.isrc, \
                 t.acoustid_fingerprint, t.audio_quality, t.genre, t.release_year, \
                 t.musicbrainz_id, \
+                COALESCE(t.explicit, 0) != 0 AS explicit, \
                 {DOWNLOAD_STATUS_SQL} AS download_status, \
                 {DOWNLOAD_QUALITY_SQL} AS download_quality \
          FROM tracks t \
@@ -648,6 +654,12 @@ pub async fn get_duplicate_diff(
             "Audio quality",
             source.audio_quality.as_deref(),
             target.audio_quality.as_deref(),
+        ),
+        text_diff(
+            "explicit",
+            "Explicit",
+            Some(if source.explicit { "Explicit" } else { "Clean" }),
+            Some(if target.explicit { "Explicit" } else { "Clean" }),
         ),
         text_diff(
             "download_status",

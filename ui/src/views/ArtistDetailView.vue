@@ -165,6 +165,7 @@
               :key="album.id"
               class="group cursor-pointer"
               @click="navigateToAlbum(album.id, $event)"
+              @contextmenu.prevent="openAlbumCardMenu($event, album)"
             >
               <TrackCover
                 :src="album.cover_url"
@@ -243,10 +244,15 @@
             v-for="(track, index) in appearances"
             :key="track.id"
             data-testid="artist-appears-row"
-            :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
             :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
             :style="{ height: trackRowHeight + 'px' }"
-            class="page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
+            :class="[
+              'page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface',
+              density === 'compact' ? 'py-0.5' : 'py-2',
+              { 'is-now-playing': player.current?.value?.id === track.id },
+            ]"
+            @dblclick="playAppearancesFrom(index)"
+            @contextmenu.prevent="openAppearanceTrackMenu($event, track, index)"
           >
             <button
               type="button"
@@ -261,10 +267,13 @@
               :src="coverForAlbum(track.album_id, track.album)"
               :item-id="track.id"
               :alt="track.album || track.title"
-              :size-class="density === 'compact' ? 'w-8 h-8' : 'w-9 h-9'"
+              :size-class="density === 'compact' ? 'w-7 h-7' : 'w-9 h-9'"
             />
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-ink truncate select-text">{{ track.title }}</p>
+              <div class="flex items-center gap-1 min-w-0">
+                <p class="font-medium text-ink truncate select-text">{{ track.title }}</p>
+                <ExplicitBadge :explicit="track.explicit" />
+              </div>
               <p class="text-sm text-ink-2 truncate">
                 <button
                   v-if="track.album_id && track.album"
@@ -318,10 +327,15 @@
                   :key="track.id"
                   data-testid="artist-track-row"
                   :data-track-id="track.id"
-                  :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
                   :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   :style="{ height: trackRowHeight + 'px' }"
-                  class="page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
+                  :class="[
+                    'page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface',
+                    density === 'compact' ? 'py-0.5' : 'py-2',
+                    { 'is-now-playing': player.current?.value?.id === track.id },
+                  ]"
+                  @dblclick="playTracksFrom(virtualStartIndex + index)"
+                  @contextmenu.prevent="openArtistTrackMenu($event, track, virtualStartIndex + index)"
                 >
                   <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</span>
                   <!-- C-41: reproducir desde esta fila. -->
@@ -339,10 +353,13 @@
                     :src="coverForAlbum(track.albumId, track.album)"
                     :item-id="track.id"
                     :alt="track.album || track.title"
-                    :size-class="density === 'compact' ? 'w-8 h-8' : 'w-9 h-9'"
+                    :size-class="density === 'compact' ? 'w-7 h-7' : 'w-9 h-9'"
                   />
                   <div class="flex-1 min-w-0">
-                    <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                    <div class="flex items-center gap-1 min-w-0">
+                      <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                      <ExplicitBadge :explicit="track.explicit" />
+                    </div>
                     <p class="text-sm text-ink-2 truncate">
                       {{ track.album }}
                       <span
@@ -377,6 +394,14 @@
         </section>
       </div>
     </main>
+    <ContextMenu
+      :open="!!artistContextMenu"
+      :x="artistContextMenu?.x ?? 0"
+      :y="artistContextMenu?.y ?? 0"
+      :items="artistContextMenuItems"
+      testid-prefix="artist-context"
+      @close="artistContextMenu = null"
+    />
   </div>
 </template>
 
@@ -404,7 +429,11 @@ import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
-import { AppBadge, AppIcon, EmptyState, ErrorMessage, ShellBanner } from '@/components/ui'
+import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, ShellBanner } from '@/components/ui'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
 import type { ArtistDetail, ArtistTrackRow } from '@/api/types'
@@ -419,6 +448,7 @@ const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const player = usePlayer()
+const entityActions = useEntityActions()
 
 const artist = ref<ArtistDetail | null>(null)
 const isLoading = ref(true)
@@ -535,14 +565,83 @@ function coverForAlbum(albumId: number | null | undefined, albumTitle?: string |
 
 const appearances = computed(() => artist.value?.appearances ?? [])
 
+const artistContextMenu = ref<
+  | { kind: 'track'; x: number; y: number; track: ArtistTrackRow; index: number }
+  | { kind: 'appearance'; x: number; y: number; track: NonNullable<ArtistDetail['appearances']>[number]; index: number }
+  | { kind: 'album'; x: number; y: number; albumId: number }
+  | null
+>(null)
+
+function openArtistTrackMenu(event: MouseEvent, track: ArtistTrackRow, index: number) {
+  artistContextMenu.value = { kind: 'track', x: event.clientX, y: event.clientY, track, index }
+}
+
+function openAppearanceTrackMenu(event: MouseEvent, track: NonNullable<ArtistDetail['appearances']>[number], index: number) {
+  artistContextMenu.value = { kind: 'appearance', x: event.clientX, y: event.clientY, track, index }
+}
+
+function openAlbumCardMenu(event: MouseEvent, album: { id: number }) {
+  artistContextMenu.value = { kind: 'album', x: event.clientX, y: event.clientY, albumId: album.id }
+}
+
+const artistContextMenuItems = computed<MenuItem[]>(() => {
+  const menu = artistContextMenu.value
+  if (!menu) return []
+  if (menu.kind === 'album') {
+    return albumMenu(entityActions.albumHandlers({ id: menu.albumId, artistId: artist.value?.id }))
+  }
+  if (menu.kind === 'appearance') {
+    const t = menu.track
+    const subject = {
+      id: t.id,
+      title: t.title,
+      artist: t.album_artist || artist.value?.name || 'Unknown Artist',
+      album: t.album || null,
+      albumId: t.album_id ?? null,
+      coverUrl: coverForAlbum(t.album_id, t.album),
+      durationMs: t.duration_ms ?? null,
+      explicit: t.explicit === true,
+    }
+    return trackMenu(subject, {
+      ...entityActions.trackHandlers(subject),
+      playNow: () => playAppearancesFrom(menu.index),
+      playFromHere: () => playAppearancesFrom(menu.index),
+      download: () => downloadTrack(t.id, t.title),
+    })
+  }
+  const t = menu.track
+  const subject = {
+    id: t.id,
+    title: t.title,
+    artist: artist.value?.name || 'Unknown Artist',
+    artistId: artist.value?.id ?? null,
+    album: t.album || null,
+    albumId: t.albumId ?? null,
+    coverUrl: coverForAlbum(t.albumId, t.album),
+    durationMs: t.durationMs ?? null,
+    explicit: t.explicit === true,
+    services: t.sources.map(s => s.serviceName),
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject),
+    playNow: () => playTracksFrom(menu.index),
+    playFromHere: () => playTracksFrom(menu.index),
+    download: () => downloadTrack(t.id, t.title),
+  })
+})
+
 /** C-41: reproduce desde una fila con las pistas ya cargadas; una que falla se salta. */
 async function playTracksFrom(start: number) {
   const name = artist.value?.name || 'Unknown Artist'
-  const queue = tracks.value.slice(start).map(t => ({
+  const queue = tracks.value.slice(start).map(t => buildPlayerTrack({
     id: t.id,
     title: t.title,
     artist: name,
+    artistId: artist.value?.id ?? null,
     album: t.album || null,
+    albumId: t.albumId ?? null,
+    durationMs: t.durationMs ?? null,
+    explicit: t.explicit,
     coverUrl: coverForAlbum(t.albumId, t.album),
   }))
   if (queue.length === 0) return
@@ -555,11 +654,14 @@ async function playTracksFrom(start: number) {
 
 /** C-50: reproduce las apariciones desde una fila. */
 async function playAppearancesFrom(start: number) {
-  const queue = appearances.value.slice(start).map(t => ({
+  const queue = appearances.value.slice(start).map(t => buildPlayerTrack({
     id: t.id,
     title: t.title,
     artist: t.album_artist || artist.value?.name || 'Unknown Artist',
     album: t.album || null,
+    albumId: t.album_id ?? null,
+    durationMs: t.duration_ms ?? null,
+    explicit: t.explicit,
     coverUrl: coverForAlbum(t.album_id, t.album),
   }))
   if (queue.length === 0) return

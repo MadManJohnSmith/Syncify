@@ -396,6 +396,7 @@ export interface ArtistTrackRow {
     album: string | null;
     albumId: number | null;
     durationMs: number | null;
+    explicit?: boolean;
     collaborators: string[];
     sources: ArtistTrackSource[];
 }
@@ -604,6 +605,7 @@ export interface ArtistAppearanceTrack {
     album_artist: string | null;
     duration_ms: number | null;
     role: string | null;
+    explicit?: boolean;
 }
 
 export interface ArtistAlbum {
@@ -643,6 +645,7 @@ export interface AlbumTrack {
     duration_ms: number | null;
     track_number: number | null;
     disc_number?: number | null;
+    explicit?: boolean;
 }
 
 /** L-65: resultado de `set_favorite` (corazón de pista, álbum o artista). */

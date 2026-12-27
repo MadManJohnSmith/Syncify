@@ -500,3 +500,32 @@ async fn filtro_y_contador_de_duplicados_leen_los_mismos_clusteres() {
         3
     );
 }
+
+/// C-43: los duplicados exponen `explicit` y lo comparan en el diff campo a campo.
+#[tokio::test]
+async fn duplicados_exponen_y_comparan_explicit() {
+    let fixture = seed().await;
+    sqlx::query("UPDATE tracks SET explicit = 1 WHERE id = ?")
+        .bind(fixture.a)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tracks SET explicit = 0 WHERE id = ?")
+        .bind(fixture.b)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+
+    let clusters = get_duplicate_clusters(&fixture.pool).await.unwrap();
+    let tracks = &clusters[0].tracks;
+    assert!(tracks.iter().find(|t| t.id == fixture.a).unwrap().explicit);
+    assert!(!tracks.iter().find(|t| t.id == fixture.b).unwrap().explicit);
+
+    let diff = get_duplicate_diff(&fixture.pool, fixture.a, fixture.b)
+        .await
+        .unwrap();
+    let explicit_row = diff.iter().find(|row| row.field == "explicit").unwrap();
+    assert!(explicit_row.differs);
+    assert_eq!(explicit_row.source_value.as_deref(), Some("Explicit"));
+    assert_eq!(explicit_row.target_value.as_deref(), Some("Clean"));
+}

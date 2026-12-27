@@ -1,5 +1,5 @@
 <template>
-  <div class="library-page tinta-library h-full flex flex-col bg-base overflow-hidden">
+  <div class="library-page tinta-library h-full flex flex-col bg-base overflow-hidden relative">
 
     <!-- Cabecera de página compartida (PageHeader): icono, título, total,
          resumen y subnavegación de la biblioteca. Los chips Álbumes y
@@ -550,81 +550,75 @@
       </button>
     </div>
 
-    <!-- Batch Selection Bar (floating overlay - L-11 / L05 #102) -->
-    <Transition name="slide-down">
-      <div
-        v-if="selectedCount > 0"
-        class="batch-bar fixed inset-x-8 max-w-3xl mx-auto z-40 flex items-center gap-3 px-6 py-3.5 bg-elevated border border-line rounded-xl shadow-2xl"
-        style="bottom: calc(var(--status-bar-h, 48px) + 16px)"
-      >
-        <div class="flex flex-col gap-0.5 whitespace-nowrap">
-          <span class="text-accent-ink font-bold text-sm">
-            {{ selectAllMatching ? `All ${selectedCount} matching tracks` : `${selectedCount} track${selectedCount !== 1 ? 's' : ''} selected` }}
-          </span>
-          <button
-            v-if="selectAllMatching"
-            @click="selectLoadedPageOnly"
-            class="text-xs text-ink-2 hover:text-accent-ink text-left transition-colors cursor-pointer target-min"
-          >
-            Select the loaded page instead
-          </button>
-        </div>
-        <div class="flex-1 flex items-center justify-center gap-2 flex-wrap">
-          <QualitySplitButton
-            testid="library-bulk-download"
-            placement="up"
-            :disabled="isBulkRunning"
-            :busy="isBulkRunning"
-            button-class="btn btn--primary btn--compact target-min text-xs font-semibold flex items-center gap-2"
-            @choose="openBulkDownload"
-          >
-            <span class="material-symbols-outlined text-[16px]">{{ isBulkRunning ? 'progress_activity' : 'download' }}</span>
-            {{ isBulkRunning ? 'Working…' : 'Download' }}
-          </QualitySplitButton>
-          <button @click="openBulkFavorite(true)" :disabled="isBulkRunning" class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-accent-ink">
-            <span class="material-symbols-outlined text-[16px]">favorite</span>
-            Favorite
-          </button>
-          <button @click="openBulkFavorite(false)" :disabled="isBulkRunning" class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-accent-ink" data-testid="library-batch-unfavorite">
-            <span class="material-symbols-outlined text-[16px]">heart_minus</span>
-            Unfavorite
-          </button>
-          <button
-            @click="openBulkMetadataEdit"
-            :disabled="isBulkRunning"
-            class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-accent-ink"
-            data-testid="library-batch-edit-metadata"
-          >
-            <span class="material-symbols-outlined text-[16px]">edit_note</span>
-            Edit metadata
-          </button>
-          <select
-            v-model="bulkPlaylistId"
-            :disabled="isBulkRunning"
-            class="filter-field max-w-[9rem] target-min text-xs"
-            aria-label="Playlist for the batch action"
-          >
-            <option :value="null" disabled>Playlist…</option>
-            <option v-for="playlist in playlists" :key="playlist.id" :value="playlist.id">{{ playlist.name }}</option>
-          </select>
-          <button @click="openBulkAddToPlaylist" :disabled="isBulkRunning || bulkPlaylistId === null" class="btn btn--secondary btn--compact target-min text-xs font-semibold text-accent-ink">
-            Add
-          </button>
-          <button v-if="!selectAllMatching" @click="handleBulkRemove" class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-error border-error/40 hover:bg-error/10">
-            <span class="material-symbols-outlined text-[16px]">delete</span>
-            Remove
-          </button>
-        </div>
-        <div class="flex flex-col items-end gap-0.5 whitespace-nowrap">
-          <span v-if="bulkProgress" class="text-xs text-ink-2">
-            {{ bulkProgress.processed }}/{{ bulkProgress.total }} · block {{ bulkProgress.blocksDone }}/{{ bulkProgress.blocksTotal || '?' }}
-          </span>
-          <button @click="clearSelection" class="btn btn--ghost btn--compact target-min text-ink-2 hover:text-ink text-xs whitespace-nowrap">
-            Clear Selection
-          </button>
-        </div>
-      </div>
-    </Transition>
+    <!-- Batch Selection Bar (shared SelectionBar inside the content container — C-58/X-63) -->
+    <SelectionBar
+      :count="selectedCount"
+      :label="selectAllMatching ? `All ${selectedCount} matching tracks` : `${selectedCount} track${selectedCount !== 1 ? 's' : ''} selected`"
+      clear-label="Clear selection"
+      testid="library-selection-bar"
+      class="batch-bar absolute inset-x-4 bottom-3 z-30 max-w-4xl mx-auto"
+      @clear="clearSelection"
+    >
+      <template #meta>
+        <button
+          v-if="selectAllMatching"
+          type="button"
+          @click="selectLoadedPageOnly"
+          class="text-xs text-ink-2 hover:text-accent-ink text-left transition-colors cursor-pointer target-min"
+        >
+          Select the loaded page instead
+        </button>
+        <span v-if="bulkProgress" class="text-xs text-ink-2 tabular-nums">
+          {{ bulkProgress.processed }}/{{ bulkProgress.total }} · block {{ bulkProgress.blocksDone }}/{{ bulkProgress.blocksTotal || '?' }}
+        </span>
+      </template>
+      <template #actions>
+        <QualitySplitButton
+          testid="library-bulk-download"
+          placement="up"
+          :disabled="isBulkRunning"
+          :busy="isBulkRunning"
+          button-class="btn btn--primary btn--compact target-min text-xs font-semibold flex items-center gap-2"
+          @choose="openBulkDownload"
+        >
+          <span class="material-symbols-outlined text-[16px]">{{ isBulkRunning ? 'progress_activity' : 'download' }}</span>
+          {{ isBulkRunning ? 'Working…' : 'Download' }}
+        </QualitySplitButton>
+        <button @click="openBulkFavorite(true)" :disabled="isBulkRunning" class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-accent-ink">
+          <span class="material-symbols-outlined text-[16px]">favorite</span>
+          Favorite
+        </button>
+        <button @click="openBulkFavorite(false)" :disabled="isBulkRunning" class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-accent-ink" data-testid="library-batch-unfavorite">
+          <span class="material-symbols-outlined text-[16px]">heart_minus</span>
+          Unfavorite
+        </button>
+        <button
+          @click="openBulkMetadataEdit"
+          :disabled="isBulkRunning"
+          class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-accent-ink"
+          data-testid="library-batch-edit-metadata"
+        >
+          <span class="material-symbols-outlined text-[16px]">edit_note</span>
+          Edit metadata
+        </button>
+        <select
+          v-model="bulkPlaylistId"
+          :disabled="isBulkRunning"
+          class="filter-field max-w-[9rem] target-min text-xs"
+          aria-label="Playlist for the batch action"
+        >
+          <option :value="null" disabled>Playlist…</option>
+          <option v-for="playlist in playlists" :key="playlist.id" :value="playlist.id">{{ playlist.name }}</option>
+        </select>
+        <button @click="openBulkAddToPlaylist" :disabled="isBulkRunning || bulkPlaylistId === null" class="btn btn--secondary btn--compact target-min text-xs font-semibold text-accent-ink">
+          Add
+        </button>
+        <button v-if="!selectAllMatching" @click="handleBulkRemove" class="btn btn--secondary btn--compact target-min text-xs font-semibold flex items-center gap-2 text-error border-error/40 hover:bg-error/10">
+          <span class="material-symbols-outlined text-[16px]">delete</span>
+          Remove
+        </button>
+      </template>
+    </SelectionBar>
 
     <!-- Confirmación de acción por lotes: recuento exacto ANTES de ejecutar -->
     <BaseModal
@@ -821,6 +815,14 @@
       :items="libraryTrackMenu"
       @close="closeContextMenu"
     />
+    <ContextMenu
+      :open="!!gridMenu"
+      :x="gridMenu?.x ?? 0"
+      :y="gridMenu?.y ?? 0"
+      :items="gridMenuItems"
+      testid-prefix="library-grid-context"
+      @close="gridMenu = null"
+    />
 
     <!-- Keyboard Shortcuts Modal -->
     <BaseModal
@@ -1012,7 +1014,7 @@
                 :style="{ height: rowHeight + 'px' }"
                 :class="[
                   'track-row flex items-center gap-2 px-3 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
-                  density === 'compact' ? 'py-1' : 'py-2',
+                  density === 'compact' ? 'py-0.5' : 'py-2',
                   isCurrentTrack(track.id) ? 'border-l-4 border-l-accent' : '',
                   isTrackSelected(track.id) ? '' : 'hover:bg-elevated',
                   trackRowBackground({
@@ -1046,10 +1048,13 @@
                   :src="track.coverUrl"
                   :item-id="track.id"
                   :alt="track.album || track.title"
-                  :size-class="density === 'compact' ? 'h-8 w-8 rounded-[8px] border border-line' : 'h-9 w-9 rounded-[8px] border border-line'"
+                  :size-class="density === 'compact' ? 'h-7 w-7 rounded-[8px] border border-line' : 'h-9 w-9 rounded-[8px] border border-line'"
                 />
                 <div class="flex flex-col gap-0.5 overflow-hidden min-w-0">
-                  <span class="font-medium text-ink truncate text-sm group-hover:text-accent transition-colors">{{ track.title }}</span>
+                  <div class="flex items-center gap-1 min-w-0">
+                    <span class="font-medium text-ink truncate text-sm group-hover:text-accent transition-colors">{{ track.title }}</span>
+                    <ExplicitBadge :explicit="track.explicit" />
+                  </div>
                   <!-- #491: la fila virtual mide ROW_HEIGHT (dos líneas); «Known origins»
                        vive en track-actions para no desbordar sobre la vecina. -->
                   <div class="flex items-center gap-2 text-xs text-ink-2 min-w-0">
@@ -1239,6 +1244,7 @@
                   v-for="album in gridRow"
                   :key="album.key"
                   @click="handleAlbumClick(album.albumId || album.id)"
+                  @contextmenu.prevent="openGridAlbumMenu($event, album)"
                   :class="[
                     'grid-tile group bg-elevated border border-line rounded-[12px] overflow-hidden hover:border-line-strong transition-colors cursor-pointer shrink-0',
                     album.isSelected ? 'ring-2 ring-accent' : ''
@@ -1392,7 +1398,10 @@
                     rounded="rounded"
                   />
                   <div class="flex-1 min-w-0">
-                    <p class="text-sm font-medium text-ink truncate">{{ row.track.title }}</p>
+                    <div class="flex items-center gap-1 min-w-0">
+                      <p class="text-sm font-medium text-ink truncate">{{ row.track.title }}</p>
+                      <ExplicitBadge :explicit="row.track.explicit" />
+                    </div>
                     <p class="text-xs text-ink-2 truncate">{{ row.track.artist }} · {{ row.track.album }}</p>
                   </div>
                   <span
@@ -1683,6 +1692,10 @@ import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
+import SelectionBar from '@/components/ui/SelectionBar.vue'
+import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
+import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
@@ -1690,7 +1703,7 @@ import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composab
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
-import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
@@ -2258,6 +2271,8 @@ interface Track {
   sourceTitle?: string | null
   fileDisambiguator?: string | null
   duration: string
+  durationMs: number | null
+  explicit: boolean
   isFavorite: boolean
   isPlaying: boolean
   /** L09 (#457): alguna pertenencia de esta pista está en cuarentena. */
@@ -2318,6 +2333,8 @@ function mapToTrack(item: LibraryTrack, index: number): Track {
     sourceTitle: item.source_title || item.title,
     fileDisambiguator: item.file_disambiguator || null,
     duration: `${mins}:${secs.toString().padStart(2, '0')}`,
+    durationMs: item.duration_ms ?? null,
+    explicit: item.explicit === true,
     isFavorite: !!item.is_favorite,
     isPlaying: false,
     quarantined: item.quarantined === true,
@@ -3100,13 +3117,7 @@ const isCurrentTrack = (trackId: number): boolean => playerCurrent?.value?.id ==
 
 async function handleTrackPlay(track: Track) {
   try {
-    await play({
-      id: track.id,
-      title: track.title,
-      artist: track.artist,
-      album: track.album ?? null,
-      coverUrl: track.coverUrl ?? null,
-    });
+    await play(toPlayerTrack(track));
   } catch (error: any) {
     console.error('Failed to play track:', error);
     surfacePlayFailure(track, error);
@@ -3114,13 +3125,7 @@ async function handleTrackPlay(track: Track) {
 }
 
 function toPlayerTrack(track: Track) {
-  return {
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album ?? null,
-    coverUrl: track.coverUrl ?? null,
-  };
+  return buildPlayerTrack(track);
 }
 
 /**
@@ -3619,6 +3624,23 @@ function openContextMenu(event: MouseEvent, track: Track) {
     track,
   }
 }
+
+const gridMenu = ref<{ x: number; y: number; album: { id: number; albumId?: number | null; artistId?: number | null; title: string; artist: string; coverUrl: string | null } } | null>(null)
+function openGridAlbumMenu(event: MouseEvent, album: { id: number; albumId?: number | null; artistId?: number | null; title: string; artist: string; coverUrl: string | null }) {
+  gridMenu.value = { x: event.clientX, y: event.clientY, album }
+}
+const gridMenuItems = computed<MenuItem[]>(() => {
+  const album = gridMenu.value?.album
+  if (!album) return []
+  const targetAlbumId = album.albumId || null
+  if (targetAlbumId) {
+    return albumMenu(entityActions.albumHandlers({ id: targetAlbumId, artistId: album.artistId }))
+  }
+  return trackMenu(
+    { id: album.id, title: album.title, artist: album.artist, coverUrl: album.coverUrl },
+    entityActions.trackHandlers({ id: album.id, title: album.title, artist: album.artist, coverUrl: album.coverUrl }),
+  )
+})
 
 function closeContextMenu() {
   contextMenu.value.visible = false;
@@ -4359,6 +4381,14 @@ function handleKeydown(event: KeyboardEvent) {
   // X-01/L-20: la vista queda viva en el KeepAlive; sus atajos solo valen
   // mientras se ve. Ctrl+F, Alt+D o un atajo ya atendido no son suyos.
   if (!viewActive) return
+  if (isSelectAllShortcut(event)) {
+    if (tracks.value.length > 0) {
+      event.preventDefault()
+      selectAllMatching.value = true
+      excludedIds.value = []
+    }
+    return
+  }
   if (event.ctrlKey || event.metaKey || event.altKey) return
   if (event.defaultPrevented) return
   const target = event.target as HTMLElement

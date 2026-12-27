@@ -91,71 +91,68 @@
            #884: va encima de la lista (como Library), no en el flujo, para que
            marcar la primera pista no empuje las filas bajo el cursor. -->
       <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg">
-        <!-- Enhanced Batch Toolbar -->
-        <Transition name="slide-down">
-          <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-sm text-accent font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
-              <div class="flex flex-wrap items-center gap-2">
-                <!-- Fetch Dropdown -->
-                <div class="relative">
-                  <button @click="showFetchDropdown = !showFetchDropdown" class="flex items-center gap-2 px-3 py-2 bg-accent text-on-accent hover:bg-accent-hover rounded-lg text-xs font-medium transition-colors">
-                    <span class="material-symbols-outlined text-[14px]">download</span>
-                    Fetch Lyrics
-                    <span class="material-symbols-outlined text-[12px]">expand_more</span>
-                  </button>
-                  <Teleport to="body">
-                    <div v-if="showFetchDropdown" class="fixed inset-0 z-20" @click="showFetchDropdown = false"></div>
-                  </Teleport>
-                  <Transition name="fade">
-                    <div v-if="showFetchDropdown" class="absolute top-full left-0 mt-1 w-44 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
-                      <button @click="applyFetchMode('prefer_synced')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Prefer synced</button>
-                      <button @click="applyFetchMode('any')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Unsynced OK</button>
-                      <button @click="applyFetchMode('synced_only')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Synced only</button>
-                    </div>
-                  </Transition>
+        <!-- Enhanced Batch Toolbar (shared SelectionBar — C-58) -->
+        <SelectionBar
+          :count="selectedTracks.length"
+          :label="`${selectedTracks.length} track${selectedTracks.length > 1 ? 's' : ''} selected`"
+          class="batch-toolbar mt-3"
+          @clear="clearSelection"
+        >
+          <template #actions>
+            <!-- Fetch Dropdown -->
+            <div class="relative">
+              <button @click="showFetchDropdown = !showFetchDropdown" class="flex items-center gap-2 px-3 py-2 bg-accent text-on-accent hover:bg-accent-hover rounded-lg text-xs font-medium transition-colors">
+                <span class="material-symbols-outlined text-[14px]">download</span>
+                Fetch Lyrics
+                <span class="material-symbols-outlined text-[12px]">expand_more</span>
+              </button>
+              <Teleport to="body">
+                <div v-if="showFetchDropdown" class="fixed inset-0 z-20" @click="showFetchDropdown = false"></div>
+              </Teleport>
+              <Transition name="fade">
+                <div v-if="showFetchDropdown" class="absolute top-full left-0 mt-1 w-44 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
+                  <button @click="applyFetchMode('prefer_synced')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Prefer synced</button>
+                  <button @click="applyFetchMode('any')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Unsynced OK</button>
+                  <button @click="applyFetchMode('synced_only')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Synced only</button>
                 </div>
-                
-                <!-- Export Dropdown -->
-                <div class="relative">
-                  <button @click="showExportDropdown = !showExportDropdown" class="flex items-center gap-2 px-3 py-2 bg-ok/20 text-ok hover:bg-ok/30 rounded-lg text-xs font-medium transition-colors">
-                    <span class="material-symbols-outlined text-[14px]">save</span>
-                    Export
-                    <span class="material-symbols-outlined text-[12px]">expand_more</span>
-                  </button>
-                  <Teleport to="body">
-                    <div v-if="showExportDropdown" class="fixed inset-0 z-20" @click="showExportDropdown = false"></div>
-                  </Teleport>
-                  <Transition name="fade">
-                    <div v-if="showExportDropdown" class="absolute top-full left-0 mt-1 w-32 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
-                      <button @click="exportSelectedLyrics('lrc')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">LRC Format</button>
-                      <button @click="exportSelectedLyrics('ttml')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">TTML Format</button>
-                      <button @click="exportSelectedLyrics('txt')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Plain TXT</button>
-                    </div>
-                  </Transition>
-                </div>
-                
-                <button @click="upgradeSelectedToSynced" :disabled="isUpgrading" class="flex items-center gap-2 px-3 py-2 bg-accent/20 text-accent hover:bg-accent/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
-                  <span :class="['material-symbols-outlined text-[14px]', isUpgrading && 'animate-spin']">{{ isUpgrading ? 'progress_activity' : 'upgrade' }}</span>
-                  Upgrade
-                </button>
-
-                <button @click="embedSelectedLyrics" :disabled="isEmbeddingBatch" class="flex items-center gap-2 px-3 py-2 bg-info/20 text-info hover:bg-info/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50" title="Embed lyrics into downloaded FLAC files">
-                  <span :class="['material-symbols-outlined text-[14px]', isEmbeddingBatch && 'animate-spin']">{{ isEmbeddingBatch ? 'progress_activity' :('album') }}</span>
-                  Embed
-                </button>
-                
-                <button @click="deleteSelectedLyrics" class="flex items-center gap-2 px-3 py-2 bg-error/20 text-error hover:bg-error/30 rounded-lg text-xs font-medium transition-colors">
-                  <span class="material-symbols-outlined text-[14px]">delete</span>
-                  Delete
-                </button>
-                
-                <div class="w-px h-4 bg-line-strong"></div>
-                <button @click="clearSelection" class="text-xs text-accent hover:underline">Clear</button>
-              </div>
+              </Transition>
             </div>
-          </div>
-        </Transition>
+
+            <!-- Export Dropdown -->
+            <div class="relative">
+              <button @click="showExportDropdown = !showExportDropdown" class="flex items-center gap-2 px-3 py-2 bg-ok/20 text-ok hover:bg-ok/30 rounded-lg text-xs font-medium transition-colors">
+                <span class="material-symbols-outlined text-[14px]">save</span>
+                Export
+                <span class="material-symbols-outlined text-[12px]">expand_more</span>
+              </button>
+              <Teleport to="body">
+                <div v-if="showExportDropdown" class="fixed inset-0 z-20" @click="showExportDropdown = false"></div>
+              </Teleport>
+              <Transition name="fade">
+                <div v-if="showExportDropdown" class="absolute top-full left-0 mt-1 w-32 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
+                  <button @click="exportSelectedLyrics('lrc')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">LRC Format</button>
+                  <button @click="exportSelectedLyrics('ttml')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">TTML Format</button>
+                  <button @click="exportSelectedLyrics('txt')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Plain TXT</button>
+                </div>
+              </Transition>
+            </div>
+
+            <button @click="upgradeSelectedToSynced" :disabled="isUpgrading" class="flex items-center gap-2 px-3 py-2 bg-accent/20 text-accent hover:bg-accent/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+              <span :class="['material-symbols-outlined text-[14px]', isUpgrading && 'animate-spin']">{{ isUpgrading ? 'progress_activity' : 'upgrade' }}</span>
+              Upgrade
+            </button>
+
+            <button @click="embedSelectedLyrics" :disabled="isEmbeddingBatch" class="flex items-center gap-2 px-3 py-2 bg-info/20 text-info hover:bg-info/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50" title="Embed lyrics into downloaded FLAC files">
+              <span :class="['material-symbols-outlined text-[14px]', isEmbeddingBatch && 'animate-spin']">{{ isEmbeddingBatch ? 'progress_activity' : 'album' }}</span>
+              Embed
+            </button>
+
+            <button @click="deleteSelectedLyrics" class="flex items-center gap-2 px-3 py-2 bg-error/20 text-error hover:bg-error/30 rounded-lg text-xs font-medium transition-colors">
+              <span class="material-symbols-outlined text-[14px]">delete</span>
+              Delete
+            </button>
+          </template>
+        </SelectionBar>
       </div>
       
       <!-- Loading State -->
@@ -198,8 +195,8 @@
               :style="{ height: trackRowHeight + 'px' }"
               @click="handleRowClick(track, $event)"
               :class="[
-                'flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2',
-                density === 'compact' ? 'py-1' : 'py-3',
+                'flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
+                density === 'compact' ? 'py-0.5' : 'py-3',
                 selectedTrackId === track.id ? 'bg-accent-soft border-l-accent' :
                 (!track.lyrics_type || track.lyrics_type === 'none') ? 'border-l-error/50 hover:bg-elevated' :
                 'border-l-transparent hover:bg-elevated'
@@ -214,7 +211,7 @@
               >
 
               <!-- Album Art -->
-              <div :class="['rounded bg-lowest border border-line/60 shrink-0 overflow-hidden', density === 'compact' ? 'w-9 h-9' : 'w-10 h-10']">
+              <div :class="['rounded bg-lowest border border-line/60 shrink-0 overflow-hidden', density === 'compact' ? 'w-7 h-7' : 'w-10 h-10']">
                 <img v-if="track.cover_art_url" :src="track.cover_art_url" :alt="track.album_name ?? ''" class="w-full h-full object-cover" loading="lazy">
                 <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                   <span class="material-symbols-outlined text-ink-3 text-[18px]">album</span>
@@ -223,7 +220,10 @@
 
               <!-- Track Info -->
               <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium text-ink truncate">{{ track.title }}</p>
+                <div class="flex items-center gap-1 min-w-0">
+                  <p class="text-sm font-medium text-ink truncate">{{ track.title }}</p>
+                  <ExplicitBadge :explicit="track.explicit" />
+                </div>
                 <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown Artist' }}</p>
               </div>
 
@@ -1279,6 +1279,9 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
+import SelectionBar from '@/components/ui/SelectionBar.vue'
+import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -2562,6 +2565,11 @@ function onGlobalKeydown(e: KeyboardEvent): void {
   }
   if (showSyncEditor.value) {
     onSyncEditorShortcuts(e)
+    return
+  }
+  if (!isEditing.value && filteredTracks.value.length > 0 && isSelectAllShortcut(e)) {
+    e.preventDefault()
+    selectedTracks.value = filteredTracks.value.map(t => t.id)
   }
 }
 

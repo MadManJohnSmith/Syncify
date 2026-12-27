@@ -79,6 +79,7 @@ import { setPlayerCrossfadeState } from './playerCrossfadeState'
 import { derivePlaybackStatus } from './playerPlaybackStatus'
 import { useToast } from './useToast'
 import { getSimilarTracks } from '../api/dashboard'
+import { resolveMetadataQuality } from '../utils/playerTrack'
 
 /**
  * Outcome of queueing a track: 'started' means playback began right away
@@ -92,6 +93,11 @@ export interface PlayerTrack {
     artist: string;
     album?: string | null;
     coverUrl?: string | null;
+    durationMs?: number | null;
+    quality?: string | null;
+    albumId?: number | null;
+    artistId?: number | null;
+    explicit?: boolean | null;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one'
@@ -166,13 +172,22 @@ export function isDefinitiveLibraryError(message: string): boolean {
 
 /** Strict projection of the DTO to PlayerTrack: never drags file_path/URLs along. */
 export function projectMetadata(meta: TrackMetadataWithSources): PlayerTrack {
-    return {
+    const out: PlayerTrack = {
         id: meta.track_id,
         title: meta.title,
         artist: meta.artist_name ?? 'Unknown Artist',
         album: meta.album_name ?? null,
         coverUrl: meta.cover_art_url ?? null,
     };
+    if (meta.duration_ms != null && Number.isFinite(meta.duration_ms) && meta.duration_ms > 0) {
+        out.durationMs = meta.duration_ms;
+    }
+    const quality = resolveMetadataQuality(meta);
+    if (quality) out.quality = quality;
+    if (meta.album_id != null) out.albumId = meta.album_id;
+    if (meta.artist_id != null) out.artistId = meta.artist_id;
+    if (typeof meta.explicit === 'boolean') out.explicit = meta.explicit;
+    return out;
 }
 
 /** Rechazo del backend a una carga que otra más reciente dejó sin efecto. */

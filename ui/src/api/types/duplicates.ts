@@ -52,6 +52,7 @@ export interface DuplicateTrack {
     genre: string | null;
     releaseYear: number | null;
     musicbrainzId: string | null;
+    explicit: boolean;
     downloadStatus: string;
     downloadQuality: string | null;
     sources: DuplicateTrackSource[];

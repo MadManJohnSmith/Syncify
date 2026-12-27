@@ -96,6 +96,7 @@ describe('SearchView', () => {
             artist: 'Search Hit Artist',
             album: 'Search Hit Album',
             coverUrl: null,
+            durationMs: 210000,
         });
     });
 
