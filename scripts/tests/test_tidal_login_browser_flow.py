@@ -125,6 +125,95 @@ class TidalLoginBrowserTests(unittest.TestCase):
         self.assertIn(VERIFICATION_URL, message)
         self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
 
+    def test_get_device_code_accepts_valid_tidal_urls_and_normalizes_bare_path(self):
+        cases = [
+            ("https://link.tidal.com/ABC123", "https://link.tidal.com/ABC123"),
+            ("https://tidal.com/ABC123", "https://tidal.com/ABC123"),
+            ("https://LINK.TIDAL.COM./ABC123", "https://LINK.TIDAL.COM./ABC123"),
+            ("link.tidal.com/ABC123", "https://link.tidal.com/ABC123"),
+        ]
+        for raw_url, expected_url in cases:
+            with self.subTest(raw_url=raw_url):
+                auth = TidalAuth(verbose=False)
+
+                async def fake_api_post(_url, _data, auth=None):
+                    return {
+                        "status": 200,
+                        "deviceCode": DEVICE_CODE,
+                        "verificationUriComplete": raw_url,
+                    }
+
+                auth._api_post = fake_api_post
+                device_code, verification_url = asyncio.run(auth._get_device_code())
+                self.assertEqual(device_code, DEVICE_CODE)
+                self.assertEqual(verification_url, expected_url)
+
+    def test_get_device_code_rejects_untrusted_or_non_https_urls(self):
+        bad_urls = [
+            "https://example.invalid/inert-check",
+            "http://link.tidal.com/ABC123",
+            "http-custom:inert-marker",
+            "file:///tmp/test",
+            "javascript:alert(1)//link.tidal.com",
+            "https://user:pass@link.tidal.com/ABC123",
+            "https://@link.tidal.com/ABC123",
+            "https://evil-tidal.com/ABC123",
+            "https://tidal.com.evil.com/ABC123",
+            "https://evil.com\\link.tidal.com/ABC123",
+            "example.invalid/ABC123",
+            "",
+        ]
+        for bad_url in bad_urls:
+            with self.subTest(bad_url=bad_url):
+                auth = TidalAuth(verbose=False)
+
+                async def fake_api_post(_url, _data, auth=None):
+                    return {
+                        "status": 200,
+                        "deviceCode": DEVICE_CODE,
+                        "verificationUriComplete": bad_url,
+                    }
+
+                auth._api_post = fake_api_post
+                with self.assertRaises(ValueError):
+                    asyncio.run(auth._get_device_code())
+
+    def test_login_with_device_code_rejects_bad_urls_before_opening_browser(self):
+        bad_urls = [
+            "https://example.invalid/inert-check",
+            "http://link.tidal.com/ABC123",
+            "http-custom:inert-marker",
+        ]
+        for bad_url in bad_urls:
+            with self.subTest(bad_url=bad_url):
+                auth = TidalAuth(verbose=False)
+
+                async def fake_device_code():
+                    return DEVICE_CODE, bad_url
+
+                auth._get_device_code = fake_device_code
+                session = _FakeSession()
+                with patch(
+                    "services.tidal_auth.aiohttp.ClientSession",
+                    return_value=session,
+                ), patch.object(
+                    browser_launcher,
+                    "open_in_system_browser",
+                ) as mock_open, patch("webbrowser.open") as mock_webbrowser:
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr):
+                        success, message, device_info = asyncio.run(
+                            auth.login_with_device_code(timeout_seconds=4)
+                        )
+
+                self.assertFalse(success)
+                self.assertIn("Invalid Tidal verification URL", message)
+                self.assertEqual(device_info, {})
+                self.assertTrue(session.closed)
+                mock_open.assert_not_called()
+                mock_webbrowser.assert_not_called()
+                self.assertNotIn(bad_url, stderr.getvalue())
+
 
 class OpenInSystemBrowserTests(unittest.TestCase):
     """El lanzador comprueba el resultado en vez de asumirlo."""
@@ -140,6 +229,24 @@ class OpenInSystemBrowserTests(unittest.TestCase):
             browser_launcher.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"
         ), patch.object(browser_launcher.subprocess, "run", fake_run):
             self.assertTrue(browser_launcher.open_in_system_browser("https://example.test"))
+
+    def test_rejects_non_https_and_hostless_urls_without_launching_anything(self):
+        bad_urls = [
+            "http-custom:inert-marker",
+            "file:///tmp/test",
+            "http://link.tidal.com/ABC123",
+            "javascript:alert(1)",
+            "https:///only-path",
+            "",
+        ]
+        for bad_url in bad_urls:
+            with self.subTest(bad_url=bad_url):
+                with patch("webbrowser.open") as mock_webbrowser, patch.object(
+                    browser_launcher.subprocess, "run"
+                ) as mock_run:
+                    self.assertFalse(browser_launcher.open_in_system_browser(bad_url))
+                    mock_webbrowser.assert_not_called()
+                    mock_run.assert_not_called()
 
 class TidalBridgeReportsVerificationUrlTests(unittest.TestCase):
     """auth_bridge.py debe devolver la URL aunque el login no se complete."""

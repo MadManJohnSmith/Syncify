@@ -27,7 +27,8 @@ from __future__ import annotations
 import json
 import sys
 import traceback
-from typing import Any, Callable, List, Optional
+from typing import Any
+from collections.abc import Callable
 
 __all__ = ["BridgeFailure", "FailureEnvelope", "run", "run_cli"]
 
@@ -80,8 +81,8 @@ def _write_envelope(payload: dict) -> None:
 
 def _invoke(
     handler: Callable[[Any], Any],
-    parse: Optional[Callable[[List[str]], Any]],
-    argv: Optional[List[str]],
+    parse: Callable[[list[str]], Any] | None,
+    argv: list[str] | None,
 ) -> Any:
     raw = list(sys.argv[1:] if argv is None else argv)
     args = parse(raw) if parse is not None else raw
@@ -90,8 +91,8 @@ def _invoke(
 
 def run(
     handler: Callable[[Any], Any],
-    parse: Optional[Callable[[List[str]], Any]] = None,
-    argv: Optional[List[str]] = None,
+    parse: Callable[[list[str]], Any] | None = None,
+    argv: list[str] | None = None,
 ) -> int:
     """Ejecuta un handler en modo IPC y devuelve el código de salida.
 
@@ -121,8 +122,8 @@ def run(
 
 def run_cli(
     handler: Callable[[Any], Any],
-    parse: Optional[Callable[[List[str]], Any]] = None,
-    argv: Optional[List[str]] = None,
+    parse: Callable[[list[str]], Any] | None = None,
+    argv: list[str] | None = None,
 ) -> int:
     """Ejecuta un handler en modo humano (mantenimiento) y devuelve el código.
 

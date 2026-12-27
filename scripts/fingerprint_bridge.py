@@ -20,7 +20,6 @@ import sys
 import os
 import argparse
 from pathlib import Path
-from typing import List
 
 # Add local services to path (S43: relocated from adjacent_tools/Syncify-test)
 SCRIPTS_DIR = Path(__file__).parent
@@ -63,7 +62,7 @@ def get_fingerprint(audio_path: str):
     """Generate fingerprint for an audio file."""
     from services.acoustid_matcher import AcoustIDMatcher
     
-    path = Path(audio_path)
+    path = Path(audio_path).resolve()
     if not path.exists():
         raise BridgeFailure(f"File not found: {audio_path}")
     
@@ -101,7 +100,7 @@ def identify_track(audio_path: str):
     """Identify a track using audio fingerprint."""
     from services.acoustid_matcher import AcoustIDMatcher
     
-    path = Path(audio_path)
+    path = Path(audio_path).resolve()
     if not path.exists():
         raise BridgeFailure(f"File not found: {audio_path}")
     
@@ -151,7 +150,7 @@ def identify_track(audio_path: str):
         raise BridgeFailure(str(e))
 
 
-def find_duplicates(paths: List[str]):
+def find_duplicates(paths: list[str]):
     """Find duplicate audio files based on fingerprints."""
     from services.acoustid_matcher import AcoustIDMatcher
     
@@ -160,7 +159,7 @@ def find_duplicates(paths: List[str]):
     audio_files = []
     
     for path_str in paths:
-        path = Path(path_str)
+        path = Path(path_str).resolve()
         if path.is_file():
             if path.suffix.lower() in audio_extensions:
                 audio_files.append(path)

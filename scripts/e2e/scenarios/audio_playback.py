@@ -8,7 +8,6 @@ duraciones.
 """
 
 import json
-import time
 
 from e2e import audio, fixtures
 
@@ -48,17 +47,17 @@ def run(session, app):
     stack = session.audio
     capture = app.artifacts / "capture.wav"
     stack.start_recording(capture)
-    time.sleep(0.5)
+    stack.wait_captured(0.2, timeout=5.0)
     marks = {"click": stack.now()}
     app.click(text="Play Album", selector="button")
-    # A dura 4 s; a mitad de B se pausa un segundo y se reanuda.
-    time.sleep(SECONDS + SECONDS / 2 + marks["click"] - stack.now() + 1.0)
+    # A dura 4 s; a mitad de B se pausa y se reanuda.
+    stack.wait_for_tone(TONES, "B", min_duration=SECONDS / 2 - 0.5, timeout=SECONDS * 3)
     marks["pause"] = stack.now()
     app.press(" ", selector="body")
-    time.sleep(1.2)
+    stack.wait_for_tone(TONES, "silence", after=marks["pause"], min_duration=0.4, timeout=5.0)
     marks["resume"] = stack.now()
     app.press(" ", selector="body")
-    time.sleep(SECONDS * 1.5 + 1.0)
+    stack.wait_for_tone(TONES, "C", after=marks["resume"], min_duration=0.5, timeout=SECONDS * 3)
     app.screenshot("after-playback")
     stack.stop_recording()
 

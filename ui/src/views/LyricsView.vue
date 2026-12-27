@@ -156,17 +156,45 @@
         </SelectionBar>
       </div>
       
+      <!-- Background refresh error (keeps loaded tracks visible) -->
+      <div v-if="loadError && tracks.length > 0" data-testid="lyrics-refresh-error" class="mx-4 mt-3 shrink-0">
+        <ErrorMessage
+          variant="card"
+          title="Could not refresh tracks"
+          :message="loadError"
+          retry-label="Try Again"
+          retry-testid="lyrics-load-retry"
+          secondary-label="Dismiss"
+          @retry="refreshTracks()"
+          @secondary="loadError = null"
+        />
+      </div>
+
       <!-- Loading State -->
-      <div v-if="isLoading" class="flex-1 min-h-0">
+      <div v-if="isLoading && tracks.length === 0" class="flex-1 min-h-0">
         <SkeletonRows :count="10" label="Loading tracks…" />
       </div>
 
+      <!-- Error State -->
+      <div v-else-if="loadError && !isLoading && tracks.length === 0" data-testid="lyrics-load-error" class="flex-1 flex items-center justify-center p-6">
+        <ErrorMessage
+          class="max-w-xl w-full"
+          title="Could not load tracks"
+          :message="loadError"
+          retry-label="Try Again"
+          retry-testid="lyrics-load-retry"
+          @retry="loadTracks()"
+        />
+      </div>
+
       <!-- Empty Library -->
-      <div v-else-if="tracks.length === 0 && !loadedQuery" class="flex-1 flex items-center justify-center">
+      <div v-else-if="tracks.length === 0 && !loadedQuery" data-testid="lyrics-empty-library" class="flex-1 flex items-center justify-center">
         <EmptyState
           :icon="ICONS.nav.lyrics"
           title="No tracks in library"
-          hint="Import music from streaming services to get started"
+          hint="Import music from streaming services or scan local files to get started"
+          action-label="Connect Services"
+          @action="router?.push('/accounts')"
         />
       </div>
 
@@ -1305,6 +1333,7 @@ import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import SelectionBar from '@/components/ui/SelectionBar.vue'
 import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -1313,13 +1342,13 @@ import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '../api/library'
 import { lyricsApi, type KaraokeRefetchResult } from '../api/lyrics'
 import { parseTokenDocument, validateTokenDocument, serializeTokenDocument, tokenDocumentChanged, type TokenDocument } from '../api/lyricTokens'
 import { settingsApi } from '../api/settings'
 import { toolsApi } from '../api/tools'
 import { TauriEvents } from '@/api/tauri'
+import { formatUserError } from '@/api/errorCatalog'
 import { usePlayer } from '../composables/usePlayer'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
@@ -1847,11 +1876,13 @@ async function fetchLyricsTracksPage(offset: number) {
 
 /** Texto de búsqueda con el que se pidió la lista cargada. */
 const loadedQuery = ref('')
+const loadError = ref<string | null>(null)
 
 async function loadTracks() {
   const seq = ++tracksLoadSeq
   const query = searchQuery.value.trim()
   isLoading.value = true
+  loadError.value = null
   try {
     const result = await fetchLyricsTracksPage(0)
     if (seq !== tracksLoadSeq) return
@@ -1859,6 +1890,8 @@ async function loadTracks() {
     tracks.value = result.tracks
     tracksHasMore.value = result.tracks.length < result.total
   } catch (err) {
+    if (seq !== tracksLoadSeq) return
+    loadError.value = err instanceof Error ? err.message : String(err)
     console.error('Failed to load tracks:', err)
   } finally {
     if (seq === tracksLoadSeq) isLoading.value = false
@@ -1872,6 +1905,7 @@ async function loadTracks() {
 async function refreshTracks() {
   const seq = ++tracksLoadSeq
   const wanted = Math.max(tracks.value.length, 1)
+  loadError.value = null
   try {
     let rows: LibraryTrack[] = []
     let total = 0
@@ -1886,6 +1920,8 @@ async function refreshTracks() {
     tracksHasMore.value = rows.length < total
     loadedQuery.value = searchQuery.value.trim()
   } catch (err) {
+    if (seq !== tracksLoadSeq) return
+    loadError.value = err instanceof Error ? err.message : String(err)
     console.error('Failed to refresh tracks:', err)
   } finally {
     if (seq === tracksLoadSeq) isLoading.value = false
@@ -2259,7 +2295,7 @@ async function runAutoFetch() {
     await Promise.all([refreshTracks(), loadLyricsStats()])
   } catch (err) {
     console.error('Failed to fetch lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatUserError(err, 'Could not fetch lyrics. Please try again.'), 'error')
   } finally {
     isFetching.value = false
   }
@@ -2271,20 +2307,18 @@ async function associateLyricsFile() {
   const trackId = selectedTrackId.value
   if (!trackId || isImportingLyricsFile.value) return
   try {
-    const selection = await openDialog({
-      multiple: false,
-      directory: false,
+    const selection = await toolsApi.pickOpenFilePath({
       filters: [{ name: 'Lyrics', extensions: ['lrc', 'txt'] }]
     })
-    if (!selection || Array.isArray(selection)) return
+    if (!selection) return
     isImportingLyricsFile.value = true
-    const result = await lyricsApi.importLyricsFile(trackId, selection)
+    const result = await lyricsApi.importLyricsFile(trackId, selection.path, selection.grantToken)
     if (showSavedLyrics(trackId, result)) isEditing.value = false
     await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics file associated successfully', 'success')
   } catch (err) {
     console.error('Failed to associate lyrics file:', err)
-    importError.value = err instanceof Error ? err.message : String(err)
+    importError.value = formatUserError(err, 'Could not import the lyrics file. Please try again.')
     setTimeout(() => { importError.value = null }, 6000)
   } finally {
     isImportingLyricsFile.value = false
@@ -2978,22 +3012,24 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
 
   try {
     if (built.length === 1) {
-      const target = await saveDialog({
+      const target = await toolsApi.pickSaveFilePath({
         defaultPath: built[0].name,
         filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
       })
       if (!target) return
-      await toolsApi.writeTextFile(target, built[0].content)
-      notify(`Exportado: ${target}`, 'success')
+      await toolsApi.writeTextFile(target.path, built[0].content, target.grantToken)
+      notify(`Exportado: ${target.path}`, 'success')
     } else {
-      const dir = await openDialog({ directory: true, multiple: false })
-      if (!dir || Array.isArray(dir)) return
+      const dir = await toolsApi.pickExportDirectoryPath()
+      if (!dir) return
+      const sep = dir.path.includes('\\') && !dir.path.includes('/') ? '\\' : '/'
+      const baseDir = dir.path.replace(new RegExp(`${sep === '\\' ? '\\\\' : '/'}+$`), '')
       let written = 0
       for (const f of built) {
-        await toolsApi.writeTextFile(`${dir}/${f.name}`, f.content)
+        await toolsApi.writeTextFile(`${baseDir}${sep}${f.name}`, f.content, dir.grantToken)
         written++
       }
-      notify(`${written} files exported to ${dir}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
+      notify(`${written} files exported to ${dir.path}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
     }
   } catch (err) {
     console.error('Lyrics export failed:', err)

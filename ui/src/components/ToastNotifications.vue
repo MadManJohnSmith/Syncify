@@ -40,9 +40,10 @@
             </p>
 
             <div v-if="toast.type === 'progress' && toast.progress !== undefined" class="toast-progress">
-              <div class="toast-progress-track">
-                <div class="toast-progress-fill" :style="{ width: toast.progress + '%' }"></div>
-              </div>
+              <ProgressBar
+                :value="toast.progress"
+                :label="toast.title"
+              />
               <div class="toast-progress-labels">
                 <span>{{ toast.progress }}%</span>
                 <span v-if="toast.timeRemaining">{{ toast.timeRemaining }}</span>
@@ -136,16 +137,95 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast, type ToastAction } from '@/composables/useToast'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast } from '@/composables/useToast'
 import { useCopy, fullMessage } from '@/composables/useCopy'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { TOAST_POLICY } from '@/design/system'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+import ProgressBar from '@/components/ui/ProgressBar.vue'
 
 const { toasts, dismiss, pauseToast, resumeToast } = useToast()
 const { activeDialog, dialogValue, resolveDialog } = useDialog()
+const { announcePolite, announceAssertive, announceProgress, clearProgressKey } = useLiveAnnouncer()
 
 const visibleToasts = computed(() => toasts.value.slice(0, MAX_VISIBLE_TOASTS))
+
+interface AnnouncedToastSnapshot {
+  type: Toast['type']
+  title: string
+  description?: string
+  progress?: number
+  batchCount?: number
+}
+
+const announcedToasts = new Map<string, AnnouncedToastSnapshot>()
+
+function formatToastAnnouncement(toast: Pick<Toast, 'title' | 'description'>): string {
+  return toast.description ? `${toast.title}. ${toast.description}` : toast.title
+}
+
+watch(
+  toasts,
+  (list) => {
+    const activeIds = new Set<string>()
+    for (const toast of list) {
+      activeIds.add(toast.id)
+      const prev = announcedToasts.get(toast.id)
+      const message = formatToastAnnouncement(toast)
+
+      if (!prev) {
+        if (toast.type === 'error') {
+          announceAssertive(message)
+        } else if (toast.type === 'progress') {
+          if (toast.progress !== undefined) {
+            announceProgress(`toast:${toast.id}`, toast.progress, `${message} (${Math.round(toast.progress)}%)`, { force: true })
+          } else {
+            announcePolite(message)
+          }
+        } else {
+          announcePolite(message)
+        }
+      } else if (toast.type === 'progress' && toast.progress !== undefined && toast.progress !== prev.progress) {
+        announceProgress(`toast:${toast.id}`, toast.progress, `${message} (${Math.round(toast.progress)}%)`)
+      } else if (
+        toast.type !== prev.type ||
+        toast.title !== prev.title ||
+        toast.description !== prev.description ||
+        toast.batchCount !== prev.batchCount
+      ) {
+        if (toast.type === 'error') {
+          announceAssertive(message)
+        } else {
+          announcePolite(message)
+        }
+      }
+
+      announcedToasts.set(toast.id, {
+        type: toast.type,
+        title: toast.title,
+        description: toast.description,
+        progress: toast.progress,
+        batchCount: toast.batchCount,
+      })
+    }
+
+    for (const id of Array.from(announcedToasts.keys())) {
+      if (!activeIds.has(id)) {
+        announcedToasts.delete(id)
+        clearProgressKey(`toast:${id}`)
+      }
+    }
+  },
+  { immediate: true, deep: true },
+)
+
+onUnmounted(() => {
+  for (const id of announcedToasts.keys()) {
+    clearProgressKey(`toast:${id}`)
+  }
+  announcedToasts.clear()
+})
 
 /** Text past this length (or with line breaks) starts clamped to 3 lines. */
 const LONG_TEXT = TOAST_POLICY.longTextThreshold

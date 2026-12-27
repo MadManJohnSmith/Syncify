@@ -1,9 +1,8 @@
 /**
- * First-run landing (issue #93, ADR-0007 decision 15, amended 2026-12-21).
- *
- * Zero accounts on a fresh install opens the welcome wizard; once it was
- * finished or skipped, the shell lands on /accounts (the empty state). With
- * accounts on file nothing changes, and an unreadable count is retried, then reported.
+ * First-run landing: zero accounts on a fresh install lands directly on
+ * /dashboard with no blocking OnboardingWizard modal, initializes the OS
+ * default download folder when no download path is saved, and preserves the
+ * retry toast when the account list cannot be read.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -12,8 +11,10 @@ import App from '@/App.vue'
 import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 
-function stubBackend(accounts: unknown[]) {
-  mockInvoke((cmd: string) => {
+function stubBackend(accounts: unknown[], downloadSettings: Record<string, unknown> = { library_root: '/music/library', staging_root: '/music/library/.staging' }) {
+  const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+  mockInvoke((cmd: string, args?: Record<string, unknown>) => {
+    calls.push({ cmd, args })
     if (cmd === 'run_health_check') {
       return {
         database_ok: true,
@@ -25,11 +26,11 @@ function stubBackend(accounts: unknown[]) {
       }
     }
     if (cmd === 'get_accounts') return accounts
-    if (cmd === 'get_download_settings') {
-      return { library_root: '/music/library', staging_root: '/music/library/.staging' }
-    }
+    if (cmd === 'get_download_settings') return downloadSettings
+    if (cmd === 'get_default_download_path') return '/Users/test/Music/Syncify'
     return []
   })
+  return calls
 }
 
 /** Minimal in-memory router: the shell only needs to land somewhere real. */
@@ -55,7 +56,6 @@ function mountApp(router: ReturnType<typeof testRouter>) {
         ToastNotifications: true,
         CommandPalette: true,
         KeyboardShortcuts: true,
-        OnboardingWizard: true,
       },
     },
   })
@@ -66,74 +66,58 @@ beforeEach(() => {
   localStorage.clear()
 })
 
-type Vm = { showOnboarding: boolean }
-
-async function mountAt(accounts: unknown[]) {
-  stubBackend(accounts)
+async function mountAt(accounts: unknown[], downloadSettings?: Record<string, unknown>) {
+  const calls = stubBackend(accounts, downloadSettings)
   const router = testRouter()
   router.push('/')
   await router.isReady()
   const wrapper = mountApp(router)
   await flushPromises()
-  return { wrapper, router, vm: wrapper.vm as unknown as Vm }
+  return { wrapper, router, calls }
 }
 
-describe('first-run landing (#93)', () => {
-  it('opens the wizard on a first launch with zero accounts, and lands on /accounts when it closes', async () => {
-    const { wrapper, router, vm } = await mountAt([])
+describe('first-run landing (inline Dashboard setup)', () => {
+  it('lands directly on /dashboard with zero accounts and no fullscreen onboarding modal', async () => {
+    const { wrapper, router } = await mountAt([])
 
-    expect(vm.showOnboarding).toBe(true)
-    const wizard = wrapper.findComponent({ name: 'OnboardingWizard' })
-    expect(wizard.exists()).toBe(true)
-
-    wizard.vm.$emit('skip')
-    await flushPromises()
-
-    expect(vm.showOnboarding).toBe(false)
-    expect(router.currentRoute.value.path).toBe('/accounts')
-    expect(localStorage.getItem('syncify_onboarding_completed')).toBe('true')
-    wrapper.unmount()
-  })
-
-  it('does not open the wizard when there are accounts', async () => {
-    const { wrapper, router, vm } = await mountAt([{ id: 1, service_id: 1, is_active: true }])
-
-    expect(vm.showOnboarding).toBe(false)
     expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(wrapper.find('.onboarding-wizard').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'OnboardingWizard' }).exists()).toBe(false)
+    expect(wrapper.findAll('[data-tour]')).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it.each(['syncify_onboarding_completed', 'syncify_onboarding_complete'])(
-    'goes to /accounts without the wizard when %s says it was already done',
-    async (key) => {
-      localStorage.setItem(key, 'true')
-      const { wrapper, router, vm } = await mountAt([])
+  it('stays on /dashboard when there are accounts', async () => {
+    const { wrapper, router } = await mountAt([{ id: 1, service_id: 1, is_active: true }])
 
-      expect(vm.showOnboarding).toBe(false)
-      expect(router.currentRoute.value.path).toBe('/accounts')
-      wrapper.unmount()
-    },
-  )
-
-  it('S-75: reopens a wizard that was started and never finished, even with accounts on file', async () => {
-    localStorage.setItem('syncify_onboarding_started', 'true')
-    const { wrapper, vm } = await mountAt([{ id: 1, service_id: 1, is_active: true }])
-
-    expect(vm.showOnboarding).toBe(true)
-    wrapper.findComponent({ name: 'OnboardingWizard' }).vm.$emit('complete')
-    await flushPromises()
-    expect(localStorage.getItem('syncify_onboarding_started')).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(wrapper.findComponent({ name: 'OnboardingWizard' }).exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('S-75: marks the setup as started when the wizard opens', async () => {
-    const { wrapper } = await mountAt([])
-    expect(localStorage.getItem('syncify_onboarding_started')).toBe('true')
+  it('initializes the OS default download folder when no download path is saved', async () => {
+    const { wrapper, calls } = await mountAt([], { library_root: '', download_path: '' })
+
+    const saveCall = calls.find(c => c.cmd === 'save_settings_batch')
+    expect(saveCall).toBeDefined()
+    expect(saveCall?.args?.settings).toEqual({
+      dl_download_path: '/Users/test/Music/Syncify',
+      download_dir: '/Users/test/Music/Syncify',
+    })
     wrapper.unmount()
   })
 
-  it('S-75: a failing settings read does not discard the account read', async () => {
+  it('does not overwrite an already-saved download path on startup', async () => {
+    const { wrapper, calls } = await mountAt([], { library_root: '/custom/music' })
+
+    expect(calls.some(c => c.cmd === 'save_settings_batch')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('S-75: a failing settings read does not discard the account read or overwrite settings', async () => {
+    const calls: string[] = []
     mockInvoke((cmd: string) => {
+      calls.push(cmd)
       if (cmd === 'run_health_check') return { database_ok: true, errors: [] }
       if (cmd === 'get_download_settings') throw new Error('settings locked')
       return []
@@ -144,7 +128,9 @@ describe('first-run landing (#93)', () => {
     const wrapper = mountApp(router)
     await flushPromises()
 
-    expect((wrapper.vm as unknown as Vm).showOnboarding).toBe(true)
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(calls).toContain('get_accounts')
+    expect(calls).not.toContain('save_settings_batch')
     wrapper.unmount()
   })
 
@@ -166,7 +152,8 @@ describe('first-run landing (#93)', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     await flushPromises()
 
-    expect((wrapper.vm as unknown as Vm).showOnboarding).toBe(true)
+    expect(reads).toBe(2)
+    expect(router.currentRoute.value.path).toBe('/dashboard')
     wrapper.unmount()
     vi.useRealTimers()
   })
@@ -174,9 +161,13 @@ describe('first-run landing (#93)', () => {
   it('S-75: an unreadable account list says so and offers a retry instead of guessing', async () => {
     vi.useFakeTimers()
     let readable = false
+    let attempts = 0
     mockInvoke((cmd: string) => {
       if (cmd === 'run_health_check') return { database_ok: true, errors: [] }
-      if (cmd === 'get_accounts' && !readable) throw new Error('backend unavailable')
+      if (cmd === 'get_accounts') {
+        attempts += 1
+        if (!readable) throw new Error('backend unavailable')
+      }
       return []
     })
     const router = testRouter()
@@ -186,16 +177,16 @@ describe('first-run landing (#93)', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     await flushPromises()
 
-    const vm = wrapper.vm as unknown as Vm
     expect(router.currentRoute.value.path).toBe('/dashboard')
-    expect(vm.showOnboarding).toBe(false)
     const notice = useToast().toasts.value.find(t => t.type === 'error' && t.actions?.length)
     expect(notice).toBeDefined()
 
     readable = true
+    const beforeRetry = attempts
     await notice!.actions![0].handler()
     await flushPromises()
-    expect(vm.showOnboarding).toBe(true)
+    expect(attempts).toBeGreaterThan(beforeRetry)
+    expect(router.currentRoute.value.path).toBe('/dashboard')
     wrapper.unmount()
     vi.useRealTimers()
   })
@@ -206,7 +197,6 @@ describe('narrow-window drawer (X-73)', () => {
     const original = window.matchMedia
     window.matchMedia = (() => ({ matches: true })) as unknown as typeof window.matchMedia
     try {
-      localStorage.setItem('syncify_onboarding_completed', 'true')
       const { wrapper } = await mountAt([{ id: 1, service_id: 1, is_active: true }])
       expect(wrapper.find('[data-testid="nav-backdrop"]').exists()).toBe(false)
 

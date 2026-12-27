@@ -5,6 +5,7 @@ transacción BEGIN IMMEDIATE) sobre 20 000 pistas: o siguen todas o no queda
 ninguna; nunca un estado a medias.
 """
 
+import sqlite3
 import time
 
 from e2e import fixtures
@@ -20,9 +21,23 @@ def seed(session):
 
 def run(session, app):
     app.wait_for("return document.querySelectorAll('nav a[href]').length > 5", what="barra lateral")
+    wal_path = session.db_path.with_name(session.db_path.name + "-wal")
+    wal_before = wal_path.stat().st_size if wal_path.exists() else 0
     # Sin await: el comando sigue en el backend mientras se mata el proceso.
     app.eval("window.__TAURI_INTERNALS__.invoke('reset_database'); return true")
-    time.sleep(0.15)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        wal_now = wal_path.stat().st_size if wal_path.exists() else 0
+        if wal_now != wal_before:
+            break
+        try:
+            [(remaining,)] = session.query("SELECT COUNT(*) FROM tracks")
+            if remaining == 0:
+                break
+        except sqlite3.OperationalError:
+            # BD bloqueada por BEGIN IMMEDIATE: justo en mitad de la escritura.
+            break
+        time.sleep(0.02)
     session.kill_app()
 
     [(integrity,)] = session.query("PRAGMA integrity_check")

@@ -17,7 +17,14 @@ import {
     sanitizeSensitivePayload,
     isSensitiveKey,
     sanitizeSensitiveString,
+    TauriError,
 } from '@/api/tauri';
+import {
+    GENERIC_IPC_ERROR_MESSAGE,
+    formatUserError,
+    parseIpcErrorPayload,
+    resolveIpcErrorMessage,
+} from '@/api/errorCatalog';
 
 describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => {
     let debugSpy: ReturnType<typeof vi.spyOn>;
@@ -283,6 +290,101 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
 
             // In production, debug logs must NOT be emitted at all
             expect(debugSpy).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('4. Typed IPC error parsing & frontend error catalog', () => {
+        let errorSpy: ReturnType<typeof vi.spyOn>;
+
+        beforeEach(() => {
+            errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            errorSpy.mockRestore();
+        });
+
+        it('parses structured JSON string IPC errors and preserves code and params on TauriError', async () => {
+            vi.mocked(invoke).mockRejectedValueOnce(
+                JSON.stringify({
+                    code: 'PLAYLIST_FORMAT_UNSUPPORTED',
+                    params: { ext: 'json' },
+                })
+            );
+
+            await expect(invokeCommand('import_playlist_from_file')).rejects.toMatchObject({
+                name: 'TauriError',
+                code: 'PLAYLIST_FORMAT_UNSUPPORTED',
+                params: { ext: 'json' },
+                message: 'Unsupported playlist format (.json). Use a .m3u, .m3u8, .csv, or .txt file.',
+            });
+        });
+
+        it('parses structured object IPC errors for lyrics confinement without sandbox jargon', async () => {
+            vi.mocked(invoke).mockRejectedValueOnce({
+                code: 'LYRICS_PATH_OUTSIDE_ALLOWED',
+            });
+
+            let caught: unknown;
+            try {
+                await invokeCommand('import_lyrics_file');
+            } catch (e) {
+                caught = e;
+            }
+
+            expect(caught).toBeInstanceOf(TauriError);
+            const tauriErr = caught as TauriError;
+            expect(tauriErr.code).toBe('LYRICS_PATH_OUTSIDE_ALLOWED');
+            expect(tauriErr.message).not.toMatch(/sandbox violation/i);
+            expect(tauriErr.message).not.toMatch(/Acceso denegado/i);
+            expect(formatUserError(tauriErr)).toBe(tauriErr.message);
+        });
+
+        it('falls back to a safe generic English message for unrecognized raw Spanish backend strings', async () => {
+            vi.mocked(invoke).mockRejectedValueOnce(
+                'Acceso denegado: error interno con Bearer tok_secret_123 (sandbox violation)'
+            );
+
+            let caught: unknown;
+            try {
+                await invokeCommand('open_local_sidecar');
+            } catch (e) {
+                caught = e;
+            }
+
+            expect(caught).toBeInstanceOf(TauriError);
+            const tauriErr = caught as TauriError;
+            expect(tauriErr.code).toBeUndefined();
+            expect(tauriErr.message).toBe(GENERIC_IPC_ERROR_MESSAGE);
+            expect(tauriErr.message).not.toContain('Acceso denegado');
+            expect(tauriErr.message).not.toContain('tok_secret_123');
+            // Console error output must also redact the bearer token
+            expect(errorSpy).toHaveBeenCalled();
+            expect(String(errorSpy.mock.calls[0][1])).toContain('Bearer [REDACTED]');
+        });
+
+        it('preserves NO_PLAYABLE_SOURCE code for legacy NoPlayableSource strings', async () => {
+            vi.mocked(invoke).mockRejectedValueOnce('NoPlayableSource: no provider matched');
+
+            await expect(invokeCommand('player_load_track')).rejects.toMatchObject({
+                name: 'TauriError',
+                code: 'NO_PLAYABLE_SOURCE',
+                message: 'No playable source is available for this track.',
+            });
+        });
+
+        it('formatUserError maps known codes and uses safe fallback for unknown errors', () => {
+            expect(parseIpcErrorPayload('{"code":"SIDECAR_FILE_NOT_FOUND"}')).toEqual({
+                code: 'SIDECAR_FILE_NOT_FOUND',
+                params: undefined,
+            });
+            expect(resolveIpcErrorMessage('PLAYLIST_FILE_EMPTY')).toContain('No tracks were found');
+            expect(formatUserError('{"code":"SIDECAR_EXTENSION_UNSUPPORTED","params":{"ext":"exe"}}')).toBe(
+                'Files of type .exe cannot be opened externally.'
+            );
+            expect(formatUserError('raw spanish error: no existe', 'Custom fallback')).toBe(
+                'Custom fallback'
+            );
         });
     });
 });

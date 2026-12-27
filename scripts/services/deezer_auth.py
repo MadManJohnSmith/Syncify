@@ -8,7 +8,14 @@ import asyncio
 import json
 import time
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any
+from typing import Any
+
+from services._browser_auth_session import (
+    DEFAULT_CLOSED_MESSAGE,
+    PlaywrightNotInstalledError,
+    WEBDRIVER_INIT_SCRIPT,
+    open_browser_auth_session,
+)
 
 
 class DeezerAuth:
@@ -21,16 +28,16 @@ class DeezerAuth:
     
     DEEZER_URL = "https://www.deezer.com/login"
     
-    def __init__(self, credentials_file: Optional[Path] = None, verbose: bool = False):
+    def __init__(self, credentials_file: Path | None = None, verbose: bool = False):
         self.credentials_file = credentials_file
         self.verbose = verbose
-        self._arl: Optional[str] = None
+        self._arl: str | None = None
     
     def _log(self, message: str):
         if self.verbose:
             print(f"[Deezer Auth] {message}", flush=True)
     
-    def get_stored_arl(self) -> Optional[str]:
+    def get_stored_arl(self) -> str | None:
         """Get stored ARL from memory."""
         return self._arl
     
@@ -49,7 +56,7 @@ class DeezerAuth:
         self._arl = None
         if self.credentials_file and self.credentials_file.exists():
             try:
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
                 
                 if "deezer" in cache:
@@ -64,115 +71,65 @@ class DeezerAuth:
                 return False
         return True
     
-    async def login_with_browser(self, timeout_seconds: int = 300) -> Tuple[bool, str]:
+    async def login_with_browser(self, timeout_seconds: int = 300) -> tuple[bool, str]:
         """
         Open browser for user to log in and capture the ARL cookie.
         
         Returns:
             (success, arl_or_error_message)
         """
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError:
-            return False, "Playwright not installed. Run: pip install playwright && python -m playwright install chromium"
-
-        # System browser (owner decision 2026-08-25): never the
-        # downloadable Chromium from ms-playwright.
-        from services.browser_launcher import chrome_launch_kwargs
-        
         self._log("Starting browser login flow...")
-        
-        async with async_playwright() as p:
-            # Use a dedicated profile in user temp directory
-            import tempfile
-            profile_dir = Path(tempfile.gettempdir()) / "syncify_browser_profiles" / "deezer"
-            profile_dir.mkdir(parents=True, exist_ok=True)
-            user_data_dir = str(profile_dir)
-            
-            self._log("Launching Chrome...")
-            
-            # Try system Chrome first, fall back to Chromium
-            try:
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir,
-                    channel="chrome",  # Use installed Chrome
-                    headless=False,
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--disable-infobars",
-                    ],
-                    viewport={"width": 1280, "height": 800},
-                    ignore_default_args=["--enable-automation"],
-                )
-            except Exception as e:
-                # FIX 2026-08-25: the fallback no longer tries Playwright's
-                # managed Chromium (binary not downloaded → "Executable doesn't
-                # exist"); we ALWAYS resolve a system browser.
-                self._log(f"Chrome via channel failed ({e}); using system browser")
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir,
-                    **chrome_launch_kwargs(),
-                    headless=False,
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--disable-infobars",
-                    ],
-                    viewport={"width": 1280, "height": 800},
-                    ignore_default_args=["--enable-automation"],
-                )
-            
-            # Always create a new page to avoid issues with existing blank tabs
-            page = await context.new_page()
-            
-            # Anti-detection script
-            await page.add_init_script("""
-                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-            """)
-            
-            self._log("Navigating to Deezer login...")
-            await page.goto(self.DEEZER_URL, wait_until="domcontentloaded", timeout=30000)
-            
-            # Wait for user to log in and ARL cookie to appear
-            self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
-            
-            start_time = time.time()
-            arl = None
-            
-            # FIX: closed-window detection compatible with any
-            # Playwright version (events instead of is_closed()).
-            _window_closed = {"v": False}
-            context.on("close", lambda _: _window_closed.update(v=True))
-            
-            while time.time() - start_time < timeout_seconds:
-                if _window_closed["v"]:
-                    return False, "You closed the browser window before completing sign-in — please try connecting again."
 
-                cookies = await context.cookies()
-                
-                for cookie in cookies:
-                    if cookie["name"] == "arl" and cookie.get("value"):
-                        arl = cookie["value"]
-                        # ARL should be a long string (typically 192 chars)
-                        if len(arl) > 100:
-                            self._log("ARL cookie captured!")
-                            break
-                
-                if arl and len(arl) > 100:
-                    break
-                
-                await asyncio.sleep(2)
-            
-            await context.close()
-            
-            if arl and len(arl) > 100:
-                self.save_arl(arl)
-                return True, arl
-            else:
-                return False, "Login timed out or cancelled"
-        
-        return False, "Unknown error"
+        arl = None
+
+        try:
+            async with open_browser_auth_session(
+                profile_name="deezer",
+                use_chrome_channel_fallback=True,
+                ignore_default_args=["--enable-automation"],
+                init_script=WEBDRIVER_INIT_SCRIPT,
+                log_fn=self._log,
+                closed_message=DEFAULT_CLOSED_MESSAGE,
+            ) as session:
+                context = session.context
+                page = session.page
+
+                self._log("Navigating to Deezer login...")
+                await page.goto(self.DEEZER_URL, wait_until="domcontentloaded", timeout=30000)
+
+                # Wait for user to log in and ARL cookie to appear
+                self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
+
+                start_time = time.time()
+
+                while time.time() - start_time < timeout_seconds:
+                    if session.is_closed:
+                        return False, session.closed_message
+
+                    cookies = await context.cookies()
+
+                    for cookie in cookies:
+                        if cookie["name"] == "arl" and cookie.get("value"):
+                            arl = cookie["value"]
+                            # ARL should be a long string (typically 192 chars)
+                            if len(arl) > 100:
+                                self._log("ARL cookie captured!")
+                                break
+
+                    if arl and len(arl) > 100:
+                        break
+
+                    await asyncio.sleep(2)
+        except PlaywrightNotInstalledError as exc:
+            return False, str(exc)
+
+        if arl and len(arl) > 100:
+            self.save_arl(arl)
+            return True, arl
+        else:
+            return False, "Login timed out or cancelled"
     
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         """Get current Deezer connection status."""
         arl = self.get_stored_arl()
         
@@ -195,17 +152,12 @@ def deezer_login() -> dict:
     """Start Deezer browser login flow."""
     auth = DeezerAuth(verbose=True)
     
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        success, result = loop.run_until_complete(auth.login_with_browser())
-        return {
-            "status": "success" if success else "error",
-            "message": "Successfully connected to Deezer" if success else result,
-            "arl": result if success else None,
-        }
-    finally:
-        loop.close()
+    success, result = asyncio.run(auth.login_with_browser())
+    return {
+        "status": "success" if success else "error",
+        "message": "Successfully connected to Deezer" if success else result,
+        "arl": result if success else None,
+    }
 
 
 def deezer_status() -> dict:
