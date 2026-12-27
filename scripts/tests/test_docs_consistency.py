@@ -138,11 +138,11 @@ RUST_REQUIRED_RUNS = {
     ),
     "Suite de tests completa": (
         "cargo nextest run --workspace --locked --no-fail-fast"
-        " --failure-output final --status-level fail"
+        " --profile ci --failure-output final --status-level fail"
     ),
     "Suite de tests completa (sin red)": (
         "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace"
-        " --locked --no-fail-fast --failure-output final --status-level fail --offline'"
+        " --locked --no-fail-fast --profile ci --failure-output final --status-level fail --offline'"
     ),
     "Doctests": "cargo test --workspace --locked --doc",
 }
@@ -275,7 +275,7 @@ class CiNarrativeTests(unittest.TestCase):
         """
         suite = (
             "      run: cargo nextest run --workspace --locked --no-fail-fast"
-            " --failure-output final --status-level fail\n"
+            " --profile ci --failure-output final --status-level fail\n"
         )
         cases = [
             (
@@ -414,6 +414,42 @@ class CiNarrativeTests(unittest.TestCase):
                     if isinstance(uses, str) and uses.strip().startswith("Swatinem/rust-cache@"):
                         found.append((path.name, step))
         return found
+
+    def test_docs_path_filter_includes_ui_and_rust_code_paths(self):
+        """El filtro `docs` de dorny/paths-filter incluye UI y Rust.
+
+        Las puertas de `docs` validan cifras y rutas citadas contra `ui/**`,
+        `src-tauri/**`, `crates/**` y `Cargo.toml`; omitir cualquiera dejaria
+        que un PR de solo codigo mergeara recuentos desfasados en verde.
+        """
+        workflow = yaml.safe_load(self.ci)
+        changed_steps = ((workflow.get("jobs") or {}).get("changed") or {}).get("steps") or []
+        filter_step = next(
+            (
+                step
+                for step in changed_steps
+                if isinstance(step, dict)
+                and str(step.get("uses") or "").strip().startswith("dorny/paths-filter@")
+            ),
+            None,
+        )
+        self.assertIsNotNone(filter_step, "ci.yml debe mantener el paso dorny/paths-filter")
+        raw_filters = (filter_step.get("with") or {}).get("filters")
+        self.assertIsInstance(raw_filters, str, "dorny/paths-filter debe declarar `with.filters`")
+        filters_file = REPO_ROOT / raw_filters.strip()
+        if "\n" not in raw_filters and filters_file.is_file():
+            parsed_filters = yaml.safe_load(filters_file.read_text(encoding="utf-8"))
+        else:
+            parsed_filters = yaml.safe_load(raw_filters)
+        self.assertIsInstance(parsed_filters, dict)
+        docs_patterns = set(parsed_filters.get("docs") or [])
+        required = {"ui/**", "src-tauri/**", "crates/**", "Cargo.toml"}
+        missing = sorted(required - docs_patterns)
+        self.assertEqual(
+            missing,
+            [],
+            f"el filtro `docs` de ci.yml debe cubrir rutas de codigo UI/Rust; faltan: {missing}",
+        )
 
 
 class ReadmeTests(unittest.TestCase):

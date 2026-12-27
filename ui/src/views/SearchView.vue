@@ -110,11 +110,15 @@
                 <div
                   v-for="(track, index) in tracks"
                   :key="track.id"
-                  class="flex items-center gap-4 px-4 py-2.5 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group"
-                  :class="{ 'bg-accent-tint': index === selectedIndex }"
+                  :class="[
+                    'row-height flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
+                    density === 'compact' ? 'py-0.5' : 'py-2',
+                    { 'bg-accent-tint': index === selectedIndex },
+                  ]"
                   data-testid="search-result-row"
                   :aria-current="index === selectedIndex ? 'true' : undefined"
                   @click="playTrack(track)"
+                  @contextmenu.prevent="openSearchTrackMenu($event, track)"
                 >
                   <!-- Index / Play icon -->
                   <div class="w-8 flex justify-center shrink-0">
@@ -127,18 +131,23 @@
                     :src="track.cover_art_url"
                     :item-id="track.id"
                     :alt="track.album_name || track.title"
-                    size-class="w-10 h-10"
+                    :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
                   />
 
                   <!-- Info -->
                   <div class="flex-1 min-w-0">
-                    <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                    <div class="flex items-center gap-1 min-w-0">
+                      <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                      <ExplicitBadge :explicit="track.explicit" />
+                    </div>
                     <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
                       <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
                       <span>•</span>
                       <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
                     </div>
                   </div>
+
+                  <FavoriteButton :id="track.id" :name="track.title" size="sm" />
 
                   <!-- Duration -->
                   <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
@@ -260,6 +269,14 @@
           <span v-else>Click artist or album to browse</span>
           <span>Esc to close</span>
         </div>
+        <ContextMenu
+          :open="!!searchTrackMenuAt"
+          :x="searchTrackMenuAt?.x ?? 0"
+          :y="searchTrackMenuAt?.y ?? 0"
+          :items="searchTrackMenuItems"
+          testid-prefix="search-context"
+          @close="searchTrackMenuAt = null"
+        />
   </BaseModal>
 </template>
 
@@ -287,7 +304,13 @@ import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import TrackCover from '@/components/TrackCover.vue'
-import { AppIcon, BaseModal, EmptyState, SegmentedTabs, ShellBanner, type SegmentedTabItem } from '@/components/ui'
+import FavoriteButton from '@/components/FavoriteButton.vue'
+import { AppIcon, BaseModal, EmptyState, ExplicitBadge, SegmentedTabs, ShellBanner, type SegmentedTabItem } from '@/components/ui'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import { useDensity } from '@/composables/useDensity'
+import { toPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import CatalogAlbumDetail from '@/components/search/CatalogAlbumDetail.vue'
@@ -311,6 +334,39 @@ const emit = defineEmits<{ close: [] }>()
 const router = useRouter()
 const toast = useToast()
 const player = usePlayer()
+const entityActions = useEntityActions()
+const { density } = useDensity()
+
+const searchTrackMenuAt = ref<{ x: number; y: number; track: LibraryTrack } | null>(null)
+function openSearchTrackMenu(event: MouseEvent, track: LibraryTrack) {
+  searchTrackMenuAt.value = { x: event.clientX, y: event.clientY, track }
+}
+const searchTrackMenuItems = computed<MenuItem[]>(() => {
+  const track = searchTrackMenuAt.value?.track
+  if (!track) return []
+  const subject = {
+    id: track.id,
+    title: track.display_title || track.title,
+    artist: track.artist_name || 'Unknown Artist',
+    album: track.album_name || null,
+    albumId: track.album_id ?? null,
+    artistId: track.artist_id ?? null,
+    coverUrl: track.cover_art_url || null,
+    durationMs: track.duration_ms ?? null,
+    quality: track.download_quality || track.quality || null,
+    explicit: track.explicit ?? null,
+    services: (track.services ?? '').split(',').map(s => s.trim()).filter(Boolean),
+    downloadStatus: track.download_status ?? null,
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject, { before: () => leaveSearch() }),
+    playNow: () => playTrack(track),
+    download: () => downloadTrack(track),
+    trailing: [
+      { id: 'show-in-library', label: 'Show in library', icon: 'library_music', separatorBefore: true, run: () => showInLibrary(track) },
+    ],
+  })
+})
 
 type SearchTab = 'library' | 'providers'
 
@@ -918,13 +974,7 @@ async function loadMoreTracks() {
 
 async function playTrack(track: LibraryTrack) {
   try {
-    await player.play({
-      id: track.id,
-      title: track.title,
-      artist: track.artist_name || 'Unknown Artist',
-      album: track.album_name || null,
-      coverUrl: track.cover_art_url || null,
-    })
+    await player.play(toPlayerTrack(track, { artist: 'Unknown Artist' }))
   } catch (err) {
     // C-44: el fallo se ve, con la causa, como en Library.
     const { title, detail } = playFailureToast(track.title, err, track.download_status ? track.download_status === 'downloaded' : undefined)

@@ -524,37 +524,6 @@ export async function readTrackTags(trackId: number): Promise<TrackTagsSnapshot>
 }
 
 /**
- * Compatibility wrapper for writing tags to file.
- * Preserves compatibility with existing callers while delegating to `write_track_tags`.
- * @deprecated Use `writeTrackTags(trackId, tags)` instead.
- */
-export async function writeMetadataToFile(trackId: number, tags?: TrackTags): Promise<boolean> {
-    const payload: TrackTags = tags ?? {
-        title: '',
-        artist: '',
-        album: '',
-    };
-    const res = await writeTrackTags(trackId, payload);
-    return res.tags_match ?? res.flac_valid ?? true;
-}
-
-/**
- * Compatibility wrapper for reading tags from file.
- * Preserves compatibility with existing callers while delegating to `read_track_tags`.
- * @deprecated Use `readTrackTags(trackId)` instead.
- */
-export async function readMetadataFromFile(trackIdOrPath: number | string): Promise<TrackTagsSnapshot | Partial<LibraryTrack>> {
-    if (typeof trackIdOrPath === 'number') {
-        return readTrackTags(trackIdOrPath);
-    }
-    const parsed = parseInt(trackIdOrPath, 10);
-    if (!Number.isNaN(parsed)) {
-        return readTrackTags(parsed);
-    }
-    return invokeCommand<Partial<LibraryTrack>>('read_track_tags', { trackId: 0, filePath: trackIdOrPath });
-}
-
-/**
  * Dry run of the country/region tag repair (FLAC only): reports what
  * RELEASECOUNTRY / COUNTRY / RELEASEREGION would become without touching the file.
  * Delegates to native `plan_country_tag_repair`.
@@ -884,6 +853,7 @@ export function normalizeDisambiguationRepairReport(raw: unknown): Disambiguatio
         errors: pickArray<string>(rec, ['errors']),
         applied_actions: pickArray<string>(rec, ['applied_actions', 'appliedActions']),
         rollback_state: pick(rec, ['rollback_state', 'rollbackState']) ? asString(pick(rec, ['rollback_state', 'rollbackState'])) : null,
+        cancelled: pick(rec, ['cancelled']) === true,
     };
 }
 
@@ -898,6 +868,11 @@ export async function planDisambiguationRepair(): Promise<DisambiguationRepairRe
 /** #885: stops the repair plan that is being computed. */
 export async function cancelDisambiguationPlan(): Promise<void> {
     await invokeCommand<unknown>('cancel_disambiguation_plan');
+}
+
+/** #885: stops disambiguation repair execution before starting the next track. */
+export async function cancelDisambiguationRepair(): Promise<void> {
+    await invokeCommand<unknown>('cancel_disambiguation_repair');
 }
 
 /**
@@ -1124,8 +1099,6 @@ export const metadataApi = {
     updateTrackMetadata,
     writeTrackTags,
     readTrackTags,
-    writeMetadataToFile,
-    readMetadataFromFile,
     planCountryTagRepair,
     applyCountryTagRepair,
     getMetadataStats,

@@ -201,7 +201,7 @@ class SharedPathFiltersTest(unittest.TestCase):
             (
                 "cargo_lock_and_ui_lockfile",
                 ["Cargo.lock", "ui/package.json", "ui/package-lock.json"],
-                ["rust", "frontend"],
+                ["rust", "frontend", "docs"],
                 ["e2e"],
             ),
             (
