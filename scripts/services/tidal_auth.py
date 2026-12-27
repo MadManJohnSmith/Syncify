@@ -178,9 +178,16 @@ class TidalAuth:
                 auth = aiohttp.BasicAuth(login=self.client_id, password=self.client_secret)
                 
                 async with session.post(f"{self.AUTH_URL}/token", data=data, auth=auth) as resp:
+                    http_status = getattr(resp, "status", None)
                     result = await resp.json()
-                
-                self._log(f"Refresh response: {result}")
+
+                has_access_token = isinstance(result, dict) and "access_token" in result
+                has_refresh_token = isinstance(result, dict) and "refresh_token" in result
+                self._log(
+                    f"Refresh response: status={http_status} "
+                    f"has_access_token={has_access_token} "
+                    f"has_refresh_token={has_refresh_token}"
+                )
                 
                 if "access_token" in result:
                     # Update stored tokens
@@ -237,8 +244,15 @@ class TidalAuth:
 
         auth = aiohttp.BasicAuth(login=self.client_id, password=self.client_secret)
         resp = await self._api_post(f"{self.AUTH_URL}/token", data, auth)
-        
-        self._log(f"Token response: {resp}")
+
+        resp_status = resp.get("status", 200) if isinstance(resp, dict) else None
+        has_access_token = isinstance(resp, dict) and "access_token" in resp
+        has_refresh_token = isinstance(resp, dict) and "refresh_token" in resp
+        self._log(
+            f"Token response: status={resp_status} "
+            f"has_access_token={has_access_token} "
+            f"has_refresh_token={has_refresh_token}"
+        )
         
         if "status" in resp and resp["status"] != 200:
             if resp["status"] == 400 and resp.get("sub_status") == 1002:
@@ -526,7 +540,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "login":
         print("Starting Tidal login...")
         result = tidal_login()
-        print(f"Result: {result}")
+        print(f"Result: status={result.get('status')} message={result.get('message')}")
     else:
         print("Checking Tidal status...")
         result = tidal_status()
