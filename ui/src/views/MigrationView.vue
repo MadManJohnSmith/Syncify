@@ -1311,6 +1311,7 @@
           <input
             v-model="manualSearchQuery"
             type="text"
+            :aria-label="`Search ${manualMatchService} for this track`"
             data-testid="manual-match-search-input"
             :placeholder="`Search ${manualMatchService} for this track...`"
             class="form-field"

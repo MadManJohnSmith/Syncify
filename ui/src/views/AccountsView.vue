@@ -562,6 +562,7 @@
                 <input
                   v-model="importUrl"
                   type="text"
+                  aria-label="Streaming track URL"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
                   class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
                   :disabled="importUrlLoading"
@@ -627,7 +628,7 @@
                 rounded-class="rounded-xl"
                 @click.stop="triggerFileInput"
               />
-              <input ref="fileInput" type="file" accept=".csv,.m3u,.m3u8,.txt" class="hidden" @change="handleFileSelect">
+              <input ref="fileInput" type="file" aria-label="Import playlist file" accept=".csv,.m3u,.m3u8,.txt" class="hidden" @change="handleFileSelect">
               <span class="material-symbols-outlined text-[32px] text-ink-3 mb-2" aria-hidden="true">cloud_upload</span>
               <p class="text-sm text-ink-2 mb-1">Drag file here or click to browse</p>
               <p class="text-xs text-ink-2">M3U, M3U8, CSV, TXT (up to 10MB)</p>
@@ -847,6 +848,7 @@
                           <input
                             v-model="renameAccountValue"
                             type="text"
+                            aria-label="Account name"
                             maxlength="128"
                             class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus:outline-none focus:border-accent"
                             placeholder="Account name"
@@ -916,6 +918,7 @@
                             <select
                               v-if="!scopedSyncs[acct.id]"
                               :value="''"
+                              :aria-label="`Sync scope for ${formatAccountLabel(acct)}`"
                               class="min-h-8 px-2 py-1 rounded border border-line-control bg-transparent text-accent font-medium"
                               title="Sync this account, or only one of its collections"
                               :data-testid="`sync-scope-select-${acct.id}`"

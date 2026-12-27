@@ -688,6 +688,7 @@
               <select
                 v-if="field.input === 'boolean'"
                 v-model="metadataEditValues[field.key]"
+                :aria-label="`New value for ${field.label}`"
                 :disabled="!metadataEditEnabled[field.key]"
                 :data-testid="`metadata-edit-value-${field.key}`"
                 class="form-field"
@@ -699,6 +700,7 @@
                 v-else
                 v-model="metadataEditValues[field.key]"
                 :type="field.input === 'number' ? 'number' : 'text'"
+                :aria-label="`New value for ${field.label}`"
                 :min="field.min"
                 :max="field.max"
                 step="1"
@@ -1694,7 +1696,7 @@
                 </button>
               </div>
               <div class="flex items-center gap-2">
-                <select v-model="detailPlaylistChoice" class="filter-field flex-1 min-w-0 target-min text-xs" data-testid="track-detail-playlist-select">
+                <select v-model="detailPlaylistChoice" aria-label="Add track to playlist" class="filter-field flex-1 min-w-0 target-min text-xs" data-testid="track-detail-playlist-select">
                   <option :value="null" disabled>Add to playlist…</option>
                   <option v-for="playlist in playlists" :key="playlist.id" :value="playlist.id">{{ playlist.name }}</option>
                 </select>

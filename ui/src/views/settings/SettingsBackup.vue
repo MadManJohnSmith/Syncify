@@ -57,6 +57,7 @@
         <input
           type="text"
           v-model="importFilePath"
+          aria-label="Backup file path"
           placeholder="Enter or paste absolute backup file path..."
           class="flex-1 px-4 py-2.5 bg-shell border border-line rounded-lg text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent"
         />
@@ -192,8 +193,8 @@
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-shell border border-line rounded-xl">
         <!-- Execution Mode -->
         <div class="space-y-2">
-          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Mode</label>
-          <div class="flex rounded-lg bg-elevated p-1">
+          <span :id="`${formId}-mode-label`" class="block text-xs font-semibold uppercase tracking-wider text-ink-2">Mode</span>
+          <div role="group" :aria-labelledby="`${formId}-mode-label`" class="flex rounded-lg bg-elevated p-1">
             <button
               type="button"
               @click="reconcileOptions.dryRun = true"
@@ -213,8 +214,9 @@
 
         <!-- Missing File Policy -->
         <div class="space-y-2">
-          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Missing File Policy</label>
+          <label :for="`${formId}-missing-policy`" class="text-xs font-semibold uppercase tracking-wider text-ink-2">Missing File Policy</label>
           <select
+            :id="`${formId}-missing-policy`"
             v-model="reconcileOptions.missingFilePolicy"
             class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
@@ -226,8 +228,9 @@
 
         <!-- Orphan Policy -->
         <div class="space-y-2">
-          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Orphan Policy</label>
+          <label :for="`${formId}-orphan-policy`" class="text-xs font-semibold uppercase tracking-wider text-ink-2">Orphan Policy</label>
           <select
+            :id="`${formId}-orphan-policy`"
             v-model="reconcileOptions.orphanPolicy"
             class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
@@ -239,8 +242,9 @@
 
         <!-- Staging Policy -->
         <div class="space-y-2">
-          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Staging Policy</label>
+          <label :for="`${formId}-staging-policy`" class="text-xs font-semibold uppercase tracking-wider text-ink-2">Staging Policy</label>
           <select
+            :id="`${formId}-staging-policy`"
             v-model="reconcileOptions.stagingPolicy"
             class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
@@ -390,6 +394,9 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { confirm, useToast } from '@/composables/useToast'
 import { reloadSettingsAfterRestore } from '@/composables/reloadSettings'
 import { copyText } from '@/utils/clipboard'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('settings-backup')
 
 const toast = useToast()
 const isExporting = ref(false)

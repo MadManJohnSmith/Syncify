@@ -50,9 +50,10 @@
       </div>
 
       <div>
-        <label class="block text-sm font-medium text-ink mb-2">Preset Templates</label>
+        <label :for="`${formId}-preset`" class="block text-sm font-medium text-ink mb-2">Preset Templates</label>
         <div class="relative">
           <select 
+            :id="`${formId}-preset`"
             data-testid="preset-template-select"
             v-model="selectedPreset" 
             class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
@@ -71,8 +72,9 @@
         
         <div class="space-y-4">
           <div>
-            <label class="block text-sm font-medium text-ink mb-2">Folder template</label>
+            <label :for="`${formId}-folder-template`" class="block text-sm font-medium text-ink mb-2">Folder template</label>
             <input 
+              :id="`${formId}-folder-template`"
               type="text" 
               data-testid="folder-template-input"
               v-model="folderTemplate" 
@@ -82,8 +84,9 @@
             />
           </div>
           <div>
-            <label class="block text-sm font-medium text-ink mb-2">File naming template</label>
+            <label :for="`${formId}-file-template`" class="block text-sm font-medium text-ink mb-2">File naming template</label>
             <input 
+              :id="`${formId}-file-template`"
               type="text" 
               data-testid="file-template-input"
               v-model="fileTemplate" 
@@ -149,21 +152,26 @@
         <h4 class="font-medium text-ink">File Naming Rules</h4>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label class="block text-xs font-medium text-ink-2 mb-1">Artist Separator</label>
+            <label :for="`${formId}-artist-separator`" class="block text-xs font-medium text-ink-2 mb-1">Artist Separator</label>
             <input
+              :id="`${formId}-artist-separator`"
               type="text"
               v-model="downloadSettings.folderSettings.artist_separator"
+              :aria-describedby="`${formId}-artist-separator-hint`"
+              :aria-invalid="Boolean(separatorError)"
               @change="saveArtistSeparator"
               placeholder=", "
               class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3 text-sm focus:ring-2 focus:ring-accent outline-none"
             />
-            <p class="text-[11px] text-ink-2 mt-1">Delimiter for multi-artist tracks (e.g., ', ', '; ', ' / ')</p>
+            <p :id="`${formId}-artist-separator-hint`" class="text-[11px] text-ink-2 mt-1">Delimiter for multi-artist tracks (e.g., ', ', '; ', ' / ')</p>
             <p v-if="separatorError" role="alert" class="text-xs text-error">{{ separatorError }}</p>
           </div>
           <div>
-            <label class="block text-xs font-medium text-ink-2 mb-1">Replace spaces in filenames with</label>
+            <label :for="`${formId}-replace-spaces`" class="block text-xs font-medium text-ink-2 mb-1">Replace spaces in filenames with</label>
             <select
+              :id="`${formId}-replace-spaces`"
               v-model="downloadSettings.folderSettings.replace_spaces_with"
+              :aria-describedby="`${formId}-replace-spaces-hint`"
               @change="downloadSettings.saveFolderSettings()"
               class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none"
             >
@@ -172,15 +180,17 @@
               <option value="-">Hyphen (-)</option>
               <option value=".">Dot (.)</option>
             </select>
-            <p class="text-[11px] text-ink-2 mt-1">Character replacement for whitespace across paths</p>
+            <p :id="`${formId}-replace-spaces-hint`" class="text-[11px] text-ink-2 mt-1">Character replacement for whitespace across paths</p>
           </div>
         </div>
         <div>
-          <label class="block text-xs font-medium text-ink-2 mb-1">Max path / filename length</label>
+          <label :for="`${formId}-max-path-length`" class="block text-xs font-medium text-ink-2 mb-1">Max path / filename length</label>
           <input
+            :id="`${formId}-max-path-length`"
             type="number"
             data-testid="max-path-length-input"
             v-model="downloadSettings.folderSettings.max_path_length"
+            :aria-invalid="Boolean(pathLengthError)"
             @change="saveMaxPathLength"
             min="64"
             max="1024"
@@ -203,6 +213,9 @@ import { useToast } from '@/composables/useToast'
 import { copyText } from '@/utils/clipboard'
 import RejectedDownloadsSection from '@/components/settings/RejectedDownloadsSection.vue'
 import AutoDownloadNewFavoritesToggle from '@/components/settings/AutoDownloadNewFavoritesToggle.vue'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('settings-downloads')
 
 const downloadSettings = useDownloadSettings()
 const toast = useToast()

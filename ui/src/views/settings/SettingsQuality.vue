@@ -12,9 +12,10 @@
 
       <div class="p-5 rounded-xl border border-line bg-surface space-y-4">
         <div>
-          <label class="block text-sm font-medium text-ink mb-2">Effective download ceiling</label>
+          <label :for="`${formId}-ceiling`" class="block text-sm font-medium text-ink mb-2">Effective download ceiling</label>
           <div class="relative sm:max-w-md">
             <select
+              :id="`${formId}-ceiling`"
               v-model="globalCeiling"
               @change="handleGlobalCeilingChange"
               data-testid="global-max-quality-select"
@@ -75,8 +76,9 @@
           </div>
           <div class="grid grid-cols-1 gap-4">
             <div>
-              <label class="block text-xs font-medium text-ink-2 mb-1">Max Quality</label>
+              <label :for="`${formId}-service-${pref.service_name}`" class="block text-xs font-medium text-ink-2 mb-1">Max Quality</label>
               <select 
+                :id="`${formId}-service-${pref.service_name}`"
                 :value="normalizeServiceQuality(pref.max_quality)"
                 @change="handleQualityChange(pref.service_name, getEventValue($event), pref.preferred_format, $event, normalizeServiceQuality(pref.max_quality))"
                 class="w-full px-3 py-2 bg-lowest border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none transition-all"
@@ -109,6 +111,9 @@ import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import QualityPresetSection from '@/components/settings/QualityPresetSection.vue'
 import FallbackPolicySection from '@/components/settings/FallbackPolicySection.vue'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('settings-quality')
 import {
   getGlobalMaxQuality,
   setGlobalMaxQuality,

@@ -25,8 +25,9 @@
         <!-- Title & Artist -->
         <div class="grid grid-cols-1 gap-4">
           <div class="form-group">
-            <label class="form-label">Title</label>
+            <label :for="`${formId}-title`" class="form-label">Title</label>
             <input 
+              :id="`${formId}-title`"
               v-model="form.title" 
               type="text" 
               required
@@ -35,8 +36,9 @@
           </div>
 
           <div class="form-group">
-            <label class="form-label">Artist</label>
+            <label :for="`${formId}-artist`" class="form-label">Artist</label>
             <input 
+              :id="`${formId}-artist`"
               v-model="form.artist" 
               type="text" 
               required
@@ -48,8 +50,9 @@
         <!-- Album & Year -->
         <div class="grid grid-cols-4 gap-4">
           <div class="col-span-3 form-group">
-            <label class="form-label">Album</label>
+            <label :for="`${formId}-album`" class="form-label">Album</label>
             <input 
+              :id="`${formId}-album`"
               v-model="form.album" 
               type="text" 
               class="form-field"
@@ -57,8 +60,9 @@
           </div>
 
           <div class="col-span-1 form-group">
-            <label class="form-label">Year</label>
+            <label :for="`${formId}-year`" class="form-label">Year</label>
             <input 
+              :id="`${formId}-year`"
               v-model="form.year" 
               type="number" 
               class="form-field"
@@ -69,8 +73,9 @@
         <!-- Genre & ISRC -->
         <div class="grid grid-cols-2 gap-4">
           <div class="form-group">
-            <label class="form-label">Genre</label>
+            <label :for="`${formId}-genre`" class="form-label">Genre</label>
             <input 
+              :id="`${formId}-genre`"
               v-model="form.genre" 
               type="text" 
               class="form-field"
@@ -78,8 +83,9 @@
           </div>
 
           <div class="form-group">
-            <label class="form-label">ISRC</label>
+            <label :for="`${formId}-isrc`" class="form-label">ISRC</label>
             <input 
+              :id="`${formId}-isrc`"
               v-model="form.isrc" 
               type="text" 
               class="form-field font-mono"
@@ -90,8 +96,9 @@
         <!-- BPM & Key -->
         <div class="grid grid-cols-3 gap-4">
           <div class="form-group">
-            <label class="form-label">BPM</label>
+            <label :for="`${formId}-bpm`" class="form-label">BPM</label>
             <input 
+              :id="`${formId}-bpm`"
               v-model="form.bpm" 
               type="number" 
               class="form-field"
@@ -99,8 +106,9 @@
           </div>
 
           <div class="form-group">
-            <label class="form-label">Key</label>
+            <label :for="`${formId}-key`" class="form-label">Key</label>
             <input 
+              :id="`${formId}-key`"
               v-model="form.musicalKey" 
               type="text" 
               class="form-field"
@@ -161,6 +169,9 @@ import {
   normalizeText,
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard';
+import { nextFormId } from '@/utils/formId';
+
+const formId = nextFormId('metadata-edit');
 
 // Define a more flexible track input type that works with both LibraryTrack and MetadataTrack
 interface TrackInput {

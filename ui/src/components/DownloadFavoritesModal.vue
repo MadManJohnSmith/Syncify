@@ -146,10 +146,10 @@
 
         <!-- Quality Preference Selection -->
         <div>
-          <label class="form-label">
+          <span :id="`${formId}-quality-label`" class="form-label block">
             Quality profile
-          </label>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          </span>
+          <div role="group" :aria-labelledby="`${formId}-quality-label`" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <button
               type="button"
               v-for="q in qualityOptions"
@@ -171,10 +171,10 @@
 
         <!-- Batch Limit Selection -->
         <div>
-          <label class="form-label">
+          <span :id="`${formId}-limit-label`" class="form-label block">
             Limit
-          </label>
-          <div class="grid grid-cols-5 gap-2">
+          </span>
+          <div role="group" :aria-labelledby="`${formId}-limit-label`" class="grid grid-cols-5 gap-2">
             <button
               type="button"
               v-for="lim in limitOptions"
@@ -198,11 +198,13 @@
             <div class="flex items-center gap-2">
               <AppIcon :name="ICONS.action.priority" size="md" class="text-accent" />
               <div>
-                <span class="text-xs font-semibold text-ink block">High queue priority</span>
-                <span class="text-[11px] text-ink-2">Process this job ahead of normal manual downloads.</span>
+                <label :for="`${formId}-high-priority`" class="text-xs font-semibold text-ink block cursor-pointer">High queue priority</label>
+                <span :id="`${formId}-high-priority-desc`" class="text-[11px] text-ink-2">Process this job ahead of normal manual downloads.</span>
               </div>
             </div>
             <input
+              :id="`${formId}-high-priority`"
+              :aria-describedby="`${formId}-high-priority-desc`"
               type="checkbox"
               v-model="highPriority"
               data-testid="job-high-priority"
@@ -213,11 +215,13 @@
             <div class="flex items-center gap-2">
               <AppIcon :name="ICONS.sync.sync" size="md" class="text-accent" />
               <div>
-                <span class="text-xs font-semibold text-ink block">Sync cloud favorites first</span>
-                <span class="text-[11px] text-ink-2">Fetch latest favorites from streaming services before enqueuing.</span>
+                <label :for="`${formId}-sync-first`" class="text-xs font-semibold text-ink block cursor-pointer">Sync cloud favorites first</label>
+                <span :id="`${formId}-sync-first-desc`" class="text-[11px] text-ink-2">Fetch latest favorites from streaming services before enqueuing.</span>
               </div>
             </div>
             <input
+              :id="`${formId}-sync-first`"
+              :aria-describedby="`${formId}-sync-first-desc`"
               type="checkbox"
               data-testid="job-sync-first"
               v-model="syncBeforeDownload"
@@ -288,6 +292,9 @@ import { accountsApi } from '../api/accounts'
 import type { Account } from '../api/types'
 import { useToast } from '../composables/useToast'
 import { formatServiceName } from '../composables/useGlobalTasks'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('download-favorites')
 
 /** Jobs above this count confirm with an aggregate estimate first. */
 const CONFIRM_THRESHOLD = 1000

@@ -367,6 +367,7 @@
                 v-else
                 ref="nameInput"
                 v-model="editingName"
+                aria-label="Playlist name"
                 data-testid="playlist-name-input"
                 class="text-xl font-bold bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
                 @blur="saveName"
@@ -445,6 +446,7 @@
               v-else
               ref="descriptionInput"
               v-model="editingDescription"
+              aria-label="Playlist description"
               rows="2"
               class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
               @blur="saveDescription"

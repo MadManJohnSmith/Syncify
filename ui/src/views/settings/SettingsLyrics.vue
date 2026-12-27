@@ -43,8 +43,9 @@
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Preferences</h3>
       <div class="space-y-4">
         <div>
-          <label class="block text-sm font-medium text-ink mb-2">Minimum sync level</label>
+          <label :for="`${formId}-min-sync-level`" class="block text-sm font-medium text-ink mb-2">Minimum sync level</label>
           <select 
+            :id="`${formId}-min-sync-level`"
             :value="lyricsSettings.config.min_sync_level"
             @change="lyricsSettings.updateConfigField('min_sync_level', getEventValue($event))"
             class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
@@ -53,8 +54,9 @@
           </select>
         </div>
         <div>
-          <label class="block text-sm font-medium text-ink mb-2">Preferred language</label>
+          <label :for="`${formId}-preferred-language`" class="block text-sm font-medium text-ink mb-2">Preferred language</label>
           <select 
+            :id="`${formId}-preferred-language`"
             :value="lyricsSettings.config.preferred_language"
             @change="lyricsSettings.updateConfigField('preferred_language', getEventValue($event))"
             class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
@@ -68,13 +70,15 @@
     <section class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Storage</h3>
       <div>
-        <label class="block text-sm font-medium text-ink mb-2">Storage format</label>
-        <p class="text-xs text-ink-2 mb-2" data-testid="storage-format-help">
+        <label :for="`${formId}-storage-format`" class="block text-sm font-medium text-ink mb-2">Storage format</label>
+        <p :id="`${formId}-storage-format-help`" class="text-xs text-ink-2 mb-2" data-testid="storage-format-help">
           What is written to the audio files when lyrics are downloaded, fetched or saved.
           With LRC, downloads write the .lrc file and the tags; fetching or saving writes the .lrc file.
           The database always keeps a copy. The Embed and Import actions are not affected.
         </p>
         <select 
+          :id="`${formId}-storage-format`"
+          :aria-describedby="`${formId}-storage-format-help`"
           :value="lyricsSettings.config.storage_format"
           @change="lyricsSettings.updateConfigField('storage_format', getEventValue($event))"
           class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
@@ -122,8 +126,9 @@
       />
       
       <div v-if="lyricsSettings.config.retry_failed">
-        <label class="block text-sm font-medium text-ink mb-2">Retry frequency</label>
+        <label :for="`${formId}-retry-frequency`" class="block text-sm font-medium text-ink mb-2">Retry frequency</label>
         <select 
+          :id="`${formId}-retry-frequency`"
           :value="lyricsSettings.config.retry_frequency"
           @change="lyricsSettings.updateConfigField('retry_frequency', getEventValue($event))"
           class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
@@ -138,6 +143,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('settings-lyrics')
 import { TauriEvents } from '@/api/tauri'
 import { useLyricsSettings } from '@/composables/useLyricsSettings'
 import DraggableItem from '@/components/settings/DraggableItem.vue'

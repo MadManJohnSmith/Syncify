@@ -356,9 +356,10 @@
                 </div>
 
                 <div class="p-6 bg-surface border border-line rounded-2xl">
-                  <p class="text-ink font-medium mb-3">Import from URL</p>
+                  <label :for="importUrlInputId" class="block text-ink font-medium mb-3">Import from URL</label>
                   <div class="flex gap-3">
                     <input
+                      :id="importUrlInputId"
                       type="text"
                       v-model="importUrl"
                       placeholder="https://open.spotify.com/playlist/..."
@@ -487,6 +488,7 @@ import { useFocusTrap } from '@/composables/useFocusTrap'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import type { ImportPreferences } from '@/api/types'
+import { nextFormId } from '@/utils/formId'
 
 export interface OnboardingService {
   id: string
@@ -506,6 +508,7 @@ const emit = defineEmits<{
 
 const toast = useToast()
 const downloadSettings = useDownloadSettings()
+const importUrlInputId = nextFormId('onboarding-import-url')
 
 // Wizard State
 const isVisible = ref(true)

@@ -1,7 +1,6 @@
-let counter = 0
+import { nextFormId } from '@/utils/formId'
 
 /** Stable, unique id for a help tooltip so `aria-describedby` can point at it. */
 export function nextTooltipId(prefix = 'settings-tip'): string {
-  counter += 1
-  return `${prefix}-${counter}`
+  return nextFormId(prefix)
 }

@@ -112,6 +112,7 @@
   <ConfirmDialog
     :open="!!activeDialog"
     :title="activeDialog?.title ?? ''"
+    :title-id="dialogTitleId"
     :message="activeDialog?.message || undefined"
     :tone="dialogTone"
     :confirm-label="activeDialog?.confirmLabel"
@@ -127,6 +128,7 @@
       v-model="dialogValue"
       type="text"
       data-autofocus
+      :aria-labelledby="dialogTitleId"
       :placeholder="activeDialog.placeholder"
       class="dialog-input"
       @keydown.enter.prevent="acceptDialog"
@@ -144,6 +146,9 @@ import AppIcon from '@/components/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
+import { nextFormId } from '@/utils/formId'
+
+const dialogTitleId = nextFormId('confirm-dialog-title')
 
 const { toasts, dismiss, pauseToast, resumeToast } = useToast()
 const { activeDialog, dialogValue, resolveDialog } = useDialog()

@@ -4,6 +4,7 @@
       <span class="text-xs font-medium text-ink-2">Match</span>
       <select
         :value="modelValue.match"
+        aria-label="Match condition mode"
         class="filter-field target-min"
         data-testid="smart-group-match"
         @change="onMatchChange"
@@ -43,6 +44,7 @@
         >
           <select
             :value="node.rule.field"
+            aria-label="Rule field"
             class="filter-field target-min"
             data-testid="smart-rule-field"
             @change="onFieldChange(node.index, $event)"
@@ -54,6 +56,7 @@
 
           <select
             :value="node.rule.operator"
+            aria-label="Rule operator"
             class="filter-field target-min"
             data-testid="smart-rule-operator"
             @change="onOperatorChange(node.index, $event)"
@@ -70,6 +73,7 @@
           <select
             v-if="smartFieldOption(node.rule.field).input === 'boolean'"
             :value="node.rule.value === 'true' ? 'true' : 'false'"
+            :aria-label="`Rule value for ${smartFieldOption(node.rule.field).label}`"
             class="filter-field target-min"
             data-testid="smart-rule-value"
             @change="onValueChange(node.index, $event)"
@@ -81,6 +85,7 @@
           <select
             v-else-if="smartFieldOption(node.rule.field).choices"
             :value="choicesFor(node.rule).find(c => c.value.toLowerCase() === node.rule.value.trim().toLowerCase())?.value ?? ''"
+            :aria-label="`Rule value for ${smartFieldOption(node.rule.field).label}`"
             class="filter-field flex-1 min-w-32 target-min"
             data-testid="smart-rule-value"
             @change="onValueChange(node.index, $event)"
@@ -95,6 +100,7 @@
             v-else
             :value="node.rule.value"
             :type="inputType(node.rule.field)"
+            :aria-label="`Rule value for ${smartFieldOption(node.rule.field).label}`"
             :step="smartFieldOption(node.rule.field).input === 'number' ? '1' : undefined"
             class="form-field flex-1 min-w-32 target-min"
             data-testid="smart-rule-value"

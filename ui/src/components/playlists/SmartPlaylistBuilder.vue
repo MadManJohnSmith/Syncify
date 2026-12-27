@@ -21,6 +21,7 @@
         <div v-if="sortEnabled" class="flex items-center gap-2">
           <select
             :value="modelValue.sort?.field ?? 'title'"
+            aria-label="Sort field"
             class="filter-field flex-1 target-min"
             data-testid="smart-sort-field"
             @change="onSortFieldChange"
@@ -31,6 +32,7 @@
           </select>
           <select
             :value="modelValue.sort?.direction ?? 'asc'"
+            aria-label="Sort direction"
             class="filter-field target-min"
             data-testid="smart-sort-direction"
             @change="onSortDirectionChange"
@@ -57,6 +59,7 @@
           <input
             v-model="limitDraft"
             type="number"
+            aria-label="Maximum number of tracks"
             :min="SMART_PLAYLIST_MIN_LIMIT"
             :max="SMART_PLAYLIST_MAX_LIMIT"
             step="1"

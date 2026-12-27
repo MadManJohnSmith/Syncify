@@ -237,6 +237,7 @@
               <!-- Checkbox -->
               <input
                 type="checkbox"
+                :aria-label="`Select ${track.title}`"
                 :checked="selectedTracks.includes(track.id)"
                 :aria-label="`Select ${track.title} for batch action`"
                 @click.stop="handleCheckboxClick(track.id, $event)"
@@ -506,6 +507,7 @@
                   v-model="line.label"
                   @input="updateFromVisualLines"
                   type="text"
+                  :aria-label="`Line ${idx + 1} timestamp`"
                   placeholder="00:00.00"
                   class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
                 />
@@ -537,6 +539,7 @@
                   v-model="line.text"
                   @input="updateFromVisualLines"
                   type="text"
+                  :aria-label="`Line ${idx + 1} lyrics text`"
                   placeholder="Verse text..."
                   class="flex-1 px-3 py-1 bg-surface border border-line rounded text-sm text-ink focus:outline-none focus:ring-1 focus:ring-accent"
                 />
@@ -575,6 +578,7 @@
           <div v-show="editorMode === 'text'" class="flex-1 fluid-panel-pad pb-3 flex flex-col overflow-hidden">
             <textarea
               v-model="editableLyrics"
+              aria-label="Lyrics text"
               @input="onTextareaInput"
               class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus:outline-none focus:ring-2 focus:ring-accent/50"
               placeholder="Enter lyrics here... (use [mm:ss.xx] for synced lyrics — Ctrl+S saves)"
@@ -657,7 +661,7 @@
                 <span class="material-symbols-outlined text-[20px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
               </button>
               <div class="flex-1">
-                <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-accent cursor-pointer">
+                <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-accent cursor-pointer">
               </div>
               <span class="text-sm font-mono text-ink-2 w-28 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
               <button @click="autoScroll = !autoScroll" :class="[
@@ -956,26 +960,26 @@
           <h5 class="text-sm font-medium text-ink mb-3">Preferences</h5>
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="form-label">Preferred language</label>
-              <select v-model="providerForm.preferred_language" class="form-field">
+              <label :for="`${formId}-preferred-language`" class="form-label">Preferred language</label>
+              <select :id="`${formId}-preferred-language`" v-model="providerForm.preferred_language" class="form-field">
                 <option v-for="opt in lyricsSettingsOptions.languageOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
-              <label class="form-label">Minimum sync level</label>
-              <select v-model="providerForm.min_sync_level" class="form-field">
+              <label :for="`${formId}-min-sync-level`" class="form-label">Minimum sync level</label>
+              <select :id="`${formId}-min-sync-level`" v-model="providerForm.min_sync_level" class="form-field">
                 <option v-for="opt in lyricsSettingsOptions.syncLevelOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
-              <label class="form-label">Storage format</label>
-              <select v-model="providerForm.storage_format" class="form-field">
+              <label :for="`${formId}-storage-format`" class="form-label">Storage format</label>
+              <select :id="`${formId}-storage-format`" v-model="providerForm.storage_format" class="form-field">
                 <option v-for="opt in lyricsSettingsOptions.storageFormatOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
-              <label class="form-label">Retry failures</label>
-              <select v-model="providerForm.retry_frequency" class="form-field" :disabled="!providerForm.retry_failed">
+              <label :for="`${formId}-retry-frequency`" class="form-label">Retry failures</label>
+              <select :id="`${formId}-retry-frequency`" v-model="providerForm.retry_frequency" class="form-field" :disabled="!providerForm.retry_failed">
                 <option v-for="opt in lyricsSettingsOptions.retryFrequencyOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
@@ -1098,6 +1102,7 @@
                   <span class="w-6 text-center text-xs text-ink-2">{{ index + 1 }}</span>
                   <input 
                     type="text" 
+                    :aria-label="`Line ${index + 1} timestamp`"
                     :value="line.t !== null ? formatClock(line.t) : '—'"
                     :aria-label="`Timestamp for line ${index + 1}`"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
@@ -1105,6 +1110,7 @@
                   >
                   <input 
                     type="text" 
+                    :aria-label="`Line ${index + 1} lyrics text`"
                     v-model="line.text"
                     :aria-label="`Lyric text for line ${index + 1}`"
                     class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
@@ -1128,7 +1134,7 @@
               <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
-                  <input v-model.number="shiftSeconds" type="number" step="0.1" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
                   <button @click="shiftAllTimestamps" class="flex-1 flex items-center gap-2 px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-sm font-medium transition-colors">
                     <span class="material-symbols-outlined text-[18px]">schedule</span>
                     Shift all
@@ -1184,7 +1190,7 @@
               <span class="material-symbols-outlined text-[24px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
             </button>
             <div class="flex-1">
-              <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
+              <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
             </div>
             <span class="text-sm font-mono text-ink-2 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
             <div class="flex items-center gap-2">
@@ -1361,6 +1367,9 @@
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('lyrics-view')
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useDensity } from '@/composables/useDensity'
 import { useFocusTrap } from '@/composables/useFocusTrap'
