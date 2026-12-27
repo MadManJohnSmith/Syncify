@@ -9,13 +9,18 @@ to 'CompletedWithQualityShortfall', and takes a preventive VACUUM snapshot befor
 """
 
 import argparse
-import datetime
 import os
 import sqlite3
 import subprocess
 import sys
 
 from services.bridge_protocol import BridgeFailure, run_cli  # noqa: E402
+from services.sqlite_maintenance import (  # noqa: E402
+    add_common_maintenance_args,
+    create_safety_backup,
+    open_maintenance_connection,
+    verify_integrity,
+)
 
 
 def inspect_flac_streaminfo(file_path):
@@ -78,32 +83,11 @@ def classify_tier(bit_depth, sample_rate, fmt):
     return "lossless"
 
 
-def find_default_db():
-    candidates = [
-        os.path.expanduser("~/.local/share/com.syncify.app/syncify.db"),
-        os.path.abspath("syncify.db"),
-        os.path.abspath("src-tauri/syncify.db"),
-    ]
-    for c in candidates:
-        if os.path.isfile(c):
-            return c
-    return candidates[0]
-
-
 def _build_parser():
     parser = argparse.ArgumentParser(
         description="TASK-109: Reconcile False Hi-Res Audio Quality in syncify.db"
     )
-    parser.add_argument(
-        "--db-path",
-        default=None,
-        help="Path to SQLite database file (default: ~/.local/share/com.syncify.app/syncify.db or ./syncify.db)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Simulate reconciliation and output affected records without writing changes",
-    )
+    add_common_maintenance_args(parser)
     parser.add_argument(
         "--skip-backup",
         action="store_true",
@@ -118,143 +102,129 @@ def _build_parser():
 
 
 def _run(args):
-    db_path = args.db_path or find_default_db()
+    db_path = args.db_path
     if not os.path.isfile(db_path):
         raise BridgeFailure(f"[ERROR] Database file not found at: {db_path}")
 
-    print(f"[TASK-109] Connecting to database: {db_path}")
-    if args.dry_run:
-        try:
-            conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True)
-            conn.row_factory = sqlite3.Row
-            # Test execute
-            conn.cursor().execute("SELECT 1")
-        except Exception:
-            conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?immutable=1", uri=True)
-    else:
-        conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-
     # Step 1: Preventative Snapshot
     if not args.dry_run and not args.skip_backup:
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_path = f"/tmp/syncify_backup_pre_repair_TASK-109_{timestamp}.db"
-        print(f"[TASK-109] Creating preventive snapshot via VACUUM INTO: {backup_path}")
-        try:
-            # Ensure target directory exists
-            os.makedirs(os.path.dirname(backup_path), exist_ok=True)
-            cursor.execute(f"VACUUM INTO '{backup_path}'")
-            print(f"[TASK-109] ✓ Preventive snapshot created: {backup_path}")
-        except Exception as e:
-            conn.close()
-            raise BridgeFailure(f"[ERROR] Failed to create VACUUM INTO snapshot: {e}")
+        create_safety_backup(db_path, args.backup_dir, task_tag="TASK-109")
 
-    # Step 2: Query candidate tracks with 'hires' audio_quality
-    query = """
-        SELECT t.id AS track_id, t.title, t.audio_quality,
-               d.id AS download_id, d.file_path, d.file_format, d.bit_depth, d.sample_rate,
-               d.requested_quality, d.quality_decision
-        FROM tracks t
-        LEFT JOIN downloads d ON t.id = d.track_id
-        WHERE t.audio_quality = 'hires'
-    """
-    cursor.execute(query)
-    candidates = cursor.fetchall()
-    print(f"[TASK-109] Found {len(candidates)} tracks currently labeled as 'hires'")
+    print(f"[TASK-109] Connecting to database: {db_path}")
+    conn = open_maintenance_connection(
+        db_path,
+        dry_run=args.dry_run,
+        row_factory=sqlite3.Row,
+    )
+    try:
+        cursor = conn.cursor()
 
-    reconciled_tracks = 0
-    reconciled_downloads = 0
-    shortfalls_updated = 0
-    physical_files_inspected = 0
+        # Step 2: Query candidate tracks with 'hires' audio_quality
+        query = """
+            SELECT t.id AS track_id, t.title, t.audio_quality,
+                   d.id AS download_id, d.file_path, d.file_format, d.bit_depth, d.sample_rate,
+                   d.requested_quality, d.quality_decision
+            FROM tracks t
+            LEFT JOIN downloads d ON t.id = d.track_id
+            WHERE t.audio_quality = 'hires'
+        """
+        cursor.execute(query)
+        candidates = cursor.fetchall()
+        print(f"[TASK-109] Found {len(candidates)} tracks currently labeled as 'hires'")
 
-    for row in candidates:
-        track_id = row["track_id"]
-        download_id = row["download_id"]
-        file_path = row["file_path"]
-        bit_depth = row["bit_depth"]
-        sample_rate = row["sample_rate"]
-        file_format = row["file_format"]
-        req_q = row["requested_quality"] or "hires"
-        q_decision = row["quality_decision"]
+        reconciled_tracks = 0
+        reconciled_downloads = 0
+        shortfalls_updated = 0
+        physical_files_inspected = 0
 
-        # If download entry exists
-        if download_id is not None:
-            # If requested and file exists on disk, inspect physical header
-            if args.scan_physical_files and file_path and os.path.isfile(file_path):
-                physical_files_inspected += 1
-                if file_path.lower().endswith(".flac"):
-                    si = inspect_flac_streaminfo(file_path)
-                    if si:
-                        bit_depth = si["bit_depth"]
-                        sample_rate = si["sample_rate"]
-                        file_format = "FLAC"
+        for row in candidates:
+            track_id = row["track_id"]
+            download_id = row["download_id"]
+            file_path = row["file_path"]
+            bit_depth = row["bit_depth"]
+            sample_rate = row["sample_rate"]
+            file_format = row["file_format"]
+            req_q = row["requested_quality"] or "hires"
+            q_decision = row["quality_decision"]
 
-            # Check if this download is fake hires: <= 16 bit and <= 48000 Hz
-            is_fake_hires = (
-                (bit_depth is not None and bit_depth <= 16)
-                and (sample_rate is not None and sample_rate <= 48000)
-            )
+            # If download entry exists
+            if download_id is not None:
+                # If requested and file exists on disk, inspect physical header
+                if args.scan_physical_files and file_path and os.path.isfile(file_path):
+                    physical_files_inspected += 1
+                    if file_path.lower().endswith(".flac"):
+                        si = inspect_flac_streaminfo(file_path)
+                        if si:
+                            bit_depth = si["bit_depth"]
+                            sample_rate = si["sample_rate"]
+                            file_format = "FLAC"
 
-            # Also check if format is lossy (e.g. AAC 16/44.1 labeled hires)
-            is_lossy = (file_format or "").strip().upper() in ("AAC", "MP3", "M4A", "OGG", "OPUS")
+                # Check if this download is fake hires: <= 16 bit and <= 48000 Hz
+                is_fake_hires = (
+                    (bit_depth is not None and bit_depth <= 16)
+                    and (sample_rate is not None and sample_rate <= 48000)
+                )
 
-            if is_fake_hires or is_lossy:
-                target_tier = "lossy" if is_lossy else "lossless"
+                # Also check if format is lossy (e.g. AAC 16/44.1 labeled hires)
+                is_lossy = (file_format or "").strip().upper() in ("AAC", "MP3", "M4A", "OGG", "OPUS")
 
-                # Update tracks.audio_quality
-                if not args.dry_run:
-                    cursor.execute(
-                        "UPDATE tracks SET audio_quality = ? WHERE id = ?",
-                        (target_tier, track_id),
-                    )
-                reconciled_tracks += 1
+                if is_fake_hires or is_lossy:
+                    target_tier = "lossy" if is_lossy else "lossless"
 
-                # Update downloads ledger
-                new_decision = q_decision
-                reason = None
-                fallback_used = 0
-                if "hires" in req_q.lower() or "max" in req_q.lower():
-                    new_decision = "CompletedWithQualityShortfall"
-                    fallback_used = 1
-                    reason = f"Quality shortfall: requested Hi-Res ({req_q}), but verified CD quality ({bit_depth}bit/{sample_rate / 1000.0 if sample_rate else 44.1}kHz)"
-                    shortfalls_updated += 1
+                    # Update tracks.audio_quality
+                    if not args.dry_run:
+                        cursor.execute(
+                            "UPDATE tracks SET audio_quality = ? WHERE id = ?",
+                            (target_tier, track_id),
+                        )
+                    reconciled_tracks += 1
 
-                if not args.dry_run:
-                    cursor.execute(
-                        """
-                        UPDATE downloads
-                        SET bit_depth = COALESCE(?, bit_depth, 16),
-                            sample_rate = COALESCE(?, sample_rate, 44100),
-                            quality_decision = COALESCE(?, quality_decision),
-                            quality_fallback_used = CASE WHEN ? = 1 THEN 1 ELSE quality_fallback_used END,
-                            decision_reason = COALESCE(?, decision_reason)
-                        WHERE id = ?
-                        """,
-                        (bit_depth, sample_rate, new_decision, fallback_used, reason, download_id),
-                    )
-                reconciled_downloads += 1
+                    # Update downloads ledger
+                    new_decision = q_decision
+                    reason = None
+                    fallback_used = 0
+                    if "hires" in req_q.lower() or "max" in req_q.lower():
+                        new_decision = "CompletedWithQualityShortfall"
+                        fallback_used = 1
+                        reason = f"Quality shortfall: requested Hi-Res ({req_q}), but verified CD quality ({bit_depth}bit/{sample_rate / 1000.0 if sample_rate else 44.1}kHz)"
+                        shortfalls_updated += 1
 
-                # Synchronize download_queue if matching completed queue item exists
-                if not args.dry_run:
-                    cursor.execute(
-                        """
-                        UPDATE download_queue
-                        SET quality_decision = COALESCE(?, quality_decision),
-                            quality_fallback_used = CASE WHEN ? = 1 THEN 1 ELSE quality_fallback_used END,
-                            decision_reason = COALESCE(?, decision_reason)
-                        WHERE track_id = ? AND status = 'complete'
-                        """,
-                        (new_decision, fallback_used, reason, track_id),
-                    )
+                    if not args.dry_run:
+                        cursor.execute(
+                            """
+                            UPDATE downloads
+                            SET bit_depth = COALESCE(?, bit_depth, 16),
+                                sample_rate = COALESCE(?, sample_rate, 44100),
+                                quality_decision = COALESCE(?, quality_decision),
+                                quality_fallback_used = CASE WHEN ? = 1 THEN 1 ELSE quality_fallback_used END,
+                                decision_reason = COALESCE(?, decision_reason)
+                            WHERE id = ?
+                            """,
+                            (bit_depth, sample_rate, new_decision, fallback_used, reason, download_id),
+                        )
+                    reconciled_downloads += 1
 
-    if not args.dry_run:
-        conn.commit()
-        print("[TASK-109] ✓ All changes successfully committed to database.")
-    else:
-        print("[TASK-109] (Dry run completed: no database modifications made)")
+                    # Synchronize download_queue if matching completed queue item exists
+                    if not args.dry_run:
+                        cursor.execute(
+                            """
+                            UPDATE download_queue
+                            SET quality_decision = COALESCE(?, quality_decision),
+                                quality_fallback_used = CASE WHEN ? = 1 THEN 1 ELSE quality_fallback_used END,
+                                decision_reason = COALESCE(?, decision_reason)
+                            WHERE track_id = ? AND status = 'complete'
+                            """,
+                            (new_decision, fallback_used, reason, track_id),
+                        )
 
-    conn.close()
+        if not args.dry_run:
+            verify_integrity(conn, "TASK-109")
+            conn.commit()
+            print("[TASK-109] ✓ All changes successfully committed to database.")
+        else:
+            print("[TASK-109] (Dry run completed: no database modifications made)")
+    finally:
+        conn.close()
 
     print("\n" + "=" * 55)
     print("TASK-109 HI-RES RECONCILIATION SUMMARY")
