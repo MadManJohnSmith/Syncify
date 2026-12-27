@@ -460,7 +460,11 @@ class CiNarrativeTests(unittest.TestCase):
         self.assertIsNotNone(filter_step, "ci.yml debe mantener el paso dorny/paths-filter")
         raw_filters = (filter_step.get("with") or {}).get("filters")
         self.assertIsInstance(raw_filters, str, "dorny/paths-filter debe declarar `with.filters`")
-        parsed_filters = yaml.safe_load(raw_filters)
+        filters_file = REPO_ROOT / raw_filters.strip()
+        if "\n" not in raw_filters and filters_file.is_file():
+            parsed_filters = yaml.safe_load(filters_file.read_text(encoding="utf-8"))
+        else:
+            parsed_filters = yaml.safe_load(raw_filters)
         self.assertIsInstance(parsed_filters, dict)
         docs_patterns = set(parsed_filters.get("docs") or [])
         required = {"ui/**", "src-tauri/**", "crates/**", "Cargo.toml"}

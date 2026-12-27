@@ -39,7 +39,7 @@ jobs:
       with:
         base: ${{ github.event.pull_request.base.sha || github.event.before }}
         ref: ${{ github.sha }}
-        filters: "rust:\n  - 'src-tauri/**'\n  - 'crates/**'\n  - 'scripts/install_native_deps.sh'\n  - '.github/workflows/ci.yml'\nfrontend:\n  - 'ui/**'\n  - '.github/workflows/ci.yml'\npython:\n  - 'scripts/**'\n  - 'tools/**'\n  - 'ruff.toml'\n  - '.github/workflows/ci.yml'\ndocs:\n  - 'docs/**'\n  - '**.md'\n  - 'AGENTS.md'\n  - 'GLOSSARY.md'\n  - 'src-tauri/**'\n  - 'crates/**'\n  - 'ui/**'\n  - 'Cargo.toml'\n  - '.github/workflows/ci.yml'\n  - '.github/workflows/docs-check.yml'\n"
+        filters: .github/filters.yml
     - id: areas
       name: Resolver areas afectadas (fallback incluido)
       env:
