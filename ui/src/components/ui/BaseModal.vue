@@ -16,6 +16,7 @@ import AppIcon from './AppIcon.vue'
 import { ICONS, type IconName } from '@/design/icons'
 import { MODAL_DEFAULTS, type ModalPlacement, type ModalSize } from '@/design/system'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { useEscapeLayer } from '@/composables/useEscapeLayer'
 
 // Attributes such as data-testid land on the backdrop, the element the old
 // hand-made modals carried them on.
@@ -50,6 +51,8 @@ const props = withDefaults(
     role?: 'dialog' | 'alertdialog'
     /** `dialog` stacks above toasts and other modals (the app-wide confirm queue). */
     layer?: 'modal' | 'dialog'
+    /** Trap Tab / Shift+Tab inside the dialog (default: true). */
+    trapTab?: boolean
   }>(),
   {
     size: MODAL_DEFAULTS.size,
@@ -62,6 +65,7 @@ const props = withDefaults(
     closeTestid: MODAL_DEFAULTS.closeTestid,
     role: MODAL_DEFAULTS.role,
     layer: MODAL_DEFAULTS.layer,
+    trapTab: true,
   },
 )
 
@@ -69,7 +73,7 @@ const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ close: []; dismissAttempt: [] }>()
 
 const card = ref<HTMLElement | null>(null)
-useFocusTrap(card, toRef(() => open.value))
+useFocusTrap(card, toRef(() => open.value), { trapTab: () => props.trapTab })
 
 // Modals opened from inside another modal stack above it, whatever order the
 // components mounted in; the count resets once every modal is closed.
@@ -101,17 +105,13 @@ function onBackdrop() {
   close()
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    if (props.persistent) {
-      event.stopPropagation()
-      emit('dismissAttempt')
-      return
-    }
-    event.stopPropagation()
-    close()
+useEscapeLayer(() => open.value, () => {
+  if (props.persistent) {
+    emit('dismissAttempt')
+    return
   }
-}
+  close()
+})
 </script>
 
 <template>
@@ -123,7 +123,7 @@ function onKeydown(event: KeyboardEvent) {
         :class="[`is-placement-${placement}`, { 'is-dialog-layer': layer === 'dialog' }]"
         v-bind="$attrs"
         :style="{ '--modal-level': level }"
-        @click.self="onBackdrop" @keydown="onKeydown">
+        @click.self="onBackdrop">
         <div
           ref="card"
           class="modal-card"

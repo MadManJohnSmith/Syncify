@@ -57,7 +57,12 @@ describe('MetadataEditModal dirty-state guard', () => {
     expect(dialogQueue.value).toHaveLength(0)
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false])
 
-    backdrop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wrapper.setProps({ modelValue: false })
+    await flushPromises()
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushPromises()
     expect(dialogQueue.value).toHaveLength(0)
     expect(wrapper.emitted('update:modelValue')?.[1]).toEqual([false])
