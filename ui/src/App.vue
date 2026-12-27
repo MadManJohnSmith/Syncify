@@ -35,24 +35,15 @@
       :title="gpLabel"
       @click="openBackgroundProcesses"
     >
-      <span
-        v-if="gpHasActive && gpIndeterminate"
-        class="absolute inset-y-0 left-0 bg-accent rounded-r-full animate-loading-bar"
-        role="progressbar"
-        aria-label="Background processes"
-        data-testid="global-progress-indeterminate"
-      ></span>
-      <span
-        v-else-if="gpHasActive"
-        class="absolute inset-y-0 left-0 bg-accent rounded-r-full transition-[width] duration-300"
-        role="progressbar"
-        aria-label="Background processes"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        :aria-valuenow="gpProgress"
-        :style="{ width: gpProgress + '%' }"
-        data-testid="global-progress-bar"
-      ></span>
+      <ProgressBar
+        v-if="gpHasActive"
+        class="h-full"
+        :value="gpProgress"
+        :indeterminate="gpIndeterminate"
+        size="xs"
+        label="Background processes"
+        :fill-testid="gpIndeterminate ? 'global-progress-indeterminate' : 'global-progress-bar'"
+      />
     </button>
 
     <div class="flex flex-1 min-h-0 min-w-0 overflow-hidden">
@@ -129,6 +120,7 @@
     </main>
     </div>
     <!-- Global Components -->
+    <LiveAnnouncer />
     <ToastNotifications />
     <CommandPalette v-model="showCommandPalette" @close="showCommandPalette = false" />
     <SearchView
@@ -158,6 +150,8 @@ import AppHeader from './components/shell/AppHeader.vue'
 import AppSidebar from './components/shell/AppSidebar.vue'
 import { OPEN_BACKGROUND_PROCESSES_EVENT } from './components/shell/navigation'
 import ToastNotifications from './components/ToastNotifications.vue'
+import LiveAnnouncer from './components/ui/LiveAnnouncer.vue'
+import ProgressBar from './components/ui/ProgressBar.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import KeyboardShortcuts from './components/KeyboardShortcuts.vue'
 import SearchView from './views/SearchView.vue'

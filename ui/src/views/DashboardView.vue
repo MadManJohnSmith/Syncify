@@ -49,8 +49,16 @@
     <div class="flex-1 min-h-0 overflow-y-auto">
     <div class="page-body">
     <div class="w-full max-w-[1440px] flex flex-col gap-(--tp-gutter)">
+      <!-- Persistent live regions for loading and error transitions (WCAG 4.1.3) -->
+      <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="dashboard-status-live">
+        {{ loading ? 'Loading dashboard data...' : '' }}
+      </div>
+      <div class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-testid="dashboard-error-live">
+        {{ error ? `Failed to load dashboard. ${error}` : '' }}
+      </div>
+
       <!-- Loading -->
-      <div v-if="loading" class="flex flex-col gap-(--tp-gutter)" :class="{ invisible: !showSkeleton }" aria-busy="true" data-testid="dashboard-loading">
+      <div v-if="loading" class="flex flex-col gap-(--tp-gutter)" :class="{ invisible: !showSkeleton }" role="status" aria-busy="true" data-testid="dashboard-loading">
         <div class="tp-kpi-grid gap-(--tp-gutter)">
           <div v-for="n in 6" :key="n" class="h-[104px] rounded-[12px] bg-elevated animate-pulse"></div>
         </div>

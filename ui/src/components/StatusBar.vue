@@ -24,7 +24,9 @@
     <!-- Left Section: Background Processes (BP-02/BP-04).
          It does not announce active downloads: those are checked in DownloadsView. -->
     <button
+      type="button"
       class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors shrink-0"
+      aria-haspopup="dialog"
       :aria-expanded="showSyncPopover"
       @click="toggleSyncPopover"
       :title="syncTooltip"
@@ -172,22 +174,21 @@ Open Accounts to Sync
            raising its stacking (z-[160] when a popover opens), and the panel
            inherits that level instead of creating a new one. -->
       <div class="relative">
-        <div
+        <button
+          type="button"
           class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors"
           @click="toggleNetworkPopover"
           data-testid="status-bar-network"
           title="Network status"
           :aria-label="`Network status: ${networkLabel}`"
-          role="button"
-          tabindex="0"
           aria-haspopup="dialog"
           :aria-expanded="showNetworkPopover"
           @keydown.enter.prevent="toggleNetworkPopover"
           @keydown.space.prevent.stop="toggleNetworkPopover"
         >
-          <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']"></span>
+          <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']" aria-hidden="true"></span>
           <span :class="['network-status__label', isOnline ? 'text-ink-2' : 'text-error']" data-testid="status-bar-network-label">{{ networkLabel }}</span>
-        </div>
+        </button>
 
         <!-- Network Popover: anchored to the Online button (see comment above). -->
         <Transition name="slide-up">
@@ -407,36 +408,37 @@ Open Accounts to Sync
 
     <!-- Storage keeps the bottom-right corner and its popover anchored to
          right-3. -->
-    <div
+    <button
+      type="button"
       class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0"
       @click="toggleStoragePopover"
       title="Storage usage"
-      role="button"
-      tabindex="0"
       aria-haspopup="dialog"
       :aria-expanded="showStoragePopover"
       data-testid="status-bar-storage"
       @keydown.enter.prevent="toggleStoragePopover"
       @keydown.space.prevent.stop="toggleStoragePopover"
     >
-      <span class="material-symbols-outlined text-ink-2 text-sm">hard_drive_2</span>
+      <span class="material-symbols-outlined text-ink-2 text-sm" aria-hidden="true">hard_drive_2</span>
       <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
       
       <!-- Mini Progress Bar -->
-      <div class="mini-progress-bar w-10 h-1 bg-elevated rounded-full overflow-hidden">
-        <div 
-          :class="['h-full rounded-full transition-all', storageProgressColor]"
-          :style="{ width: storagePercent + '%' }"
-        ></div>
-      </div>
-    </div>
+      <span class="mini-progress-bar w-10">
+        <ProgressBar
+          :value="storagePercent"
+          :tone="storageProgressTone"
+          size="xs"
+          label="Storage usage"
+        />
+      </span>
+    </button>
     
     <!-- Storage Popover -->
     <Transition name="slide-up">
       <div v-if="showStoragePopover" :class="['status-popover absolute z-[160] right-3 w-72 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Storage Details</span>
-          <button @click="showStoragePopover = false" class="p-1 hover:bg-elevated rounded">
+          <button type="button" @click="showStoragePopover = false" class="p-1 hover:bg-elevated rounded">
             <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
           </button>
         </div>
@@ -451,12 +453,12 @@ Open Accounts to Sync
             <span class="text-ink">{{ storageAvailable }}</span>
           </div>
           
-          <div class="h-2 bg-elevated rounded-full overflow-hidden">
-            <div 
-              :class="['h-full rounded-full transition-all', storageProgressColor]"
-              :style="{ width: storagePercent + '%' }"
-            ></div>
-          </div>
+          <ProgressBar
+            :value="storagePercent"
+            :tone="storageProgressTone"
+            size="md"
+            label="Storage usage"
+          />
           
           <div class="border-t border-line pt-3 space-y-2">
             <p class="text-ink-2 mb-2">Breakdown</p>
@@ -537,6 +539,7 @@ import { useRouter } from 'vue-router'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '../composables/useEventBus'
 import { useToast } from '../composables/useToast'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { usePlayer } from '../composables/usePlayer'
 import { useNowPlayingPreload } from '../composables/useNowPlayingExtras'
 import {
@@ -665,6 +668,7 @@ const qualityBadge = computed(() => {
   return { service: quality.serviceName || 'Stream', label: quality.qualityLabel }
 })
 const toast = useToast()
+const { announcePolite, announceAssertive, announceProgress, clearProgressKey } = useLiveAnnouncer()
 
 const player = usePlayer()
 useNowPlayingPreload()
@@ -906,10 +910,10 @@ function formatBytes(bytes: number, decimals = 2) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
 }
 
-const storageProgressColor = computed(() => {
-  if (storagePercent.value > 90) return 'bg-error'
-  if (storagePercent.value > 70) return 'bg-warn'
-  return 'bg-ok'
+const storageProgressTone = computed<'ok' | 'warn' | 'error'>(() => {
+  if (storagePercent.value > 90) return 'error'
+  if (storagePercent.value > 70) return 'warn'
+  return 'ok'
 })
 
 // Methods
@@ -1140,10 +1144,53 @@ useEscapeLayer(
   },
 )
 
+watch(syncState, (nextState, prevState) => {
+  if (nextState === prevState) return
+  if (nextState === 'syncing') {
+    const label = backgroundTasks.value.length > 1
+      ? `${backgroundTasks.value.length} background processes started`
+      : `${syncService.value} started`
+    announcePolite(label)
+  } else if (nextState === 'idle' && prevState === 'syncing') {
+    clearProgressKey('status-bar:sync')
+    announcePolite('Background processes complete')
+  } else if (nextState === 'paused') {
+    announcePolite('Background process paused')
+  } else if (nextState === 'error') {
+    clearProgressKey('status-bar:sync')
+    announceAssertive(syncErrorMessage.value)
+  }
+})
+
+watch(syncProgress, (progress) => {
+  if (syncState.value !== 'syncing' || !backgroundHasDeterminateProgress.value) return
+  announceProgress('status-bar:sync', progress, `${syncService.value} ${progress}%`)
+})
+
+let hasInitializedNetwork = false
+watch(isOnline, (online, prev) => {
+  if (!hasInitializedNetwork || online === prev) return
+  if (online) {
+    announcePolite(`Network status: ${networkLabel.value}`)
+  } else {
+    announceAssertive('Network status: Offline')
+  }
+})
+
 // Check online status
 function checkOnline() {
+  hasInitializedNetwork = true
   networkOffline.value = !navigator.onLine
-  isOnline.value = navigator.onLine
+  const nextOnline = navigator.onLine
+  if (isOnline.value === nextOnline) {
+    if (nextOnline) {
+      announcePolite(`Network status: ${networkLabel.value}`)
+    } else {
+      announceAssertive('Network status: Offline')
+    }
+  } else {
+    isOnline.value = nextOnline
+  }
 }
 
 onMounted(async () => {
@@ -1207,6 +1254,7 @@ onMounted(async () => {
     fetchStorage(),
     fetchServices()
   ])
+  hasInitializedNetwork = true
 
   // Periodic refresh
   storageInterval = setInterval(fetchStorage, 60000)
@@ -1239,6 +1287,7 @@ onUnmounted(() => {
     clearTimeout(servicesRefreshTimer)
     servicesRefreshTimer = undefined
   }
+  clearProgressKey('status-bar:sync')
 })
 
 // PL-06: `isCollapsed` is removed from the exposure; the state no longer exists.
