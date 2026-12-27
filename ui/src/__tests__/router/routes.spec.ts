@@ -52,7 +52,7 @@ describe('Router & Navigation Graph (TASK-17)', () => {
     expect(router.currentRoute.value.path).toBe('/dashboard')
   })
 
-  it('updates KeyboardShortcuts Ctrl+7 tab route to /downloads', async () => {
+  it('maps KeyboardShortcuts navigation from canonical ALL_NAV_ITEMS without duplicate /queue binding', async () => {
     const wrapper = mount(KeyboardShortcuts, {
       attachTo: document.body,
       global: {
@@ -61,24 +61,26 @@ describe('Router & Navigation Graph (TASK-17)', () => {
     })
     await flushPromises()
 
-    // Dispatch Ctrl+7 keydown event
+    // Dispatch Ctrl+6 (Downloads) keydown event
     const event = new KeyboardEvent('keydown', {
-      key: '7',
+      key: '6',
       ctrlKey: true,
       bubbles: true,
     })
     document.dispatchEvent(event)
     await flushPromises()
 
-    // Should navigate to /downloads (previously /queue)
     expect(router.currentRoute.value.path).toBe('/downloads')
 
     // Open modal to render Teleport content into document.body
     ;(wrapper.vm as any).show()
     await flushPromises()
 
-    // Also verify the descriptive text in the shortcut list
-    expect(document.body.textContent).toContain('Go to Downloads / Queue')
+    const navLabels = Array.from(document.querySelectorAll('.shortcut-row')).map(
+      row => row.textContent?.trim() || '',
+    )
+    expect(navLabels.some(t => t.includes('Go to Downloads'))).toBe(true)
+    expect(navLabels.some(t => t.includes('Queue'))).toBe(false)
     wrapper.unmount()
   })
 })

@@ -88,10 +88,23 @@
           <div v-for="row in taskProgressRows" :key="row.id" class="space-y-1">
             <div class="flex items-center justify-between gap-2">
               <span class="text-ink-2 text-xs truncate">{{ row.name }}</span>
-              <span class="text-ink-2 text-[11px] font-mono shrink-0">
-                <template v-if="row.determinate">{{ row.detail }} · {{ Math.round(row.progress) }}%</template>
-                <template v-else>{{ row.detail }}</template>
-              </span>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="text-ink-2 text-xs font-mono shrink-0">
+                  <template v-if="row.determinate">{{ row.detail }} · {{ Math.round(row.progress) }}%</template>
+                  <template v-else>{{ row.detail }}</template>
+                </span>
+                <button
+                  v-if="row.cancellable"
+                  type="button"
+                  :disabled="row.cancelling"
+                  :aria-label="`Cancel ${row.name}`"
+                  :data-testid="`cancel-task-${row.id}`"
+                  class="btn btn--ghost btn--compact target-min text-xs text-error"
+                  @click="cancelTask(row.id)"
+                >
+                  {{ row.cancelling ? 'Cancelling…' : 'Cancel' }}
+                </button>
+              </div>
             </div>
             <ProgressBar :value="row.progress" :indeterminate="!row.determinate" tone="info" size="sm" :label="row.name" />
           </div>
@@ -542,10 +555,9 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { serviceConnectionState, SERVICE_CONNECTION_LABELS, type ServiceConnectionState } from '@/utils/serviceConnection'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName, BACKGROUND_TASK_TYPES, useGlobalTasks } from '@/composables/useGlobalTasks'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { useGlobalTasks } from '../composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '../composables/useEventBus'
 import { useToast } from '../composables/useToast'
 import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
@@ -640,7 +652,7 @@ function networkPopoverStyle(): Record<string, string> {
 }
 
 // Global Tasks Integration
-const { activeTasks, allTasks, retryTask, clearFailed } = useGlobalTasks()
+const { activeTasks, allTasks, cancelTask, retryTask, clearFailed } = useGlobalTasks()
 const entityActions = useEntityActions()
 const isRetryingSync = ref(false)
 const miniTrackMenuAt = ref<{ x: number; y: number } | null>(null)
@@ -753,7 +765,6 @@ const isRefreshing = ref(false)
 // finish) and synchronous `import`. The types are those of `GlobalTask.type`
 // (`useGlobalTasks.ts:15`); `sync`, `metadata`, `lyrics` are indeed tasks that
 // continue through backend events.
-const BACKGROUND_TASK_TYPES = new Set(['sync', 'metadata', 'lyrics'])
 // #753: cada aviso de descarga rehace la lista global de tareas. Si las de fondo
 // son las mismas, se devuelve la lista anterior y la barra no se repinta.
 function backgroundOnly(source: typeof allTasks) {
@@ -811,6 +822,8 @@ interface TaskProgressRow {
   detail: string
   progress: number
   determinate: boolean
+  cancellable: boolean
+  cancelling: boolean
 }
 
 const taskProgressRows = computed<TaskProgressRow[]>(() =>
@@ -821,7 +834,9 @@ const taskProgressRows = computed<TaskProgressRow[]>(() =>
       ? `${task.current ?? 0} / ${task.total}`
       : task.description || task.phase || 'In progress',
     progress: Math.min(100, Math.max(0, task.progress ?? 0)),
-    determinate: (task.total ?? 0) > 0
+    determinate: (task.total ?? 0) > 0,
+    cancellable: task.cancellable === true,
+    cancelling: task.cancelling === true,
   }))
 )
 

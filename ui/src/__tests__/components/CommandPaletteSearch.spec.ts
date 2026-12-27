@@ -105,10 +105,10 @@ describe('CommandPalette search', () => {
 
   it('leaves the full player when a navigation result is chosen', async () => {
     const wrapper = await openPalette()
-    await type('Go to Queue')
+    await type('Go to Downloads')
     document.body.querySelector<HTMLElement>('.result-nav')?.click()
     await flushPromises()
-    expect(push).toHaveBeenCalledWith('/queue')
+    expect(push).toHaveBeenCalledWith('/downloads')
     expect(closeFullscreen).toHaveBeenCalled()
     wrapper.unmount()
   })
