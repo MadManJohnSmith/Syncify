@@ -2,7 +2,7 @@ import sqlite3,sys,time,statistics
 path=sys.argv[1]
 c=sqlite3.connect(path,timeout=30)
 read='''SELECT mbid,payload FROM mb_library_index i WHERE i.isrc=? AND i.updated_at>=datetime('now',?) AND i.updated_at<=datetime('now') AND EXISTS(SELECT 1 FROM tracks t WHERE UPPER(REPLACE(REPLACE(TRIM(t.isrc),'-',''),' ',''))=i.isrc)'''
-values=['ZZZZZ%09d'%i for i in range(250)]
+values=[f'ZZZZZ{i:09d}' for i in range(250)]
 def bench():
  ts=[]
  for v in values:

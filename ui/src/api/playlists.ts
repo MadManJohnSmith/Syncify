@@ -702,10 +702,15 @@ export interface PlaylistM3uExportResult {
  * verified ones. With filePath it writes the file in the backend; without filePath
  * it returns only content and counts (dry-run).
  */
-export async function exportPlaylistM3u(playlistId: number, filePath?: string | null): Promise<PlaylistM3uExportResult> {
+export async function exportPlaylistM3u(
+    playlistId: number,
+    filePath?: string | null,
+    grantToken?: string | null,
+): Promise<PlaylistM3uExportResult> {
     const raw = await invokeCommand<unknown>('export_playlist_m3u', {
         playlistId,
         filePath: filePath ?? null,
+        grantToken: grantToken ?? null,
     });
     const rec = asRecord(raw);
     return {
