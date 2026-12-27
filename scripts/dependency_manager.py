@@ -40,7 +40,8 @@ import platform
 import hashlib
 import urllib.request
 from pathlib import Path
-from typing import Optional, Dict, Any, Union, Sequence, Set
+from typing import Any
+from collections.abc import Sequence
 
 # Repository root (scripts/..): anchors the runtime destinations and the
 # requirements file consumed by install-runtime.
@@ -132,7 +133,7 @@ TOOL_URLS = {
 # Same pins the release workflows verified inline before the table absorbed
 # them; changing a URL without its hash (or the reverse) breaks the repin-is-
 # one-commit guarantee and is caught by test_dependency_manager_pins.py.
-KNOWN_SHA256_HASHES: Dict[str, Dict[str, str]] = {
+KNOWN_SHA256_HASHES: dict[str, dict[str, str]] = {
     "ffmpeg": {
         "windows": "3a5cdb3b83dd1b62b29d946d3655a14d787e5e81d947ad68202a1a400095d2f8",
         "darwin": "8a8c9e549983409fe6604b9aa665648b7a5def9407fe814c39c8b2ea7f64a48f",
@@ -174,7 +175,7 @@ RUNTIME_TOOLS = frozenset({"cpython", "get-pip"})
 # by default (flat, or BtbN's <top>/bin/). Xiph's flac nests the Windows exe
 # in <top>/Win64/ next to its libFLAC.dll. Data of the pin row, not code: the
 # repin stays one commit in the table above.
-ARCHIVE_EXE_DIRS: Dict[str, Dict[str, str]] = {
+ARCHIVE_EXE_DIRS: dict[str, dict[str, str]] = {
     "flac": {"windows": "Win64"},
 }
 
@@ -233,7 +234,7 @@ def compute_file_sha256(file_path: Path) -> str:
 
 
 def verify_file_sha256(
-    file_path: Path, expected_hash: Union[str, Sequence[str], Set[str]]
+    file_path: Path, expected_hash: str | Sequence[str] | set[str]
 ) -> bool:
     """Verify that file's SHA-256 matches expected hash(es)."""
     if not file_path.exists() or not file_path.is_file():
@@ -261,7 +262,7 @@ def get_platform():
         return "linux"
 
 
-def find_bundled_tool(tool: str) -> Optional[Path]:
+def find_bundled_tool(tool: str) -> Path | None:
     """Locate a tool inside the bin/ download tree only, never the system PATH.
 
     Placement must copy the PINNED builds, so a system ffmpeg on the runner's
@@ -298,7 +299,7 @@ def find_bundled_tool(tool: str) -> Optional[Path]:
     return None
 
 
-def get_tool_path(tool: str) -> Optional[Path]:
+def get_tool_path(tool: str) -> Path | None:
     """Get path to tool binary (bin/ tree first, then system PATH)."""
     bundled = find_bundled_tool(tool)
     if bundled:
@@ -312,7 +313,7 @@ def get_tool_path(tool: str) -> Optional[Path]:
     return None
 
 
-def check_tool(tool: str) -> Dict[str, Any]:
+def check_tool(tool: str) -> dict[str, Any]:
     """Check if a tool is available."""
     path = get_tool_path(tool)
     return {
@@ -366,7 +367,7 @@ def is_safe_path(base_dir: Path, target_path: Path) -> bool:
 def extract_archive(
     archive_path: Path,
     dest_dir: Path,
-    expected_hash: Optional[Union[str, Sequence[str], Set[str]]] = None,
+    expected_hash: str | Sequence[str] | set[str] | None = None,
 ) -> bool:
     """Extract zip or tar archive safely against Zip Slip, TarBomb and integrity tampering."""
     try:
@@ -439,8 +440,8 @@ def extract_archive(
 
 
 def install_tool(
-    tool: str, expected_hash: Optional[str] = None, use_system_path: bool = True
-) -> Dict[str, Any]:
+    tool: str, expected_hash: str | None = None, use_system_path: bool = True
+) -> dict[str, Any]:
     """Download and install a tool with cryptographic SHA-256 verification.
 
     ``use_system_path=False`` skips the already-installed shortcut on the
@@ -553,7 +554,7 @@ def install_all():
     raise BridgeFailure("Some tools failed to install")
 
 
-def resolve_triple(explicit: Optional[str] = None) -> str:
+def resolve_triple(explicit: str | None = None) -> str:
     """Resolve the Rust target triple used for placement.
 
     Order: explicit argument > TARGET_TRIPLE env > `rustc -vV` host triple >
@@ -587,7 +588,7 @@ def bundled_binary_name(tool: str, triple: str) -> str:
     return f"{tool}-{triple}{ext}"
 
 
-def _ensure_bundled_tool(tool: str) -> Dict[str, Any]:
+def _ensure_bundled_tool(tool: str) -> dict[str, Any]:
     """Make sure `tool` exists in the bin/ download tree (pin table only).
 
     Never falls back to the system PATH: placement must ship the pinned
@@ -618,7 +619,7 @@ def _ensure_bundled_tool(tool: str) -> Dict[str, Any]:
     return {**result, "path": str(found)}
 
 
-def place_bundled_binaries(triple: Optional[str] = None) -> Dict[str, Any]:
+def place_bundled_binaries(triple: str | None = None) -> dict[str, Any]:
     """Place the pinned external binaries with the triple-suffixed names.
 
     Copies ffmpeg/ffprobe/fpcalc from the bin/ download tree into
@@ -666,7 +667,7 @@ def place_bundled_binaries(triple: Optional[str] = None) -> Dict[str, Any]:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _runtime_env() -> Dict[str, str]:
+def _runtime_env() -> dict[str, str]:
     """Host environment minus the variables that would pollute the runtime."""
     return {
         key: value
@@ -676,8 +677,8 @@ def _runtime_env() -> Dict[str, str]:
 
 
 def _run_runtime_step(
-    cmd: Sequence[str], timeout: Optional[int] = None
-) -> Dict[str, Any]:
+    cmd: Sequence[str], timeout: int | None = None
+) -> dict[str, Any]:
     """Run a subprocess inside the mounted runtime with the clean environment."""
     try:
         proc = subprocess.run(
@@ -710,8 +711,8 @@ def smoke_import_statement() -> str:
 
 
 def run_canonical_smoke(
-    python_exe: Union[str, Path], timeout: int = 120
-) -> Dict[str, Any]:
+    python_exe: str | Path, timeout: int = 120
+) -> dict[str, Any]:
     """Import the canonical ten modules with the given interpreter.
 
     This is THE smoke of the packaged runtime, on both platforms: the builds
@@ -731,7 +732,7 @@ def run_canonical_smoke(
     }
 
 
-def _enable_import_site(runtime_root: Path) -> Dict[str, Any]:
+def _enable_import_site(runtime_root: Path) -> dict[str, Any]:
     """Uncomment `import site` in the embed distribution's ._pth file.
 
     Without it the embed interpreter never loads site-packages, so pip and
@@ -765,7 +766,7 @@ def _enable_import_site(runtime_root: Path) -> Dict[str, Any]:
     return {"success": True, "pth": str(pth), "patched": True}
 
 
-def _bootstrap_pip_windows(interpreter: Path, runtime_root: Path) -> Dict[str, Any]:
+def _bootstrap_pip_windows(interpreter: Path, runtime_root: Path) -> dict[str, Any]:
     """Install pip into the embed distribution using the PINNED get-pip.py.
 
     The bootstrap script is mutable upstream, so its SHA-256 lives in the pin
@@ -799,7 +800,7 @@ def _bootstrap_pip_windows(interpreter: Path, runtime_root: Path) -> Dict[str, A
     return {"success": True}
 
 
-def _install_runtime_requirements(interpreter: Path) -> Dict[str, Any]:
+def _install_runtime_requirements(interpreter: Path) -> dict[str, Any]:
     """Install scripts/requirements.txt into the mounted runtime."""
     requirements = REPO_ROOT / "scripts" / "requirements.txt"
     if not requirements.is_file():
@@ -822,8 +823,8 @@ def _install_runtime_requirements(interpreter: Path) -> Dict[str, Any]:
 
 
 def install_runtime(
-    dest: Optional[Union[str, Path]] = None, plat: Optional[str] = None
-) -> Dict[str, Any]:
+    dest: str | Path | None = None, plat: str | None = None
+) -> dict[str, Any]:
     """Mount the pinned CPython runtime the app ships (ticket #242).
 
     Linux: python-build-standalone 20240415 install_only tarball extracted to
@@ -1016,7 +1017,7 @@ def _handle(args):
         if result.get("success"):
             return {"success": True, "data": result}
         raise BridgeFailure(result.get("error", "import smoke failed"))
-    raise BridgeFailure("Unknown command: %s" % args.command)
+    raise BridgeFailure(f"Unknown command: {args.command}")
 
 
 if __name__ == "__main__":

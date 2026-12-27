@@ -1491,7 +1491,6 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen as listenEvent, type UnlistenFn } from '@tauri-apps/api/event'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
 import type { BrowserSourcePage } from '@/composables/useTrackBrowser'
@@ -2837,13 +2836,13 @@ async function exportSelectedMetadata() {
       score: t.score,
       filePath: t.filePath,
     }))
-    const target = await saveDialog({
+    const target = await toolsApi.pickSaveFilePath({
       defaultPath: 'metadata-export.json',
       filters: [{ name: 'JSON', extensions: ['json'] }],
     })
     if (!target) return
-    const bytes = await toolsApi.writeTextFile(target, JSON.stringify(items, null, 2))
-    showToast(`${items.length} track(s) exported (${bytes} bytes) → ${target}`, 'success')
+    const bytes = await toolsApi.writeTextFile(target.path, JSON.stringify(items, null, 2), target.grantToken)
+    showToast(`${items.length} track(s) exported (${bytes} bytes) → ${target.path}`, 'success')
   } catch (error) {
     console.error('Metadata export failed:', error)
     showToast(error instanceof Error ? error.message : String(error), 'error')
