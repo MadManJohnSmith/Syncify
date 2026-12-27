@@ -44,59 +44,38 @@ class AppleMusicAuth:
             print(f"[Apple Music Auth] {message}")
     
     def get_stored_token(self) -> str | None:
-        """Get the stored media-user-token from memory or settings file. Also loads cached dev token."""
-        if self._cached_token:
-            return self._cached_token
-        try:
-            if self.settings_file and self.settings_file.exists():
-                with open(self.settings_file) as f:
-                    settings = json.load(f)
-                    token = settings.get("apple_music_token", "")
-                    self._access_token = settings.get("apple_music_dev_token", None)
-                    if token:
-                        self._cached_token = token
-                        return token
-        except Exception as e:
-            self._log(f"Error reading settings: {e}")
-        return None
+        """Get the stored media-user-token from memory."""
+        return self._cached_token
     
     def save_token(self, token: str, dev_token: str | None = None) -> bool:
-        """Save the media-user-token (and optional dev token) in memory (and settings file if configured)."""
+        """Save the media-user-token (and optional dev token) in memory only.
+
+        Credentials and tokens are NEVER persisted to plaintext files on disk.
+        Authentication results are returned ephemerally to the caller via stdout (JSON)
+        and persisted securely via AES-256-GCM in SQLite.
+        """
         self._cached_token = token
         if dev_token:
             self._access_token = dev_token
-        if self.settings_file:
-            try:
-                settings = {}
-                if self.settings_file.exists():
-                    with open(self.settings_file) as f:
-                        settings = json.load(f)
-                
-                settings["apple_music_token"] = token
-                if dev_token:
-                    settings["apple_music_dev_token"] = dev_token
-                
-                with open(self.settings_file, 'w') as f:
-                    json.dump(settings, f, indent=2)
-                
-                self._log("Token saved successfully")
-                return True
-            except Exception as e:
-                self._log(f"Error saving token: {e}")
-                return False
+        self._log("Token saved in memory")
         return True
     
     def clear_token(self) -> bool:
-        """Clear the stored token (logout)."""
+        """Clear the stored token (logout) and scrub any legacy plaintext keys."""
         self._cached_token = None
         self._access_token = None
         if self.settings_file and self.settings_file.exists():
             try:
                 with open(self.settings_file) as f:
                     settings = json.load(f)
-                settings["apple_music_token"] = ""
-                with open(self.settings_file, 'w') as f:
-                    json.dump(settings, f, indent=2)
+                modified = False
+                for key in ("apple_music_token", "apple_music_dev_token"):
+                    if key in settings:
+                        del settings[key]
+                        modified = True
+                if modified:
+                    with open(self.settings_file, 'w') as f:
+                        json.dump(settings, f, indent=2)
                 return True
             except Exception as e:
                 self._log(f"Error clearing token: {e}")

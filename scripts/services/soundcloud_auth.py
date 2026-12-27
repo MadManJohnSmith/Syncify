@@ -23,8 +23,9 @@ class SoundCloudAuth:
     SOUNDCLOUD_URL = "https://soundcloud.com/signin"
     
     def __init__(self, credentials_file: Path | None = None, verbose: bool = False):
-        self.credentials_file = credentials_file or Path(__file__).parent.parent / ".gui_credentials_cache.json"
+        self.credentials_file = credentials_file
         self.verbose = verbose
+        self._token: str | None = None
     
     def _log(self, message: str):
         if self.verbose:
@@ -38,39 +39,25 @@ class SoundCloudAuth:
             json.dump(cache, f, indent=2)
 
     def get_stored_token(self) -> str | None:
-        """Get stored OAuth token from credentials cache."""
-        try:
-            if self.credentials_file.exists():
-                with open(self.credentials_file) as f:
-                    cache = json.load(f)
-                    sc_data = cache.get("soundcloud", {})
-                    return sc_data.get("token") or sc_data.get("oauth_token")
-        except Exception as e:
-            self._log(f"Error reading credentials: {e}")
-        return None
+        """Get stored OAuth token from memory."""
+        return self._token
     
     def save_token(self, token: str) -> bool:
-        """Save OAuth token to credentials cache."""
-        try:
-            cache = {}
-            if self.credentials_file.exists():
-                with open(self.credentials_file) as f:
-                    cache = json.load(f)
-            
-            cache["soundcloud"] = {"token": token, "remember": "true"}
-            
-            self._write_cache(cache)
-            
-            self._log("OAuth token saved successfully")
-            return True
-        except Exception as e:
-            self._log(f"Error saving token: {e}")
-            return False
+        """Save OAuth token in memory.
+
+        Credentials and tokens are NEVER persisted to plaintext files on disk.
+        Authentication results are returned ephemerally to the caller via stdout (JSON)
+        and persisted securely via AES-256-GCM in SQLite.
+        """
+        self._token = token
+        self._log("OAuth token saved in memory")
+        return True
     
     def clear_token(self) -> bool:
-        """Clear stored OAuth token (logout)."""
-        try:
-            if self.credentials_file.exists():
+        """Clear stored OAuth token (logout) and scrub any legacy cache entry."""
+        self._token = None
+        if self.credentials_file and self.credentials_file.exists():
+            try:
                 with open(self.credentials_file) as f:
                     cache = json.load(f)
                 
@@ -78,12 +65,14 @@ class SoundCloudAuth:
                     del cache["soundcloud"]
                     
                     self._write_cache(cache)
-            
-            self._log("Token cleared")
-            return True
-        except Exception as e:
-            self._log(f"Error clearing token: {e}")
-            return False
+                
+                self._log("Token cleared")
+                return True
+            except Exception as e:
+                self._log(f"Error clearing token: {e}")
+                return False
+        self._log("Token cleared")
+        return True
     
     async def login_with_browser(self, timeout_seconds: int = 300) -> tuple[bool, str]:
         """

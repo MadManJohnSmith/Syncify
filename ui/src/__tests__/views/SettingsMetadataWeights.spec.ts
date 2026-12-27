@@ -61,3 +61,24 @@ describe('Settings → Metadata: pesos de la puntuación (#886)', () => {
         off();
     });
 });
+
+describe('Settings → Metadata: opciones del análisis de tempo', () => {
+    it('«only missing» y «force re-analyze» no quedan encendidos a la vez', async () => {
+        resetMocks();
+        mockInvoke(async () => []);
+        const wrapper = mount(SettingsMetadata);
+        await flushPromises();
+        const view = wrapper.vm as unknown as {
+            tempo: { onlyMissing: { value: boolean }, forceReanalyze: { value: boolean } },
+            toggleTempoScope: (a: { value: boolean }, b: { value: boolean }) => void,
+        };
+        view.tempo.onlyMissing.value = true;
+        view.tempo.forceReanalyze.value = false;
+
+        view.toggleTempoScope(view.tempo.forceReanalyze, view.tempo.onlyMissing);
+
+        expect(view.tempo.forceReanalyze.value).toBe(true);
+        expect(view.tempo.onlyMissing.value).toBe(false);
+        wrapper.unmount();
+    });
+});
