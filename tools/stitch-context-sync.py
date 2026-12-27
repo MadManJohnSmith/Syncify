@@ -218,6 +218,31 @@ class CommandResult:
 
 CommandRunner = Callable[[Sequence[str], Path | None], CommandResult]
 
+GH_SECRET_ENV_VARS: tuple[str, ...] = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")
+STITCH_SECRET_ENV_VARS: tuple[str, ...] = ("STITCH_API_KEY",)
+
+
+def scoped_subprocess_env(
+    args: Sequence[str], base_env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Return a copy of the process environment stripped of unrelated credentials.
+
+    - `stitch` invocations omit GitHub tokens (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`).
+    - `gh` invocations omit `STITCH_API_KEY`.
+    - Other subprocesses (e.g. `sccache`) omit both credential families.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    exe = Path(args[0].replace("\\", "/")).stem.lower() if args else ""
+    if exe == "gh":
+        drop: tuple[str, ...] = STITCH_SECRET_ENV_VARS
+    elif exe == "stitch" or "stitch" in exe:
+        drop = GH_SECRET_ENV_VARS
+    else:
+        drop = GH_SECRET_ENV_VARS + STITCH_SECRET_ENV_VARS
+    for var in drop:
+        env.pop(var, None)
+    return env
+
 
 def default_run_cmd(args: Sequence[str], cwd: Path | None = None) -> CommandResult:
     """Execute a subprocess without shell interpolation and capture text output."""
@@ -225,6 +250,7 @@ def default_run_cmd(args: Sequence[str], cwd: Path | None = None) -> CommandResu
         completed = subprocess.run(
             list(args),
             cwd=str(cwd) if cwd is not None else None,
+            env=scoped_subprocess_env(args),
             capture_output=True,
             text=True,
             timeout=120,
