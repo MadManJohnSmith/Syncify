@@ -5423,13 +5423,69 @@ pub async fn materialize_missing_covers_with_progress(
             continue;
         }
 
-        // Attempt 2: Download from cover_url if valid URL
+        // Attempt 2: Download from cover_url if valid public HTTPS image URL
         if let Some(ref url) = info.cover_url {
-            if url.starts_with("http") {
+            if url.trim().is_empty() {
+                result.missing_cover_url += 1;
+            } else if let Err(err) = crate::download::http_client::validate_outbound_url(
+                url,
+                syncify_core_domain::url_guard::OutboundUrlPolicy::strict(),
+            )
+            .await
+            {
+                tracing::warn!(
+                    url = %crate::download::cover_art::redact_url_queries(url),
+                    error = %err,
+                    "[TASK-111] Rejected unsafe cover_url before fetching"
+                );
+                result.failed += 1;
+            } else {
                 match client.get(url).send().await {
                     Ok(resp) if resp.status().is_success() => {
+                        let content_type_ok = resp
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .map(|ct| {
+                                let mime = ct
+                                    .split(';')
+                                    .next()
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_ascii_lowercase();
+                                mime.starts_with("image/") || mime == "application/octet-stream"
+                            })
+                            .unwrap_or(true);
+                        if !content_type_ok {
+                            tracing::warn!(
+                                url = %crate::download::cover_art::redact_url_queries(url),
+                                "[TASK-111] Rejected cover response with non-image Content-Type"
+                            );
+                            result.failed += 1;
+                            continue;
+                        }
                         match resp.bytes().await {
                             Ok(bytes) if !bytes.is_empty() => {
+                                let cover_type =
+                                    syncify_core_domain::byte_validators::WebpByteValidator::detect_cover_type(
+                                        &bytes,
+                                    );
+                                let is_valid_image = matches!(
+                                    cover_type,
+                                    syncify_core_domain::cover_rules::CoverType::StaticJpeg
+                                        | syncify_core_domain::cover_rules::CoverType::StaticPng
+                                        | syncify_core_domain::cover_rules::CoverType::StaticWebp
+                                        | syncify_core_domain::cover_rules::CoverType::AnimatedWebp
+                                );
+                                if !is_valid_image {
+                                    tracing::warn!(
+                                        url = %crate::download::cover_art::redact_url_queries(url),
+                                        bytes = bytes.len(),
+                                        "[TASK-111] Rejected cover payload without valid image magic header"
+                                    );
+                                    result.failed += 1;
+                                    continue;
+                                }
                                 if let Err(e) = tokio::fs::write(&cover_jpg, &bytes).await {
                                     tracing::warn!(
                                         "[TASK-111] Failed to write {}: {}",
@@ -5469,8 +5525,6 @@ pub async fn materialize_missing_covers_with_progress(
                         result.failed += 1;
                     }
                 }
-            } else {
-                result.missing_cover_url += 1;
             }
         } else {
             result.missing_cover_url += 1;

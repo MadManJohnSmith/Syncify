@@ -14,10 +14,12 @@ const SHAPE = process.env.SHAPE === 'before' ? 'before' : 'after'
 
 const useShallow = SHAPE === 'after'
 const raw: any = useShallow ? shallowRef<any[]>([]) : ref<any[]>([])
+const byId = new Map<number, any>()
+const structureTick = ref(0)
 const progressTick = ref(0)
 for (let i = 0; i < N; i++) {
   const status = i < 5 ? 'downloading' : i < 20 ? 'queued' : i < 40 ? 'failed' : 'completed'
-  raw.value.push({
+  const item = {
     id: i + 1,
     track_id: i + 1,
     status,
@@ -28,12 +30,15 @@ for (let i = 0; i < N; i++) {
     service: 'tidal',
     progress_percent: 0,
     completed_at: '2026-10-05 00:00:00',
-  })
+  }
+  raw.value.push(item)
+  byId.set(item.id, item)
 }
 if (!useShallow) raw.value = raw.value
 
 function current(): any[] {
-  void progressTick.value
+  if (useShallow) void structureTick.value
+  else void progressTick.value
   return raw.value
 }
 
@@ -58,9 +63,10 @@ function mapFailedItem(item: any) {
   return { ...mapQueueItem(item), resultLabel: 'failed', resultClass: 'fail' }
 }
 
+const activeDownloadsRaw = computed(() => current().filter(i => i.status === 'downloading'))
 const activeDownloads = computed(() => {
   void progressTick.value
-  return raw.value.filter(i => i.status === 'downloading').map(mapQueueItem)
+  return activeDownloadsRaw.value.map(mapQueueItem)
 })
 
 let queueItems: any, completedItems: any, failedItems: any
@@ -95,9 +101,18 @@ if (SHAPE === 'before') {
   filteredQueueItems = computed(() => queuedItemsRaw.value)
   filteredCompletedItems = computed(() => completedItemsRaw.value)
   filteredFailedItems = computed(() => failedItemsRaw.value)
-  visibleQueueItems = computed(() => filteredQueueItems.value.slice(0, 40).map(mapQueueItem))
-  visibleCompletedSlice = computed(() => filteredCompletedItems.value.slice(0, 50).map(mapCompletedItem))
-  visibleFailedSlice = computed(() => filteredFailedItems.value.slice(0, 50).map(mapFailedItem))
+  visibleQueueItems = computed(() => {
+    void progressTick.value
+    return filteredQueueItems.value.slice(0, 40).map(mapQueueItem)
+  })
+  visibleCompletedSlice = computed(() => {
+    void progressTick.value
+    return filteredCompletedItems.value.slice(0, 50).map(mapCompletedItem)
+  })
+  visibleFailedSlice = computed(() => {
+    void progressTick.value
+    return filteredFailedItems.value.slice(0, 50).map(mapFailedItem)
+  })
 }
 
 // Lectura de todo lo que la vista dibuja en cada tick.
@@ -116,7 +131,7 @@ let findTotal = 0
 let recomputeTotal = 0
 for (let e = 0; e < EVENTS; e++) {
   const t0 = performance.now()
-  const item = raw.value.find(q => q.id === 3)
+  const item = useShallow ? byId.get(3) : raw.value.find((q: any) => q.id === 3)
   const find = performance.now() - t0
 
   item.progress_percent = e

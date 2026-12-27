@@ -2475,6 +2475,19 @@ impl DownloadWorker {
         }
     }
 
+    async fn refresh_album_gain_for_queue_row(&self, queue_id: i64) {
+        let track_id: Option<i64> =
+            sqlx::query_scalar("SELECT track_id FROM download_queue WHERE id = ?")
+                .bind(queue_id)
+                .fetch_optional(&self.db)
+                .await
+                .ok()
+                .flatten();
+        if let Some(track_id) = track_id {
+            crate::services::download_replaygain::refresh_album_gain(&self.db, track_id).await;
+        }
+    }
+
     /// Mark item as failed (transient, retryable) and persist the retry verdict.
     ///
     /// El UPDATE está condicionado a `status = 'downloading'`: una cancelación
@@ -2555,7 +2568,7 @@ impl DownloadWorker {
             failure_class
         };
 
-        if let Err(e) = sqlx::query(
+        match sqlx::query(
             "UPDATE download_queue SET status = 'failed', error_message = ?, last_error = ?, decision_reason = COALESCE(?, decision_reason), retry_count = retry_count + 1, failure_class = ?, next_attempt_at = ? WHERE id = ? AND status = 'downloading'"
         )
         .bind(error)
@@ -2567,12 +2580,19 @@ impl DownloadWorker {
         .execute(&self.db)
         .await
         {
-            if crate::db::is_sqlite_locked_error(&e.to_string()) {
-                // #604: no se pudo persistir el fallo por contención con el
-                // sync; la fila vuelve a la cola en vez de quedar colgada.
-                self.requeue_row_for_db_lock(queue_id).await;
-            } else {
-                tracing::error!("Failed to mark queue item {} as failed: {}", queue_id, e);
+            Ok(result) => {
+                if result.rows_affected() > 0 && next_attempt_at.is_none() {
+                    self.refresh_album_gain_for_queue_row(queue_id).await;
+                }
+            }
+            Err(e) => {
+                if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                    // #604: no se pudo persistir el fallo por contención con el
+                    // sync; la fila vuelve a la cola en vez de quedar colgada.
+                    self.requeue_row_for_db_lock(queue_id).await;
+                } else {
+                    tracing::error!("Failed to mark queue item {} as failed: {}", queue_id, e);
+                }
             }
         }
     }
@@ -2596,7 +2616,10 @@ impl DownloadWorker {
             .execute(&self.db),
         )
         .await;
-        if updated.is_some_and(|result| result.rows_affected() == 0) {
+        if updated
+            .as_ref()
+            .is_some_and(|result| result.rows_affected() == 0)
+        {
             tracing::debug!(
                 queue_id,
                 "No-provider row was no longer downloading; skip not counted"
@@ -2614,6 +2637,9 @@ impl DownloadWorker {
                     "[Worker] Could not count no-provider skip on the job"
                 );
             }
+        }
+        if updated.is_some_and(|result| result.rows_affected() > 0) {
+            self.refresh_album_gain_for_queue_row(queue_id).await;
         }
     }
 
@@ -2740,7 +2766,7 @@ impl DownloadWorker {
             }
         }
 
-        if let Err(e) = sqlx::query(
+        match sqlx::query(
             "UPDATE download_queue SET status = ?, error_message = ?, last_error = ?, retry_count = retry_count + 1, failure_class = ?, next_attempt_at = NULL, quality_decision = COALESCE(?, quality_decision), decision_reason = COALESCE(?, decision_reason), effective_service = COALESCE(?, effective_service), effective_service_track_id = COALESCE(?, effective_service_track_id), match_method = COALESCE(?, match_method), effective_release_id = COALESCE(?, effective_release_id), effective_release_title = COALESCE(?, effective_release_title) WHERE id = ? AND status = 'downloading'"
         )
         .bind(status)
@@ -2758,17 +2784,24 @@ impl DownloadWorker {
         .execute(&self.db)
         .await
         {
-            if crate::db::is_sqlite_locked_error(&e.to_string()) {
-                // #604: contención con el sync; la fila vuelve a la cola en
-                // vez de quedar colgada.
-                self.requeue_row_for_db_lock(queue_id).await;
-            } else {
-                tracing::error!(
-                    "Failed to mark queue item {} as permanent failure (status: {}): {}",
-                    queue_id,
-                    status,
-                    e
-                );
+            Ok(result) => {
+                if result.rows_affected() > 0 {
+                    self.refresh_album_gain_for_queue_row(queue_id).await;
+                }
+            }
+            Err(e) => {
+                if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                    // #604: contención con el sync; la fila vuelve a la cola en
+                    // vez de quedar colgada.
+                    self.requeue_row_for_db_lock(queue_id).await;
+                } else {
+                    tracing::error!(
+                        "Failed to mark queue item {} as permanent failure (status: {}): {}",
+                        queue_id,
+                        status,
+                        e
+                    );
+                }
             }
         }
     }
@@ -3070,6 +3103,9 @@ impl DownloadWorker {
                 status = row_status.as_deref().unwrap_or("<missing>"),
                 "Skipping claimed job that is no longer downloading"
             );
+            if row_status.as_deref() == Some("cancelled") {
+                crate::services::download_replaygain::refresh_album_gain(&self.db, track_id).await;
+            }
             return AttemptOutcome::Finished;
         }
 
@@ -4364,6 +4400,8 @@ impl DownloadWorker {
                     if let Some(ref j) = journal {
                         j.fail(&error, true).await;
                     }
+                    crate::services::download_replaygain::refresh_album_gain(&self.db, track_id)
+                        .await;
                     return AttemptOutcome::Finished;
                 }
 
@@ -5054,11 +5092,11 @@ impl DownloadWorker {
         tracing::info!("[Worker] Found {} legacy unresolved queue rows. Quarantining as SourceIdentityMissing...", count);
         let mut quarantined = 0;
 
-        for (qid, _tid, _s_name_opt, allow_fb) in unresolved_items {
+        for (qid, tid, _s_name_opt, allow_fb) in unresolved_items {
             if allow_fb.unwrap_or(0) == 0 {
                 let reason =
                     "SourceIdentityMissing: Legacy queue row without locked source identity";
-                let _ = crate::db::write_or_log(
+                let updated = crate::db::write_or_log(
                     "worker_quarantine_unresolved_row",
                     sqlx::query(
                         "UPDATE download_queue SET status = 'failed', error_message = ?, last_error = ?, decision_reason = COALESCE(?, decision_reason), retry_count = retry_count + 1, failure_class = 'identity_conflict', next_attempt_at = NULL WHERE id = ? AND status = 'queued'"
@@ -5070,6 +5108,9 @@ impl DownloadWorker {
                     .execute(db),
                 )
                 .await;
+                if updated.is_some_and(|result| result.rows_affected() > 0) {
+                    crate::services::download_replaygain::refresh_album_gain(db, tid).await;
+                }
                 quarantined += 1;
             }
         }
@@ -6236,5 +6277,179 @@ mod replaced_file_tests {
         assert_eq!(outcome, CompletionOutcome::Completed);
         assert!(new.exists());
         assert!(!old.exists());
+    }
+}
+
+#[cfg(test)]
+mod album_replaygain_settlement_tests {
+    use super::*;
+
+    async fn seed_two_track_album(
+        db: &sqlx::SqlitePool,
+        dir: &std::path::Path,
+        album_id: i64,
+        retry_count_t2: i64,
+    ) -> (i64, i64, std::path::PathBuf) {
+        sqlx::query(
+            "UPDATE audio_processing_settings SET replay_gain_mode = 'album', target_loudness_lufs = -18.0 WHERE id = 1",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+
+        sqlx::query("INSERT INTO albums (id, title) VALUES (?, 'Test Album')")
+            .bind(album_id)
+            .execute(db)
+            .await
+            .unwrap();
+
+        let t1 = album_id * 10 + 1;
+        let t2 = album_id * 10 + 2;
+        sqlx::query(
+            "INSERT INTO tracks (id, title, album_id) VALUES (?, 'Track 1', ?), (?, 'Track 2', ?)",
+        )
+        .bind(t1)
+        .bind(album_id)
+        .bind(t2)
+        .bind(album_id)
+        .execute(db)
+        .await
+        .unwrap();
+
+        let path1 = dir.join(format!("album_{album_id}_t1.mp3"));
+        std::fs::write(&path1, [0xFFu8, 0xFB, 0x90, 0x00, 1, 2, 3, 4]).unwrap();
+        crate::services::download_replaygain::seed_measurement_for_test(&path1, -12.0, 0.85);
+
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, effective_service, file_size_bytes, file_hash)
+             VALUES (?, ?, 'qobuz', 8, 'initial_hash')",
+        )
+        .bind(t1)
+        .bind(path1.to_string_lossy().to_string())
+        .execute(db)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO download_queue (id, track_id, status, service_name, retry_count)
+             VALUES (?, ?, 'complete', 'qobuz', 0), (?, ?, 'downloading', 'qobuz', ?)",
+        )
+        .bind(t1)
+        .bind(t1)
+        .bind(t2)
+        .bind(t2)
+        .bind(retry_count_t2)
+        .execute(db)
+        .await
+        .unwrap();
+
+        (t1, t2, path1)
+    }
+
+    #[tokio::test]
+    async fn permanent_failure_on_final_track_triggers_album_replaygain_for_siblings() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (t1, q2, _path1) = seed_two_track_album(&db, dir.path(), 50_001, 0).await;
+
+        let worker = DownloadWorker::new(db.clone(), DownloadWorkerState::new(1));
+        worker
+            .mark_permanent_failure(q2, "failed", "RejectedQuality: Track not found on provider")
+            .await;
+
+        let (gain, peak): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT replaygain_album_gain, replaygain_album_peak FROM tracks WHERE id = ?",
+        )
+        .bind(t1)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(gain.as_deref(), Some("-6.00 dB"));
+        assert_eq!(peak.as_deref(), Some("0.850000"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_no_provider_final_track_triggers_album_replaygain_for_siblings() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (t1, q2, _path1) = seed_two_track_album(&db, dir.path(), 50_003, 0).await;
+
+        let worker = DownloadWorker::new(db.clone(), DownloadWorkerState::new(1));
+        worker
+            .mark_no_provider(q2, None, "No provider adapter available")
+            .await;
+
+        let (gain, peak): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT replaygain_album_gain, replaygain_album_peak FROM tracks WHERE id = ?",
+        )
+        .bind(t1)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(gain.as_deref(), Some("-6.00 dB"));
+        assert_eq!(peak.as_deref(), Some("0.850000"));
+    }
+
+    #[tokio::test]
+    async fn retryable_failure_defers_while_exhausted_failure_triggers_album_replaygain() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (t1, q2, _path1) = seed_two_track_album(&db, dir.path(), 50_002, 0).await;
+
+        let worker = DownloadWorker::new(db.clone(), DownloadWorkerState::new(1));
+        // Transient network error with retries remaining -> next_attempt_at IS NOT NULL.
+        worker.mark_failed(q2, "HTTP 503 service unavailable").await;
+
+        let (next_attempt,): (Option<String>,) =
+            sqlx::query_as("SELECT next_attempt_at FROM download_queue WHERE id = ?")
+                .bind(q2)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(
+            next_attempt.is_some(),
+            "transient failure should schedule retry"
+        );
+
+        let gain_after_retryable: Option<String> =
+            sqlx::query_scalar("SELECT replaygain_album_gain FROM tracks WHERE id = ?")
+                .bind(t1)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(
+            gain_after_retryable.is_none(),
+            "retryable failure must not trigger album ReplayGain prematurely"
+        );
+
+        // Now simulate retry budget exhausted on next attempt.
+        sqlx::query(
+            "UPDATE download_queue SET status = 'downloading', retry_count = 100 WHERE id = ?",
+        )
+        .bind(q2)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        worker.mark_failed(q2, "HTTP 503 service unavailable").await;
+
+        let (next_attempt_final,): (Option<String>,) =
+            sqlx::query_as("SELECT next_attempt_at FROM download_queue WHERE id = ?")
+                .bind(q2)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(
+            next_attempt_final.is_none(),
+            "exhausted retry budget must leave next_attempt_at NULL"
+        );
+
+        let gain_after_exhausted: Option<String> =
+            sqlx::query_scalar("SELECT replaygain_album_gain FROM tracks WHERE id = ?")
+                .bind(t1)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(gain_after_exhausted.as_deref(), Some("-6.00 dB"));
     }
 }
