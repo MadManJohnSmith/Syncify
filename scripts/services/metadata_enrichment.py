@@ -5,7 +5,7 @@ import aiohttp
 import asyncio
 import re
 import unicodedata
-from typing import Optional, List, Dict, Any
+from typing import Any
 from dataclasses import dataclass
 import logging
 
@@ -14,33 +14,33 @@ import logging
 class EnrichedMetadata:
     """Additional metadata from external sources."""
     # MusicBrainz data
-    language: Optional[str] = None
-    country: Optional[str] = None
-    recording_location: Optional[str] = None
-    musicbrainz_recording_id: Optional[str] = None
-    musicbrainz_release_id: Optional[str] = None
+    language: str | None = None
+    country: str | None = None
+    recording_location: str | None = None
+    musicbrainz_recording_id: str | None = None
+    musicbrainz_release_id: str | None = None
     
     # Last.fm data
-    mood_tags: Optional[List[str]] = None
-    occasion_tags: Optional[List[str]] = None
-    style_tags: Optional[List[str]] = None
-    lastfm_tags: Optional[List[str]] = None
+    mood_tags: list[str] | None = None
+    occasion_tags: list[str] | None = None
+    style_tags: list[str] | None = None
+    lastfm_tags: list[str] | None = None
     
     # Spotify data
-    bpm: Optional[float] = None
-    key: Optional[str] = None
-    musical_key: Optional[int] = None
-    mode: Optional[int] = None  # 0 = minor, 1 = major
-    time_signature: Optional[int] = None
-    energy: Optional[float] = None
-    danceability: Optional[float] = None
-    valence: Optional[float] = None  # musical positiveness
-    acousticness: Optional[float] = None
-    instrumentalness: Optional[float] = None
-    speechiness: Optional[float] = None
-    liveness: Optional[float] = None
-    loudness: Optional[float] = None
-    spotify_popularity: Optional[int] = None
+    bpm: float | None = None
+    key: str | None = None
+    musical_key: int | None = None
+    mode: int | None = None  # 0 = minor, 1 = major
+    time_signature: int | None = None
+    energy: float | None = None
+    danceability: float | None = None
+    valence: float | None = None  # musical positiveness
+    acousticness: float | None = None
+    instrumentalness: float | None = None
+    speechiness: float | None = None
+    liveness: float | None = None
+    loudness: float | None = None
+    spotify_popularity: int | None = None
 
 
 class MusicBrainzEnricher:
@@ -53,7 +53,7 @@ class MusicBrainzEnricher:
         self.headers = {
             "User-Agent": f"{app_name}/{app_version} ( {contact} )"
         }
-        self.session: Optional[aiohttp.ClientSession] = None
+        self.session: aiohttp.ClientSession | None = None
     
     async def __aenter__(self):
         self.session = aiohttp.ClientSession(headers=self.headers)
@@ -63,7 +63,7 @@ class MusicBrainzEnricher:
         if self.session:
             await self.session.close()
     
-    async def query_by_isrc(self, isrc: str) -> Optional[Dict[str, Any]]:
+    async def query_by_isrc(self, isrc: str) -> dict[str, Any] | None:
         """Query MusicBrainz by ISRC code."""
         if not self.session:
             self.session = aiohttp.ClientSession(headers=self.headers)
@@ -124,14 +124,14 @@ class MusicBrainzEnricher:
                     self.logger.warning(f"MusicBrainz query failed: HTTP {response.status}")
                     return None
                     
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self.logger.warning("MusicBrainz query timeout")
             return None
         except Exception as e:
             self.logger.error(f"MusicBrainz query error: {e}")
             return None
     
-    async def get_recording_details(self, recording_id: str) -> Optional[Dict[str, Any]]:
+    async def get_recording_details(self, recording_id: str) -> dict[str, Any] | None:
         """Get detailed recording information including relationships."""
         if not self.session:
             self.session = aiohttp.ClientSession(headers=self.headers)
@@ -168,7 +168,7 @@ class LastFmEnricher:
     def __init__(self, api_key: str):
         self.api_key = api_key
         self.logger = logging.getLogger(__name__)
-        self.session: Optional[aiohttp.ClientSession] = None
+        self.session: aiohttp.ClientSession | None = None
     
     async def __aenter__(self):
         self.session = aiohttp.ClientSession()
@@ -178,7 +178,7 @@ class LastFmEnricher:
         if self.session:
             await self.session.close()
     
-    async def get_track_tags(self, artist: str, track: str) -> Optional[Dict[str, Any]]:
+    async def get_track_tags(self, artist: str, track: str) -> dict[str, Any] | None:
         """Get track tags from Last.fm."""
         if not self.session:
             self.session = aiohttp.ClientSession()
@@ -283,7 +283,7 @@ class LastFmEnricher:
                     self.logger.warning(f"Last.fm query failed: HTTP {response.status}")
                     return None
                     
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self.logger.warning("Last.fm query timeout")
             return None
         except Exception as e:
@@ -301,8 +301,8 @@ class SpotifyEnricher:
         self.client_id = client_id
         self.client_secret = client_secret
         self.logger = logging.getLogger(__name__)
-        self.session: Optional[aiohttp.ClientSession] = None
-        self.access_token: Optional[str] = None
+        self.session: aiohttp.ClientSession | None = None
+        self.access_token: str | None = None
     
     async def __aenter__(self):
         self.session = aiohttp.ClientSession()
@@ -350,7 +350,7 @@ class SpotifyEnricher:
             self.logger.error(f"Spotify authentication error: {e}")
             return False
     
-    async def search_by_isrc(self, isrc: str) -> Optional[str]:
+    async def search_by_isrc(self, isrc: str) -> str | None:
         """Search for track by ISRC and return Spotify track ID."""
         if not self.access_token:
             await self.authenticate()
@@ -398,7 +398,7 @@ class SpotifyEnricher:
             self.logger.error(f"Spotify search error: {e}")
             return None
     
-    async def get_audio_features(self, track_id: str) -> Optional[Dict[str, Any]]:
+    async def get_audio_features(self, track_id: str) -> dict[str, Any] | None:
         """Get audio features for a track."""
         if not self.access_token:
             await self.authenticate()
@@ -432,7 +432,7 @@ class SpotifyEnricher:
             self.logger.error(f"Spotify audio features error: {e}")
             return None
     
-    async def get_track_info(self, track_id: str) -> Optional[Dict[str, Any]]:
+    async def get_track_info(self, track_id: str) -> dict[str, Any] | None:
         """Get track information including popularity."""
         if not self.access_token:
             await self.authenticate()
@@ -467,7 +467,7 @@ class SpotifyEnricher:
             return None
 
 
-def normalize_album_title(value: Optional[str]) -> str:
+def normalize_album_title(value: str | None) -> str:
     """Normalize an album title for comparison (case/diacritics-free, collapsed whitespace)."""
     if not value:
         return ""
@@ -477,9 +477,9 @@ def normalize_album_title(value: Optional[str]) -> str:
 
 
 def select_release_for_album(
-    releases: List[Dict[str, Any]],
-    album: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
+    releases: list[dict[str, Any]],
+    album: str | None = None,
+) -> dict[str, Any] | None:
     """
     Pick the MusicBrainz release that corresponds to `album`.
 
@@ -509,11 +509,11 @@ def select_release_for_album(
 
 
 async def enrich_metadata(
-    isrc: Optional[str],
+    isrc: str | None,
     artist: str,
     title: str,
-    lastfm_api_key: Optional[str] = None,
-    album: Optional[str] = None
+    lastfm_api_key: str | None = None,
+    album: str | None = None
 ) -> EnrichedMetadata:
     """
     Enrich metadata using MusicBrainz and Last.fm.

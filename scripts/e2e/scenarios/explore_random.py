@@ -15,6 +15,18 @@ IGNORED_CONSOLE_ERRORS = explore.ignored_console()
 TAGS = {"explore"}
 PLATFORMS = {"linux"}  # nocturno en Gallifrey/Linux
 STEPS = 150
+DEFAULT_DETERMINISTIC_SEED = 20261227
+
+
+def resolve_seed(env=None) -> int:
+    """Resuelve la semilla: fija en push/PR para evitar fallos por fecha, rotativa en nocturnos."""
+    source = os.environ if env is None else env
+    override = source.get("SYNCIFY_EXPLORE_SEED")
+    if override:
+        return int(override)
+    if source.get("GITHUB_EVENT_NAME") in ("push", "pull_request"):
+        return DEFAULT_DETERMINISTIC_SEED
+    return int(time.strftime("%Y%m%d"))
 
 
 def seed(session):
@@ -26,7 +38,7 @@ def seed(session):
 
 
 def run(session, app):
-    seed_value = int(os.environ.get("SYNCIFY_EXPLORE_SEED") or time.strftime("%Y%m%d"))
+    seed_value = resolve_seed()
     app.dismiss_hints()
     outcome = explore.explore(session, app, explore.RandomChooser(seed_value), STEPS, app.artifacts)
     (app.artifacts / "coverage.txt").write_text(

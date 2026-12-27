@@ -5681,7 +5681,6 @@ dependencies = [
  "id3",
  "javascriptcore-rs",
  "keyring",
- "lazy_static",
  "libc",
  "md5",
  "metaflac",

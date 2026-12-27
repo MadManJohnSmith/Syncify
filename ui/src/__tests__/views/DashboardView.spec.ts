@@ -189,14 +189,33 @@ describe('DashboardView.vue — empty library', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/accounts')
   })
 
-  it('L-19: offers a three-step setup checklist while there are no accounts or tracks', async () => {
+  it('L-19: offers a three-step setup checklist with completion status and dismissal while there are no accounts or tracks', async () => {
+    localStorage.clear()
+    mockInvoke(baseHandler({
+      get_download_settings: { library_root: '/music/Syncify', download_path: '/music/Syncify' },
+    }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     const checklist = wrapper.get('[data-testid="setup-checklist"]')
     expect(checklist.findAll('li')).toHaveLength(3)
+    expect(checklist.get('[data-testid="setup-service"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-folder"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('true')
+
+    await checklist.get('[data-testid="setup-service"]').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/accounts')
+    await checklist.get('[data-testid="setup-folder"]').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/accounts')
     await checklist.get('[data-testid="setup-location"]').trigger('click')
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=general')
+
+    await checklist.get('[data-testid="setup-checklist-dismiss"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
+    expect(localStorage.getItem('syncify.setupChecklistDismissed.v1')).toBe('true')
+    wrapper.unmount()
+    localStorage.clear()
   })
 
   it('L-19: hides the checklist when there is an account but no tracks yet', async () => {

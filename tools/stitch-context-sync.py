@@ -28,10 +28,11 @@ import statistics
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
+from collections.abc import Callable, Mapping, Sequence
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WORKSPACE = "fe666d9f-c317-4ce1-a201-6ea96b717ec9"
@@ -218,6 +219,31 @@ class CommandResult:
 
 CommandRunner = Callable[[Sequence[str], Path | None], CommandResult]
 
+GH_SECRET_ENV_VARS: tuple[str, ...] = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")
+STITCH_SECRET_ENV_VARS: tuple[str, ...] = ("STITCH_API_KEY",)
+
+
+def scoped_subprocess_env(
+    args: Sequence[str], base_env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Return a copy of the process environment stripped of unrelated credentials.
+
+    - `stitch` invocations omit GitHub tokens (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`).
+    - `gh` invocations omit `STITCH_API_KEY`.
+    - Other subprocesses (e.g. `sccache`) omit both credential families.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    exe = Path(args[0].replace("\\", "/")).stem.lower() if args else ""
+    if exe == "gh":
+        drop: tuple[str, ...] = STITCH_SECRET_ENV_VARS
+    elif exe == "stitch" or "stitch" in exe:
+        drop = GH_SECRET_ENV_VARS
+    else:
+        drop = GH_SECRET_ENV_VARS + STITCH_SECRET_ENV_VARS
+    for var in drop:
+        env.pop(var, None)
+    return env
+
 
 def default_run_cmd(args: Sequence[str], cwd: Path | None = None) -> CommandResult:
     """Execute a subprocess without shell interpolation and capture text output."""
@@ -225,6 +251,7 @@ def default_run_cmd(args: Sequence[str], cwd: Path | None = None) -> CommandResu
         completed = subprocess.run(
             list(args),
             cwd=str(cwd) if cwd is not None else None,
+            env=scoped_subprocess_env(args),
             capture_output=True,
             text=True,
             timeout=120,
@@ -239,10 +266,10 @@ def default_run_cmd(args: Sequence[str], cwd: Path | None = None) -> CommandResu
 
 def _utc_now(now: datetime | None = None) -> datetime:
     if now is None:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     if now.tzinfo is None:
-        return now.replace(tzinfo=timezone.utc)
-    return now.astimezone(timezone.utc)
+        return now.replace(tzinfo=UTC)
+    return now.astimezone(UTC)
 
 
 def _iso_utc(dt: datetime) -> str:

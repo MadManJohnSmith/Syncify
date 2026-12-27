@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Instant;
 
 /// Download status
@@ -1139,9 +1139,7 @@ impl Default for ProgressTracker {
     }
 }
 
-lazy_static::lazy_static! {
-    pub static ref PROGRESS_TRACKER: ProgressTracker = ProgressTracker::new();
-}
+pub static PROGRESS_TRACKER: LazyLock<ProgressTracker> = LazyLock::new(ProgressTracker::new);
 
 #[cfg(test)]
 mod tests {

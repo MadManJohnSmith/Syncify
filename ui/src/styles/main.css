@@ -51,9 +51,11 @@
   --border-strong: oklch(0.4 calc(0.05 * var(--tint-k)) var(--tint-h) / 80%);
   /* Outline of inputs (forms.css): 3:1 on every surface (WCAG 1.4.11). */
   --border-field: oklch(0.62 calc(0.04 * var(--tint-k)) var(--tint-h));
+  /* Interactive control boundary (inputs, selects, textareas, outline buttons): ≥ 3:1 on every surface (WCAG 1.4.11). */
+  --border-control: oklch(0.62 calc(0.04 * var(--tint-k)) var(--tint-h));
   --text-1: oklch(0.95 0.012 var(--tint-h));
-  --text-2: oklch(0.72 0.03 var(--tint-h));
-  --text-3: oklch(0.5 0.025 var(--tint-h));
+  --text-2: oklch(0.76 0.03 var(--tint-h));
+  --text-3: oklch(0.65 0.025 var(--tint-h));
   --accent: oklch(0.66 calc(0.2 * var(--tint-k)) var(--tint-h));
   --accent-hover: oklch(0.71 calc(0.19 * var(--tint-k)) var(--tint-h));
   --accent-soft: oklch(0.66 calc(0.2 * var(--tint-k)) var(--tint-h) / 14%);
@@ -92,8 +94,8 @@
   --border-hover: #64748b;
   --border-strong: #7d8ba1;
   --text-1: #f8fafc;
-  --text-2: #a6b4c9;
-  --text-3: #7d8ba1;
+  --text-2: #b9c6da;
+  --text-3: #9faec5;
   --accent: #9781d9;
   --accent-hover: #a691e8;
   --accent-soft: rgba(128, 105, 191, 0.16);
@@ -112,6 +114,7 @@
   --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
   --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
   --border-field: #8e9cb2;
+  --border-control: #8e9cb2;
 }
 
 /* ---------- Tinta: graphite ink, cool slate accent ----------
@@ -129,8 +132,8 @@
   --border-hover: #6e6e78;
   --border-strong: #7d7d87;
   --text-1: #f2f2f5;
-  --text-2: #9b9ba4;
-  --text-3: #6e6e78;
+  --text-2: #b5b5be;
+  --text-3: #9999a3;
   --accent-ink: var(--accent);
   --accent: #9cb0cc;
   --accent-hover: #b3c3da;
@@ -148,6 +151,7 @@
   --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
   --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
   --border-field: #7d7d87;
+  --border-control: #7d7d87;
 }
 
 /* ---------- Consola: amber over neutral charcoal ---------- */
@@ -161,7 +165,7 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-1: #f2f2f4;
   --text-2: #9c9ca7;
-  --text-3: #5e5e69;
+  --text-3: #8a8a95;
   --accent-ink: var(--accent);
   --accent: #ffb224;
   --accent-hover: #ffc24d;
@@ -181,6 +185,7 @@
   --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.4);
   --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.55);
   --border-field: #76767f;
+  --border-control: #76767f;
 }
 
 /* ---------- Riso: warm paper, two inks (cobalt blue / now-playing pink) ---------- */
@@ -193,8 +198,8 @@
   --border: rgba(27, 36, 56, 0.14);
   --border-strong: rgba(27, 36, 56, 0.34);
   --text-1: #1b2438;
-  --text-2: #576074;
-  --text-3: #6e7688;
+  --text-2: #434c61;
+  --text-3: #5f6678;
   --accent: #2f5bff;
   --accent-hover: #244ae0;
   --accent-ink: #244ae0;
@@ -215,6 +220,7 @@
   --shadow-card: 0 2px 0 rgba(63, 48, 24, 0.10);
   --shadow-pop: 0 16px 40px rgba(63, 48, 24, 0.18);
   --border-field: #6e7688;
+  --border-control: #6e7688;
 }
 
 /* Service palettes: their own surface, ink, accent, status colors and heart,
@@ -222,11 +228,12 @@
 [data-theme="spotify"] {
   --bg-base: #101713; --bg-shell: #0b110e; --surface-1: #19241c;
   --surface-2: #263b2b; --border: #395440; --border-strong: #598466;
-  --text-1: #f2fff4; --text-2: #b2cdb8; --text-3: #829d89;
+  --text-1: #f2fff4; --text-2: #b2cdb8; --text-3: #8ba792;
   --accent-ink: var(--accent);
   --accent: #1ed760; --accent-hover: #53ef85; --accent-soft: #1ed76025;
   --on-accent: #06120a; --prog: #1ed760;
   --border-field: #76a886;
+  --border-control: #76a886;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -234,10 +241,11 @@
 [data-theme="apple_music"] {
   --bg-base: #171014; --bg-shell: #110d11; --surface-1: #261a22;
   --surface-2: #382632; --border: #593b4c; --border-strong: #80546d;
-  --text-1: #fff2f6; --text-2: #d0abbc; --text-3: #a0788c;
+  --text-1: #fff2f6; --text-2: #d0abbc; --text-3: #b1889c;
   --accent-ink: #ff8ea2; --accent: #ff5574; --accent-hover: #ff8095; --accent-soft: #ff557426;
   --on-accent: #23070d; --prog: #ff5574;
   --border-field: #a87890;
+  --border-control: #a87890;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -245,11 +253,12 @@
 [data-theme="tidal"] {
   --bg-base: #071619; --bg-shell: #061012; --surface-1: #10272b;
   --surface-2: #1a3b40; --border: #30575e; --border-strong: #457b83;
-  --text-1: #eeffff; --text-2: #a9d3d7; --text-3: #739fa5;
+  --text-1: #eeffff; --text-2: #a9d3d7; --text-3: #7ba8ae;
   --accent-ink: var(--accent);
   --accent: #4bdbe6; --accent-hover: #83f0f3; --accent-soft: #4bdbe626;
   --on-accent: #042124; --prog: #4bdbe6;
   --border-field: #5f9ca4;
+  --border-control: #5f9ca4;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -257,10 +266,11 @@
 [data-theme="qobuz"] {
   --bg-base: #0c1427; --bg-shell: #090f20; --surface-1: #172542;
   --surface-2: #22365d; --border: #3c5582; --border-strong: #5774a9;
-  --text-1: #f1f5ff; --text-2: #afbfdf; --text-3: #8194b8;
+  --text-1: #f1f5ff; --text-2: #afbfdf; --text-3: #8ea2c6;
   --accent-ink: #a0c1ff; --accent: #79a7ff; --accent-hover: #a4c5ff; --accent-soft: #79a7ff26;
   --on-accent: #081736; --prog: #79a7ff;
   --border-field: #7390c6;
+  --border-control: #7390c6;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -268,10 +278,11 @@
 [data-theme="deezer"] {
   --bg-base: #181022; --bg-shell: #120c1b; --surface-1: #271a38;
   --surface-2: #392650; --border: #59406f; --border-strong: #80609a;
-  --text-1: #faf2ff; --text-2: #cdb4de; --text-3: #a087b1;
+  --text-1: #faf2ff; --text-2: #cdb4de; --text-3: #a78eb9;
   --accent-ink: #d7aefa; --accent: #c488f7; --accent-hover: #dcacff; --accent-soft: #c488f726;
   --on-accent: #220d32; --prog: #c488f7;
   --border-field: #9d7ebb;
+  --border-control: #9d7ebb;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -279,10 +290,11 @@
 [data-theme="soundcloud"] {
   --bg-base: #20140e; --bg-shell: #180f0b; --surface-1: #302017;
   --surface-2: #493022; --border: #694832; --border-strong: #936447;
-  --text-1: #fff6ed; --text-2: #d9bca4; --text-3: #aa8971;
+  --text-1: #fff6ed; --text-2: #d9bca4; --text-3: #ba9980;
   --accent-ink: #ffa96f; --accent: #ff8a3d; --accent-hover: #ffad73; --accent-soft: #ff8a3d26;
   --on-accent: #2c1105; --prog: #ff8a3d;
   --border-field: #b3836a;
+  --border-control: #b3836a;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -300,6 +312,7 @@
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
   --color-line-field: var(--border-field);
+  --color-line-control: var(--border-control);
   --color-ink: var(--text-1);
   --color-ink-2: var(--text-2);
   --color-ink-3: var(--text-3);
@@ -377,6 +390,14 @@
     @apply bg-surface text-ink;
   }
 
+  /* WCAG 2.2 SC 1.4.11: bordered native form controls inherit a ≥ 3:1 border
+     color by default while keeping decorative dividers on --border. */
+  input:not([type="range"]),
+  select,
+  textarea {
+    border-color: var(--border-control);
+  }
+
   .glass-panel {
     background: color-mix(in srgb, var(--surface-1) 72%, transparent);
     border: 1px solid var(--border);
@@ -386,6 +407,22 @@
   /* Merged from the preexisting base: Material Symbols filled variant */
   .material-symbols-filled {
     font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  }
+
+  /* WCAG 2.2 SC 2.4.7 & SC 1.4.11: two-color keyboard focus indicator using
+     native CSS outline (preserved in forced-colors mode and render-lite mode). */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--bg-base);
+  }
+
+  /* WCAG 2.2 SC 2.4.11: keep keyboard-focused controls clear of the fixed
+     StatusBar when scrolled into view. */
+  #page-content,
+  #page-content [class*='overflow-y-auto'],
+  #page-content [class*='overflow-auto'] {
+    scroll-padding-bottom: calc(var(--status-bar-h, 48px) + 12px);
   }
 }
 

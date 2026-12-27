@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .audio import AudioStack, env_with_runtime
-from .client import App, Bridge, BridgeError
+from .client import App, Bridge, BridgeError, WAIT_EVAL_TIMEOUT_S
 
 APP_ID = "com.syncify.app"
 WINDOWS = sys.platform == "win32"
@@ -113,7 +113,7 @@ class Session:
             return conn.execute(sql, params).fetchall()
 
     # -- ciclo de vida ----------------------------------------------------
-    def __enter__(self) -> "Session":
+    def __enter__(self) -> Session:
         self.start()
         return self
 
@@ -279,19 +279,23 @@ class Session:
     def _wait_ready(self, deadline: float) -> None:
         assert self._bridge is not None and self.app is not None
         while True:
+            remaining = deadline - time.monotonic()
+            attempt_timeout = max(0.05, min(WAIT_EVAL_TIMEOUT_S, remaining))
             try:
                 windows = self._bridge.call("windows")
                 if any(w["label"] == "main" for w in windows) and self.app.eval(
-                    "return document.readyState === 'complete' && !!document.querySelector('#app *')"
+                    "return document.readyState === 'complete' && !!document.querySelector('#app *')",
+                    timeout=attempt_timeout,
                 ):
                     return
             except BridgeError:
                 pass
             if self._proc and self._proc.poll() is not None:
                 raise SessionError(f"la app terminó antes de pintar; ver {self.terminal_log}")
-            if time.monotonic() > deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise SessionError("la ventana principal no llegó a pintar la UI")
-            time.sleep(0.3)
+            time.sleep(min(0.3, remaining))
 
     def _wait_interactive(self, deadline: float) -> None:
         """Espera a que la splash de arranque se retire de la vista.
@@ -306,12 +310,16 @@ class Session:
         """
         assert self._bridge is not None and self.app is not None
         while True:
+            remaining = deadline - time.monotonic()
+            attempt_timeout = max(0.05, min(WAIT_EVAL_TIMEOUT_S, remaining))
             try:
                 state = self.app.eval("""
                   const splash = document.querySelector('.splash-screen');
                   if (!splash) return {ready: true};
                   const error = splash.querySelector('[data-testid="splash-error"]');
-                  return error ? {error: error.innerText} : {ready: false};""")
+                  return error ? {error: error.innerText} : {ready: false};""",
+                  timeout=attempt_timeout,
+                )
                 if state and state.get("ready"):
                     self._skip_onboarding()
                     return
@@ -322,9 +330,10 @@ class Session:
                 pass
             if self._proc and self._proc.poll() is not None:
                 raise SessionError(f"la app terminó antes de retirar la splash; ver {self.terminal_log}")
-            if time.monotonic() > deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise SessionError("la splash de arranque no se retiró")
-            time.sleep(0.3)
+            time.sleep(min(0.3, remaining))
 
     def _skip_onboarding(self) -> None:
         """Salta el asistente de primer arranque (perfil sin cuentas): tapa toda la app.

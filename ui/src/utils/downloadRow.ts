@@ -229,6 +229,7 @@ export function toDownloadRow(item: EnrichedQueueItem, status: RowStatus, contex
                   service: service ? formatServiceName(service) : 'Provider',
                   requested: requestedLabel,
                   message: item.error_message,
+                  detail: item.failure_detail,
               })
             : null
     const missing = status === 'complete' && Boolean(item.missing_since)

@@ -99,14 +99,71 @@ describe('serviceBadges (compartidas con Biblioteca)', () => {
 })
 
 describe('clases de fallo del backend', () => {
-  // Las que persiste worker.rs. Una sin texto propio cae en «Unexpected error».
-  it.each([
+  // Todas las clases que persiste worker.rs (`failure_class_for` y `permanent_failure_class_for`).
+  // Una sin texto propio cae en «Unexpected error».
+  const ALL_BACKEND_CLASSES = [
     'auth_invalid', 'auth_refreshable', 'entitlement_denied', 'rejected_quality', 'region_restricted',
     'unavailable_from_provider', 'rate_limited', 'temporary_network_failure', 'network_exhausted', 'timeout',
-    'malformed_provider_payload', 'qobuz_preview_payload', 'identity_conflict', 'metadata_resolution_failed',
-    'audio_validation_failed', 'delivery_verification_failed', 'file_verification_failed', 'tagging_failed',
-    'filesystem_failed', 'database_failed', 'internal_error', 'no_downloadable_source', 'account_unavailable',
-  ])('%s tiene su texto', (failureClass) => {
-    expect(describeFailure(failureClass, { service: 'Tidal', requested: 'Lossless' }).title).not.toMatch(/^Unexpected error/)
+    'malformed_provider_payload', 'qobuz_preview_payload', 'identity_conflict', 'needs_review',
+    'metadata_resolution_failed', 'audio_validation_failed', 'delivery_verification_failed',
+    'file_verification_failed', 'tagging_failed', 'filesystem_failed', 'database_failed',
+    'repair_input_changed', 'cancelled', 'internal_error', 'no_downloadable_source',
+    'account_unavailable', 'no_provider',
+  ]
+
+  it.each(ALL_BACKEND_CLASSES)('%s tiene su texto en lenguaje claro sin remitir al detalle técnico', (failureClass) => {
+    const info = describeFailure(failureClass, { service: 'Tidal', requested: 'Lossless' })
+    expect(info.title).not.toMatch(/^Unexpected error/)
+    expect(info.what.toLowerCase()).not.toContain('technical detail')
+    expect(info.todo.toLowerCase()).not.toContain('technical detail')
+  })
+
+  it('ninguna guía de grupo remite al detalle técnico', () => {
+    for (const guide of Object.values(CAUSE_GUIDE)) {
+      expect(guide.what.toLowerCase()).not.toContain('technical detail')
+      expect(guide.todo.toLowerCase()).not.toContain('technical detail')
+    }
+  })
+
+  it('muestra el detalle estructurado del backend inline y cae con gracia en filas legacy sin detalle', () => {
+    const verificationWithDetail = describeFailure('delivery_verification_failed', {
+      service: 'Qobuz',
+      requested: 'Lossless',
+      detail: {
+        kind: 'delivery_verification',
+        summary: 'The downloaded file failed multiple verification checks.',
+        reasons: [
+          "The track's recording code (ISRC) does not match your library entry.",
+          'Track duration mismatch (downloaded 180.0s vs expected 215.5s).',
+        ],
+      },
+    })
+    expect(verificationWithDetail.what).toBe('The downloaded file failed multiple verification checks.')
+    expect(verificationWithDetail.reasons).toHaveLength(2)
+
+    const verificationLegacy = describeFailure('delivery_verification_failed', {
+      service: 'Qobuz',
+      requested: 'Lossless',
+      detail: null,
+    })
+    expect(verificationLegacy.what).toContain('did not match the expected track')
+    expect(verificationLegacy.reasons).toBeUndefined()
+
+    const dbWithDetail = describeFailure('database_failed', {
+      service: 'Qobuz',
+      requested: 'Lossless',
+      detail: {
+        kind: 'database_write',
+        summary: 'Syncify could not save this download to the library database because the disk is full.',
+      },
+    })
+    expect(dbWithDetail.what).toContain('disk is full')
+
+    const repairChanged = describeFailure('repair_input_changed', {
+      service: 'Tidal',
+      requested: 'Lossless',
+    })
+    expect(repairChanged.title).toBe('Track file changed before completion')
+    expect(repairChanged.actions).toEqual(['retry'])
   })
 })

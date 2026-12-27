@@ -114,9 +114,10 @@ import AppBadge from '@/components/ui/AppBadge.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS, type IconName } from '@/design/icons'
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useTablist } from '@/composables/useTablist'
 import { useRoute } from 'vue-router'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { settingsApi } from '@/api/settings'
 import { resetSaveStatus, useSaveStatus } from '@/api/saveStatus'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
@@ -239,11 +240,18 @@ const groupTabs = useTablist<CategoryGroup>({
   idPrefix: 'settings-groups',
 })
 
-watch(() => route?.query?.tab || route?.query?.category, (newTab) => {
-  if (typeof newTab === 'string' && settingsCategories.some(c => c.id === newTab)) {
-    activeCategory.value = newTab
+function applySettingsTabQuery(values: Record<'tab' | 'category', string | null>) {
+  const requested = values.tab || values.category
+  if (!requested) return
+  const target = settingsCategories.find(c => c.id === requested)
+  if (!target) return
+  activeCategory.value = target.id
+  if (activeGroup.value !== 'all' && activeGroup.value !== target.group) {
+    activeGroup.value = target.group
   }
-})
+}
+
+useRouteQuery(['tab', 'category'], applySettingsTabQuery)
 
 const activeCategoryName = computed(() => {
   return settingsCategories.find(c => c.id === activeCategory.value)?.name || 'Settings'

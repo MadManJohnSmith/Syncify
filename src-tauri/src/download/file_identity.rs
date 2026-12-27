@@ -70,21 +70,16 @@ pub fn choose_destination(
         .unwrap_or_default()
 }
 
-/// ISRC en forma comparable: sin espacios ni guiones y en mayúsculas.
-fn normalize_isrc(isrc: &str) -> String {
-    isrc.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_uppercase())
-        .collect()
-}
-
 /// `true` si ambos ISRC existen y son la misma grabación. Sin ISRC de alguno
 /// de los lados no se puede afirmar nada.
 pub fn same_isrc(existing: Option<&str>, wanted: Option<&str>) -> bool {
-    match (existing.map(normalize_isrc), wanted.map(normalize_isrc)) {
-        (Some(a), Some(b)) => !a.is_empty() && a == b,
-        _ => false,
-    }
+    matches!(
+        (
+            crate::services::library_values::canonical_isrc(existing),
+            crate::services::library_values::canonical_isrc(wanted),
+        ),
+        (Some(a), Some(b)) if a == b
+    )
 }
 
 /// Si el fichero de `path` es la misma grabación que se va a escribir (mismo
@@ -409,6 +404,7 @@ mod tests {
         assert!(!same_isrc(None, Some("USRC17607839")));
         assert!(!same_isrc(Some("USRC17607839"), None));
         assert!(!same_isrc(Some("--"), Some("")));
+        assert!(!same_isrc(Some("--"), Some("--")));
     }
 
     /// #848: tras un crash el FLAC final quedó en su ruta sin fila en el

@@ -54,42 +54,47 @@ class TestPlaylistBridgeHygiene(unittest.TestCase):
         ]
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            json_file = Path(tmpdir) / "playlist.json"
+            allowed_dir = Path(tmpdir) / "com.syncify.app"
+            allowed_dir.mkdir(parents=True, exist_ok=True)
+            json_file = allowed_dir / "playlist.json"
             json_file.write_text(json.dumps({"tracks": sample_tracks}), encoding="utf-8")
 
-            # Test M3U export
-            out_m3u = Path(tmpdir) / "exported.m3u"
-            res_m3u = playlist_bridge.export_playlist_data(
-                service="local",
-                playlist_id=str(json_file),
-                format_type="m3u",
-                output_path=str(out_m3u),
-            )
+            from unittest.mock import patch
 
-            self.assertEqual(res_m3u["format"], "m3u")
-            self.assertEqual(res_m3u["track_count"], 2)
-            self.assertTrue(out_m3u.is_file())
-            content_m3u = out_m3u.read_text(encoding="utf-8")
-            self.assertIn("#EXTM3U", content_m3u)
-            self.assertIn("#EXTINF:120,Artist A - Song One", content_m3u)
-            self.assertIn("/path/to/song_one.flac", content_m3u)
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmpdir}):
+                # Test M3U export
+                out_m3u = allowed_dir / "exported.m3u"
+                res_m3u = playlist_bridge.export_playlist_data(
+                    service="local",
+                    playlist_id=str(json_file),
+                    format_type="m3u",
+                    output_path=str(out_m3u),
+                )
 
-            # Test M3U8 export
-            out_m3u8 = Path(tmpdir) / "exported.m3u8"
-            res_m3u8 = playlist_bridge.export_playlist_data(
-                service="local",
-                playlist_id=str(json_file),
-                format_type="m3u8",
-                output_path=str(out_m3u8),
-            )
+                self.assertEqual(res_m3u["format"], "m3u")
+                self.assertEqual(res_m3u["track_count"], 2)
+                self.assertTrue(out_m3u.is_file())
+                content_m3u = out_m3u.read_text(encoding="utf-8")
+                self.assertIn("#EXTM3U", content_m3u)
+                self.assertIn("#EXTINF:120,Artist A - Song One", content_m3u)
+                self.assertIn("/path/to/song_one.flac", content_m3u)
 
-            self.assertEqual(res_m3u8["format"], "m3u8")
-            self.assertEqual(res_m3u8["track_count"], 2)
-            self.assertTrue(out_m3u8.is_file())
-            content_m3u8 = out_m3u8.read_text(encoding="utf-8")
-            self.assertIn("#EXTM3U", content_m3u8)
-            self.assertIn("#EXTINF:200,Artist B - Song Two", content_m3u8)
-            self.assertIn("/path/to/song_two.flac", content_m3u8)
+                # Test M3U8 export
+                out_m3u8 = allowed_dir / "exported.m3u8"
+                res_m3u8 = playlist_bridge.export_playlist_data(
+                    service="local",
+                    playlist_id=str(json_file),
+                    format_type="m3u8",
+                    output_path=str(out_m3u8),
+                )
+
+                self.assertEqual(res_m3u8["format"], "m3u8")
+                self.assertEqual(res_m3u8["track_count"], 2)
+                self.assertTrue(out_m3u8.is_file())
+                content_m3u8 = out_m3u8.read_text(encoding="utf-8")
+                self.assertIn("#EXTM3U", content_m3u8)
+                self.assertIn("#EXTINF:200,Artist B - Song Two", content_m3u8)
+                self.assertIn("/path/to/song_two.flac", content_m3u8)
 
     def test_export_local_sqlite_db_playlist(self):
         """Ensure local playlists stored in SQLite database export cleanly to M3U."""
@@ -186,10 +191,14 @@ class TestPlaylistBridgeHygiene(unittest.TestCase):
         ]
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            json_file = Path(tmpdir) / "cli_playlist.json"
+            allowed_dir = Path(tmpdir) / "com.syncify.app"
+            allowed_dir.mkdir(parents=True, exist_ok=True)
+            json_file = allowed_dir / "cli_playlist.json"
             json_file.write_text(json.dumps({"tracks": sample_tracks}), encoding="utf-8")
 
-            # Execute CLI command
+            # Execute CLI command with XDG_DATA_HOME pointing at the temp root
+            env = os.environ.copy()
+            env["XDG_DATA_HOME"] = tmpdir
             cmd = [
                 python_executable(),
                 str(self.scripts_dir / "playlist_bridge.py"),
@@ -199,7 +208,7 @@ class TestPlaylistBridgeHygiene(unittest.TestCase):
                 "--format",
                 "m3u",
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True)
+            proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
 
             self.assertEqual(
                 proc.returncode,
