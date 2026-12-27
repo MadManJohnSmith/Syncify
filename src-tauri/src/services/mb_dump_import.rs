@@ -73,13 +73,22 @@ pub async fn start_import(
     progress_tx: UnboundedSender<ImportProgress>,
 ) -> Result<ImportCounts, String> {
     let path = dump_path.as_ref();
-    let metadata = tokio::fs::metadata(path)
+    let symlink_meta = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|e| format!("dump metadata: {e}"))?;
+    if symlink_meta.file_type().is_symlink() {
+        return Err("dump path cannot be a symbolic link".into());
+    }
+    let canonical_path = tokio::fs::canonicalize(path)
+        .await
+        .map_err(|e| format!("dump canonicalize: {e}"))?;
+    let metadata = tokio::fs::metadata(&canonical_path)
         .await
         .map_err(|e| format!("dump metadata: {e}"))?;
     if !metadata.is_file() {
         return Err("dump path is not a file".into());
     }
-    let path_text = path.to_string_lossy().into_owned();
+    let path_text = canonical_path.to_string_lossy().into_owned();
     let timestamp = metadata
         .modified()
         .map_err(|e| e.to_string())?
@@ -94,8 +103,16 @@ pub async fn start_import(
             // A complete first pass supplies the expected count. The second pass checks
             // each row's layout, then commits only complete 10k chunks; the tail is
             // committed only after a clean child exit and an exact row-count match.
-            let expected = count_table(path, table).await?;
-            let actual = import_table(path, table, expected, db, &progress_tx, &mut counts).await?;
+            let expected = count_table(&canonical_path, table).await?;
+            let actual = import_table(
+                &canonical_path,
+                table,
+                expected,
+                db,
+                &progress_tx,
+                &mut counts,
+            )
+            .await?;
             if actual != expected {
                 return Err(format!("{table}: expected {expected} rows, got {actual}"));
             }
@@ -138,6 +155,10 @@ async fn write_state(
 #[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 fn command(path: &Path, table: &str) -> tokio::process::Command {
     let mut cmd = crate::cmd_utils::create_tokio_command("tar");
+    // GNU tar treats archive paths containing ':' before '/' as remote rsh/rmt targets unless
+    // `--force-local` is passed. Windows ships bsdtar (`tar.exe`), which rejects `--force-local`.
+    #[cfg(not(windows))]
+    cmd.arg("--force-local");
     cmd.arg("-xjOf")
         .arg(path)
         .arg(format!("mbdump/{table}"))
@@ -370,4 +391,35 @@ async fn commit_chunk(db: &SqlitePool, table: &str, rows: &[String]) -> Result<(
     tx.commit()
         .await
         .map_err(|e| format!("{table} commit: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command;
+    use std::path::Path;
+
+    #[test]
+    fn command_enforces_local_tar_archive_handling() {
+        let cmd = command(Path::new("/tmp/127.0.0.1:mbdump.tar.bz2"), "recording");
+        let args: Vec<_> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        #[cfg(not(windows))]
+        assert_eq!(
+            args,
+            vec![
+                "--force-local",
+                "-xjOf",
+                "/tmp/127.0.0.1:mbdump.tar.bz2",
+                "mbdump/recording",
+            ]
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            args,
+            vec!["-xjOf", "/tmp/127.0.0.1:mbdump.tar.bz2", "mbdump/recording"]
+        );
+    }
 }

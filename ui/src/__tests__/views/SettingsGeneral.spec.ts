@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import SettingsGeneral from '../../views/settings/SettingsGeneral.vue'
+import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 import { open } from '@tauri-apps/plugin-dialog'
 
@@ -118,5 +119,65 @@ describe('SettingsGeneral.vue & PathSelector Integration', () => {
     expect(batch).toBeDefined()
     const settings = (batch?.[1] as { settings?: Record<string, string> })?.settings ?? {}
     expect(settings.db_location).toBeUndefined()
+  })
+
+  it('shows a persistent retryable error toast when resetting download directory fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { clearAllHistory, toasts, dismiss } = useToast()
+    clearAllHistory()
+    toasts.value.forEach(t => dismiss(t.id))
+
+    let resetCalls = 0
+    let savedDownloadDir: string | undefined
+    mockInvoke((command, args) => {
+      if (command === 'get_default_download_path') {
+        resetCalls++
+        if (resetCalls === 1) throw new Error('Default path unavailable')
+        return 'C:\\Users\\User\\Music\\Syncify'
+      }
+      if (command === 'validate_directory_path') {
+        return {
+          valid: true,
+          exists: true,
+          is_dir: true,
+          is_writable: true,
+          available_bytes: 10000000000,
+          drive_mounted: true,
+          canonical_path: 'C:\\Users\\User\\Music\\Syncify',
+          error_message: null,
+        }
+      }
+      if (command === 'get_kv_settings') return {}
+      if (command === 'save_settings_batch') {
+        savedDownloadDir = (args as { settings?: Record<string, string> })?.settings?.download_dir
+        return null
+      }
+      if (command === 'update_folder_settings') return null
+      return null
+    })
+
+    const wrapper = mount(SettingsGeneral)
+    await flushPromises()
+    resetCalls = 0
+
+    const resetBtn = wrapper.findAll('button').find(b => b.attributes('title')?.toLowerCase().includes('reset') || b.text().toLowerCase().includes('reset'))
+    expect(resetBtn).toBeDefined()
+    await resetBtn!.trigger('click')
+    await flushPromises()
+
+    expect(resetCalls).toBe(1)
+    expect(toasts.value).toHaveLength(1)
+    expect(toasts.value[0].type).toBe('error')
+    expect(toasts.value[0].autoDismiss).toBe(false)
+    expect(toasts.value[0].description).toBe('Default path unavailable')
+    expect(toasts.value[0].actions?.[0]?.kind).toBe('retry')
+
+    await toasts.value[0].actions?.[0]?.handler()
+    await flushPromises()
+    expect(resetCalls).toBeGreaterThanOrEqual(2)
+    expect(savedDownloadDir).toBe('C:\\Users\\User\\Music\\Syncify')
+
+    errorSpy.mockRestore()
+    wrapper.unmount()
   })
 })

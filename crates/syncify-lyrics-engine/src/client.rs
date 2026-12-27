@@ -232,11 +232,18 @@ impl LyricsClient {
         {
             return true;
         }
+        // Las respuestas solo por líneas (Spotify) se juzgan con todas ellas.
+        let all_lines = lyrics
+            .lines
+            .iter()
+            .map(|line| line.words.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         let content = lyrics
             .plain_lyrics
             .as_deref()
             .or(lyrics.elrc_content.as_deref())
-            .or_else(|| lyrics.lines.first().map(|line| line.words.as_str()));
+            .or_else(|| (!all_lines.is_empty()).then_some(all_lines.as_str()));
         // S-08: `match` rejects only when both the title and the lyrics show a
         // language on their own evidence and the two differ.
         if lang.eq_ignore_ascii_case("match") {
