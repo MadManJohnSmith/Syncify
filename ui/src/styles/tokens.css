@@ -43,7 +43,11 @@
   --type-title-md: clamp(13px, 0.972vw, 15px);
   --type-label-sm: clamp(10px, 0.65vw, 11px);
 
-  /* Content and shell geometry (density never changes these). */
+  /* Content and shell geometry (density never changes these).
+     Canonical `page-content` container-query breakpoints:
+       <= 599px  narrow / phone
+       <= 859px  tablet / 1024px window with expanded sidebar
+       <= 1000px compact desktop */
   --content-max: 1440px;
   --shell-header-h: 64px;
   --shell-progress-h: 4px;
@@ -70,7 +74,7 @@
   --toast-w: 360px;
   --toast-radius: var(--radius-md);
   --toast-offset-right: var(--space-4);
-  --toast-offset-bottom: calc(var(--shell-status-h) + var(--space-3));
+  --toast-offset-bottom: calc(var(--status-bar-h, var(--shell-status-h)) + var(--space-3));
   --popover-radius: var(--radius-lg);
   --popover-pad: var(--space-4);
   --selection-bar-radius: var(--radius-lg);

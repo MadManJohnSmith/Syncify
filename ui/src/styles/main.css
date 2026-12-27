@@ -38,7 +38,7 @@
   --border-hover: var(--border-strong);
   /* Accent ink (eyebrows, icon tints) and accent tint (icon tiles, selected
      rows). Themes without their own use the accent and its soft wash. */
-  --accent-ink: var(--accent);
+  --accent-ink: oklch(0.76 calc(0.15 * var(--tint-k)) var(--tint-h));
   --accent-tint: var(--accent-soft);
   /* Brand mark (components/ui/BrandMark.vue). The two facets keep the
      brand's red and sky in every dark theme; the seam and the name follow
@@ -102,10 +102,10 @@
   --accent-ink: #cdc0e8;
   --accent-tint: rgba(55, 30, 114, 0.6);
   --on-accent: #000000;
-  --ok: #34d399;
+  --ok: #36d69c;
   --warn: #fbbf24;
   --error: #fca5a5;
-  --info: #38bdf8;
+  --info: #62cbfa;
   --heart: #cdc0e8;
   --aura: linear-gradient(90deg, #8069bf, #cdc0e8);
   --glow: 0 -20px 50px rgba(128, 105, 191, 0.1);
@@ -134,11 +134,12 @@
   --text-1: #f2f2f5;
   --text-2: #9b9ba4;
   --text-3: #6e6e78;
+  --accent-ink: var(--accent);
   --accent: #9cb0cc;
   --accent-hover: #b3c3da;
   --accent-soft: rgba(156, 176, 204, 0.14);
   --on-accent: #111318;
-  --ok: #10b981;
+  --ok: #12bc84;
   --warn: #f0c674;
   --error: #ffb4ab;
   --info: #38bdf8;
@@ -165,6 +166,7 @@
   --text-1: #f2f2f4;
   --text-2: #9c9ca7;
   --text-3: #5e5e69;
+  --accent-ink: var(--accent);
   --accent: #ffb224;
   --accent-hover: #ffc24d;
   --accent-soft: rgba(255, 178, 36, 0.13);
@@ -203,9 +205,9 @@
   --accent-ink: #244ae0;
   --accent-soft: rgba(47, 91, 255, 0.10);
   --on-accent: #fffaf0;
-  --ok: #08703f;
-  --warn: #b43b0b;
-  --error: #c81e1e;
+  --ok: #076538;
+  --warn: #a13408;
+  --error: #b21818;
   --info: #244ae0;
   --quality-gold: #875000;
   --quality-silver: #334155;
@@ -227,6 +229,7 @@
   --bg-base: #101713; --bg-shell: #0b110e; --surface-1: #19241c;
   --surface-2: #263b2b; --border: #395440; --border-strong: #598466;
   --text-1: #f2fff4; --text-2: #b2cdb8; --text-3: #829d89;
+  --accent-ink: var(--accent);
   --accent: #1ed760; --accent-hover: #53ef85; --accent-soft: #1ed76025;
   --on-accent: #06120a; --prog: #1ed760;
   --border-field: #76a886;
@@ -239,7 +242,7 @@
   --bg-base: #171014; --bg-shell: #110d11; --surface-1: #261a22;
   --surface-2: #382632; --border: #593b4c; --border-strong: #80546d;
   --text-1: #fff2f6; --text-2: #d0abbc; --text-3: #a0788c;
-  --accent: #ff5574; --accent-hover: #ff8095; --accent-soft: #ff557426;
+  --accent-ink: #ff8ea2; --accent: #ff5574; --accent-hover: #ff8095; --accent-soft: #ff557426;
   --on-accent: #23070d; --prog: #ff5574;
   --border-field: #a87890;
   --border-control: #a87890;
@@ -251,6 +254,7 @@
   --bg-base: #071619; --bg-shell: #061012; --surface-1: #10272b;
   --surface-2: #1a3b40; --border: #30575e; --border-strong: #457b83;
   --text-1: #eeffff; --text-2: #a9d3d7; --text-3: #739fa5;
+  --accent-ink: var(--accent);
   --accent: #4bdbe6; --accent-hover: #83f0f3; --accent-soft: #4bdbe626;
   --on-accent: #042124; --prog: #4bdbe6;
   --border-field: #5f9ca4;
@@ -263,7 +267,7 @@
   --bg-base: #0c1427; --bg-shell: #090f20; --surface-1: #172542;
   --surface-2: #22365d; --border: #3c5582; --border-strong: #5774a9;
   --text-1: #f1f5ff; --text-2: #afbfdf; --text-3: #8194b8;
-  --accent: #79a7ff; --accent-hover: #a4c5ff; --accent-soft: #79a7ff26;
+  --accent-ink: #a0c1ff; --accent: #79a7ff; --accent-hover: #a4c5ff; --accent-soft: #79a7ff26;
   --on-accent: #081736; --prog: #79a7ff;
   --border-field: #7390c6;
   --border-control: #7390c6;
@@ -275,7 +279,7 @@
   --bg-base: #181022; --bg-shell: #120c1b; --surface-1: #271a38;
   --surface-2: #392650; --border: #59406f; --border-strong: #80609a;
   --text-1: #faf2ff; --text-2: #cdb4de; --text-3: #a087b1;
-  --accent: #c488f7; --accent-hover: #dcacff; --accent-soft: #c488f726;
+  --accent-ink: #d7aefa; --accent: #c488f7; --accent-hover: #dcacff; --accent-soft: #c488f726;
   --on-accent: #220d32; --prog: #c488f7;
   --border-field: #9d7ebb;
   --border-control: #9d7ebb;
@@ -287,7 +291,7 @@
   --bg-base: #20140e; --bg-shell: #180f0b; --surface-1: #302017;
   --surface-2: #493022; --border: #694832; --border-strong: #936447;
   --text-1: #fff6ed; --text-2: #d9bca4; --text-3: #aa8971;
-  --accent: #ff8a3d; --accent-hover: #ffad73; --accent-soft: #ff8a3d26;
+  --accent-ink: #ffa96f; --accent: #ff8a3d; --accent-hover: #ffad73; --accent-soft: #ff8a3d26;
   --on-accent: #2c1105; --prog: #ff8a3d;
   --border-field: #b3836a;
   --border-control: #b3836a;

@@ -817,3 +817,45 @@ async fn la_fusion_de_albumes_pasa_el_release_group() {
             .expect("release group");
     assert_eq!(group.as_deref(), Some("group"));
 }
+
+/// ADR-0029: la decisión de corazón del artista que desaparece pasa al que
+/// queda, con la misma regla que en álbumes.
+#[tokio::test]
+async fn la_fusion_de_artistas_conserva_la_decision_local_de_corazon() {
+    let pool = pool_through(None).await;
+    let source = artist(&pool, "Muse").await;
+    let target = artist(&pool, "Muse (duplicate)").await;
+    sqlx::query("UPDATE artists SET is_favorite = 1 WHERE id = ?")
+        .bind(target)
+        .execute(&pool)
+        .await
+        .expect("favorite");
+    sqlx::query(
+        "INSERT INTO favorite_local_overrides (entity_type, entity_id, is_favorite, local_only) \
+         VALUES ('artist', ?, 0, 0)",
+    )
+    .bind(source)
+    .execute(&pool)
+    .await
+    .expect("override");
+
+    let mut conn = pool.acquire().await.expect("conn");
+    merge_artist(&mut conn, source, target)
+        .await
+        .expect("merge");
+    drop(conn);
+
+    let favorite: bool = sqlx::query_scalar("SELECT is_favorite FROM artists WHERE id = ?")
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .expect("favorite");
+    let choices: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT entity_id, is_favorite FROM favorite_local_overrides WHERE entity_type = 'artist'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("overrides");
+    assert!(!favorite, "el apagado a mano gana al favorito del servicio");
+    assert_eq!(choices, vec![(target, false)]);
+}

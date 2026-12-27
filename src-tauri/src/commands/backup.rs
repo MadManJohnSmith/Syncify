@@ -187,136 +187,30 @@ pub fn get_allowed_backup_export_directories() -> Vec<std::path::PathBuf> {
     bases
 }
 
+fn disallowed_backup_extension_error(ext: &str) -> String {
+    format!(
+        "Access denied: '.{}' files aren't allowed. The backup must be a .json file",
+        ext
+    )
+}
+
 /// Validates that a backup export destination path conforms to sandbox confinement,
 /// path traversal restrictions, and JSON extension enforcement.
 pub fn validate_safe_backup_export_path_with_bases(
     target_path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    // 1. Must be an absolute path
-    if !target_path.is_absolute() {
-        return Err("Access denied: the path must be absolute".to_string());
-    }
-
-    // 2. Reject path traversal sequences (.. or ParentDir)
-    for component in target_path.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err("Access denied: the path can't contain '..'".to_string());
-        }
-    }
-
-    // 3. Reject hidden files
-    let file_name = target_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
-
-    if file_name.starts_with('.') {
-        return Err("Access denied: hidden or configuration files can't be written".to_string());
-    }
-
-    // 4. Strict extension check: .json (case-insensitive)
-    let ext = target_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-
-    let ext_str = match &ext {
-        Some(e) => e.as_str(),
-        None => {
-            return Err("Access denied: the file must have a .json extension".to_string());
-        }
+    let policy = super::path_confinement::WritePathPolicy {
+        allowed_extensions: ALLOWED_BACKUP_EXTENSIONS,
+        missing_extension_error: "Access denied: the file must have a .json extension",
+        disallowed_extension_error: disallowed_backup_extension_error,
+        check_protected_system_paths: true,
     };
-
-    if !ALLOWED_BACKUP_EXTENSIONS.contains(&ext_str) {
-        return Err(format!(
-            "Access denied: '.{}' files aren't allowed. The backup must be a .json file",
-            ext_str
-        ));
-    }
-
-    // 5. Defense in depth: reject sensitive system directories
-    let path_str = target_path.to_string_lossy();
-    if path_str.starts_with("/etc")
-        || path_str.starts_with("/proc")
-        || path_str.starts_with("/sys")
-        || path_str.starts_with("/dev")
-        || path_str.starts_with("/var")
-        || path_str.contains("/.ssh")
-        || path_str.contains("/.gnupg")
-        || path_str.contains("/.aws")
-    {
-        return Err("Access denied: this is a protected system folder".to_string());
-    }
-
-    if allowed_bases.is_empty() {
-        return Err("Access denied: no allowed folders are set".to_string());
-    }
-
-    // 6. Lexical containment check against allowed bases
-    let matches_lexical = allowed_bases
-        .iter()
-        .any(|base| target_path.starts_with(base));
-    if !matches_lexical {
-        return Err("Access denied: the path is outside the allowed folders".to_string());
-    }
-
-    // 7. Parent directory resolution and creation
-    let parent = target_path
-        .parent()
-        .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
-
-    if !parent.exists() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create the folder {}: {}", parent.display(), e))?;
-    }
-
-    // 8. Canonicalize parent directory and verify containment
-    let canonical_parent = std::fs::canonicalize(parent)
-        .map_err(|e| format!("Could not resolve the folder {}: {}", parent.display(), e))?;
-
-    let mut canonical_allowed_bases = Vec::new();
-    for b in allowed_bases {
-        if let Ok(c) = std::fs::canonicalize(b) {
-            canonical_allowed_bases.push(c);
-        }
-        canonical_allowed_bases.push(b.clone());
-    }
-
-    if !canonical_allowed_bases
-        .iter()
-        .any(|base| canonical_parent.starts_with(base))
-    {
-        return Err(
-            "Access denied: the destination folder is outside the allowed folders".to_string(),
-        );
-    }
-
-    let safe_target = canonical_parent.join(file_name);
-
-    // 9. Prevent symlink overwriting or escaping via existing symlinks
-    if safe_target.is_symlink()
-        || std::fs::symlink_metadata(&safe_target)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
-    {
-        return Err("Access denied: symbolic links can't be overwritten".to_string());
-    }
-
-    if safe_target.exists() {
-        let canonical_target = std::fs::canonicalize(&safe_target)
-            .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
-        if !canonical_allowed_bases
-            .iter()
-            .any(|base| canonical_target.starts_with(base))
-        {
-            return Err(
-                "Access denied: the existing file points outside the allowed folders".to_string(),
-            );
-        }
-    }
-
-    Ok(safe_target)
+    super::path_confinement::validate_safe_write_path_with_policy(
+        target_path,
+        allowed_bases,
+        &policy,
+    )
 }
 
 /// Maximum accepted import manifest size. This bounds renderer-triggered memory use.
@@ -714,10 +608,6 @@ pub async fn export_library_with_bases(
     };
 
     let dest_path = validate_safe_backup_export_path_with_bases(&raw_target, allowed_bases)?;
-
-    if let Some(parent) = dest_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
 
     std::fs::write(&dest_path, &final_json).map_err(|e| {
         format!(

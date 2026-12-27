@@ -32,6 +32,17 @@ pub enum JournalCollection {
 }
 
 impl JournalCollection {
+    /// Human-readable lowercase label for user-facing messages.
+    pub fn display_label(self) -> &'static str {
+        match self {
+            JournalCollection::Tracks => "favorite track",
+            JournalCollection::Albums => "favorite album",
+            JournalCollection::Artists => "followed artist",
+            JournalCollection::Playlists => "playlist",
+            JournalCollection::PlaylistTracks => "playlist track",
+        }
+    }
+
     /// Orden de deshacer: el contenido de una playlist sale antes que la
     /// playlist y las playlists antes que los favoritos sueltos.
     fn undo_rank(self) -> u8 {
@@ -432,8 +443,9 @@ pub async fn execute_undo<G: UndoGateway>(
             (
                 JournalState::UndoUnsupported,
                 Some(format!(
-                    "{} does not allow removing {:?} items",
-                    entry.destination_service, entry.collection
+                    "{} does not allow removing {} items",
+                    entry.destination_service,
+                    entry.collection.display_label()
                 )),
             )
         } else {
