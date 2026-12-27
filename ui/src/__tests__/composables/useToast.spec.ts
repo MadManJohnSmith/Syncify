@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useToast, MAX_VISIBLE_TOASTS } from '@/composables/useToast'
+import { formatActionError, reportActionError } from '@/composables/useActionError'
 
 describe('useToast pauseToast & resumeToast', () => {
   beforeEach(() => {
@@ -84,5 +85,72 @@ describe('useToast pauseToast & resumeToast', () => {
     // Advance remaining 600ms - toast should dismiss
     vi.advanceTimersByTime(600)
     expect(toasts.value.length).toBe(0)
+  })
+})
+
+describe('useActionError helper', () => {
+  beforeEach(() => {
+    const { clearAllHistory, toasts, dismiss } = useToast()
+    clearAllHistory()
+    toasts.value.forEach(t => dismiss(t.id))
+  })
+
+  it('normalizes unknown error values and strips stack trace noise', () => {
+    expect(formatActionError(new Error('Database locked'))).toBe('Database locked')
+    expect(formatActionError('  IPC rejected\n    at invoke (tauri.ts:10:2)  ')).toBe('IPC rejected')
+    expect(formatActionError('Migration failed\nstack backtrace:\n  0: rust_begin_unwind')).toBe('Migration failed')
+    expect(formatActionError({ message: 'Permission denied' })).toBe('Permission denied')
+    expect(formatActionError({ error: 'Disk full' })).toBe('Disk full')
+    expect(formatActionError(new Error('   '), 'Fallback reason')).toBe('Fallback reason')
+    expect(formatActionError({}, 'Fallback reason')).toBe('Fallback reason')
+    expect(formatActionError(null, 'Fallback reason')).toBe('Fallback reason')
+  })
+
+  it('emits a persistent error toast with retry action, logs diagnostics, and supports history retry', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const retry = vi.fn().mockResolvedValue(undefined)
+
+    const result = reportActionError({
+      title: 'Could not enrich metadata',
+      error: new Error('MusicBrainz rate limited'),
+      context: 'Failed to enrich metadata:',
+      retry,
+    })
+
+    const { toasts, history, runHistoryAction } = useToast()
+    expect(result.message).toBe('MusicBrainz rate limited')
+    expect(errorSpy).toHaveBeenCalledWith('Failed to enrich metadata:', expect.any(Error))
+
+    expect(toasts.value).toHaveLength(1)
+    expect(toasts.value[0].type).toBe('error')
+    expect(toasts.value[0].title).toBe('Could not enrich metadata')
+    expect(toasts.value[0].description).toBe('MusicBrainz rate limited')
+    expect(toasts.value[0].duration).toBe(0)
+    expect(toasts.value[0].autoDismiss).toBe(false)
+    expect(toasts.value[0].actions?.[0]).toMatchObject({
+      label: 'Retry',
+      kind: 'retry',
+      primary: true,
+    })
+
+    await toasts.value[0].actions?.[0].handler()
+    expect(retry).toHaveBeenCalledTimes(1)
+
+    expect(history.value).toHaveLength(1)
+    expect(history.value[0].actionKind).toBe('retry')
+    expect(runHistoryAction(history.value[0].id)).toBe(true)
+    expect(retry).toHaveBeenCalledTimes(2)
+
+    reportActionError({
+      title: 'Could not update download concurrency',
+      error: 'Invalid concurrency',
+      context: 'Failed to set worker live concurrency:',
+      logLevel: 'warn',
+    })
+    expect(warnSpy).toHaveBeenCalledWith('Failed to set worker live concurrency:', 'Invalid concurrency')
+
+    errorSpy.mockRestore()
+    warnSpy.mockRestore()
   })
 })

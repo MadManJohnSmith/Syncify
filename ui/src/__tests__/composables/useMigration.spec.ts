@@ -174,4 +174,30 @@ describe('useMigration Composable (TASK-57)', () => {
         expect(migration.progress.eta).toBe('0 s');
         expect(migration.progress.current_action).toBe('Migration complete');
     });
+
+    it('records auditError on runAudit rejection, resets loading state, and clears it on retry success', async () => {
+        const auditReport = {
+            schema_ok: true,
+            schema_version: 12,
+            missing_tables: [],
+            legacy_services_detected: [],
+            summary: 'Database is healthy',
+        };
+        const auditSpy = vi.spyOn(migrationApi, 'runMigrationAudit')
+            .mockRejectedValueOnce(new Error('SQLite database is locked'))
+            .mockResolvedValueOnce(auditReport);
+
+        const migration = useMigration();
+        await expect(migration.runAudit()).rejects.toThrow('SQLite database is locked');
+        expect(migration.isRunningAudit.value).toBe(false);
+        expect(migration.auditError.value).toBe('SQLite database is locked');
+        expect(migration.migrationAudit.value).toBeNull();
+
+        const report = await migration.runAudit();
+        expect(auditSpy).toHaveBeenCalledTimes(2);
+        expect(migration.isRunningAudit.value).toBe(false);
+        expect(migration.auditError.value).toBeNull();
+        expect(report).toEqual(auditReport);
+        expect(migration.migrationAudit.value).toEqual(auditReport);
+    });
 });

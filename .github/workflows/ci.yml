@@ -281,10 +281,10 @@ jobs:
       # (los mocks HTTP locales siguen funcionando) y un test que salga a la
       # red falla siempre en Linux, no a veces en Windows.
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
-      run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail --offline'
+      run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --profile ci --failure-output final --status-level fail --offline'
     - name: Suite de tests completa
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
-      run: cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail
+      run: cargo nextest run --workspace --locked --no-fail-fast --profile ci --failure-output final --status-level fail
     - name: Doctests
       # nextest no ejecuta doctests; `cargo test --workspace` si lo hacia.
       run: cargo test --workspace --locked --doc
@@ -363,10 +363,10 @@ jobs:
     - name: Chequeo de tipos Vue/TS (vue-tsc --noEmit)
       run: npx vue-tsc --noEmit
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
-    # ESLint (#259): errores reales de eslint-plugin-vue + las dos reglas de
-    # specs de ui/eslint-local. `--max-warnings` es un ratchet: el tope solo
-    # baja (hoy 7 sleeps de #258, 5 v-html y 1 rama muerta en LibraryView);
-    # un aviso nuevo rompe el job. Se recalcula tras #254/#258.
+    # ESLint (#259): `@eslint/js` recommended + `typescript-eslint` recommended +
+    # `eslint-plugin-vue` `flat/recommended` + reglas locales de `ui/eslint-local`.
+    # `--max-warnings 770` es un ratchet que solo baja (763 avisos JS/TS previos
+    # + 7 sleeps de #258); cualquier error o aviso nuevo rompe el job.
     - name: Lint (eslint, tope de avisos)
       run: npm run lint
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
