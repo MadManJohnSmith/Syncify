@@ -405,40 +405,45 @@ describe('DownloadsView.vue', () => {
       if (command === 'get_worker_status') return mockWorkerStatus
     })
 
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    const samples: Array<[number, string]> = [
-      [8, '8 KB/s'],
-      [980, '980 KB/s'],
-      [2048, '2.0 MB/s'],
-      [123_456, '120.6 MB/s'],
-    ]
-    const widthClasses = new Set<string>()
-    for (const [kbps, expected] of samples) {
-      emitMockEvent('syncify:download_progress', {
-        queue_id: 1,
-        track_id: 101,
-        bytes_downloaded: 1024,
-        total_bytes: 20 * 1024 * 1024,
-        percent: 5.0,
-        instant_kbps: kbps,
-        average_kbps: kbps,
-        phase: 'downloading',
-        terminal: false,
-      })
-      await flushPromises()
-      await new Promise(resolve => setTimeout(resolve, 300))
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(DownloadsView)
       await flushPromises()
 
-      const pill = wrapper.get('[data-testid="queue-speed"]')
-      expect(pill.text()).toContain(expected)
-      expect(pill.classes()).toContain('tabular-nums')
-      widthClasses.add(pill.classes().filter(c => c.startsWith('min-w-')).join(' '))
+      const samples: Array<[number, string]> = [
+        [8, '8 KB/s'],
+        [980, '980 KB/s'],
+        [2048, '2.0 MB/s'],
+        [123_456, '120.6 MB/s'],
+      ]
+      const widthClasses = new Set<string>()
+      for (const [kbps, expected] of samples) {
+        emitMockEvent('syncify:download_progress', {
+          queue_id: 1,
+          track_id: 101,
+          bytes_downloaded: 1024,
+          total_bytes: 20 * 1024 * 1024,
+          percent: 5.0,
+          instant_kbps: kbps,
+          average_kbps: kbps,
+          phase: 'downloading',
+          terminal: false,
+        })
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(300)
+        await flushPromises()
+
+        const pill = wrapper.get('[data-testid="queue-speed"]')
+        expect(pill.text()).toContain(expected)
+        expect(pill.classes()).toContain('tabular-nums')
+        widthClasses.add(pill.classes().filter(c => c.startsWith('min-w-')).join(' '))
+      }
+      // Mismo ancho mínimo en todos los valores, y existe: sin él la píldora
+      // crece con el texto y empuja a las demás.
+      expect([...widthClasses]).toEqual(['min-w-[14rem]'])
+    } finally {
+      vi.useRealTimers()
     }
-    // Mismo ancho mínimo en todos los valores, y existe: sin él la píldora
-    // crece con el texto y empuja a las demás.
-    expect([...widthClasses]).toEqual(['min-w-[14rem]'])
   })
 
   // D-06: sin velocidad real no hay ETA inventada; con velocidad, sale de los

@@ -15,13 +15,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const calls: string[] = []
+let pendingGate: Promise<void> | null = null
+let releaseGate: (() => void) | null = null
 
 vi.mock('@/api/settings', () => ({
     settingsApi: {
         getEffectiveDownloadPreferences: vi.fn(async () => {
             calls.push('get_effective_download_preferences')
             // Hold the promise open so overlapping callers really do overlap.
-            await new Promise((resolve) => setTimeout(resolve, 10))
+            if (pendingGate) {
+                await pendingGate
+            }
             return null
         }),
         getUnifiedDownloadSettings: vi.fn(async () => {
@@ -60,6 +64,8 @@ function countOf(name: string) {
 describe('useDownloadSettings load de-duplication', () => {
     beforeEach(() => {
         calls.length = 0
+        pendingGate = null
+        releaseGate = null
         vi.resetModules()
     })
 
@@ -72,7 +78,18 @@ describe('useDownloadSettings load de-duplication', () => {
         const c = useDownloadSettings()
         const d = useDownloadSettings()
 
-        await Promise.all([a.loadSettings(), b.loadSettings(), c.loadSettings(), d.loadSettings()])
+        pendingGate = new Promise<void>((resolve) => {
+            releaseGate = resolve
+        })
+        const overlapping = Promise.all([
+            a.loadSettings(),
+            b.loadSettings(),
+            c.loadSettings(),
+            d.loadSettings(),
+        ])
+        releaseGate!()
+        pendingGate = null
+        await overlapping
 
         expect(
             countOf('get_effective_download_preferences'),

@@ -4,7 +4,7 @@
 // El analisis de tipos completo sigue siendo de `vue-tsc --noEmit` (sin
 // `recommendedTypeChecked`); las reglas JS/TS sin violaciones previas corren
 // en `error` y las 10 con deuda historica en `warn` bajo el ratchet
-// `--max-warnings 770` de `ui/package.json` (763 avisos JS/TS + 7 sleeps).
+// `--max-warnings 763` de `ui/package.json` (763 avisos JS/TS; 0 sleeps).
 import js from '@eslint/js'
 import pluginVue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
@@ -56,11 +56,11 @@ export default [
     languageOptions: { parser: tseslint.parser },
   },
   {
-    // Ratchet de avisos JS/TS (`--max-warnings 770` en `ui/package.json`):
+    // Ratchet de avisos JS/TS (`--max-warnings 763` en `ui/package.json`):
     // reglas de `@eslint/js` y `tseslint.configs.recommended` con deuda previa
     // al habilitarlas. El resto permanece en `error`. Al limpiar deuda, bajar
     // `--max-warnings` y promover a `error` cuando llegue a 0.
-    // Baseline (763 JS/TS + 7 `syncify/no-sleep-in-tests` = 770):
+    // Baseline (763 JS/TS):
     //   @typescript-eslint/no-explicit-any (433), @typescript-eslint/no-unused-vars (309),
     //   no-empty (6), prefer-const (5), no-useless-escape (4),
     //   @typescript-eslint/no-empty-object-type (2), no-self-assign (1),
@@ -110,10 +110,9 @@ export default [
     plugins: { syncify: syncifyLocal },
     rules: {
       'syncify/quarantine-only': 'error',
-      // `warn` + `--max-warnings` en `npm run lint`: los sleeps que existen hoy
-      // los migra #258 a tiempo virtual; el tope solo baja y un sleep nuevo
-      // sube el recuento y rompe el job.
-      'syncify/no-sleep-in-tests': 'warn',
+      // Todos los sleeps reales en specs ya fueron migrados a tiempo virtual;
+      // cualquier nuevo sleep falla el lint directamente.
+      'syncify/no-sleep-in-tests': 'error',
     },
   },
   {

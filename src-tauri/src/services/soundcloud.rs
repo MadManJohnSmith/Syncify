@@ -643,12 +643,7 @@ impl SoundCloudClient {
 
     // Helper methods for database operations
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let result: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(result.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     /// Search for tracks by query string

@@ -38,8 +38,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
 
 use crate::download::identity::{
-    release_title_is_live, same_recording_by_metadata, same_recording_within, same_release_title,
-    IdentityCandidate, METADATA_MATCH_DURATION_TOLERANCE_MS, SAME_SONG_DURATION_TOLERANCE_MS,
+    comparable_title, release_title_is_live, same_recording_by_metadata, same_recording_within,
+    same_release_title, IdentityCandidate, METADATA_MATCH_DURATION_TOLERANCE_MS,
+    SAME_SONG_DURATION_TOLERANCE_MS,
 };
 use crate::services::track_duplicates::{kept_apart, not_merged_sql, KeptApart};
 
@@ -134,28 +135,117 @@ impl Facts {
     }
 }
 
-/// Parejas candidatas: (fila sin ISRC, pista de un artista suyo con duración
-/// dentro de la tolerancia). La puerta decide después.
+#[derive(FromRow)]
+struct CandidateRow {
+    id: i64,
+    title: String,
+    duration_ms: i64,
+    has_isrc: bool,
+}
+
+/// Parejas candidatas: (fila sin ISRC, pista de un artista suyo con título
+/// comparable idéntico y duración dentro de la tolerancia). La puerta decide
+/// después.
 async fn blocked_pairs(conn: &mut SqliteConnection) -> Result<Vec<(i64, i64)>, sqlx::Error> {
-    let sql = format!(
-        "WITH seed AS MATERIALIZED ( \
-             SELECT s.id, s.duration_ms FROM tracks s \
-             WHERE (s.isrc IS NULL OR TRIM(s.isrc) = '') AND s.duration_ms > 0 AND {seed_live} \
-         ) \
-         SELECT DISTINCT seed.id, t.id \
-         FROM seed \
-         JOIN track_artists a ON a.track_id = seed.id \
-         JOIN track_artists b ON b.artist_id = a.artist_id AND b.track_id <> seed.id \
-         JOIN tracks t ON t.id = b.track_id \
-         WHERE t.duration_ms BETWEEN seed.duration_ms - ?1 AND seed.duration_ms + ?1 \
-           AND {other_live}",
-        seed_live = not_merged_sql("s"),
-        other_live = not_merged_sql("t"),
+    let live = not_merged_sql("t");
+    let has_seed_sql = format!(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM tracks t \
+             WHERE (t.isrc IS NULL OR TRIM(t.isrc) = '') \
+               AND t.duration_ms > 0 \
+               AND {live} \
+         )"
     );
-    sqlx::query_as(&sql)
-        .bind(METADATA_MATCH_DURATION_TOLERANCE_MS)
-        .fetch_all(conn)
-        .await
+    let (has_seed,): (bool,) = sqlx::query_as(&has_seed_sql).fetch_one(&mut *conn).await?;
+    if !has_seed {
+        return Ok(Vec::new());
+    }
+
+    let scan_sql = format!(
+        "SELECT t.id, t.title, t.duration_ms, \
+                COALESCE(TRIM(t.isrc), '') <> '' AS has_isrc \
+         FROM tracks t \
+         WHERE t.duration_ms > 0 AND {live}"
+    );
+    let rows: Vec<CandidateRow> = sqlx::query_as(&scan_sql).fetch_all(&mut *conn).await?;
+
+    let mut buckets: HashMap<String, Vec<CandidateRow>> = HashMap::new();
+    for row in rows {
+        let key = comparable_title(&row.title);
+        if key.is_empty() {
+            continue;
+        }
+        buckets.entry(key).or_default().push(row);
+    }
+
+    let eligible_buckets: Vec<&Vec<CandidateRow>> = buckets
+        .values()
+        .filter(|bucket| bucket.len() >= 2 && bucket.iter().any(|row| !row.has_isrc))
+        .collect();
+    if eligible_buckets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let eligible_ids: BTreeSet<i64> = eligible_buckets
+        .iter()
+        .flat_map(|bucket| bucket.iter().map(|row| row.id))
+        .collect();
+    let ids_json = format!(
+        "[{}]",
+        eligible_ids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let artist_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT track_id, artist_id \
+         FROM track_artists \
+         WHERE track_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(ids_json)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut artists_by_track: HashMap<i64, Vec<i64>> = HashMap::new();
+    for (track_id, artist_id) in artist_rows {
+        artists_by_track
+            .entry(track_id)
+            .or_default()
+            .push(artist_id);
+    }
+
+    let mut pairs: BTreeSet<(i64, i64)> = BTreeSet::new();
+    for bucket in eligible_buckets {
+        let mut by_artist: HashMap<i64, Vec<&CandidateRow>> = HashMap::new();
+        for row in bucket {
+            if let Some(artists) = artists_by_track.get(&row.id) {
+                for &artist_id in artists {
+                    by_artist.entry(artist_id).or_default().push(row);
+                }
+            }
+        }
+        for seed in bucket.iter().filter(|row| !row.has_isrc) {
+            let Some(seed_artists) = artists_by_track.get(&seed.id) else {
+                continue;
+            };
+            for artist_id in seed_artists {
+                let Some(peers) = by_artist.get(artist_id) else {
+                    continue;
+                };
+                for other in peers {
+                    if other.id != seed.id
+                        && (seed.duration_ms - other.duration_ms).abs()
+                            <= METADATA_MATCH_DURATION_TOLERANCE_MS
+                    {
+                        pairs.insert((seed.id, other.id));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(pairs.into_iter().collect())
 }
 
 async fn facts(
@@ -687,5 +777,91 @@ mod tests {
         ]);
         let folded: usize = groups.iter().map(|(_, members)| members.len()).sum();
         assert_eq!(folded, 1, "{groups:?}");
+    }
+
+    async fn seeded_pool() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn blocked_pairs_returns_empty_when_all_tracks_have_isrc() {
+        let pool = seeded_pool().await;
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, name) VALUES (1, 'Fixture Band'); \
+             INSERT INTO tracks (id, title, duration_ms, isrc) VALUES \
+               (1, 'Paper Boats', 200000, 'USRC10000001'), \
+               (2, 'Paper Boats', 200500, 'USRC10000002'); \
+             INSERT INTO track_artists (track_id, artist_id, role) VALUES \
+               (1, 1, 'primary'), (2, 1, 'primary');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(blocked_pairs(&mut conn).await.unwrap().is_empty());
+        assert!(find_merge_groups(&mut conn).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn find_merge_groups_handles_qualifiers_positions_shared_artists_and_punctuation_titles()
+    {
+        let pool = seeded_pool().await;
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, name) VALUES \
+               (1, 'Fixture Band'), \
+               (2, 'Other Band'); \
+             INSERT INTO albums (id, title, total_tracks) VALUES \
+               (10, 'Harbour Lights', 10), \
+               (11, 'Harbour Lights (2020 Remaster)', 10); \
+             INSERT INTO tracks (id, title, album_id, track_number, disc_number, duration_ms, isrc) VALUES \
+               (1, 'Paper Boats', 10, 1, 1, 200000, NULL), \
+               (2, 'Paper Boats (2020 Remastered)', 11, 1, 1, 201500, 'USRC10000001'), \
+               (3, 'Paper Boats', 10, 2, 1, 200000, NULL), \
+               (4, 'Paper Boats', 10, 1, 1, 200000, NULL), \
+               (5, '!!!', 10, 3, 1, 120000, NULL), \
+               (6, '???', 11, 3, 1, 120000, 'USRC10000002'); \
+             INSERT INTO track_artists (track_id, artist_id, role) VALUES \
+               (1, 1, 'primary'), \
+               (2, 1, 'primary'), \
+               (3, 1, 'primary'), \
+               (4, 2, 'primary'), \
+               (5, 1, 'primary'), \
+               (6, 1, 'primary');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        // Track 4 has a different artist (Other Band), so it is never paired with 1/2/3.
+        // Tracks 5 and 6 have empty comparable_title and are skipped.
+        // Tracks 1 and 3 are distinct positions on album 10, so only one can merge into 2.
+        let pairs = blocked_pairs(&mut conn).await.unwrap();
+        assert!(
+            !pairs.iter().any(|(a, b)| *a == 4 || *b == 4),
+            "non-shared artist track should not appear in blocked_pairs: {pairs:?}"
+        );
+        assert!(
+            !pairs
+                .iter()
+                .any(|(a, b)| *a == 5 || *b == 5 || *a == 6 || *b == 6),
+            "punctuation-only titles should be skipped: {pairs:?}"
+        );
+
+        let groups = find_merge_groups(&mut conn).await.unwrap();
+        assert_eq!(
+            groups,
+            vec![MergeGroup {
+                keep_track_id: 2,
+                merge_track_ids: vec![1],
+            }]
+        );
     }
 }
