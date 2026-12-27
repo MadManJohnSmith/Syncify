@@ -148,9 +148,9 @@ export async function invokeCommand<T>(
     command: string,
     args?: Record<string, unknown>
 ): Promise<T> {
-    const isProd = import.meta.env.PROD === true;
+    const suppressDebugLogs = import.meta.env.PROD === true || import.meta.env.MODE === 'test';
     try {
-        if (!isProd) {
+        if (!suppressDebugLogs) {
             console.debug(`[Tauri] Invoking: ${command}`, sanitizeSensitivePayload(args));
         }
         // Commands without arguments are invoked with a single argument so the
@@ -158,7 +158,7 @@ export async function invokeCommand<T>(
         const result = args === undefined
             ? await invoke<T>(command)
             : await invoke<T>(command, args);
-        if (!isProd) {
+        if (!suppressDebugLogs) {
             console.debug(`[Tauri] ${command} success:`, sanitizeSensitivePayload(result));
         }
         return result;

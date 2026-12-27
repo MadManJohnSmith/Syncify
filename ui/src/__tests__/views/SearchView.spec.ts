@@ -56,9 +56,14 @@ describe('SearchView', () => {
         await flushPromises();
 
         const input = modal().querySelector('input[type="text"]') as HTMLInputElement;
-        input.value = query;
-        input.dispatchEvent(new Event('input'));
-        await new Promise(r => setTimeout(r, 600));
+        vi.useFakeTimers();
+        try {
+            input.value = query;
+            input.dispatchEvent(new Event('input'));
+            await vi.advanceTimersByTimeAsync(600);
+        } finally {
+            vi.useRealTimers();
+        }
         await flushPromises();
 
         return wrapper;
