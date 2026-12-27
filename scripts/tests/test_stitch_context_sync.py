@@ -134,11 +134,32 @@ class CollectorTests(unittest.TestCase):
             },
         ]
 
+        ci_jobs = {
+            "jobs": [
+                {
+                    "name": "Rust (src-tauri · check · test · clippy · fmt) (ubuntu-latest)",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "startedAt": "2026-12-26T09:00:00Z",
+                    "completedAt": "2026-12-26T09:09:00Z",
+                },
+                {
+                    "name": "Rust (src-tauri · check · test · clippy · fmt) (windows-latest)",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "startedAt": "2026-12-26T09:00:00Z",
+                    "completedAt": "2026-12-26T09:40:00Z",
+                },
+            ]
+        }
+
         def fake_run(args: Sequence[str], cwd: Path | None) -> Any:
             if "ci.yml" in args:
                 return MOD.CommandResult(0, json.dumps(ci_runs), "")
             if "e2e.yml" in args:
                 return MOD.CommandResult(0, json.dumps(e2e_runs), "")
+            if "view" in args and "jobs" in args:
+                return MOD.CommandResult(0, json.dumps(ci_jobs), "")
             return MOD.CommandResult(1, "", "unexpected command")
 
         result = MOD.collect_ci_e2e_telemetry(REPO_ROOT, run_cmd=fake_run, now=FIXED_NOW)
@@ -149,6 +170,13 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["workflows"]["ci.yml"]["duration_seconds"]["max"], 600.0)
         self.assertEqual(result["e2e_flake_summary"]["rerun_passed_count"], 1)
         self.assertEqual(result["e2e_flake_summary"]["flake_rate"], 0.5)
+        bottleneck = result["job_bottleneck"]
+        self.assertTrue(bottleneck["available"])
+        self.assertEqual(bottleneck["rust_ubuntu_seconds"]["median"], 540.0)
+        self.assertEqual(bottleneck["rust_windows_seconds"]["median"], 2400.0)
+        self.assertEqual(bottleneck["windows_vs_ubuntu_ratio"], 4.44)
+        self.assertTrue(bottleneck["bottleneck_is_windows_rust"])
+        self.assertIn("windows-latest", bottleneck["slowest_job"]["name"])
 
     def test_ci_e2e_telemetry_degrades_gracefully_without_gh(self) -> None:
         def missing_gh(args: Sequence[str], cwd: Path | None) -> Any:
@@ -157,6 +185,7 @@ class CollectorTests(unittest.TestCase):
         result = MOD.collect_ci_e2e_telemetry(REPO_ROOT, run_cmd=missing_gh, now=FIXED_NOW)
         self.assertFalse(result["available"])
         self.assertFalse(result["e2e_flake_summary"]["available"])
+        self.assertFalse(result["job_bottleneck"]["available"])
         self.assertIn("errors", result)
 
     def test_code_health_ratchets_with_synthetic_repo(self) -> None:
