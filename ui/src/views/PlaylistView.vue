@@ -357,7 +357,7 @@
                 ref="nameInput"
                 v-model="editingName"
                 data-testid="playlist-name-input"
-                class="text-xl font-bold bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
+                class="text-xl font-bold bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
                 @blur="saveName"
                 @keyup.enter="saveName"
                 @keyup.escape="cancelEditName"
@@ -434,7 +434,7 @@
               ref="descriptionInput"
               v-model="editingDescription"
               rows="2"
-              class="mt-1 w-full text-sm bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
+              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
               @blur="saveDescription"
               @keyup.escape="cancelEditDescription"
             ></textarea>
