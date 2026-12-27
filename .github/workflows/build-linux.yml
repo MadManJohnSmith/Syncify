@@ -57,10 +57,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     # Nota: build-linux todavía ejecuta pasos de compilación y empaquetado de
-    # terceros con el token `contents: write` a nivel de job hasta que la
-    # publicación de la release se separe en un job dedicado.
+    # terceros con los tokens de escritura (`contents: write`, `id-token: write`,
+    # `attestations: write`) a nivel de job hasta que la publicación de la
+    # release y las atestaciones se separen en un job dedicado.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout del repositorio
@@ -232,6 +235,30 @@ jobs:
           set -euo pipefail
           bash scripts/ci/smoke_artifacts.sh
 
+      - name: Generar manifiesto SHA-256 de artefactos Linux
+        run: |
+          set -euo pipefail
+          cd dist/linux
+          shopt -s nullglob
+          debs=(*.deb)
+          appimages=(*.AppImage)
+          shopt -u nullglob
+          if (( ${#debs[@]} == 0 )); then
+            echo "::error::No se encontro ningun paquete .deb en dist/linux"
+            exit 1
+          fi
+          if (( ${#appimages[@]} == 0 )); then
+            echo "::error::No se encontro ningun paquete .AppImage en dist/linux"
+            exit 1
+          fi
+          if [[ ! -f "Syncify-Linux-x86_64.tar.gz" ]]; then
+            echo "::error::No se encontro Syncify-Linux-x86_64.tar.gz en dist/linux"
+            exit 1
+          fi
+          sha256sum -- "${debs[@]}" "${appimages[@]}" "Syncify-Linux-x86_64.tar.gz" > SHA256SUMS-linux.txt
+          cat SHA256SUMS-linux.txt
+          sha256sum -c SHA256SUMS-linux.txt
+
       - name: Subir Paquetes Linux como Artefacto
         uses: actions/upload-artifact@v4
         with:
@@ -240,7 +267,17 @@ jobs:
             dist/linux/*.deb
             dist/linux/*.AppImage
             dist/linux/Syncify-Linux-x86_64.tar.gz
+            dist/linux/SHA256SUMS-linux.txt
           if-no-files-found: error
+
+      - name: Generar atestaciones SLSA de procedencia (Linux)
+        if: ${{ inputs.create_release }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/linux/*.deb
+            dist/linux/*.AppImage
+            dist/linux/Syncify-Linux-x86_64.tar.gz
 
       - name: Crear Release en GitHub (Opcional)
         if: ${{ inputs.create_release }}
@@ -260,6 +297,7 @@ jobs:
             dist/linux/*.deb
             dist/linux/*.AppImage
             dist/linux/Syncify-Linux-x86_64.tar.gz
+            dist/linux/SHA256SUMS-linux.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

@@ -323,6 +323,31 @@ export async function getPlaylistDuplicates(playlistId: number): Promise<Playlis
     return asArray(raw).map(normalizeDuplicateCandidate);
 }
 
+/** Par de casi duplicados sin decidir, para la bandeja de revisiones. */
+export interface PendingPlaylistDuplicate {
+    review_id: number;
+    playlist_id: number;
+    playlist_name: string;
+    other_playlist_name: string;
+    shared_tracks: number;
+    union_tracks: number;
+}
+
+export async function getPendingPlaylistDuplicates(): Promise<PendingPlaylistDuplicate[]> {
+    const raw = await invokeCommand<unknown>('get_pending_playlist_duplicates');
+    return asArray(raw).map((value) => {
+        const rec = asRecord(value);
+        return {
+            review_id: asNumber(rec?.review_id),
+            playlist_id: asNumber(rec?.playlist_id),
+            playlist_name: asString(rec?.playlist_name),
+            other_playlist_name: asString(rec?.other_playlist_name),
+            shared_tracks: asNumber(rec?.shared_tracks),
+            union_tracks: asNumber(rec?.union_tracks),
+        };
+    });
+}
+
 /**
  * Decide un par: `merge` agrupa ambas playlists en una canónica sin borrar
  * filas; `dismiss` lo descarta o separa un par ya fusionado.
@@ -999,6 +1024,7 @@ export const playlistsApi = {
     cancelPlaylistSendPreview,
     confirmPlaylistSend,
     getPlaylistDuplicates,
+    getPendingPlaylistDuplicates,
     resolvePlaylistDuplicate,
 };
 

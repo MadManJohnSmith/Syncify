@@ -23,8 +23,13 @@ export interface LibrarySignals {
     signals: LibrarySignal[];
 }
 
-export async function listLibrarySignals(): Promise<LibrarySignals> {
-    const raw = asRecord(await invokeCommand<unknown>('list_library_signals'));
+export async function listLibrarySignals(trackId?: number): Promise<LibrarySignals> {
+    const raw = asRecord(
+        await invokeCommand<unknown>(
+            'list_library_signals',
+            trackId !== undefined ? { trackId } : undefined,
+        ),
+    );
     const signals = asArray<unknown>(raw?.signals)
         .map(asRecord)
         .filter((rec): rec is Record<string, unknown> => rec !== null)
