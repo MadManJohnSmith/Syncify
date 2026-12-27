@@ -44,7 +44,7 @@ class ServiceCredentials:
     refresh_token: str | None = None
     client_id: str | None = None
     client_secret: str | None = None
-    extra: dict[str, Any | None] = None
+    extra: dict[str, Any] | None = None
     # Compatibility keyword arguments
     access_token: str | None = None
     arl: str | None = None
@@ -98,7 +98,7 @@ class TrackMetadata:
     label: str | None = None
     
     # Classification
-    genres: list[str | None] = None
+    genres: list[str] | None = None
     release_type: str | None = None  # "album", "single", "compilation", "live", etc.
     
     # Quality
@@ -115,7 +115,7 @@ class TrackMetadata:
     upc: str | None = None
     
     # Custom tags
-    custom_tags: dict[str, str | None] = None
+    custom_tags: dict[str, str] | None = None
     
     def __post_init__(self):
         """Initialize empty lists if None."""

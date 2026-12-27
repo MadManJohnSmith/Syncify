@@ -726,7 +726,7 @@ def _looks_like_local_playlist_path(playlist_id: str) -> bool:
 
 def _validate_local_playlist_path(
     path_str: str,
-    allowed_bases: list[Path | None] = None,
+    allowed_bases: list[Path] | None = None,
 ) -> Path:
     """Validate and canonicalize a local playlist path before opening it.
 

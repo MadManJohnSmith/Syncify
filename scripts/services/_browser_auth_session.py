@@ -63,7 +63,7 @@ class BrowserAuthSession:
         self._closed = True
 
 
-def _emit_log(log_fn: Callable[[str], None | None], message: str) -> None:
+def _emit_log(log_fn: Callable[[str], None] | None, message: str) -> None:
     if log_fn is not None:
         log_fn(message)
 
@@ -77,7 +77,7 @@ async def open_browser_auth_session(
     ignore_default_args: Sequence[str] | None = None,
     user_agent: str | None = None,
     init_script: str | None = None,
-    log_fn: Callable[[str], None | None] = None,
+    log_fn: Callable[[str], None] | None = None,
     closed_message: str = DEFAULT_CLOSED_MESSAGE,
     viewport: dict[str, int] | None = None,
 ) -> AsyncIterator[BrowserAuthSession]:
