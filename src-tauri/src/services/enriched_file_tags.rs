@@ -580,7 +580,7 @@ fn mp3_patch(
 }
 
 /// Hash del audio de un MP3: el fichero sin ID3v2 al principio ni ID3v1 al final.
-fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
     let mut audio = bytes;
     if audio.len() >= 10 && audio.starts_with(b"ID3") {
         let size = audio[6..10]
