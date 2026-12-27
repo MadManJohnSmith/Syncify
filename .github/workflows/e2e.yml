@@ -45,7 +45,7 @@ jobs:
       run_windows: ${{ steps.scope.outputs.run_windows }}
     steps:
     # Sin `if`: el script que decide siempre tiene que estar en el runner.
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - id: filter
       uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
       if: github.event_name == 'pull_request'
@@ -77,7 +77,7 @@ jobs:
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       with:
         # fixtures.build_db lee migraciones de tags antiguos (upgrade_from_v0_6_0).
@@ -192,7 +192,7 @@ jobs:
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       with:
         fetch-depth: 0
