@@ -85,7 +85,8 @@ if (typeof document !== "undefined" && document.documentElement) {
   document.documentElement.dataset.dynamicCover = String(dynamicCoverEnabled.value);
 }
 
-async function syncFromBackend() {
+/** Resolves to false when the saved values could not be read. */
+async function syncFromBackend(): Promise<boolean> {
   try {
     const res = await invokeCommand<Record<string, string>>("get_kv_settings", {
       keys: [STORAGE_KEY, DYNAMIC_COVER_KEY],
@@ -121,7 +122,9 @@ async function syncFromBackend() {
     }
   } catch (err) {
     console.debug("[useTheme] Could not sync settings from the backend:", err);
+    return false;
   }
+  return true;
 }
 
 if (typeof window !== "undefined") {

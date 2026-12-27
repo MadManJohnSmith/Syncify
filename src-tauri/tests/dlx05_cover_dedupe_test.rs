@@ -115,7 +115,9 @@ async fn medir_baseline(pistas: usize) -> (usize, u128) {
 async fn medir_candidata(pistas: usize) -> (usize, usize, u128) {
     let server = arrancar_servidor().await;
     let url = format!("{}/album/cover.png", server.base);
-    let cache = CoverCache::new();
+    let cache = CoverCache::with_policy(
+        syncify_core_domain::url_guard::OutboundUrlPolicy::allow_loopback_for_test(),
+    );
     let identity = CoverIdentity::new("test", 7, "album-1").expect("identidad explícita");
     let staging = tempfile::tempdir().unwrap();
     let inicio = Instant::now();

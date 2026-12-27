@@ -10,7 +10,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use syncify_core_domain::library_signals::{
-    explicit_word_count, lyrics_issues, tag_issues, title_declares_explicit, RULES_VERSION,
+    analyze_lyrics, tag_issues, title_declares_explicit, RULES_VERSION,
 };
 use syncify_metadata_domain::genre::{genre_family, GENRE_TAXONOMY_VERSION};
 
@@ -83,91 +83,153 @@ pub async fn refresh_genre_families(pool: &SqlitePool) -> Result<u64, String> {
     Ok(changed)
 }
 
-/// Todas las señales sin decidir.
-async fn scan(pool: &SqlitePool) -> Result<Vec<LibrarySignal>, String> {
-    let decided: HashSet<(i64, String, String)> =
-        sqlx::query_as("SELECT track_id, code, evidence FROM library_signal_decisions")
+/// Señales sin decidir, de toda la biblioteca o solo de `only`.
+async fn scan(pool: &SqlitePool, only: Option<i64>) -> Result<Vec<LibrarySignal>, String> {
+    let (decided_rows, credits, tracks, lyrics): (
+        Vec<(i64, String, String)>,
+        Vec<(i64, String)>,
+        Vec<(i64, String, i64)>,
+        Vec<(i64, String)>,
+    ) = if let Some(track_id) = only {
+        let decided_rows = sqlx::query_as(
+            "SELECT track_id, code, evidence FROM library_signal_decisions WHERE track_id = ?1",
+        )
+        .bind(track_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+
+        let credits = sqlx::query_as(
+            "SELECT ta.track_id, a.name FROM track_artists ta
+             JOIN artists a ON a.id = ta.artist_id
+             WHERE ta.track_id = ?1
+             ORDER BY ta.track_id, ta.role = 'primary' DESC, ta.rowid",
+        )
+        .bind(track_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+
+        let tracks =
+            sqlx::query_as("SELECT id, title, COALESCE(explicit, 0) FROM tracks WHERE id = ?1")
+                .bind(track_id)
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
+
+        let lyrics = sqlx::query_as("SELECT track_id, content FROM lyrics WHERE track_id = ?1")
+            .bind(track_id)
             .fetch_all(pool)
             .await
-            .map_err(db)?
-            .into_iter()
-            .collect();
+            .map_err(db)?;
 
-    // Un artista por fila: un nombre puede llevar comas.
-    let mut artists: HashMap<i64, Vec<String>> = HashMap::new();
-    let credits: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT ta.track_id, a.name FROM track_artists ta
-         JOIN artists a ON a.id = ta.artist_id
-         ORDER BY ta.track_id, ta.role = 'primary' DESC, ta.rowid",
-    )
-    .fetch_all(pool)
+        (decided_rows, credits, tracks, lyrics)
+    } else {
+        let decided_rows =
+            sqlx::query_as("SELECT track_id, code, evidence FROM library_signal_decisions")
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
+
+        let credits = sqlx::query_as(
+            "SELECT ta.track_id, a.name FROM track_artists ta
+             JOIN artists a ON a.id = ta.artist_id
+             ORDER BY ta.track_id, ta.role = 'primary' DESC, ta.rowid",
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+
+        let tracks =
+            sqlx::query_as("SELECT id, title, COALESCE(explicit, 0) FROM tracks ORDER BY id")
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
+
+        let lyrics =
+            sqlx::query_as("SELECT track_id, content FROM lyrics WHERE track_id IS NOT NULL")
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
+
+        (decided_rows, credits, tracks, lyrics)
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let decided: HashSet<(i64, String, String)> = decided_rows.into_iter().collect();
+
+        // Un artista por fila: un nombre puede llevar comas.
+        let mut artists: HashMap<i64, Vec<String>> = HashMap::new();
+        for (track_id, name) in credits {
+            artists.entry(track_id).or_default().push(name);
+        }
+
+        let mut lyrics_by_track: HashMap<i64, Vec<String>> = HashMap::new();
+        for (track_id, content) in lyrics {
+            lyrics_by_track.entry(track_id).or_default().push(content);
+        }
+
+        let mut signals = Vec::new();
+        for (track_id, title, explicit) in tracks {
+            let credited: Vec<&str> = artists
+                .get(&track_id)
+                .map(|a| a.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let mut seen = HashSet::new();
+            let mut push = |code: &str, evidence: String, proposed: Option<String>, can_accept| {
+                if !seen.insert(code.to_string())
+                    || decided.contains(&(track_id, code.to_string(), evidence.clone()))
+                {
+                    return;
+                }
+                signals.push(LibrarySignal {
+                    track_id,
+                    code: code.to_string(),
+                    evidence,
+                    title: title.clone(),
+                    artist: credited.join(", "),
+                    proposed_title: proposed,
+                    can_accept,
+                });
+            };
+            for issue in tag_issues(&title, &credited) {
+                let can_accept = issue.proposed_title.is_some();
+                push(issue.code, title.clone(), issue.proposed_title, can_accept);
+            }
+            for content in lyrics_by_track.get(&track_id).into_iter().flatten() {
+                let analysis = analyze_lyrics(content, &title, explicit == 0);
+                if analysis.issues.is_empty() && !analysis.has_explicit_word {
+                    continue;
+                }
+                let evidence = fingerprint(content);
+                for code in analysis.issues {
+                    push(code, evidence.clone(), None, false);
+                }
+                if analysis.has_explicit_word {
+                    push("explicit_unflagged", evidence, None, true);
+                }
+            }
+        }
+        signals
+    })
     .await
-    .map_err(db)?;
-    for (track_id, name) in credits {
-        artists.entry(track_id).or_default().push(name);
-    }
-
-    let tracks: Vec<(i64, String, i64)> =
-        sqlx::query_as("SELECT id, title, COALESCE(explicit, 0) FROM tracks ORDER BY id")
-            .fetch_all(pool)
-            .await
-            .map_err(db)?;
-    let lyrics: Vec<(i64, String)> =
-        sqlx::query_as("SELECT track_id, content FROM lyrics WHERE track_id IS NOT NULL")
-            .fetch_all(pool)
-            .await
-            .map_err(db)?;
-    let mut lyrics_by_track: HashMap<i64, Vec<String>> = HashMap::new();
-    for (track_id, content) in lyrics {
-        lyrics_by_track.entry(track_id).or_default().push(content);
-    }
-
-    let mut signals = Vec::new();
-    for (track_id, title, explicit) in tracks {
-        let credited: Vec<&str> = artists
-            .get(&track_id)
-            .map(|a| a.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let mut seen = HashSet::new();
-        let mut push = |code: &str, evidence: String, proposed: Option<String>, can_accept| {
-            if !seen.insert(code.to_string())
-                || decided.contains(&(track_id, code.to_string(), evidence.clone()))
-            {
-                return;
-            }
-            signals.push(LibrarySignal {
-                track_id,
-                code: code.to_string(),
-                evidence,
-                title: title.clone(),
-                artist: credited.join(", "),
-                proposed_title: proposed,
-                can_accept,
-            });
-        };
-        for issue in tag_issues(&title, &credited) {
-            let can_accept = issue.proposed_title.is_some();
-            push(issue.code, title.clone(), issue.proposed_title, can_accept);
-        }
-        for content in lyrics_by_track.get(&track_id).into_iter().flatten() {
-            for code in lyrics_issues(content, &title) {
-                push(code, fingerprint(content), None, false);
-            }
-            if explicit == 0 && explicit_word_count(content) > 0 {
-                push("explicit_unflagged", fingerprint(content), None, true);
-            }
-        }
-    }
-    Ok(signals)
+    .map_err(|e| format!("Signal scan task failed: {e}"))
 }
 
-pub async fn list_signals(pool: &SqlitePool) -> Result<LibrarySignals, String> {
-    let mut signals = scan(pool).await?;
+pub async fn list_signals(
+    pool: &SqlitePool,
+    track_id: Option<i64>,
+) -> Result<LibrarySignals, String> {
+    let mut signals = scan(pool, track_id).await?;
     let total = signals.len();
-    sample_unflagged(pool, &signals).await.map_err(db)?;
+    if track_id.is_none() {
+        sample_unflagged(pool, &signals).await.map_err(db)?;
+    }
     let model = RejectionCounts::learn(pool).await.map_err(db)?;
     order(&mut signals, &model);
-    signals.truncate(LIST_LIMIT);
+    if track_id.is_none() {
+        signals.truncate(LIST_LIMIT);
+    }
     Ok(LibrarySignals { total, signals })
 }
 
@@ -231,7 +293,7 @@ pub async fn resolve_signal(
     evidence: &str,
     accept: bool,
 ) -> Result<(), String> {
-    let signal = scan(pool)
+    let signal = scan(pool, Some(track_id))
         .await?
         .into_iter()
         .find(|s| s.track_id == track_id && s.code == code && s.evidence == evidence)
@@ -359,7 +421,7 @@ mod tests {
     async fn listing_writes_nothing_and_accepting_applies_one_proposal() {
         let pool = pool().await;
         let id = track(&pool, "Bohemian Rhapsody - 2011 Remaster", None).await;
-        let listed = list_signals(&pool).await.expect("list");
+        let listed = list_signals(&pool, None).await.expect("list");
         assert_eq!(listed.total, 1);
         assert_eq!(
             title_of(&pool, id).await,
@@ -371,18 +433,18 @@ mod tests {
             .await
             .expect("accept");
         assert_eq!(title_of(&pool, id).await, "Bohemian Rhapsody");
-        assert_eq!(list_signals(&pool).await.expect("list").total, 0);
+        assert_eq!(list_signals(&pool, None).await.expect("list").total, 0);
     }
 
     #[tokio::test]
     async fn a_dismissed_signal_stays_dismissed_until_the_evidence_changes() {
         let pool = pool().await;
         let id = track(&pool, "DON'T STOP ME", None).await;
-        let s = list_signals(&pool).await.expect("list").signals[0].clone();
+        let s = list_signals(&pool, None).await.expect("list").signals[0].clone();
         resolve_signal(&pool, id, &s.code, &s.evidence, false)
             .await
             .expect("dismiss");
-        assert_eq!(list_signals(&pool).await.expect("list").total, 0);
+        assert_eq!(list_signals(&pool, None).await.expect("list").total, 0);
         assert_eq!(title_of(&pool, id).await, "DON'T STOP ME");
 
         sqlx::query("UPDATE tracks SET title = 'KEEP ME ALIVE' WHERE id = ?")
@@ -390,14 +452,14 @@ mod tests {
             .execute(&pool)
             .await
             .expect("rename");
-        assert_eq!(list_signals(&pool).await.expect("list").total, 1);
+        assert_eq!(list_signals(&pool, None).await.expect("list").total, 1);
     }
 
     #[tokio::test]
     async fn accepting_an_explicit_qualifier_keeps_the_flag() {
         let pool = pool().await;
         let id = track(&pool, "Song (Explicit)", None).await;
-        let s = list_signals(&pool).await.expect("list").signals[0].clone();
+        let s = list_signals(&pool, None).await.expect("list").signals[0].clone();
         resolve_signal(&pool, id, &s.code, &s.evidence, true)
             .await
             .expect("accept");
@@ -419,7 +481,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("lyrics");
-        let signals = list_signals(&pool).await.expect("list").signals;
+        let signals = list_signals(&pool, None).await.expect("list").signals;
         let filler = signals
             .iter()
             .find(|s| s.code == "lyrics_filler")
@@ -464,7 +526,7 @@ mod tests {
         let pool = pool().await;
         let id = track(&pool, "DON'T STOP ME", None).await;
         track(&pool, "Plain Song", None).await;
-        let s = list_signals(&pool).await.expect("list").signals[0].clone();
+        let s = list_signals(&pool, None).await.expect("list").signals[0].clone();
         resolve_signal(&pool, id, &s.code, &s.evidence, false)
             .await
             .expect("dismiss");
@@ -488,7 +550,7 @@ mod tests {
 
         decision_log::clear(&pool).await.expect("clear");
         assert_eq!(
-            list_signals(&pool).await.expect("list").total,
+            list_signals(&pool, None).await.expect("list").total,
             0,
             "still dismissed"
         );
@@ -508,7 +570,7 @@ mod tests {
         }
         track(&pool, "DON'T STOP ME", None).await;
         track(&pool, "Song - 2011 Remaster", None).await;
-        let codes: Vec<String> = list_signals(&pool)
+        let codes: Vec<String> = list_signals(&pool, None)
             .await
             .expect("list")
             .signals
@@ -516,6 +578,72 @@ mod tests {
             .map(|s| s.code)
             .collect();
         assert_eq!(codes, ["qualifier_in_title", "all_caps_title"]);
+    }
+
+    #[tokio::test]
+    async fn single_track_scan_matches_full_scan_for_multi_signal_and_title_accepts() {
+        let pool = pool().await;
+        let target_id = track(&pool, "DON'T STOP ME (EXPLICIT)", None).await;
+        let _other_id = track(&pool, "Other Track - 2011 Remaster", None).await;
+        let _clean_id = track(&pool, "Clean Song", None).await;
+        sqlx::query("INSERT INTO lyrics (track_id, format, content) VALUES (?, 'plain', ?)")
+            .bind(target_id)
+            .bind("What the fuck\nVisit www.example.com")
+            .execute(&pool)
+            .await
+            .expect("lyrics");
+
+        let single_before = scan(&pool, Some(target_id)).await.expect("single scan");
+        let full_before: Vec<LibrarySignal> = scan(&pool, None)
+            .await
+            .expect("full scan")
+            .into_iter()
+            .filter(|s| s.track_id == target_id)
+            .collect();
+        assert_eq!(single_before, full_before);
+        assert!(single_before.iter().any(|s| s.code == "qualifier_in_title"));
+        assert!(single_before.iter().any(|s| s.code == "all_caps_title"));
+        assert!(single_before.iter().any(|s| s.code == "lyrics_filler"));
+        assert!(single_before.iter().any(|s| s.code == "explicit_unflagged"));
+
+        // Single-track list_signals skips unflagged sampling.
+        let scoped_list = list_signals(&pool, Some(target_id))
+            .await
+            .expect("scoped list");
+        assert_eq!(scoped_list.total, single_before.len());
+        let unflagged_samples: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM decision_log WHERE family = 'unflagged'")
+                .fetch_one(&pool)
+                .await
+                .expect("samples");
+        assert_eq!(unflagged_samples, 0);
+
+        // Accepting qualifier_in_title updates the title and sets explicit = 1,
+        // which updates all_caps_title evidence and resolves explicit_unflagged.
+        let qualifier = single_before
+            .iter()
+            .find(|s| s.code == "qualifier_in_title")
+            .expect("qualifier");
+        resolve_signal(&pool, target_id, &qualifier.code, &qualifier.evidence, true)
+            .await
+            .expect("accept qualifier");
+
+        let single_after = scan(&pool, Some(target_id)).await.expect("single after");
+        let full_after: Vec<LibrarySignal> = scan(&pool, None)
+            .await
+            .expect("full after")
+            .into_iter()
+            .filter(|s| s.track_id == target_id)
+            .collect();
+        assert_eq!(single_after, full_after);
+        assert!(!single_after.iter().any(|s| s.code == "qualifier_in_title"));
+        assert!(!single_after.iter().any(|s| s.code == "explicit_unflagged"));
+        let updated_caps = single_after
+            .iter()
+            .find(|s| s.code == "all_caps_title")
+            .expect("updated caps");
+        assert_eq!(updated_caps.title, "DON'T STOP ME");
+        assert_eq!(updated_caps.evidence, "DON'T STOP ME");
     }
 
     #[tokio::test]

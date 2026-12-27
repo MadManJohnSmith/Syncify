@@ -5710,6 +5710,7 @@ mod flac_static_cover_tests {
         staging: &tempfile::TempDir,
         embed_required: bool,
     ) -> Result<Option<Vec<u8>>, String> {
+        let _loopback_covers = crate::download::cover_art::allow_loopback_covers_for_test();
         acquire_static_cover(
             crate::download::http_client::shared_http_client(),
             Some(&server.base),

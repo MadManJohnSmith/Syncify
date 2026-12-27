@@ -19,6 +19,8 @@ export type MetadataReviewResolution = 'keep_local' | 'accept_provider' | 'dismi
 export interface MetadataReview {
     id: number;
     track_id: number;
+    track_title: string | null;
+    track_artist: string | null;
     field: string;
     service_id: number;
     service_name: string;
@@ -56,6 +58,8 @@ function normalizeReview(raw: unknown): MetadataReview | null {
     return {
         id,
         track_id: trackId,
+        track_title: optionalString(rec.track_title),
+        track_artist: optionalString(rec.track_artist),
         field: asString(rec.field),
         service_id: asNumber(rec.service_id),
         service_name: asString(rec.service_name),

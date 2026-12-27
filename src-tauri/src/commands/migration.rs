@@ -352,10 +352,6 @@ pub async fn preview_migration<R: tauri::Runtime>(
         split_decisions(decisions_for_scope(&state.db, &review_scope).await?);
     manual_matches.extend(review_matches);
 
-    let mut matched_tracks = 0i64;
-    // Per-playlist aggregation: (external id, real name, track_count, matched_count)
-    let mut playlist_stats: Vec<(String, String, i64, i64)> = Vec::new();
-
     // #863: a cross-service preview searches every track on the destination
     // (thousands of requests); the view needs real progress, not a spinner.
     let preview_total = tracks.len() as i64;
@@ -365,72 +361,203 @@ pub async fn preview_migration<R: tauri::Runtime>(
         build_preview_progress(0.0, 0, preview_total),
     );
 
-    for (index, track) in tracks.iter().enumerate() {
-        if registration.as_ref().is_some_and(|r| r.cancelled()) {
-            return Err(PREVIEW_CANCELLED.to_string());
-        }
-        let (match_confidence, _method, dest_track_id, _error) =
-            if review_skips.contains(&track.external_id) {
-                (0.0, "skipped", None, None)
-            } else if let Some(dest_id) = manual_matches.get(&track.external_id) {
-                (1.0, "manual", Some(dest_id.clone()), None)
-            } else if let Some(dest_id) = local_dest_matches.get(&track.external_id) {
-                (1.0, "isrc", Some(dest_id.clone()), None)
-            } else {
-                let isrc = isrc_map.get(&track.external_id).map(|s| s.as_str());
-                match clients.remembered_match(isrc, &track.title, &track.artist) {
-                    Some(known) => known,
-                    None => {
-                        let res = clients
-                            .search_match(isrc, &track.title, &track.artist)
-                            .await;
-                        // Pace only real provider requests.
-                        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-                        res
-                    }
-                }
-            };
-        let is_match = match_confidence >= options.match_threshold && dest_track_id.is_some();
-        if is_match {
-            matched_tracks += 1;
-        }
-
-        if let (Some(playlist_id), Some(playlist_name)) = (&track.playlist_id, &track.playlist_name)
-        {
-            match playlist_stats.iter_mut().find(|s| s.0 == *playlist_id) {
-                Some(stats) => {
-                    stats.2 += 1;
-                    if is_match {
-                        stats.3 += 1;
-                    }
-                }
-                None => playlist_stats.push((
-                    playlist_id.clone(),
-                    playlist_name.clone(),
-                    1,
-                    if is_match { 1 } else { 0 },
-                )),
-            }
-        }
-
-        let compared = index as i64 + 1;
-        if should_emit_preview_progress(compared, preview_total) {
+    let policy = BatchPolicy::for_destination(&destination_service);
+    let lookups = PreviewLocalLookups {
+        isrc_map: &isrc_map,
+        local_dest_matches: &local_dest_matches,
+        manual_matches: &manual_matches,
+        review_skips: &review_skips,
+        match_threshold: options.match_threshold,
+    };
+    resolve_preview_tracks(
+        &tracks,
+        &lookups,
+        &policy,
+        || {
+            registration
+                .as_ref()
+                .is_some_and(PreviewRegistration::cancelled)
+        },
+        |isrc, title, artist| clients.remembered_match(isrc, title, artist),
+        |isrc, title, artist| {
+            let clients = &clients;
+            async move { clients.search_match(isrc.as_deref(), &title, &artist).await }
+        },
+        |compared, total| {
             let _ = app.emit(
                 "migration-preview-progress",
-                build_preview_progress(
-                    preview_started_at.elapsed().as_secs_f64(),
-                    compared,
-                    preview_total,
-                ),
+                build_preview_progress(preview_started_at.elapsed().as_secs_f64(), compared, total),
             );
+        },
+    )
+    .await
+}
+
+/// Local/pre-fetched lookup tables used to resolve preview tracks before hitting
+/// the remote destination service.
+struct PreviewLocalLookups<'a> {
+    isrc_map: &'a std::collections::HashMap<String, String>,
+    local_dest_matches: &'a std::collections::HashMap<String, String>,
+    manual_matches: &'a std::collections::HashMap<String, String>,
+    review_skips: &'a std::collections::HashSet<String>,
+    match_threshold: f64,
+}
+
+type PreviewSearchKey = (Option<String>, String, String);
+
+/// Resolve preview track matches: resolve local/cached tracks first, deduplicate
+/// remaining uncached `(isrc, title, artist)` keys across playlists, and run
+/// remote searches concurrently up to `policy.effective_concurrency()` with
+/// `retry_track_match`. Preserves first-seen playlist order and emits monotonic
+/// progress as tracks complete.
+async fn resolve_preview_tracks<Cancel, Rem, Search, Fut, OnProgress>(
+    tracks: &[MigrationSourceTrack],
+    lookups: &PreviewLocalLookups<'_>,
+    policy: &BatchPolicy,
+    is_cancelled: Cancel,
+    remembered_match: Rem,
+    search_match: Search,
+    mut on_progress: OnProgress,
+) -> Result<MigrationPreviewResult, String>
+where
+    Cancel: Fn() -> bool + Sync,
+    Rem: Fn(Option<&str>, &str, &str) -> Option<TrackMatch>,
+    Search: Fn(Option<String>, String, String) -> Fut,
+    Fut: std::future::Future<Output = TrackMatch>,
+    OnProgress: FnMut(i64, i64),
+{
+    use futures_util::StreamExt;
+
+    let preview_total = tracks.len() as i64;
+    let mut matched_tracks = 0i64;
+    let mut compared = 0i64;
+    // Per-playlist aggregation: (external id, real name, track_count, matched_count)
+    let mut playlist_stats: Vec<(String, String, i64, i64)> = Vec::new();
+    let mut playlist_index: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+
+    // Group uncached track occurrences by (isrc, title, artist) so duplicates
+    // across playlists trigger a single remote search within this preview run.
+    let mut uncached_groups: Vec<(PreviewSearchKey, Vec<Option<usize>>)> = Vec::new();
+    let mut uncached_index: std::collections::HashMap<PreviewSearchKey, usize> =
+        std::collections::HashMap::new();
+
+    for track in tracks {
+        if is_cancelled() {
+            return Err(PREVIEW_CANCELLED.to_string());
+        }
+
+        let playlist_idx = if let (Some(playlist_id), Some(playlist_name)) =
+            (&track.playlist_id, &track.playlist_name)
+        {
+            let idx = match playlist_index.get(playlist_id) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = playlist_stats.len();
+                    playlist_index.insert(playlist_id.clone(), idx);
+                    playlist_stats.push((playlist_id.clone(), playlist_name.clone(), 0, 0));
+                    idx
+                }
+            };
+            playlist_stats[idx].2 += 1;
+            Some(idx)
+        } else {
+            None
+        };
+
+        let isrc = lookups.isrc_map.get(&track.external_id).map(|s| s.as_str());
+        let local_resolution = if lookups.review_skips.contains(&track.external_id) {
+            Some((0.0, "skipped", None, None))
+        } else if let Some(dest_id) = lookups.manual_matches.get(&track.external_id) {
+            Some((1.0, "manual", Some(dest_id.clone()), None))
+        } else if let Some(dest_id) = lookups.local_dest_matches.get(&track.external_id) {
+            Some((1.0, "isrc", Some(dest_id.clone()), None))
+        } else {
+            remembered_match(isrc, &track.title, &track.artist)
+        };
+
+        if let Some((match_confidence, _method, dest_track_id, _error)) = local_resolution {
+            let is_match = match_confidence >= lookups.match_threshold && dest_track_id.is_some();
+            if is_match {
+                matched_tracks += 1;
+                if let Some(idx) = playlist_idx {
+                    playlist_stats[idx].3 += 1;
+                }
+            }
+            let prev_compared = compared;
+            compared += 1;
+            if should_emit_preview_progress_step(prev_compared, compared, preview_total) {
+                on_progress(compared, preview_total);
+            }
+        } else {
+            let key: PreviewSearchKey = (
+                isrc.map(str::to_owned),
+                track.title.clone(),
+                track.artist.clone(),
+            );
+            match uncached_index.get(&key) {
+                Some(&group_idx) => uncached_groups[group_idx].1.push(playlist_idx),
+                None => {
+                    let group_idx = uncached_groups.len();
+                    uncached_index.insert(key.clone(), group_idx);
+                    uncached_groups.push((key, vec![playlist_idx]));
+                }
+            }
         }
     }
 
-    let total_tracks = tracks.len() as i64;
+    if !uncached_groups.is_empty() {
+        if is_cancelled() {
+            return Err(PREVIEW_CANCELLED.to_string());
+        }
+
+        let concurrency = policy.effective_concurrency();
+        let retry_policy = &policy.retry;
+        let search_ref = &search_match;
+        let is_cancelled_ref = &is_cancelled;
+        let mut stream = futures_util::stream::iter(uncached_groups.into_iter().map(
+            move |(key, playlist_indices)| async move {
+                if is_cancelled_ref() {
+                    return Err(PREVIEW_CANCELLED.to_string());
+                }
+                let (isrc, title, artist) = &key;
+                let result = retry_track_match(retry_policy, || {
+                    search_ref(isrc.clone(), title.clone(), artist.clone())
+                })
+                .await;
+                if is_cancelled_ref() {
+                    return Err(PREVIEW_CANCELLED.to_string());
+                }
+                Ok((playlist_indices, result))
+            },
+        ))
+        .buffer_unordered(concurrency);
+
+        while let Some(outcome) = stream.next().await {
+            if is_cancelled() {
+                return Err(PREVIEW_CANCELLED.to_string());
+            }
+            let (playlist_indices, (match_confidence, _method, dest_track_id, _error)) = outcome?;
+            let is_match = match_confidence >= lookups.match_threshold && dest_track_id.is_some();
+            if is_match {
+                matched_tracks += playlist_indices.len() as i64;
+                for idx in playlist_indices.iter().flatten() {
+                    playlist_stats[*idx].3 += 1;
+                }
+            }
+
+            let prev_compared = compared;
+            compared += playlist_indices.len() as i64;
+            if should_emit_preview_progress_step(prev_compared, compared, preview_total) {
+                on_progress(compared, preview_total);
+            }
+        }
+    }
+
     Ok(MigrationPreviewResult {
-        total_tracks,
+        total_tracks: preview_total,
         matched_tracks,
-        unmatched_tracks: total_tracks - matched_tracks,
+        unmatched_tracks: preview_total - matched_tracks,
         playlists: playlist_stats
             .into_iter()
             .map(|(id, name, track_count, matched_count)| PlaylistPreview {
@@ -662,6 +789,16 @@ const PREVIEW_PROGRESS_EVERY: i64 = 5;
 /// tracks: every `PREVIEW_PROGRESS_EVERY` tracks and always on the last one.
 fn should_emit_preview_progress(compared: i64, total: i64) -> bool {
     compared > 0 && (compared % PREVIEW_PROGRESS_EVERY == 0 || compared >= total)
+}
+
+/// Whether advancing from `prev_compared` to `compared` crosses a
+/// `PREVIEW_PROGRESS_EVERY` boundary or reaches `total`.
+fn should_emit_preview_progress_step(prev_compared: i64, compared: i64, total: i64) -> bool {
+    if compared <= prev_compared || compared <= 0 {
+        return false;
+    }
+    should_emit_preview_progress(compared, total)
+        || (compared / PREVIEW_PROGRESS_EVERY) > (prev_compared / PREVIEW_PROGRESS_EVERY)
 }
 
 /// Build the `migration-preview-progress` payload from the tracks compared so
@@ -1601,6 +1738,19 @@ fn forget_matches(account_id: Option<i64>) {
     }
 }
 
+/// Plain-language phrase for a destination account in user-facing error messages.
+fn format_destination_account_phrase(service: Option<&str>, account_id: Option<i64>) -> String {
+    let qualifier = if account_id.is_some() {
+        "selected"
+    } else {
+        "default"
+    };
+    match service.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(service) => format!("the {qualifier} {service} account"),
+        None => format!("the {qualifier} destination account"),
+    }
+}
+
 /// Destination clients used by the migration engine to match and transfer
 /// tracks. Every field stays `None` unless the destination service maps to it
 /// and a usable account exists; `for_destination` mirrors exactly what
@@ -2100,12 +2250,10 @@ impl DestinationClients {
                 0.85,
                 "simulated",
                 None,
-                Some(
-                    format!(
-                        "Destination account {:?} client unavailable; the track could not be transferred",
-                        self.account_id
-                    ),
-                ),
+                Some(format!(
+                    "Destination client unavailable for {}; the track could not be transferred",
+                    format_destination_account_phrase(None, self.account_id)
+                )),
             )
         }
     }
@@ -2127,8 +2275,8 @@ impl DestinationClients {
             client.add_to_favorites(dest_track_id).await
         } else {
             Err(format!(
-                "Destination account {:?} client unavailable; the track could not be transferred",
-                self.account_id
+                "Destination client unavailable for {}; the track could not be transferred",
+                format_destination_account_phrase(None, self.account_id)
             ))
         }
     }
@@ -2373,8 +2521,9 @@ impl UndoGateway for DestinationUndoGateway {
                 }
             }
             JournalCollection::Playlists | JournalCollection::PlaylistTracks => Err(format!(
-                "{} does not allow removing {:?} items",
-                self.service, entry.collection
+                "{} does not allow removing {} items",
+                self.service,
+                entry.collection.display_label()
             )),
         }
     }
@@ -2865,8 +3014,8 @@ impl AlbumTransferGateway for DestinationClients {
             client.save_album(dest_album_id).await
         } else {
             Err(format!(
-                "Destination account {:?} client unavailable; the album could not be transferred",
-                self.account_id
+                "Destination client unavailable for {}; the album could not be transferred",
+                format_destination_account_phrase(None, self.account_id)
             ))
         }
     }
@@ -3008,8 +3157,8 @@ impl ArtistTransferGateway for DestinationClients {
             client.follow_artist(dest_artist_id).await
         } else {
             Err(format!(
-                "Destination account {:?} client unavailable; the artist could not be followed",
-                self.account_id
+                "Destination client unavailable for {}; the artist could not be followed",
+                format_destination_account_phrase(None, self.account_id)
             ))
         }
     }
@@ -3614,12 +3763,19 @@ async fn process_track_item<G: TrackTransferGateway>(
     let error_message = if status == "failed" {
         Some(match match_error {
             Some(error) => format!(
-                "Destination {} account {:?}: {}",
-                context.destination_service, context.destination_account_id, error
+                "Transfer failed on {}: {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                ),
+                error
             ),
             None => format!(
-                "No match found on {} account {:?}",
-                context.destination_service, context.destination_account_id
+                "No match found on {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                )
             ),
         })
     } else {
@@ -3948,12 +4104,19 @@ async fn process_album_item<G: AlbumTransferGateway>(
     let error_message = if status == "failed" {
         Some(match match_error {
             Some(error) => format!(
-                "Destination {} album account {:?}: {}",
-                context.destination_service, context.destination_account_id, error
+                "Album transfer failed on {}: {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                ),
+                error
             ),
             None => format!(
-                "No match found on {} album account {:?}",
-                context.destination_service, context.destination_account_id
+                "No album match found on {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                )
             ),
         })
     } else {
@@ -4276,12 +4439,19 @@ async fn process_artist_item<G: ArtistTransferGateway>(
     let error_message = if status == "failed" {
         Some(match match_error {
             Some(error) => format!(
-                "Destination {} artist account {:?}: {}",
-                context.destination_service, context.destination_account_id, error
+                "Artist transfer failed on {}: {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                ),
+                error
             ),
             None => format!(
-                "No match found on {} artist account {:?}",
-                context.destination_service, context.destination_account_id
+                "No artist match found on {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                )
             ),
         })
     } else {
@@ -5448,9 +5618,11 @@ pub async fn run_playlist_phase<P: PlaylistWriteProvider, R: tauri::Runtime>(
                 (
                     "failed",
                     Some(format!(
-                        "Destination {} account {:?}: playlist mirrored {} of {} tracks: {}",
-                        destination_service,
-                        destination_account_id,
+                        "Playlist mirror failed on {} ({} of {} tracks added): {}",
+                        format_destination_account_phrase(
+                            Some(destination_service),
+                            destination_account_id
+                        ),
                         report.added_tracks,
                         report.requested_tracks,
                         detail
@@ -7123,6 +7295,390 @@ mod migration_tests {
         assert!(should_emit_preview_progress(1, 1));
     }
 
+    fn preview_test_track(
+        external_id: &str,
+        title: &str,
+        artist: &str,
+        playlist: Option<(&str, &str)>,
+    ) -> MigrationSourceTrack {
+        MigrationSourceTrack {
+            external_id: external_id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: None,
+            playlist_id: playlist.map(|(id, _)| id.to_string()),
+            playlist_name: playlist.map(|(_, name)| name.to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resolve_preview_tracks_enforces_bounded_concurrency() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let tracks: Vec<MigrationSourceTrack> = (0..12)
+            .map(|i| preview_test_track(&format!("src-{i}"), &format!("Track {i}"), "Artist", None))
+            .collect();
+        let empty_map = std::collections::HashMap::new();
+        let empty_skips = std::collections::HashSet::new();
+        let lookups = PreviewLocalLookups {
+            isrc_map: &empty_map,
+            local_dest_matches: &empty_map,
+            manual_matches: &empty_map,
+            review_skips: &empty_skips,
+            match_threshold: 0.8,
+        };
+        let policy = BatchPolicy::for_tests(50, 3);
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let mut progress_events: Vec<(i64, i64)> = Vec::new();
+
+        let result = resolve_preview_tracks(
+            &tracks,
+            &lookups,
+            &policy,
+            || false,
+            |_, _, _| None,
+            |_, title, _| {
+                let in_flight = Arc::clone(&in_flight);
+                let max_in_flight = Arc::clone(&max_in_flight);
+                async move {
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_in_flight.fetch_max(current, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    (1.0, "isrc", Some(format!("dest-{title}")), None)
+                }
+            },
+            |compared, total| progress_events.push((compared, total)),
+        )
+        .await
+        .expect("preview should succeed");
+
+        let peak = max_in_flight.load(Ordering::SeqCst);
+        assert!(
+            peak >= 2 && peak <= 3,
+            "expected bounded concurrency in 2..=3, got peak={peak}"
+        );
+        assert_eq!(result.total_tracks, 12);
+        assert_eq!(result.matched_tracks, 12);
+        assert_eq!(result.unmatched_tracks, 0);
+        assert_eq!(progress_events, vec![(5, 12), (10, 12), (12, 12)]);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_preview_tracks_deduplicates_across_playlists_and_skips_local() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let tracks = vec![
+            preview_test_track("skip-1", "Skipped", "Artist", Some(("pl-1", "One"))),
+            preview_test_track("manual-1", "Manual", "Artist", Some(("pl-1", "One"))),
+            preview_test_track("local-1", "Local", "Artist", Some(("pl-1", "One"))),
+            preview_test_track("cached-1", "Cached", "Artist", Some(("pl-1", "One"))),
+            // Uncached matched track duplicated across 3 playlists (same ISRC/title/artist).
+            preview_test_track("dup-a", "Shared Hit", "Band", Some(("pl-1", "One"))),
+            preview_test_track("dup-b", "Shared Hit", "Band", Some(("pl-2", "Two"))),
+            preview_test_track("dup-c", "Shared Hit", "Band", Some(("pl-3", "Three"))),
+            // Uncached failed lookup duplicated across 2 playlists (must still only search once).
+            preview_test_track("fail-a", "Permanent Err", "Band", Some(("pl-2", "Two"))),
+            preview_test_track("fail-b", "Permanent Err", "Band", Some(("pl-3", "Three"))),
+        ];
+
+        let mut isrc_map = std::collections::HashMap::new();
+        for id in ["dup-a", "dup-b", "dup-c"] {
+            isrc_map.insert(id.to_string(), "USRC17607839".to_string());
+        }
+        let mut local_dest_matches = std::collections::HashMap::new();
+        local_dest_matches.insert("local-1".to_string(), "dest-local".to_string());
+        let mut manual_matches = std::collections::HashMap::new();
+        manual_matches.insert("manual-1".to_string(), "dest-manual".to_string());
+        let mut review_skips = std::collections::HashSet::new();
+        review_skips.insert("skip-1".to_string());
+
+        let lookups = PreviewLocalLookups {
+            isrc_map: &isrc_map,
+            local_dest_matches: &local_dest_matches,
+            manual_matches: &manual_matches,
+            review_skips: &review_skips,
+            match_threshold: 0.8,
+        };
+        let policy = BatchPolicy::for_tests(50, 4);
+        let remote_calls = Arc::new(AtomicUsize::new(0));
+        let mut progress_events: Vec<(i64, i64)> = Vec::new();
+
+        let result = resolve_preview_tracks(
+            &tracks,
+            &lookups,
+            &policy,
+            || false,
+            |_, title, _| {
+                if title == "Cached" {
+                    Some((1.0, "isrc", Some("dest-cached".to_string()), None))
+                } else {
+                    None
+                }
+            },
+            |_, title, _| {
+                let remote_calls = Arc::clone(&remote_calls);
+                async move {
+                    remote_calls.fetch_add(1, Ordering::SeqCst);
+                    if title == "Shared Hit" {
+                        (1.0, "isrc", Some("dest-shared".to_string()), None)
+                    } else {
+                        (
+                            0.0,
+                            "none",
+                            None,
+                            Some("HTTP 404 track not found".to_string()),
+                        )
+                    }
+                }
+            },
+            |compared, total| progress_events.push((compared, total)),
+        )
+        .await
+        .expect("preview should succeed");
+
+        assert_eq!(
+            remote_calls.load(Ordering::SeqCst),
+            2,
+            "local/cached tracks skip remote and duplicates share one remote lookup"
+        );
+        assert_eq!(result.total_tracks, 9);
+        assert_eq!(result.matched_tracks, 6);
+        assert_eq!(result.unmatched_tracks, 3);
+
+        // Progress must be strictly monotonic, emit when crossing PREVIEW_PROGRESS_EVERY (5),
+        // and finish at preview_total (9).
+        assert!(progress_events.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(progress_events
+            .iter()
+            .any(|(c, _)| *c >= PREVIEW_PROGRESS_EVERY && *c < 9));
+        assert_eq!(progress_events.last(), Some(&(9, 9)));
+
+        // Playlist totals match occurrences and preserve first-seen order.
+        let summary: Vec<(&str, i64, i64)> = result
+            .playlists
+            .iter()
+            .map(|p| (p.id.as_str(), p.track_count, p.matched_count))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![("pl-1", 5, 4), ("pl-2", 2, 1), ("pl-3", 2, 1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_resolve_preview_tracks_respects_preview_registration_cancellation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let tracks: Vec<MigrationSourceTrack> = (0..20)
+            .map(|i| preview_test_track(&format!("src-{i}"), &format!("Track {i}"), "Artist", None))
+            .collect();
+        let empty_map = std::collections::HashMap::new();
+        let empty_skips = std::collections::HashSet::new();
+        let lookups = PreviewLocalLookups {
+            isrc_map: &empty_map,
+            local_dest_matches: &empty_map,
+            manual_matches: &empty_map,
+            review_skips: &empty_skips,
+            match_threshold: 0.8,
+        };
+        let policy = BatchPolicy::for_tests(50, 2);
+        let registration = PreviewRegistration::new("test-concurrent-preview-cancel".to_string());
+        let remote_calls = Arc::new(AtomicUsize::new(0));
+
+        let outcome = resolve_preview_tracks(
+            &tracks,
+            &lookups,
+            &policy,
+            || registration.cancelled(),
+            |_, _, _| None,
+            |_, title, _| {
+                let remote_calls = Arc::clone(&remote_calls);
+                async move {
+                    if remote_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let _ =
+                            cancel_migration_preview("test-concurrent-preview-cancel".to_string())
+                                .await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    (1.0, "isrc", Some(format!("dest-{title}")), None)
+                }
+            },
+            |_, _| {},
+        )
+        .await;
+
+        assert_eq!(outcome.err().as_deref(), Some(PREVIEW_CANCELLED));
+        assert!(
+            remote_calls.load(Ordering::SeqCst) < tracks.len(),
+            "cancellation should stop launching remaining uncached lookups"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_resolve_preview_tracks_preserves_first_seen_playlist_order_out_of_order() {
+        let tracks = vec![
+            preview_test_track("t1", "Slow", "Artist", Some(("pl-c", "Charlie"))),
+            preview_test_track("t2", "Medium", "Artist", Some(("pl-a", "Alpha"))),
+            preview_test_track("t3", "Fast", "Artist", Some(("pl-b", "Bravo"))),
+        ];
+        let empty_map = std::collections::HashMap::new();
+        let empty_skips = std::collections::HashSet::new();
+        let lookups = PreviewLocalLookups {
+            isrc_map: &empty_map,
+            local_dest_matches: &empty_map,
+            manual_matches: &empty_map,
+            review_skips: &empty_skips,
+            match_threshold: 0.8,
+        };
+        let policy = BatchPolicy::for_tests(50, 3);
+
+        let result = resolve_preview_tracks(
+            &tracks,
+            &lookups,
+            &policy,
+            || false,
+            |_, _, _| None,
+            |_, title, _| async move {
+                let delay_ms = match title.as_str() {
+                    "Slow" => 40,
+                    "Medium" => 20,
+                    _ => 1,
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                (1.0, "isrc", Some(format!("dest-{title}")), None)
+            },
+            |_, _| {},
+        )
+        .await
+        .expect("preview should succeed");
+
+        let order: Vec<(&str, &str, i64, i64)> = result
+            .playlists
+            .iter()
+            .map(|p| {
+                (
+                    p.id.as_str(),
+                    p.name.as_str(),
+                    p.track_count,
+                    p.matched_count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("pl-c", "Charlie", 1, 1),
+                ("pl-a", "Alpha", 1, 1),
+                ("pl-b", "Bravo", 1, 1),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_resolve_preview_tracks_retries_transient_search_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let tracks = vec![preview_test_track("t1", "Flaky", "Artist", None)];
+        let empty_map = std::collections::HashMap::new();
+        let empty_skips = std::collections::HashSet::new();
+        let lookups = PreviewLocalLookups {
+            isrc_map: &empty_map,
+            local_dest_matches: &empty_map,
+            manual_matches: &empty_map,
+            review_skips: &empty_skips,
+            match_threshold: 0.8,
+        };
+        let policy = BatchPolicy::for_tests(50, 3);
+        let attempts = Arc::new(AtomicUsize::new(0));
+
+        let result = resolve_preview_tracks(
+            &tracks,
+            &lookups,
+            &policy,
+            || false,
+            |_, _, _| None,
+            |_, _, _| {
+                let attempts = Arc::clone(&attempts);
+                async move {
+                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            0.0,
+                            "none",
+                            None,
+                            Some("Qobuz API error (429): rate limit".to_string()),
+                        )
+                    } else {
+                        (1.0, "isrc", Some("dest-1".to_string()), None)
+                    }
+                }
+            },
+            |_, _| {},
+        )
+        .await
+        .expect("preview should succeed after transient retry");
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(result.matched_tracks, 1);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_preview_tracks_concurrent_latency_speedup_over_sequential() {
+        let tracks: Vec<MigrationSourceTrack> = (0..15)
+            .map(|i| {
+                preview_test_track(&format!("bench-{i}"), &format!("Track {i}"), "Artist", None)
+            })
+            .collect();
+        let empty_map = std::collections::HashMap::new();
+        let empty_skips = std::collections::HashSet::new();
+        let lookups = PreviewLocalLookups {
+            isrc_map: &empty_map,
+            local_dest_matches: &empty_map,
+            manual_matches: &empty_map,
+            review_skips: &empty_skips,
+            match_threshold: 0.8,
+        };
+        let per_track_latency = std::time::Duration::from_millis(20);
+
+        // Baseline ("before"): sequential per-track search + 20 ms sleep.
+        let sequential_start = std::time::Instant::now();
+        for _ in &tracks {
+            tokio::time::sleep(per_track_latency).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let sequential_elapsed = sequential_start.elapsed();
+
+        // New ("after"): bounded concurrent resolution with destination policy (spotify = 5).
+        let policy = BatchPolicy::for_destination("spotify");
+        let concurrent_start = std::time::Instant::now();
+        let result = resolve_preview_tracks(
+            &tracks,
+            &lookups,
+            &policy,
+            || false,
+            |_, _, _| None,
+            |_, title, _| async move {
+                tokio::time::sleep(per_track_latency).await;
+                (1.0, "isrc", Some(format!("dest-{title}")), None)
+            },
+            |_, _| {},
+        )
+        .await
+        .expect("concurrent preview should succeed");
+        let concurrent_elapsed = concurrent_start.elapsed();
+
+        assert_eq!(result.matched_tracks, 15);
+        assert!(
+            concurrent_elapsed * 3 < sequential_elapsed,
+            "expected at least 3x latency speedup: concurrent={concurrent_elapsed:?}, sequential={sequential_elapsed:?}"
+        );
+    }
+
     #[test]
     fn test_build_migration_progress_derives_percent_speed_and_eta() {
         // 25 of 100 items processed in 60 s -> 25 %, 25 items/min, 75 items left
@@ -7437,6 +7993,84 @@ mod migration_tests {
                 vec![JournalState::Active, JournalState::Active],
                 "caso {label}: el undo fallido no escribe el journal"
             );
+        }
+    }
+
+    #[test]
+    fn destination_account_phrase_uses_plain_language_without_debug_syntax() {
+        let selected_tidal = format_destination_account_phrase(Some("tidal"), Some(11));
+        assert_eq!(selected_tidal, "the selected tidal account");
+        assert!(!selected_tidal.contains("Some("));
+        assert!(!selected_tidal.contains("11"));
+
+        let default_tidal = format_destination_account_phrase(Some("tidal"), None);
+        assert_eq!(default_tidal, "the default tidal account");
+        assert!(!default_tidal.contains("None"));
+
+        let selected_generic = format_destination_account_phrase(None, Some(11));
+        assert_eq!(selected_generic, "the selected destination account");
+        assert!(!selected_generic.contains("Some("));
+
+        let default_generic = format_destination_account_phrase(None, None);
+        assert_eq!(default_generic, "the default destination account");
+        assert!(!default_generic.contains("None"));
+    }
+
+    #[test]
+    fn journal_collection_display_labels_avoid_pascal_case_enum_names() {
+        let cases = [
+            (JournalCollection::Tracks, "favorite track"),
+            (JournalCollection::Albums, "favorite album"),
+            (JournalCollection::Artists, "followed artist"),
+            (JournalCollection::Playlists, "playlist"),
+            (JournalCollection::PlaylistTracks, "playlist track"),
+        ];
+
+        for (collection, expected) in cases {
+            let label = collection.display_label();
+            assert_eq!(label, expected);
+            let error = format!("qobuz does not allow removing {} items", label);
+            assert!(!error.contains("Tracks"));
+            assert!(!error.contains("Albums"));
+            assert!(!error.contains("Artists"));
+            assert!(!error.contains("Playlists"));
+            assert!(!error.contains("PlaylistTracks"));
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_destination_client_errors_omit_debug_option_syntax() {
+        let selected_clients = DestinationClients {
+            account_id: Some(11),
+            qobuz: None,
+            tidal: None,
+            spotify: None,
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+        let default_clients = DestinationClients {
+            account_id: None,
+            qobuz: None,
+            tidal: None,
+            spotify: None,
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+
+        for clients in [&selected_clients, &default_clients] {
+            let (_, _, _, match_err) = clients.match_track(None, "Song", "Artist").await;
+            let fav_err = clients.add_favorite("track-1").await.unwrap_err();
+            let album_err = clients.write_album("album-1").await.unwrap_err();
+            let artist_err = clients.write_artist("artist-1").await.unwrap_err();
+
+            for msg in [match_err.unwrap(), fav_err, album_err, artist_err] {
+                assert!(msg.contains("client unavailable"), "unexpected: {msg}");
+                assert!(!msg.contains("Some("), "leaked Some(): {msg}");
+                assert!(!msg.contains("None"), "leaked None: {msg}");
+                assert!(!msg.contains("11"), "leaked numeric id: {msg}");
+            }
         }
     }
 }
