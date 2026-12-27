@@ -470,4 +470,26 @@ describe('ArtistDetailView', () => {
         await flushPromises();
         expect(wrapper.find('[data-testid="artist-tab-appears"]').exists()).toBe(false);
     });
+
+    it('C-39: las pistas del artista tienen corazón', async () => {
+        const sent: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_artist') return mockArtist;
+            if (cmd === 'get_favorite_ids') return [];
+            if (cmd === 'set_favorite') {
+                sent.push(args);
+                return { entityType: 'track', entityId: 101, isFavorite: true, localOnly: false, pushed: ['qobuz'], failed: [], unsupported: [] };
+            }
+            return null;
+        });
+        const wrapper = mount(ArtistDetailView);
+        await flushPromises();
+        await wrapper.find('button[data-tab="tracks"]').trigger('click');
+        await flushPromises();
+        const hearts = wrapper.findAll('[data-testid="artist-track-row"] [data-testid="favorite-button"]');
+        expect(hearts).toHaveLength(2);
+        await hearts[0].trigger('click');
+        await flushPromises();
+        expect(sent).toEqual([{ entityType: 'track', entityId: 101, isFavorite: true }]);
+    });
 });

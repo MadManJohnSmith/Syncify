@@ -104,7 +104,7 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         await flushPromises();
         await wrapper.find('[data-testid="job-submit"]').trigger('click');
         await flushPromises();
-        const estimate = invokeCalls.find(c => c.cmd === 'estimate_download_job');
+        const estimate = [...invokeCalls].reverse().find(c => c.cmd === 'estimate_download_job');
         const request = estimate?.args?.request ?? estimate?.args;
         expect(request.limit).toBeUndefined();
         expect(request.sourceService).toBe('tidal');
@@ -307,5 +307,18 @@ describe('QualitySplitButton (#767)', () => {
         expect(wrapper.find('[data-testid="quality-menu"]').exists()).toBe(false);
         expect(wrapper.emitted('choose')).toHaveLength(2);
         wrapper.unmount();
+    });
+
+    it('D-15/D-33: Deezer no es destino y «All» dice el total real', async () => {
+        mockInvoke((cmd) => (cmd === 'estimate_download_job' ? estimateFixture(12345) : null));
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true },
+            global: { stubs: { teleport: true } },
+        });
+        await flushPromises();
+        const destinations = wrapper.find('[data-testid="job-destination"]').findAll('option').map((o) => o.attributes('value'));
+        expect(destinations).toEqual(['', 'qobuz', 'tidal', 'soundcloud', 'amazon']);
+        const all = wrapper.findAll('.choice-card').filter((c) => c.text().startsWith('All'));
+        expect(all.map((c) => c.text().replace(/\D/g, ''))).toEqual(['12345']);
     });
 });

@@ -38,6 +38,17 @@ describe('SpotifyApiConfigCard', () => {
         });
     });
 
+    it('lives in a dialog without a card of its own and uses the shared controls', async () => {
+        mockInvoke(kvHandler());
+        const wrapper = mount(SpotifyApiConfigCard);
+        await flushPromises();
+
+        expect(wrapper.classes()).not.toContain('bg-surface');
+        expect(wrapper.find('[data-testid="spotify-api-save"]').classes()).toEqual(
+            expect.arrayContaining(['btn', 'btn--primary']));
+        expect(wrapper.find('#spotify-client-id').classes()).toContain('form-field');
+    });
+
     it('shows "Configurado" with masked secret and collapsed instructions when configured', async () => {
         mockInvoke(kvHandler({
             spotify_client_id: 'abc123myclientid',

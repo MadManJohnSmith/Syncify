@@ -33,11 +33,12 @@
       <!-- Album content -->
       <div v-else-if="album" class="page-body space-y-(--density-margin)">
         <!-- Album header -->
-        <div ref="headerEl" class="flex gap-6">
+        <div ref="headerEl" class="album-hero flex gap-6">
           <TrackCover
             :src="album.cover_art_url"
             :item-id="album.id"
             :alt="album.title"
+            class="album-hero__cover"
             size-class="w-48 h-48"
             rounded="rounded-xl"
             icon="album"
@@ -147,6 +148,49 @@
               </button>
             </div>
           </div>
+          <div class="flex flex-wrap items-center gap-3 mb-3">
+            <template v-if="editions && editions.editions.length > 1">
+              <label class="flex items-center gap-2 text-sm text-ink-2">
+                Editions
+                <select class="filter-field target-min text-sm" data-testid="album-edition-mode" :value="editions.mode" @change="chooseMode">
+                  <option value="unified_auto">Combined (automatic)</option>
+                  <option value="single_edition">Single edition</option>
+                  <option value="mixed">Mixed editions</option>
+                  <option value="separate">Separate albums</option>
+                </select>
+              </label>
+              <label v-if="editions.mode !== 'separate'" class="flex items-center gap-2 text-sm text-ink-2">
+                Base edition
+                <select
+                  class="filter-field target-min text-sm max-w-64"
+                  data-testid="album-base-edition"
+                  :value="editions.baseAlbumId === null ? '' : String(editions.baseAlbumId)"
+                  @change="chooseBase"
+                >
+                  <option v-if="editions.mode !== 'single_edition'" value="">Most complete</option>
+                  <option v-for="edition in editions.editions" :key="edition.albumId" :value="String(edition.albumId)">
+                    {{ edition.title }}{{ edition.explicit ? ' · Explicit' : '' }} ({{ edition.trackCount }})
+                  </option>
+                </select>
+              </label>
+            </template>
+            <button
+              v-if="editions"
+              type="button"
+              class="btn btn--secondary btn--compact target-min ml-auto"
+              data-testid="album-export-open"
+              @click="exportOpen = true"
+            >Export / organize…</button>
+          </div>
+          <AlbumExportModal
+            v-if="editions"
+            v-model:open="exportOpen"
+            :album-id="album.id"
+            :initial-layout="editions.mode === 'separate' ? 'by_edition' : editions.exportLayout"
+            :last-export="editions.lastExport"
+            @changed="loadAlbum({ silent: true })"
+            @layout="saveEditions({ exportLayout: $event })"
+          />
           <div
             v-if="fullError && !fullLoading"
             class="notice-banner mb-3"
@@ -196,16 +240,32 @@
             <div
               v-if="row.ownId === null"
               data-testid="album-missing-row"
-              class="select-text flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 opacity-55 hover:opacity-80 transition-opacity"
+              class="album-row select-text flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 opacity-55 hover:opacity-80 transition-opacity"
               :aria-label="`${row.title}, not in your library`"
             >
               <span class="w-8 text-center text-sm text-ink-2 tabular-nums" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
-              <div class="w-9 h-9 rounded-md bg-elevated shrink-0" aria-hidden="true" />
+              <div class="album-row__cover w-9 h-9 rounded-md bg-elevated shrink-0" aria-hidden="true" />
               <div class="flex-1 min-w-0">
-                <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                <div class="flex items-center gap-1 min-w-0">
+                  <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                  <ExplicitBadge :explicit="row.explicit" />
+                </div>
                 <p v-if="row.artist_name" class="text-sm text-ink-2 truncate">{{ row.artist_name }}</p>
               </div>
-              <AppBadge v-if="row.service" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
+              <select
+                v-if="row.versions.length > 0"
+                class="filter-field target-min max-w-44 text-sm"
+                data-testid="album-track-version"
+                :aria-label="`Version of ${row.title}`"
+                :value="row.chosen ? String(row.ownId) : ''"
+                @change="chooseVersion(row, $event)"
+              >
+                <option value="">Automatic</option>
+                <option v-for="version in row.versions" :key="version.trackId" :value="String(version.trackId)">{{ versionLabel(version) }}</option>
+              </select>
+              <div v-if="row.service" class="album-row__badge-wrap">
+                <AppBadge class="album-row__badge" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
+              </div>
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
                 type="button"
@@ -243,16 +303,21 @@
             </div>
             <div
               v-else
-              :class="{ 'is-now-playing': player.current?.value?.id === row.ownId }"
+              :class="[
+                'album-row row-height flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 group',
+                density === 'compact' ? 'py-0.5' : 'py-2',
+                { 'is-now-playing': player.current?.value?.id === row.ownId },
+              ]"
               :aria-current="player.current?.value?.id === row.ownId ? 'true' : undefined"
               data-testid="album-track-row"
-              class="flex items-center gap-4 px-4 py-3 hover:bg-elevated transition-colors border-b border-line last:border-0 group"
+              @dblclick="playFromRow(row)"
+              @contextmenu.prevent="openTrackMenu($event, row)" 
             >
               <!-- L-43/L-47: número de pista real; al pasar por la fila, reproducir desde aquí. -->
-              <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
+              <span class="album-row__num w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
               <button
                 type="button"
-                class="w-8 hidden group-hover:flex items-center justify-center text-ink hover:text-accent-ink target-min"
+                class="album-row__play w-8 hidden group-hover:flex items-center justify-center text-ink hover:text-accent-ink target-min"
                 :aria-label="`Play ${row.title}`"
                 data-testid="album-track-play"
                 @click="playFromRow(row)"
@@ -261,13 +326,17 @@
               </button>
               <!-- All tracks share the album cover. -->
               <TrackCover
+                class="album-row__cover"
                 :src="album.cover_art_url"
                 :item-id="row.ownId"
                 :alt="album.title"
-                size-class="w-9 h-9"
+                :size-class="density === 'compact' ? 'w-7 h-7' : 'w-9 h-9'"
               />
               <div class="flex-1 min-w-0">
-                <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                <div class="flex items-center gap-1 min-w-0">
+                  <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                  <ExplicitBadge :explicit="row.explicit" />
+                </div>
                 <button
                   v-if="row.artist_name"
                   type="button"
@@ -276,12 +345,26 @@
                 >{{ row.artist_name }}</button>
               </div>
               <!-- La pista propia vive en otra edición del álbum. -->
-              <AppBadge
-                v-if="row.editionTitle"
-                tone="neutral"
-                data-testid="album-track-edition"
-                :title="`This track is in your library from ${row.editionTitle}`"
-              >{{ row.editionTitle }}</AppBadge>
+              <div v-if="row.editionTitle" class="album-row__badge-wrap">
+                <AppBadge
+                  class="album-row__badge"
+                  tone="neutral"
+                  data-testid="album-track-edition"
+                  :title="`This track is in your library from ${row.editionTitle}`"
+                >{{ row.editionTitle }}</AppBadge>
+              </div>
+              <select
+                v-if="row.versions.length > 0"
+                class="filter-field target-min max-w-44 text-sm"
+                data-testid="album-track-version"
+                :aria-label="`Version of ${row.title}`"
+                :value="row.chosen ? String(row.ownId) : ''"
+                @change="chooseVersion(row, $event)"
+              >
+                <option value="">Automatic</option>
+                <option v-for="version in row.versions" :key="version.trackId" :value="String(version.trackId)">{{ versionLabel(version) }}</option>
+              </select>
+              <FavoriteButton v-if="row.ownId" :id="row.ownId" :name="row.title" />
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
                 type="button"
@@ -307,6 +390,14 @@
         </section>
       </div>
     </main>
+    <ContextMenu
+      :open="!!trackMenuAt"
+      :x="trackMenuAt?.x ?? 0"
+      :y="trackMenuAt?.y ?? 0"
+      :items="albumTrackMenuItems"
+      testid-prefix="album-track-context"
+      @close="trackMenuAt = null"
+    />
   </div>
 </template>
 
@@ -325,7 +416,17 @@ import {
   hydrateStubAlbum,
   setFavorite,
   type FullAlbumTracklist,
+  type TrackVersion,
 } from '@/api/library'
+import {
+  getAlbumEditionSettings,
+  setAlbumEditionSettings,
+  setAlbumTrackVersion,
+  type AlbumEditionSettings,
+  type EditionMode,
+  type ExportLayout,
+} from '@/api/albumEditions'
+import AlbumExportModal from '@/components/AlbumExportModal.vue'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
@@ -333,15 +434,24 @@ import type { JobQuality } from '@/utils/downloadQuality'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { AppBadge, AppIcon, EmptyState, ErrorMessage } from '@/components/ui'
+import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge } from '@/components/ui'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import { useDensity } from '@/composables/useDensity'
+import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
+import { favoriteState } from '@/composables/favoriteState'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { AlbumDetail } from '@/api/types'
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const player = usePlayer()
+const entityActions = useEntityActions()
+const { density } = useDensity()
 
 const album = ref<AlbumDetail | null>(null)
 const isLoading = ref(true)
@@ -412,7 +522,12 @@ interface AlbumRow {
   service: string | null
   serviceId: number | null
   serviceTrackId: string | null
+  explicit: boolean
   adding: boolean
+  slotKey: string
+  versions: TrackVersion[]
+  /** El usuario fijó la versión de este hueco. */
+  chosen: boolean
 }
 
 const fullList = ref<FullAlbumTracklist | null>(null)
@@ -428,8 +543,11 @@ const rows = computed<AlbumRow[]>(() => {
   const current = album.value
   if (!current) return []
   const list = fullList.value
-  // Sin lista del servicio mandan las pistas de la ficha.
-  if (list && list.albumId === current.id && list.service && list.tracks.length > 0) {
+  // Sin lista del servicio mandan las pistas de la ficha, salvo que haya una
+  // elección de edición que aplicar.
+  const usesEditions = (l: FullAlbumTracklist) =>
+    (editions.value !== null && editions.value.mode !== 'unified_auto') || l.tracks.some((t) => t.versions?.length)
+  if (list && list.albumId === current.id && list.tracks.length > 0 && (list.service || usesEditions(list))) {
     return list.tracks.map((t, i) => {
       const key = t.libraryTrackId !== null ? `own:${t.libraryTrackId}` : `svc:${t.service}:${t.serviceTrackId ?? i}`
       return {
@@ -444,7 +562,11 @@ const rows = computed<AlbumRow[]>(() => {
         service: t.service,
         serviceId: t.serviceId,
         serviceTrackId: t.serviceTrackId,
+        explicit: t.explicit === true,
         adding: adding.value.has(key),
+        slotKey: t.slotKey ?? '',
+        versions: t.versions ?? [],
+        chosen: t.matchedBy === 'choice',
       }
     })
   }
@@ -460,7 +582,11 @@ const rows = computed<AlbumRow[]>(() => {
     service: null,
     serviceId: null,
     serviceTrackId: null,
+    explicit: t.explicit === true,
     adding: false,
+    slotKey: '',
+    versions: [],
+    chosen: false,
   }))
 })
 const ownedRows = computed(() => rows.value.filter((r): r is AlbumRow & { ownId: number } => r.ownId !== null))
@@ -487,6 +613,56 @@ async function loadFullTracklist(forceRefresh = false) {
   } finally {
     if (request === fullRequest) fullLoading.value = false
   }
+}
+
+/** Elección de edición del álbum (0167); `null` mientras no llega. */
+const editions = ref<AlbumEditionSettings | null>(null)
+const exportOpen = ref(false)
+
+async function loadEditions() {
+  const albumId = albumIdRef.value
+  const settings = await getAlbumEditionSettings(albumId).catch(() => null)
+  if (albumId === albumIdRef.value) editions.value = settings?.editions ? settings : null
+}
+
+async function saveEditions(change: { mode?: EditionMode; baseAlbumId?: number | null; exportLayout?: ExportLayout }) {
+  const current = editions.value
+  if (!current) return
+  const next = { ...current, ...change }
+  try {
+    await setAlbumEditionSettings(current.albumId, next.mode, next.baseAlbumId, next.exportLayout)
+  } catch (e) {
+    toast.error('Could not save the edition choice', e instanceof Error ? e.message : String(e))
+  }
+  await loadEditions()
+  if (change.exportLayout === undefined) await loadFullTracklist()
+}
+
+function chooseMode(event: Event) {
+  const mode = (event.target as HTMLSelectElement).value as EditionMode
+  void saveEditions({ mode })
+}
+
+function chooseBase(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  void saveEditions({ baseAlbumId: value ? Number(value) : null })
+}
+
+async function chooseVersion(row: AlbumRow, event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  try {
+    await setAlbumTrackVersion(albumIdRef.value, row.slotKey, value ? Number(value) : null)
+  } catch (e) {
+    toast.error('Could not switch the version', e instanceof Error ? e.message : String(e))
+  }
+  await loadEditions()
+  await loadFullTracklist()
+}
+
+function versionLabel(version: TrackVersion): string {
+  const parts = [version.albumTitle, version.explicit ? 'Explicit' : 'Not explicit', formatTrackDuration(version.durationMs)]
+  if (!version.downloaded) parts.push('not downloaded')
+  return parts.join(' · ')
 }
 
 /** Escucha una pista que falta desde el servicio, sin importarla. */
@@ -598,6 +774,33 @@ async function favoriteMissingTrack(row: AlbumRow) {
   }
 }
 
+const trackMenuAt = ref<{ x: number; y: number; row: AlbumRow & { ownId: number } } | null>(null)
+function openTrackMenu(event: MouseEvent, row: AlbumRow) {
+  if (row.ownId === null) return
+  trackMenuAt.value = { x: event.clientX, y: event.clientY, row: row as AlbumRow & { ownId: number } }
+}
+const albumTrackMenuItems = computed<MenuItem[]>(() => {
+  const row = trackMenuAt.value?.row
+  if (!row) return []
+  const subject = {
+    id: row.ownId,
+    title: row.title,
+    artist: row.artist_name || album.value?.artist_name || 'Unknown Artist',
+    album: album.value?.title || null,
+    albumId: album.value?.id ?? null,
+    coverUrl: album.value?.cover_art_url || null,
+    durationMs: row.duration_ms ?? null,
+    explicit: row.explicit,
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject),
+    playNow: () => playFromRow(row),
+    playFromHere: () => playFromRow(row),
+    download: () => downloadTrack(row.ownId, row.title),
+    showMetadata: () => showMetadata(row.ownId),
+  })
+})
+
 /** L-47: reproducir desde una fila, con el resto del álbum detrás. */
 async function playFromRow(row: AlbumRow) {
   const index = ownedRows.value.findIndex((r) => r.key === row.key)
@@ -609,11 +812,14 @@ async function playAlbum(startIndex = 0) {
   if (!album.value || ownedRows.value.length === 0) return
   const cover = album.value.cover_art_url || null
   // L-57: cada pista lleva su propio artista en la cola, no el del álbum.
-  const toPlayerTrack = (t: { id: number; title: string; artist_name?: string | null }) => ({
-    id: t.id,
+  const toPlayerTrack = (t: AlbumRow & { ownId: number }) => buildPlayerTrack({
+    id: t.ownId,
     title: t.title,
     artist: t.artist_name || album.value?.artist_name || 'Unknown Artist',
     album: album.value?.title || null,
+    albumId: album.value?.id ?? null,
+    durationMs: t.duration_ms ?? null,
+    explicit: t.explicit,
     coverUrl: cover,
   })
 
@@ -621,7 +827,7 @@ async function playAlbum(startIndex = 0) {
     // Phase 1: play the first track and queue the rest IN ORDER (playNext
     // inserts at the front; the previous chaining reversed the tracklist).
     // L-44: una pista sin fuente no corta el álbum; se salta, como en Library.
-    const queue = ownedRows.value.slice(startIndex).map((r) => toPlayerTrack({ id: r.ownId, title: r.title, artist_name: r.artist_name }))
+    const queue = ownedRows.value.slice(startIndex).map(toPlayerTrack)
     await player.playFrom(queue)
     toast.success('Playing album', `${album.value.title} · ${ownedRows.value.length} tracks queued`)
   } catch (err: any) {
@@ -653,6 +859,13 @@ async function downloadTrack(trackId: number, title: string) {
     }
   }
 }
+
+// El corazón de la cabecera sigue los cambios hechos en otro sitio.
+watch(() => favoriteState('album', albumIdRef.value), (value) => {
+  if (value === undefined || value === isFavorite.value) return
+  isFavorite.value = value
+  if (!value) isLocalFavorite.value = false
+})
 
 async function handleToggleFavorite() {
   const previousState = isFavorite.value
@@ -727,6 +940,7 @@ async function loadAlbum({ silent = false }: { silent?: boolean } = {}) {
       isFavorite.value = result.is_favorite === true
       isLocalFavorite.value = result.favorite_local_only === true
       // Lo propio ya está en pantalla; lo que falta llega sin bloquear.
+      void loadEditions()
       void loadFullTracklist()
     } else {
       error.value = 'Failed to load album'
@@ -787,6 +1001,8 @@ const eventBus = useEventBus()
 watch(albumIdRef, (next, prev) => {
   if (next === prev || (route.path && !route.path.startsWith('/album/'))) return
   album.value = null
+  editions.value = null
+  exportOpen.value = false
   fullList.value = null
   fullError.value = null
   fullRequest++
@@ -814,3 +1030,66 @@ onMounted(() => {
   })
 })
 </script>
+
+<style scoped>
+/* X-48: stack album hero and tighten track rows on narrow panes. */
+.album-row__badge-wrap {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+@container page-content (max-width: 640px) {
+  .album-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-4);
+  }
+
+  .album-hero__cover {
+    width: 8rem;
+    height: 8rem;
+  }
+
+  .album-hero h2 {
+    font-size: var(--type-headline);
+  }
+}
+
+@container page-content (max-width: 560px) {
+  .album-row {
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+    padding-inline: var(--space-3);
+  }
+
+  .album-row__cover,
+  .album-row__num {
+    display: none;
+  }
+
+  .album-row__badge-wrap {
+    order: 10;
+    flex: 1 0 100%;
+    padding-left: 2.5rem;
+    min-width: 0;
+  }
+
+  .album-row__badge {
+    max-width: 100%;
+  }
+
+  .album-row__play {
+    display: inline-flex;
+  }
+}
+
+@media (hover: none) {
+  .album-row__num {
+    display: none;
+  }
+
+  .album-row__play {
+    display: inline-flex;
+  }
+}
+</style>
