@@ -113,7 +113,7 @@ class Session:
             return conn.execute(sql, params).fetchall()
 
     # -- ciclo de vida ----------------------------------------------------
-    def __enter__(self) -> "Session":
+    def __enter__(self) -> Session:
         self.start()
         return self
 

@@ -4,9 +4,9 @@
 //! These utilities are designed to be used by service importers for consistent track handling.
 
 use sqlx::SqlitePool;
-use syncify_core_domain::metadata::{is_placeholder_title, is_valid_isrc, ProviderTrackIdentity};
+use syncify_core_domain::metadata::{is_placeholder_title, ProviderTrackIdentity};
 
-use crate::services::track_identity::normalize_isrc;
+use crate::services::track_identity::{self, normalize_isrc};
 
 /// Result of a track lookup or creation
 #[derive(Debug, Clone)]
@@ -51,16 +51,6 @@ pub fn is_fuzzy_track_match(
     }
 }
 
-/// ISRC canónico y sintácticamente válido de la identidad del proveedor.
-///
-/// La normalización es única (`track_identity::normalize_isrc`); aquí solo se
-/// añade la validación que exige el matcher: un ID numérico de proveedor nunca
-/// es un ISRC.
-fn canonical_isrc(identity: &ProviderTrackIdentity) -> Option<String> {
-    let normalized = normalize_isrc(identity.isrc.as_deref()?);
-    is_valid_isrc(&normalized).then_some(normalized)
-}
-
 /// Busca el Track canónico por ISRC en forma canónica.
 ///
 /// Primero usa el índice (`isrc = ? COLLATE NOCASE`). Si no hay fila, compara
@@ -100,7 +90,7 @@ pub async fn find_or_create_track_with_identity(
     identity: &ProviderTrackIdentity,
     album_id: Option<i64>,
 ) -> Result<TrackMatch, String> {
-    let requested_isrc = canonical_isrc(identity);
+    let requested_isrc = track_identity::normalize_valid_isrc(identity.isrc.as_deref(), true);
 
     // Step 1: Check existing source mapping by (service_id, service_track_id)
     if let Ok(Some((existing_id,))) = sqlx::query_as::<_, (i64,)>(

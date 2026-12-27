@@ -3,11 +3,9 @@ Qobuz service integration.
 Based on QobuzDownloaderX-MOD architecture.
 """
 
-import asyncio
 import aiohttp
 import hashlib
 import os
-from typing import List, Optional
 import logging
 
 
@@ -18,7 +16,7 @@ from services.service_base import (
 from services.metadata_enrichment import enrich_metadata
 
 
-def _best_artwork_url(image) -> Optional[str]:
+def _best_artwork_url(image) -> str | None:
     """Mayor variante de portada que expone el payload de Qobuz (#849).
 
     `extralarge` gana a `large` (600 px) cuando la API la incluye. La mejora
@@ -65,12 +63,12 @@ class QobuzService(MusicService):
         credentials: ServiceCredentials, 
         verbose: bool = False,
         enable_metadata_enrichment: bool = True,
-        lastfm_api_key: Optional[str] = None
+        lastfm_api_key: str | None = None
     ):
         super().__init__(credentials, verbose)
-        self.session: Optional[aiohttp.ClientSession] = None
-        self.user_auth_token: Optional[str] = None
-        self.user_id: Optional[str] = None
+        self.session: aiohttp.ClientSession | None = None
+        self.user_auth_token: str | None = None
+        self.user_id: str | None = None
         self.subscription_credential: dict = {}
         self.logger = logging.getLogger(__name__)
 
@@ -84,7 +82,7 @@ class QobuzService(MusicService):
         self.lastfm_api_key = lastfm_api_key
 
     @staticmethod
-    def _first_credential_value(credentials: ServiceCredentials, *keys: str) -> Optional[str]:
+    def _first_credential_value(credentials: ServiceCredentials, *keys: str) -> str | None:
         """Return the first non-empty string among the credential aliases."""
         extra = getattr(credentials, "extra", None) or {}
         for key in keys:
@@ -180,7 +178,7 @@ class QobuzService(MusicService):
                     self._log(f"Authentication failed (HTTP {response.status}): {error_msg}", "error")
                     return False
         
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._log("Authentication timeout", "error")
             return False
         except Exception as e:
@@ -198,7 +196,7 @@ class QobuzService(MusicService):
         query: str, 
         result_type: str = "track", 
         limit: int = 50
-    ) -> List[SearchResult]:
+    ) -> list[SearchResult]:
         """
         Search Qobuz catalog.
         
@@ -281,7 +279,7 @@ class QobuzService(MusicService):
             self.logger.exception("Search failed")
             return []
     
-    async def get_track_metadata(self, track_id: str) -> Optional[TrackMetadata]:
+    async def get_track_metadata(self, track_id: str) -> TrackMetadata | None:
         """
         Retrieve detailed metadata for a track.
         
@@ -563,7 +561,7 @@ class QobuzService(MusicService):
             self.logger.exception("Failed to retrieve track metadata")
             return None
     
-    async def _get_album_payload(self, album_id: str) -> Optional[dict]:
+    async def _get_album_payload(self, album_id: str) -> dict | None:
         """Fetch one album payload from Qobuz without exposing transport details."""
         if not await self.is_authenticated() and not await self.authenticate():
             return None
@@ -588,7 +586,7 @@ class QobuzService(MusicService):
             self.logger.exception("Failed to retrieve album")
         return None
 
-    async def get_album_metadata(self, album_id: str) -> Optional[AlbumMetadata]:
+    async def get_album_metadata(self, album_id: str) -> AlbumMetadata | None:
         """Retrieve normalized album metadata."""
         data = await self._get_album_payload(album_id)
         if not data:
@@ -621,11 +619,11 @@ class QobuzService(MusicService):
             upc=data.get("upc"),
         )
 
-    async def get_album_tracks(self, album_id: str) -> List[TrackMetadata]:
+    async def get_album_tracks(self, album_id: str) -> list[TrackMetadata]:
         """Get every track in an album using the canonical track normalizer."""
         data = await self._get_album_payload(album_id)
         items = ((data or {}).get("tracks") or {}).get("items") or []
-        tracks: List[TrackMetadata] = []
+        tracks: list[TrackMetadata] = []
         for item in items:
             track_id = item.get("id")
             if track_id is None:
@@ -635,7 +633,7 @@ class QobuzService(MusicService):
                 tracks.append(metadata)
         return tracks
     
-    async def get_user_playlists(self) -> List[dict]:
+    async def get_user_playlists(self) -> list[dict]:
         """
         Get all playlists for the authenticated user.
         
@@ -692,7 +690,7 @@ class QobuzService(MusicService):
             self._log(f"Error getting playlists: {e}", "error")
             return []
     
-    async def get_playlist_metadata(self, playlist_id: str) -> Optional[PlaylistMetadata]:
+    async def get_playlist_metadata(self, playlist_id: str) -> PlaylistMetadata | None:
         """Retrieve playlist metadata."""
         if not await self.is_authenticated():
             await self.authenticate()
@@ -726,7 +724,7 @@ class QobuzService(MusicService):
             self._log(f"Error getting playlist metadata: {e}", "error")
             return None
     
-    async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
+    async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """Get all tracks in a playlist."""
         if not await self.is_authenticated():
             await self.authenticate()
@@ -790,7 +788,7 @@ class QobuzService(MusicService):
             self._log(f"Error getting playlist tracks: {e}", "error")
             return []
     
-    async def get_available_qualities(self, track_id: str) -> List[DownloadQuality]:
+    async def get_available_qualities(self, track_id: str) -> list[DownloadQuality]:
         """
         Get available quality options for a track.
         

@@ -27,6 +27,8 @@ name: E2E
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   changed:
     name: Detectar cambios de app/e2e
@@ -43,9 +45,9 @@ jobs:
       run_windows: ${{ steps.scope.outputs.run_windows }}
     steps:
     # Sin `if`: el script que decide siempre tiene que estar en el runner.
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     - id: filter
-      uses: dorny/paths-filter@v3
+      uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
       if: github.event_name == 'pull_request'
       with:
         base: ${{ github.event.pull_request.base.sha }}
@@ -84,7 +86,7 @@ jobs:
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       with:
         # fixtures.build_db lee migraciones de tags antiguos (upgrade_from_v0_6_0).
@@ -97,7 +99,7 @@ jobs:
         sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
     - name: Cache de paquetes apt descargados
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: /var/cache/apt/archives
         key: apt-v1-e2e-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
@@ -112,17 +114,17 @@ jobs:
       run: sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pipewire pipewire-bin pipewire-alsa wireplumber
     - name: Instalar toolchain Rust fijado 1.98.1
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: dtolnay/rust-toolchain@1.98.1
+      uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
     - name: Cache de artefactos cargo
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         workspaces: ". -> target"
         shared-key: e2e
         save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Configurar Node.js 20 con cache npm
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 20
         cache: npm
@@ -160,7 +162,7 @@ jobs:
       run: cat e2e-out/REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
     - name: Subir artefactos e2e
       if: always() && needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: e2e-linux
         path: e2e-out/
@@ -199,13 +201,13 @@ jobs:
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       with:
         fetch-depth: 0
     - name: Configurar Python 3.11
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
       with:
         python-version: '3.11'
     - name: Herramientas pineadas (ffmpeg, ffprobe, fpcalc)
@@ -223,17 +225,17 @@ jobs:
         .venv/Scripts/python -m pip install --disable-pip-version-check -q -r scripts/requirements.txt
     - name: Instalar toolchain Rust fijado 1.98.1
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: dtolnay/rust-toolchain@1.98.1
+      uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
     - name: Cache de artefactos cargo
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         workspaces: ". -> target"
         shared-key: e2e-windows
         save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Configurar Node.js 20 con cache npm
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 20
         cache: npm
@@ -260,7 +262,7 @@ jobs:
       run: cat e2e-out/REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
     - name: Subir artefactos e2e
       if: always() && needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: e2e-windows
         path: e2e-out/
