@@ -36,7 +36,9 @@ use syncify_player::agc::AgcSettings;
 use syncify_player::crossfade::CrossfadeConfig;
 use syncify_player::eq::EqSettings;
 use syncify_player::gain::{GainSettings, ReplayGain};
-use syncify_player::{EngineError, EngineState, GaplessState, PlayerEngine};
+use syncify_player::{
+    EngineError, EngineState, GaplessState, OutputDeviceStatus, PlaybackBackend, PlayerEngine,
+};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
@@ -259,10 +261,16 @@ pub(crate) struct PlayerCore {
     pub(crate) gapless_next: Option<PendingGapless>,
     /// Relevo gapless ya conciliado que el ticker todavía no ha publicado.
     pub(crate) unreported_advance: Option<GaplessAdvanced>,
-    /// Guardados de EQ y de ganancia aplicados: una carga que leyó el ajuste
-    /// antes de un guardado no puede pisarlo.
+    /// Guardados de EQ, ganancia y dispositivo de salida aplicados: una carga
+    /// que leyó el ajuste antes de un guardado no puede pisarlo.
     pub(crate) eq_saves: u64,
     pub(crate) gain_saves: u64,
+    pub(crate) output_device_saves: u64,
+    /// Dispositivo de salida solicitado (`None` = defecto del SO). Se aplica
+    /// al abrir perezosamente el motor o al cambiar en caliente.
+    pub(crate) output_device_id: Option<String>,
+    /// Último estado observable de la salida de audio (incluido fallback).
+    pub(crate) output_device_status: OutputDeviceStatus,
     /// Último ticket de apertura entregado a `open_target` (#821): cada
     /// petición toma el siguiente y solo la más reciente puede publicar una
     /// generación. Sin él, una carga lenta (stream) que termina después de otra
@@ -416,10 +424,12 @@ pub(crate) fn load_path_into_core(
     replaygain: ReplayGain,
 ) -> Result<Option<Duration>, String> {
     if core.engine.is_none() {
-        let mut engine = PlayerEngine::new().map_err(engine_error)?;
+        let mut engine = PlayerEngine::with_output_device(core.output_device_id.as_deref())
+            .map_err(engine_error)?;
         engine.set_eq(core.eq);
         engine.set_playback_gain(core.gain, core.agc);
         engine.set_crossfade(core.crossfade);
+        core.output_device_status = engine.output_device_status().clone();
         core.engine = Some(engine);
     }
     let Some(engine) = core.engine.as_mut() else {
@@ -816,11 +826,23 @@ impl PlayerState {
                     Default::default()
                 }
             };
+        // Mismo criterio tolerante para el dispositivo de salida persistido.
+        let persisted_output_device =
+            match crate::commands::settings::perform_get_player_output_device(db).await {
+                Ok(device_id) => device_id,
+                Err(error) => {
+                    tracing::warn!(
+                        "no se pudo leer el dispositivo de salida persistido; se usa el defecto del SO: {error}"
+                    );
+                    None
+                }
+            };
         self.install_persisted_dsp(
             saves_seen,
             persisted_eq,
             persisted_gain.replaygain_engine_settings(),
             persisted_gain.agc_engine_settings(),
+            persisted_output_device,
         )?;
         // Un ítem de proveedor no tiene etiquetas guardadas (AGC sí le aplica).
         let replaygain = match &target {
@@ -1243,20 +1265,21 @@ impl PlayerState {
         rebuild_engine_source(&mut core, |engine| engine.apply_eq(settings))
     }
 
-    /// Cuántos guardados de EQ y de ganancia se han aplicado.
-    fn dsp_saves(&self) -> Result<(u64, u64), String> {
+    /// Cuántos guardados de EQ, ganancia y dispositivo de salida se han aplicado.
+    fn dsp_saves(&self) -> Result<(u64, u64, u64), String> {
         let core = lock_core(self)?;
-        Ok((core.eq_saves, core.gain_saves))
+        Ok((core.eq_saves, core.gain_saves, core.output_device_saves))
     }
 
     /// Deja listos para la próxima carga los ajustes leídos de la BD, salvo los
     /// que se hayan guardado desde que se empezó a leer (`saves_seen`).
     fn install_persisted_dsp(
         &self,
-        saves_seen: (u64, u64),
+        saves_seen: (u64, u64, u64),
         eq: EqSettings,
         gain: GainSettings,
         agc: AgcSettings,
+        output_device_id: Option<String>,
     ) -> Result<(), String> {
         // Un solo lock: un guardado no puede colarse entre comprobar y escribir.
         let mut core = lock_core(self)?;
@@ -1266,7 +1289,55 @@ impl PlayerState {
         if core.gain_saves == saves_seen.1 {
             install_gain(&mut core, gain, agc);
         }
+        if core.output_device_saves == saves_seen.2 {
+            core.output_device_id = output_device_id;
+        }
         Ok(())
+    }
+
+    /// Devuelve `(motor_iniciado, estado_de_salida)` del player.
+    pub fn output_device_runtime_state(&self) -> Result<(bool, OutputDeviceStatus), String> {
+        let core = lock_core(self)?;
+        if let Some(engine) = core.engine.as_ref() {
+            Ok((true, engine.output_device_status().clone()))
+        } else {
+            Ok((false, core.output_device_status.clone()))
+        }
+    }
+
+    /// Aplica un cambio de dispositivo de salida ya abierto fuera del lock del
+    /// motor. Reconcilia el estado gapless antes de cambiar de sink y devuelve
+    /// `(estado_activo, seq_para_reprefetch)`.
+    pub fn apply_output_device(
+        &self,
+        device_id: Option<String>,
+        opened: Option<(Box<dyn PlaybackBackend>, OutputDeviceStatus)>,
+        probed_status: OutputDeviceStatus,
+    ) -> Result<(OutputDeviceStatus, Option<u64>), String> {
+        let mut core = lock_core(self)?;
+        reconcile_gapless(&mut core);
+        core.output_device_id = device_id;
+        core.output_device_saves += 1;
+
+        let current_seq = core.seq;
+        if let Some(engine) = core.engine.as_mut() {
+            if let Some((backend, status)) = opened {
+                engine
+                    .switch_backend(backend, status.clone())
+                    .map_err(engine_error)?;
+                let prefetch_seq = engine.loaded().map(|_| current_seq);
+                core.gapless_next = None;
+                core.output_device_status = status.clone();
+                core.dirty = true;
+                return Ok((status, prefetch_seq));
+            }
+            let current = engine.output_device_status().clone();
+            core.output_device_status = current.clone();
+            return Ok((current, None));
+        }
+
+        core.output_device_status = probed_status.clone();
+        Ok((probed_status, None))
     }
 
     /// Deja listos ReplayGain y AGC para la próxima carga sin tocar la pista
@@ -1326,6 +1397,9 @@ impl PlayerState {
             unreported_advance: _,
             eq_saves: _,
             gain_saves: _,
+            output_device_saves: _,
+            output_device_id: _,
+            output_device_status: _,
             open_ticket: _,
             eq: _,
             gain: _,
@@ -2717,7 +2791,13 @@ mod tests {
         let old_eq = EqSettings::from_bands([syncify_player::eq::EqBand::peak(440.0, 1.0, 3.0)]);
 
         state
-            .install_persisted_dsp(seen, old_eq, GainSettings::off(), AgcSettings::disabled())
+            .install_persisted_dsp(
+                seen,
+                old_eq,
+                GainSettings::off(),
+                AgcSettings::disabled(),
+                None,
+            )
             .unwrap();
 
         assert_eq!(state.playback_gain().unwrap().0, GainSettings::track());

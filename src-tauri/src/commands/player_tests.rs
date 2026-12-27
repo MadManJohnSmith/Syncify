@@ -2196,3 +2196,102 @@ async fn cancel_after_prime_deletes_partial_and_marks_session() {
     assert!(download.session.is_canceled());
     assert!(!download.session.complete.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn output_device_kv_round_trip_and_reset_to_default() {
+    let db = test_db().await;
+    assert_eq!(
+        crate::commands::settings::perform_get_player_output_device(&db)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let saved =
+        crate::commands::settings::perform_set_player_output_device(&db, Some("  alsa:usb-dac  "))
+            .await
+            .unwrap();
+    assert_eq!(saved.as_deref(), Some("alsa:usb-dac"));
+    assert_eq!(
+        crate::commands::settings::perform_get_player_output_device(&db)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("alsa:usb-dac")
+    );
+
+    let reset = crate::commands::settings::perform_set_player_output_device(&db, None)
+        .await
+        .unwrap();
+    assert_eq!(reset, None);
+    assert_eq!(
+        crate::commands::settings::perform_get_player_output_device(&db)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn apply_output_device_hot_switches_and_clears_gapless_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let track_path = dir.path().join("track.wav");
+    write_wav_file(&track_path, WAV_SAMPLE_RATE, 10.0);
+
+    let clock1 = VirtualClock::new();
+    let state = PlayerState::default();
+    {
+        let mut core = lock_core(&state).unwrap();
+        core.engine = Some(sim_engine(&clock1));
+        core.seq = 7;
+        load_path_into_core(
+            &mut core,
+            &track_path,
+            true,
+            0.8,
+            syncify_player::gain::ReplayGain::default(),
+        )
+        .unwrap();
+        core.gapless_next = Some(crate::services::playback_session::PendingGapless {
+            entry_id: "next-entry".to_string(),
+            path: track_path.clone(),
+            target: StreamTarget::Library(99),
+            announce_early: true,
+        });
+    }
+
+    clock1.advance(Duration::from_secs(3));
+    let pos_before = state.position().unwrap();
+    assert!((pos_before.as_secs_f64() - 3.0).abs() < 0.05);
+
+    let clock2 = VirtualClock::new();
+    let dac_status = syncify_player::OutputDeviceStatus {
+        requested_id: Some("alsa:usb-dac".to_string()),
+        active_id: Some("alsa:usb-dac".to_string()),
+        active_name: Some("USB DAC".to_string()),
+        using_default: false,
+        fallback_reason: None,
+    };
+
+    let (status, prefetch_seq) = state
+        .apply_output_device(
+            Some("alsa:usb-dac".to_string()),
+            Some((Box::new(SimulatedBackend::new(clock2)), dac_status.clone())),
+            dac_status.clone(),
+        )
+        .unwrap();
+
+    assert_eq!(status, dac_status);
+    assert_eq!(prefetch_seq, Some(7));
+
+    let (running, runtime_status) = state.output_device_runtime_state().unwrap();
+    assert!(running);
+    assert_eq!(runtime_status, dac_status);
+
+    let pos_after = state.position().unwrap();
+    assert!((pos_after.as_secs_f64() - 3.0).abs() < 0.05);
+
+    let core = lock_core(&state).unwrap();
+    assert!(core.gapless_next.is_none());
+    assert_eq!(core.engine.as_ref().unwrap().state(), EngineState::Playing);
+}
