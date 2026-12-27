@@ -116,6 +116,10 @@ pub struct TrackMetadata {
     pub release_date: Option<String>,
     #[sqlx(default)]
     pub total_tracks: Option<i32>,
+    /// Corazón de la pista, para el reproductor.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub is_favorite: bool,
     #[sqlx(default)]
     pub total_discs: Option<i32>,
     #[sqlx(default)]
@@ -200,7 +204,8 @@ pub(crate) async fn fetch_track_metadata(
             d.bit_depth,
             d.sample_rate,
             d.downloaded_at,
-            al.animated_cover_path
+            al.animated_cover_path,
+            COALESCE(t.is_favorite, 0) <> 0 as is_favorite
         FROM tracks t
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN downloads d ON d.track_id = t.id
@@ -1025,6 +1030,9 @@ pub struct ArtistAppearanceTrack {
     pub album_artist: Option<String>,
     pub duration_ms: Option<i64>,
     pub role: Option<String>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug)]
@@ -1161,7 +1169,8 @@ pub async fn fetch_artist_appearances(
              JOIN album_artists aa ON ar.id = aa.artist_id
              WHERE aa.album_id = al.id AND aa.is_primary = 1) as album_artist,
             t.duration_ms,
-            ta.role
+            ta.role,
+            COALESCE(t.explicit, 0) <> 0 as explicit
         FROM tracks t
         JOIN track_artists ta ON ta.track_id = t.id AND ta.artist_id = ?
         LEFT JOIN albums al ON al.id = t.album_id
@@ -1216,6 +1225,9 @@ pub struct AlbumTrack {
     pub duration_ms: Option<i64>,
     pub track_number: Option<i64>,
     pub disc_number: Option<i64>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
 }
 
 /// Retrieve album details and tracks
@@ -1456,6 +1468,7 @@ async fn release_track_rows(
             t.duration_ms,
             {track_number} as track_number,
             {disc_number} as disc_number,
+            COALESCE(t.explicit, 0) <> 0 as explicit,
             t.genre
         FROM tracks t
         WHERE (t.album_id IN ({ids})
@@ -2019,6 +2032,11 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "track_merges",
     "track_duplicate_dismissals",
     "empty_upc_album_decisions",
+    // 0167: elecciones de edición e historial de exportación de esta biblioteca.
+    "album_edition_preferences",
+    "album_edition_track_choices",
+    "album_export_items",
+    "album_export_operations",
     "track_album_links",
     "edition_item_tracks",
     "edition_provider_items",
@@ -2365,7 +2383,23 @@ pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, 
             (SELECT COALESCE(SUM(d.file_size_bytes), 0) FROM playlist_tracks pt
              JOIN downloads d ON d.track_id = pt.track_id WHERE pt.playlist_id = p.id) AS downloaded_size_bytes,
             (SELECT GROUP_CONCAT(DISTINCT s2.name) FROM playlist_sources ps
-             JOIN services s2 ON s2.id = ps.service_id WHERE ps.playlist_id = p.id) AS linked_services
+             JOIN services s2 ON s2.id = ps.service_id WHERE ps.playlist_id = p.id) AS linked_services,
+            NULLIF((
+                SELECT head.playlist_id
+                FROM playlist_canonical_members me
+                JOIN playlist_canonical_members head ON head.canonical_id = me.canonical_id
+                JOIN playlists hp ON hp.id = head.playlist_id AND hp.deleted_at IS NULL
+                WHERE me.playlist_id = p.id
+                  AND EXISTS (
+                      SELECT 1 FROM playlist_duplicate_reviews r
+                      JOIN playlist_canonical_members l
+                        ON l.playlist_id = r.playlist_low_id AND l.canonical_id = me.canonical_id
+                      JOIN playlist_canonical_members h
+                        ON h.playlist_id = r.playlist_high_id AND h.canonical_id = me.canonical_id
+                      WHERE r.status = 'merged')
+                ORDER BY COALESCE(hp.created_at, '9999-12-31 23:59:59'), hp.id
+                LIMIT 1
+            ), p.id) AS merged_into
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id

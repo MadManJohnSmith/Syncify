@@ -4096,7 +4096,9 @@ fn qobuz_mp3_extra_tags(
         genre: owned(genre).map(|g| {
             crate::services::tag_writer::join_multi_value_genre(&g, &prefs.multi_value_separator)
         }),
-        label: owned(label).filter(|_| prefs.write_label),
+        label: owned(label).filter(|_| prefs.write_label).map(|l| {
+            crate::services::tag_writer::join_multi_value_label(&l, &prefs.multi_value_separator)
+        }),
         composer: owned(composer),
         musicbrainz_recording_id: owned(musicbrainz_recording_id)
             .filter(|_| prefs.write_musicbrainz_ids),
@@ -4150,6 +4152,14 @@ mod tests {
         assert_eq!(tags.label, None);
         assert_eq!(tags.musicbrainz_recording_id, None);
         assert_eq!(tags.composer, None);
+
+        let piped = crate::models::MetadataPreferences {
+            multi_value_separator: "|".to_string(),
+            ..Default::default()
+        };
+        let label = Some("Label A; Label B");
+        let tags = qobuz_mp3_extra_tags(&track, None, None, label, None, &piped);
+        assert_eq!(tags.label.as_deref(), Some("Label A|Label B"));
     }
     use crate::download::promotion::promote_by_verified_copy;
 

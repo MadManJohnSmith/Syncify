@@ -1,6 +1,5 @@
 <template>
-  <div class="spotify-api-config rounded-xl border bg-surface p-6"
-       :class="configured ? 'border-line' : 'border-warn/50'">
+  <div class="spotify-api-config">
 
     <!-- Header -->
     <div class="flex items-center gap-4 mb-4">
@@ -76,7 +75,7 @@
           autocomplete="off"
           spellcheck="false"
           placeholder="Paste the Client ID from your Spotify dashboard here"
-          class="w-full px-3 py-2 rounded-lg border border-line bg-elevated text-ink text-sm focus:outline-none focus:ring-2 focus:ring-accent/40 font-mono"
+          class="form-field font-mono"
         />
       </div>
 
@@ -92,7 +91,7 @@
             autocomplete="new-password"
             spellcheck="false"
             :placeholder="secretMask !== '' ? secretMask : 'Paste the Client Secret here'"
-            class="w-full px-3 py-2 pr-20 rounded-lg border border-line bg-elevated text-ink text-sm focus:outline-none focus:ring-2 focus:ring-accent/40 font-mono"
+            class="form-field pr-20 font-mono"
           />
           <button
             type="button"
@@ -119,12 +118,12 @@
             type="text"
             readonly
             data-testid="spotify-redirect-uri"
-            class="flex-1 px-3 py-2 rounded-lg border border-line bg-elevated text-ink-2 text-sm font-mono cursor-default select-all"
+            class="form-field flex-1 font-mono cursor-default select-all"
           />
           <button
             type="button"
             @click="copyRedirectUri"
-            class="min-h-8 px-3 py-2 rounded-lg border border-line text-sm text-ink-2 hover:border-accent hover:text-accent transition-colors flex items-center gap-1 shrink-0"
+            class="btn btn--secondary btn--compact shrink-0"
           >
             <span class="material-symbols-outlined text-[16px]">{{ redirectCopied ? 'check' : 'content_copy' }}</span>
             {{ redirectCopied ? 'Copied' : 'Copy' }}
@@ -138,7 +137,7 @@
           data-testid="spotify-api-save"
           @click="save"
           :disabled="saving || !canSave"
-          class="min-h-8 px-4 py-2 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2 bg-accent text-on-accent hover:bg-accent-hover shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+          class="btn btn--primary btn--compact"
         >
           <span v-if="saving" class="material-symbols-outlined text-[18px] animate-spin">sync</span>
           Save credentials
@@ -148,7 +147,7 @@
           type="button"
           @click="clearCredentials"
           :disabled="saving"
-          class="min-h-8 px-4 py-2 rounded-lg text-sm text-error hover:bg-error/10 transition-colors disabled:opacity-50"
+          class="btn btn--danger btn--compact"
         >
           Clear credentials
         </button>
@@ -156,7 +155,7 @@
           type="button"
           @click="reload"
           :disabled="loading"
-          class="min-h-8 px-3 py-2 text-sm text-ink-2 hover:text-accent transition-colors disabled:opacity-50"
+          class="btn btn--ghost btn--compact"
         >
           Refresh status
         </button>

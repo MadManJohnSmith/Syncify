@@ -31,7 +31,7 @@
       data-testid="quality-menu"
       :class="[
         'absolute right-0 z-40 w-64 rounded-xl border border-line bg-elevated p-2 text-left font-normal whitespace-normal shadow-xl',
-        placement === 'up' ? 'bottom-full mb-1' : 'top-full mt-1',
+        opensUp ? 'bottom-full mb-1' : 'top-full mt-1',
       ]"
     >
       <p class="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-2">Quality for this download</p>
@@ -84,7 +84,8 @@ const props = withDefaults(
     busy?: boolean
     /** Clases comunes a las dos mitades. */
     buttonClass?: string
-    placement?: 'down' | 'up'
+    /** `auto`: hacia arriba salvo que arriba no quepa (L-84). */
+    placement?: 'down' | 'up' | 'auto'
   }>(),
   { testid: undefined, title: undefined, buttonClass: '', placement: 'down' },
 )
@@ -96,6 +97,9 @@ const emit = defineEmits<{
 const root = ref<HTMLElement | null>(null)
 const open = ref(false)
 const ceiling = ref<string>('any')
+const opensUp = ref(props.placement === 'up')
+/** Alto aproximado del menú: con menos sitio encima, se abre hacia abajo. */
+const MENU_HEIGHT = 360
 
 const options = computed(() =>
   JOB_QUALITY_OPTIONS.map((option) => {
@@ -127,6 +131,8 @@ async function toggle() {
     close()
     return
   }
+  opensUp.value = props.placement === 'up'
+    || (props.placement === 'auto' && (root.value?.getBoundingClientRect().top ?? 0) > MENU_HEIGHT)
   open.value = true
   document.addEventListener('click', onOutside, true)
   document.addEventListener('keydown', onOutside, true)

@@ -504,3 +504,35 @@ async fn plan_de_consulta_usa_indices() {
         "plan={plan}"
     );
 }
+
+/// L-49: las pistas y apariciones del detalle de artista exponen `explicit`.
+#[tokio::test]
+async fn artist_tracks_and_appearances_expose_explicit() {
+    let pool = seed().await;
+    sqlx::query("UPDATE tracks SET explicit = 1 WHERE id IN (1, 11)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tracks = query_library_artist_tracks_inner(
+        &pool,
+        ArtistTracksQuery {
+            artist_id: 1,
+            offset: 0,
+            limit: Some(20),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(tracks.tracks.iter().find(|t| t.id == 1).unwrap().explicit);
+    assert!(tracks.tracks.iter().find(|t| t.id == 11).unwrap().explicit);
+    assert!(!tracks.tracks.iter().find(|t| t.id == 2).unwrap().explicit);
+
+    let guest = fetch_artist(&pool, 2).await.unwrap();
+    let appears_11 = guest
+        .appearances
+        .iter()
+        .find(|t| t.id == 11)
+        .expect("guest appears on track 11");
+    assert!(appears_11.explicit);
+}
