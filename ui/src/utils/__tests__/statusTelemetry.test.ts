@@ -93,7 +93,51 @@ describe('estimateRemainingMs (sync ETA)', () => {
     // 50% done after 100s → ~100s remaining
     expect(estimateRemainingMs(startedAt, 50, NOW)).toBeCloseTo(100_000, 0)
   })
-
 })
+
+describe('formatRelativeTime styles', () => {
+  it('supports compact style (DashboardView parity)', () => {
+    expect(formatRelativeTime(new Date(NOW - 30_000), NOW, { style: 'compact' })).toBe('Just now')
+    expect(formatRelativeTime(new Date(NOW - 5 * 60_000), NOW, { style: 'compact' })).toBe('5m ago')
+    expect(formatRelativeTime(new Date(NOW - 2 * 3_600_000), NOW, { style: 'compact' })).toBe('2h ago')
+    expect(formatRelativeTime(new Date(NOW - 3 * 86_400_000), NOW, { style: 'compact' })).toBe('3d ago')
+    expect(formatRelativeTime(null, NOW, { style: 'compact' })).toBe('Just now')
+    expect(formatRelativeTime(new Date(Number.NaN), NOW, { style: 'compact' })).toBe('Just now')
+  })
+
+  it('supports hours style (useAccountsStatus parity)', () => {
+    expect(formatRelativeTime(new Date(NOW - 45 * 60_000), NOW, { style: 'hours' })).toBe('Just now')
+    expect(formatRelativeTime(new Date(NOW - 2 * 3_600_000), NOW, { style: 'hours' })).toBe('2h ago')
+    expect(formatRelativeTime(new Date(NOW - 26 * 3_600_000), NOW, { style: 'hours' })).toBe('1 day ago')
+    expect(formatRelativeTime(new Date(NOW - 3 * 86_400_000), NOW, { style: 'hours' })).toBe('3 days ago')
+    expect(formatRelativeTime(null, NOW, { style: 'hours' })).toBe('Just now')
+  })
+
+  it('handles future timestamps and null/invalid dates safely', () => {
+    expect(formatRelativeTime(new Date(NOW + 60_000), NOW)).toBe('Just now')
+    expect(formatRelativeTime(null, NOW)).toBe('Just now')
+    expect(formatRelativeTime(new Date(Number.NaN), NOW)).toBe('Just now')
+  })
+})
+
+describe('formatDownloadSpeed', () => {
+  it('preserves default KB/s and MB/s formatting with em dash fallback', () => {
+    expect(formatDownloadSpeed(null)).toBe('—')
+    expect(formatDownloadSpeed(undefined)).toBe('—')
+    expect(formatDownloadSpeed(0)).toBe('—')
+    expect(formatDownloadSpeed(-50)).toBe('—')
+    expect(formatDownloadSpeed(Number.NaN)).toBe('—')
+    expect(formatDownloadSpeed(512.4)).toBe('512 KB/s')
+    expect(formatDownloadSpeed(1536)).toBe('1.5 MB/s')
+  })
+
+  it('supports custom empty fallback and binaryUnits (KiB/s, MiB/s)', () => {
+    expect(formatDownloadSpeed(0, { empty: '0 KB/s' })).toBe('0 KB/s')
+    expect(formatDownloadSpeed(null, { empty: '', binaryUnits: true })).toBe('')
+    expect(formatDownloadSpeed(512.4, { binaryUnits: true })).toBe('512 KiB/s')
+    expect(formatDownloadSpeed(1536, { binaryUnits: true })).toBe('1.5 MiB/s')
+  })
+})
+
 
 

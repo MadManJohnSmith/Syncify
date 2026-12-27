@@ -17,6 +17,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { duplicatesSnapshot, invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
+import { formatTrackDuration } from '@/utils/playerTrack'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
@@ -458,14 +459,6 @@ async function reload(options?: { silent?: boolean }): Promise<void> {
   }
 }
 
-function formatDuration(durationMs: number | null): string {
-  if (durationMs === null) return '—'
-  const totalSeconds = Math.round(durationMs / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${String(seconds).padStart(2, '0')}`
-}
-
 function sourceLabel(source: DuplicateTrackSource): string {
   const parts = [source.serviceName]
   if (source.format) parts.push(source.format)
@@ -605,7 +598,7 @@ onUnmounted(() => {
                   data-testid="merge-proposal-rule"
                 >Same song, different ISRC: check it is not another mix</AppBadge>
                 · {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
-                · {{ formatDuration(track.durationMs) }} · {{ track.isrc ? `ISRC ${track.isrc}` : 'no ISRC' }}
+                · {{ formatTrackDuration(track.durationMs, { rounding: 'round', showHours: false }) }} · {{ track.isrc ? `ISRC ${track.isrc}` : 'no ISRC' }}
                 · {{ rowSources(track) }}
               </li>
             </ul>
@@ -708,7 +701,7 @@ onUnmounted(() => {
                   </div>
                   <div class="text-xs text-ink-2">
                     {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
-                    · {{ formatDuration(track.durationMs) }}
+                    · {{ formatTrackDuration(track.durationMs, { rounding: 'round', showHours: false }) }}
                   </div>
                   <div class="mt-1 text-xs text-ink-2">
                     <span v-if="track.isrc">ISRC {{ track.isrc }}</span>

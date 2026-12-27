@@ -283,7 +283,7 @@
             </div>
             <span v-if="track.role" class="artist-appears__role text-xs text-ink-2 capitalize w-20 shrink-0">{{ track.role }}</span>
             <FavoriteButton :id="track.id" :name="track.title" size="sm" />
-            <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
+            <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
           </div>
         </section>
 
@@ -375,7 +375,7 @@
                     >{{ source.serviceName }}</AppBadge>
                   </div>
                   <FavoriteButton :id="track.id" :name="track.title" size="sm" />
-                  <span class="artist-row__duration text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs) }}</span>
+                  <span class="artist-row__duration text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs, { empty: '0:00', showHours: false }) }}</span>
                   <button
                     type="button"
                     class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
@@ -433,7 +433,7 @@ import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, ShellBanner
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
-import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
+import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
 import { favoriteState } from '@/composables/favoriteState'
@@ -850,14 +850,6 @@ function goBack() {
   // historial; entonces Back lleva a la lista correspondiente de Library.
   if (typeof window !== 'undefined' && window.history.state?.back) router.back()
   else router.push('/library/artists')
-}
-
-function formatTrackDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
 function navigateToAlbum(albumId: number, event?: Event) {

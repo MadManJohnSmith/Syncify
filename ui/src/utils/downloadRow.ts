@@ -1,5 +1,5 @@
 /** Una fila de la cola, tal como la pintan la lista y el panel de Descargas. */
-import { parseSqliteUtc } from '@/utils/statusTelemetry'
+import { formatDownloadSpeed, parseSqliteUtc } from '@/utils/statusTelemetry'
 import type { QueueItem } from '@/api/types'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { formatDownloadPhase } from '@/utils/downloadPhase'
@@ -113,19 +113,102 @@ export interface RowContext {
     paused: boolean
 }
 
-export function formatBytes(bytes: number | undefined | null): string {
-    if (!bytes || bytes <= 0) return '0 B'
-    const kb = bytes / 1024
-    if (kb < 1024) return `${kb.toFixed(1)} KB`
-    const mb = kb / 1024
-    if (mb < 1024) return `${mb.toFixed(1)} MB`
-    return `${(mb / 1024).toFixed(2)} GB`
+export type ByteUnit = 'B' | 'KB' | 'MB' | 'GB' | 'TB' | 'PB' | 'EB' | 'ZB' | 'YB'
+
+export interface FormatBytesOptions {
+    /** Returned when `bytes` is nullish, non-finite, or `<= 0`. Defaults to `'0 B'`. */
+    empty?: string
+    /** Label used for the base byte unit. Defaults to `'B'`. */
+    byteLabel?: 'B' | 'Bytes'
+    /**
+     * Decimal precision:
+     * - `number`: uniform precision across units (e.g. `2`).
+     * - object: per-unit precision (e.g. `{ KB: 0, MB: 1 }`).
+     * When omitted, uses the legacy default (`B: 0, KB: 1, MB: 1, GB+: 2`).
+     */
+    decimals?: number | Partial<Record<ByteUnit, number>>
+    /** Strip trailing fractional zeros (e.g. `1.00 KB` -> `1 KB`). Defaults to `false`. */
+    trimTrailingZeros?: boolean
+    /** Smallest unit to format into. Defaults to `'KB'` to preserve legacy behavior. */
+    minUnit?: ByteUnit
+    /** Largest unit to format into. Defaults to `'GB'` to preserve legacy behavior. */
+    maxUnit?: ByteUnit
+    /** Explicit ordered subset of units to consider (e.g. `['B', 'MB', 'GB']`). */
+    units?: readonly ByteUnit[]
+    /** Drop decimals when the value in the chosen unit is `>= compactAbove` (e.g. `100` for `>= 100 GB`). */
+    compactAbove?: number
+}
+
+export interface FormatSizeMbOptions {
+    /** Returned when `mb` is nullish, non-finite, or `<= 0`. Defaults to `'0 MB'`. */
+    empty?: string
+    /** Fixed decimal places when formatting values `>= 1024 MB` as GB. Defaults to `1`. */
+    gbDecimals?: number
+}
+
+const ALL_BYTE_UNITS: readonly ByteUnit[] = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
+const DEFAULT_BYTE_DECIMALS: Partial<Record<ByteUnit, number>> = { B: 0, KB: 1, MB: 1, GB: 2 }
+
+export function formatBytes(bytes: number | undefined | null, options: FormatBytesOptions = {}): string {
+    const {
+        empty = '0 B',
+        byteLabel = 'B',
+        decimals,
+        trimTrailingZeros = false,
+        minUnit = 'KB',
+        maxUnit = 'GB',
+        units,
+        compactAbove,
+    } = options
+    if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return empty
+
+    const startIdx = Math.max(0, ALL_BYTE_UNITS.indexOf(minUnit))
+    const endIdx = Math.max(startIdx, ALL_BYTE_UNITS.indexOf(maxUnit))
+    const unitList: readonly ByteUnit[] = units ?? ALL_BYTE_UNITS.slice(startIdx, endIdx + 1)
+
+    let chosenUnit: ByteUnit = unitList[0] ?? 'B'
+    let chosenValue = bytes / 1024 ** ALL_BYTE_UNITS.indexOf(chosenUnit)
+    for (const unit of unitList) {
+        const exp = ALL_BYTE_UNITS.indexOf(unit)
+        const val = bytes / 1024 ** exp
+        if (val >= 1) {
+            chosenUnit = unit
+            chosenValue = val
+        }
+    }
+
+    let dm: number
+    if (typeof decimals === 'number') {
+        dm = Math.max(0, decimals)
+    } else if (decimals && decimals[chosenUnit] !== undefined) {
+        dm = Math.max(0, decimals[chosenUnit]!)
+    } else {
+        dm = DEFAULT_BYTE_DECIMALS[chosenUnit] ?? 2
+    }
+
+    if (compactAbove !== undefined && chosenValue >= compactAbove) {
+        dm = 0
+    }
+
+    const formatted =
+        dm === 0
+            ? String(Math.round(chosenValue))
+            : trimTrailingZeros
+              ? String(parseFloat(chosenValue.toFixed(dm)))
+              : chosenValue.toFixed(dm)
+    const label = chosenUnit === 'B' ? byteLabel : chosenUnit
+    return `${formatted} ${label}`
+}
+
+export function formatSizeMb(mb: number | undefined | null, options: FormatSizeMbOptions = {}): string {
+    const { empty = '0 MB', gbDecimals = 1 } = options
+    if (mb == null || !Number.isFinite(mb) || mb <= 0) return empty
+    if (mb >= 1024) return `${(mb / 1024).toFixed(gbDecimals)} GB`
+    return `${Math.round(mb)} MB`
 }
 
 export function formatSpeed(kbps: number | undefined | null): string {
-    if (!kbps || kbps <= 0) return '0 KB/s'
-    if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`
-    return `${Math.round(kbps)} KB/s`
+    return formatDownloadSpeed(kbps, { empty: '0 KB/s' })
 }
 
 export function itemTitle(item: EnrichedQueueItem): string {
