@@ -3,13 +3,19 @@
 
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use syncify_core_domain::library_signals::{impostor_markers, TrackText};
+use syncify_core_domain::url_guard::{
+    check_ip_allowed, redact_url_queries, validate_resolved_ips, validate_url_syntax,
+    OutboundUrlPolicy, UrlValidationError, ValidatedUrl, MAX_REDIRECT_HOPS,
+};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{debug, info, warn};
@@ -844,8 +850,87 @@ struct DirectUrl {
     url: String,
 }
 
+struct SsrfSafeDnsResolver {
+    policy: OutboundUrlPolicy,
+}
+
+impl SsrfSafeDnsResolver {
+    fn new(policy: OutboundUrlPolicy) -> Self {
+        Self { policy }
+    }
+}
+
+impl Resolve for SsrfSafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let policy = self.policy;
+        Box::pin(async move {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?
+                .collect();
+            let ips: Vec<IpAddr> = resolved.iter().map(SocketAddr::ip).collect();
+            validate_resolved_ips(&host, &ips, policy)
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
+            let addrs: Addrs = Box::new(resolved.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+fn ssrf_safe_redirect_policy(policy: OutboundUrlPolicy) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
+            return attempt.error(format!("too many redirects (max {})", MAX_REDIRECT_HOPS));
+        }
+        let target = attempt.url().as_str();
+        if let Err(err) = validate_url_syntax(target, policy) {
+            warn!(
+                redirect_target = %redact_url_queries(target),
+                error = %err,
+                "[Tidal SSRF] Blocked redirect to disallowed target"
+            );
+            return attempt.error(err);
+        }
+        attempt.follow()
+    })
+}
+
+fn build_tidal_http_client(policy: OutboundUrlPolicy) -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(ssrf_safe_redirect_policy(policy))
+        .dns_resolver(Arc::new(SsrfSafeDnsResolver::new(policy)))
+        .build()
+        .expect("failed to build SSRF-safe Tidal HTTP client")
+}
+
+async fn validate_outbound_url(
+    raw_url: &str,
+    policy: OutboundUrlPolicy,
+) -> Result<ValidatedUrl, UrlValidationError> {
+    let validated = validate_url_syntax(raw_url, policy)?;
+    if validated.is_ip_literal() {
+        return Ok(validated);
+    }
+
+    let addrs = tokio::net::lookup_host((validated.host(), validated.port()))
+        .await
+        .map_err(|e| UrlValidationError::DnsResolutionFailed {
+            host: validated.host().to_string(),
+            reason: e.to_string(),
+        })?;
+    let ips: Vec<IpAddr> = addrs.map(|addr| addr.ip()).collect();
+    for &ip in &ips {
+        check_ip_allowed(ip, policy)?;
+    }
+    validate_resolved_ips(validated.host(), &ips, policy)?;
+    Ok(validated)
+}
+
 pub struct TidalDownloader {
     client: Client,
+    url_policy: OutboundUrlPolicy,
     client_id: String,
     client_secret: String,
     user_token: RwLock<Option<String>>,
@@ -884,19 +969,32 @@ impl TidalDownloader {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_TIDAL_CLIENT_SECRET_FALLBACK.to_string());
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| Client::new());
+        let url_policy = OutboundUrlPolicy::strict();
+        let client = build_tidal_http_client(url_policy);
 
         Self {
             client,
+            url_policy,
             client_id,
             client_secret,
             user_token: RwLock::new(None),
             cached_oauth_token: RwLock::new(None),
             country_code: RwLock::new(DEFAULT_TIDAL_SEARCH_COUNTRY.to_string()),
         }
+    }
+
+    /// Test-only helper to explicitly allow loopback targets (`127.0.0.1`,
+    /// `localhost`, `::1`) against local mock HTTP servers. Production code
+    /// must never enable this.
+    pub fn with_allow_loopback_for_test(mut self, allow: bool) -> Self {
+        let policy = if allow {
+            OutboundUrlPolicy::allow_loopback_for_test()
+        } else {
+            OutboundUrlPolicy::strict()
+        };
+        self.url_policy = policy;
+        self.client = build_tidal_http_client(policy);
+        self
     }
 
     pub fn with_user_token(self, token: Option<String>) -> Self {
@@ -2395,6 +2493,34 @@ impl TidalDownloader {
                     ));
             }
 
+            // SSRF guard: validate init and first media segment URLs before
+            // creating temporary files or opening any TCP connection.
+            if let Err(err) = validate_outbound_url(init_url, self.url_policy).await {
+                warn!(
+                    url = %redact_url_queries(init_url),
+                    error = %err,
+                    "[Tidal DASH] Rejected unsafe init_url"
+                );
+                return Err(anyhow!(
+                    "UnsafeStreamUrl: rejected DASH init URL ({}): {}",
+                    redact_url_queries(init_url),
+                    err
+                ));
+            }
+            let first_seg_url = media_template.replace("$Number$", "1");
+            if let Err(err) = validate_outbound_url(&first_seg_url, self.url_policy).await {
+                warn!(
+                    url = %redact_url_queries(&first_seg_url),
+                    error = %err,
+                    "[Tidal DASH] Rejected unsafe media segment URL"
+                );
+                return Err(anyhow!(
+                    "UnsafeStreamUrl: rejected DASH segment URL ({}): {}",
+                    redact_url_queries(&first_seg_url),
+                    err
+                ));
+            }
+
             info!(
                 total_segments = total_segments,
                 "[Tidal DASH] Starting DASH MPD stream download"
@@ -2488,6 +2614,21 @@ impl TidalDownloader {
             }
             for seg_num in 1..=total_segments {
                 let seg_url = media_template.replace("$Number$", &seg_num.to_string());
+                if let Err(err) = validate_outbound_url(&seg_url, self.url_policy).await {
+                    let _ = tokio::fs::remove_file(&temp_file_path).await;
+                    warn!(
+                        segment_idx = seg_num,
+                        url = %redact_url_queries(&seg_url),
+                        error = %err,
+                        "[Tidal DASH] Rejected unsafe segment URL"
+                    );
+                    return Err(anyhow!(
+                        "UnsafeStreamUrl: rejected DASH segment {} URL ({}): {}",
+                        seg_num,
+                        redact_url_queries(&seg_url),
+                        err
+                    ));
+                }
                 let mut seg_success = false;
                 let mut last_seg_err = String::new();
 
@@ -2577,6 +2718,19 @@ impl TidalDownloader {
             file.flush().await?;
             drop(file);
         } else {
+            if let Err(err) = validate_outbound_url(stream_url, self.url_policy).await {
+                warn!(
+                    url = %redact_url_queries(stream_url),
+                    error = %err,
+                    "[Tidal] Rejected unsafe direct stream URL"
+                );
+                return Err(anyhow!(
+                    "UnsafeStreamUrl: rejected stream URL ({}): {}",
+                    redact_url_queries(stream_url),
+                    err
+                ));
+            }
+
             // The client-wide 30s timeout is sized for API calls, not for
             // a payload transfer. A direct (non-DASH) stream — AAC 320 or
             // a single-file FLAC — routinely takes longer, and the client

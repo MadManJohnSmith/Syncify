@@ -227,6 +227,7 @@ watch(text, (value) => {
 watch([appliedText, accountId, serviceId, sort, direction], () => {
   if (suppressFilterWatch || !isActive) return
   syncUrl()
+  forgetScrollPosition()
   reload()
 })
 
@@ -259,6 +260,7 @@ const scrollMemoryKey = computed(
 const {
   restore: restoreScrollPosition,
   reapply: reapplyScrollPosition,
+  forget: forgetScrollPosition,
 } = useScrollMemory(containerRef, scrollMemoryKey)
 watch(totalVirtualHeight, () => reapplyScrollPosition())
 
@@ -546,7 +548,7 @@ onDeactivated(() => {
             data-testid="artist-row"
             :data-artist-id="artist.artistId"
             :style="{ height: rowHeight + 'px' }"
-            :class="['artist-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
+            :class="['artist-row page-gutter flex items-center gap-3 border-b border-line box-border overflow-hidden cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openArtist(artist.artistId, $event)"
             @contextmenu.prevent="artistMenu = { x: $event.clientX, y: $event.clientY, row: artist }"
           >
@@ -554,19 +556,19 @@ onDeactivated(() => {
               :src="artist.imageUrl"
               :item-id="artist.artistId"
               :alt="artist.name"
-              :size-class="density === 'compact' ? 'w-10 h-10' : 'w-12 h-12'"
+              :size-class="density === 'compact' ? 'w-9 h-9' : 'w-12 h-12'"
               rounded="rounded-full"
               icon="person"
             />
-            <div class="w-1/4 min-w-[160px]">
-              <p class="text-sm font-semibold text-ink truncate">{{ artist.name }}</p>
-              <p class="text-xs text-ink-2">
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-semibold text-ink truncate" :title="artist.name">{{ artist.name }}</p>
+              <p class="text-xs text-ink-2 truncate">
                 {{ artist.trackCount }} track{{ artist.trackCount === 1 ? '' : 's' }}
                 · {{ artist.albumCount }} album{{ artist.albumCount === 1 ? '' : 's' }}
                 · {{ artist.collaborationCount }} collaboration{{ artist.collaborationCount === 1 ? '' : 's' }}
               </p>
             </div>
-            <div class="flex items-center gap-1 flex-wrap w-40 shrink-0" data-testid="artist-accounts">
+            <div class="artist-col-accounts flex items-center gap-1 flex-wrap w-40 shrink-0" data-testid="artist-accounts">
               <AppBadge
                 v-for="account in artist.accounts"
                 :key="account.accountId"
@@ -575,14 +577,14 @@ onDeactivated(() => {
                 :title="account.serviceName"
               >{{ account.displayName || 'Unknown account' }}</AppBadge>
             </div>
-            <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="artist-services">
+            <div class="artist-col-services flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="artist-services">
               <AppBadge
                 v-for="service in artist.services"
                 :key="service.serviceId"
                 tone="neutral"
               >{{ service.serviceName }}</AppBadge>
             </div>
-            <span class="text-xs text-ink-2 ml-auto" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
+            <span class="artist-col-date text-xs text-ink-2 ml-auto shrink-0" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
             <AppIcon :name="ICONS.nav.forward" size="md" class="text-ink-3 shrink-0" />
           </div>
           </template>
@@ -601,3 +603,28 @@ onDeactivated(() => {
     />
   </div>
 </template>
+
+<style scoped>
+/* X-50: progressive column hiding keyed to #page-content width. */
+@container page-content (max-width: 900px) {
+  .artist-col-date {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 780px) {
+  .artist-col-accounts {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 580px) {
+  .artist-col-services {
+    display: none;
+  }
+
+  .artist-row {
+    gap: var(--space-2);
+  }
+}
+</style>

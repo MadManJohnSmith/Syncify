@@ -97,6 +97,20 @@
                   {{ isChoosingFolder ? 'Opening...' : 'Choose Different Folder' }}
                 </button>
               </div>
+              <div
+                v-if="folderReadFailed && !downloadPath"
+                class="mt-4 flex items-center justify-between gap-3"
+                data-testid="onboarding-folder-read-failed"
+                role="alert"
+              >
+                <p class="text-sm text-error">Could not read your saved folder.</p>
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--compact"
+                  data-testid="onboarding-folder-retry"
+                  @click="retryFolderRead"
+                >Retry</button>
+              </div>
             </div>
             
             <!-- Organization Preview -->
@@ -466,14 +480,22 @@
   <!-- App Tour Overlay: teleported so it can spotlight the real app UI after the wizard closes -->
   <Teleport to="body">
     <Transition name="fade">
-      <div v-if="showTourOverlay" class="app-tour fixed inset-0 z-[300]">
+      <div
+        v-if="showTourOverlay"
+        ref="tourOverlayRef"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="app-tour-title"
+        tabindex="-1"
+        class="app-tour fixed inset-0 z-[300]"
+      >
 
         <!-- Spotlight Effect (its box-shadow dims everything outside the target) -->
         <div class="spotlight-effect" :style="spotlightStyle"></div>
 
         <!-- Tour Tooltip -->
         <div class="tour-tooltip absolute bg-surface border border-line rounded-xl p-5 shadow-2xl max-w-sm" :style="tooltipStyle">
-          <p class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
+          <p id="app-tour-title" class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
           <p class="text-sm text-ink-2 mb-4">{{ tourSteps[tourIndex].description }}</p>
           <div class="flex items-center justify-between">
             <span class="text-xs text-ink-2">{{ tourIndex + 1 }} of {{ tourSteps.length }}</span>
@@ -500,10 +522,11 @@ import { TauriEvents } from '@/api/tauri'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import { accountsApi } from '@/api/accounts'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
-import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSettingsByKeys, getQualityPreferences, normalizeServiceQuality, saveSetting } from '@/api/settings'
+import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSettingsByKeys, getFolderSettings, getQualityPreferences, normalizeServiceQuality, saveSetting } from '@/api/settings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import type { ImportPreferences } from '@/api/types'
@@ -530,6 +553,7 @@ const downloadSettings = useDownloadSettings()
 // Wizard State
 const isVisible = ref(true)
 const dialogEl = ref<HTMLElement | null>(null)
+useFocusTrap(dialogEl, isVisible)
 const currentStep = ref(0)
 
 // Step 1: Download Location
@@ -537,6 +561,7 @@ const currentStep = ref(0)
 const downloadPath = ref('')
 const availableSpaceLabel = ref<string | null>(null)
 const isChoosingFolder = ref(false)
+const folderReadFailed = ref(false)
 
 // Step 2: Services
 const services = ref<OnboardingService[]>([
@@ -596,8 +621,31 @@ const isImportingUrl = ref(false)
 const urlImportStatus = ref<string | null>(null)
 const urlImportFailed = ref(false)
 
+/** Services whose stored import choices disagree: left as they are. */
+const importsMixed = ref(false)
+
+/** Services this wizard has saved, so a resumed setup knows they were chosen. */
+const IMPORTS_SAVED_KEY = 'onboarding_imports_saved'
+const savedImportServices = new Set<string>()
+
+const IMPORT_FIELDS = {
+  favorites: 'favorite_tracks',
+  playlists: 'playlists',
+  albums: 'favorite_albums',
+  artists: 'favorite_artists',
+} as const
+
+/**
+ * Whether the stored choices are someone's. Every service is seeded with all
+ * four on, so only a different set, or one this wizard saved, counts.
+ */
+function isChosenImport(serviceName: string, stored: ImportPreferences): boolean {
+  return savedImportServices.has(serviceName) || Object.values(IMPORT_FIELDS).some(field => !stored[field])
+}
+
 const importPlanLabel = computed(() => {
   if (!hasConnectedService.value) return 'No service connected'
+  if (importsMixed.value) return 'Unchanged'
   const chosen = importOptions.value.filter(o => o.selected).map(o => o.name)
   return chosen.length > 0 ? chosen.join(', ') : 'Nothing selected'
 })
@@ -612,6 +660,8 @@ const setupSaveErrors = ref<string[]>([])
 
 // Tour State — targets are real shell elements marked with data-tour
 const showTourOverlay = ref(false)
+const tourOverlayRef = ref<HTMLElement | null>(null)
+useFocusTrap(tourOverlayRef, showTourOverlay)
 const tourIndex = ref(0)
 const tourSteps = ref([
   { title: 'Library Tab', description: 'This is your unified music collection from all connected services.', target: '[data-tour="library"]' },
@@ -696,34 +746,49 @@ let saveQueue: Promise<unknown> = Promise.resolve()
 // never writes a default over it.
 let folderRestored: Promise<void> = Promise.resolve()
 let qualityRestored: Promise<void> = Promise.resolve()
+let importsRestored: Promise<void> = Promise.resolve()
 
 async function restoreDownloadPath() {
+  folderReadFailed.value = false
   try {
-    // An unread setting is not an absent one: only the latter gets the OS default.
-    const saved = await getSettingsByKeys(['dl_download_path'])
-    const path = saved?.dl_download_path?.trim() || (await getDefaultDownloadPath())?.trim()
+    // An unread setting is not an absent one: only the latter gets the OS
+    // default. The folder settings are canonical; the old key may be stale.
+    const path = (await getFolderSettings())?.base_folder?.trim()
+      || (await getSettingsByKeys(['dl_download_path']))?.dl_download_path?.trim()
+      || (await getDefaultDownloadPath())?.trim()
     if (path && !downloadPath.value) downloadPath.value = path
   } catch {
-    // No path: the step says so and nothing is written.
+    // No path: the step says so and offers to read it again.
+    folderReadFailed.value = true
   }
 }
 
+async function retryFolderRead() {
+  folderRestored = restoreDownloadPath()
+  await folderRestored
+  await refreshAvailableSpace()
+}
+
 /**
- * Selects the preset every service is already on. Services left on `inherit`
+ * Selects the preset every service is already on, quality and format both. Services left on `inherit`
  * (a new install) keep the recommended one; mixed per-service choices, or an
  * unreadable table, select nothing, so only an explicit pick overwrites them.
  */
 async function restoreQuality() {
-  let tiers: string[]
+  let saved: { tier: string; format: string }[]
   try {
     const rows = await getQualityPreferences()
-    tiers = (Array.isArray(rows) ? rows : []).map(row => normalizeServiceQuality(row.max_quality))
+    saved = (Array.isArray(rows) ? rows : []).map(row => ({
+      tier: normalizeServiceQuality(row.max_quality),
+      format: (row.preferred_format ?? '').toLowerCase(),
+    }))
   } catch {
     if (!qualityTouched) selectedQuality.value = ''
     return
   }
-  if (qualityTouched || tiers.every(tier => tier === 'inherit')) return
-  const preset = Object.entries(QUALITY_PRESET_MAP).find(([, q]) => tiers.every(tier => tier === q.maxQuality))
+  if (qualityTouched || saved.every(row => row.tier === 'inherit')) return
+  const preset = Object.entries(QUALITY_PRESET_MAP)
+    .find(([, q]) => saved.every(row => row.tier === q.maxQuality && row.format === q.preferredFormat))
   selectedQuality.value = preset?.[0] ?? ''
 }
 
@@ -744,7 +809,33 @@ function chooseQuality(id: string) {
   skipFailed = false
 }
 
+/** Shows the choices on file for the connected services, unless already picked. */
+async function restoreImports() {
+  try {
+    const marker = await getSettingsByKeys([IMPORTS_SAVED_KEY])
+    for (const name of (marker?.[IMPORTS_SAVED_KEY] ?? '').split(',')) {
+      if (name) savedImportServices.add(name)
+    }
+    const chosen: ImportPreferences[] = []
+    for (const service of services.value.filter(s => s.connected)) {
+      const name = backendServiceNameOf(service.id)
+      const stored = await accountsApi.getServiceImportPreferences(name)
+      if (stored && isChosenImport(name, stored)) chosen.push(stored)
+    }
+    if (importTouched || chosen.length === 0) return
+    const fields = Object.values(IMPORT_FIELDS)
+    importsMixed.value = chosen.some(prefs => fields.some(field => prefs[field] !== chosen[0][field]))
+    if (importsMixed.value) return
+    for (const option of importOptions.value) {
+      option.selected = chosen[0][IMPORT_FIELDS[option.id as keyof typeof IMPORT_FIELDS]]
+    }
+  } catch {
+    // Unread: the wizard keeps its own defaults and the save step reads again.
+  }
+}
+
 function markImportsTouched() {
+  importsMixed.value = false
   importTouched = true
   skipFailed = false
 }
@@ -976,6 +1067,7 @@ async function saveQuality(): Promise<string[]> {
 /** Import options per connected service (upserted).
  * #197 (SB02): the auto-download favorites KV is gone (PLAN A-04). */
 async function saveImportOptions(): Promise<string[]> {
+  await importsRestored
   const failures: string[] = []
   if (hasConnectedService.value) {
     const selected = new Map(importOptions.value.map(o => [o.id, o.selected]))
@@ -984,7 +1076,9 @@ async function saveImportOptions(): Promise<string[]> {
       try {
         // Read-modify-write so options the wizard does not manage are preserved
         // A failed read skips the write: a missing row already reads as defaults.
-        const current: Partial<ImportPreferences> | null = await accountsApi.getServiceImportPreferences(serviceName)
+        const current: ImportPreferences | null = await accountsApi.getServiceImportPreferences(serviceName)
+        // Stored choices that disagree are only replaced by an explicit one.
+        if (!importTouched && importsMixed.value && current && isChosenImport(serviceName, current)) continue
         await accountsApi.updateServiceImportPreferences({
           service_name: serviceName,
           favorite_tracks: selected.get('favorites') ?? false,
@@ -995,6 +1089,9 @@ async function saveImportOptions(): Promise<string[]> {
           library_history: current?.library_history ?? false,
           include_appearances: current?.include_appearances ?? false,
         })
+        savedImportServices.add(serviceName)
+        await saveSetting(IMPORTS_SAVED_KEY, [...savedImportServices].join(','))
+          .catch(err => console.warn('[OnboardingWizard] Could not note the saved import options:', err))
       } catch (err) {
         failures.push(`import options for ${service.name} (${err instanceof Error ? err.message : String(err)})`)
       }
@@ -1111,7 +1208,10 @@ async function connectService(service: OnboardingService) {
   if (isConnecting.value) return
   service.loading = true
   try {
-    if (await testConnection(service)) return
+    if (await testConnection(service)) {
+      importsRestored = restoreImports()
+      return
+    }
     const backendName = backendServiceNameOf(service.id)
     if (backendName === 'spotify') {
       // #597: without API credentials the backend rejects the attempt mutely.
@@ -1130,6 +1230,7 @@ async function connectService(service: OnboardingService) {
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
     if (outcome === 'completed') {
       service.connected = true
+      importsRestored = restoreImports()
     } else if (outcome === 'failed') {
       service.error = safeError(payload.error || `Failed to connect to ${service.name}`)
     } else if (outcome === 'gone') {
@@ -1245,6 +1346,7 @@ onMounted(async () => {
   } catch {
     // Non-blocking initialization
   }
+  importsRestored = restoreImports()
 })
 
 defineExpose({

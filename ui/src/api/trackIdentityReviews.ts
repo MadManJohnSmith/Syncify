@@ -13,6 +13,7 @@
 
 import { asArray, asNumber, asRecord, asString, optionalNumber, optionalString } from './normalize';
 import { invokeCommand } from './tauri';
+import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 
 export type IdentityReviewResolution = 'merged' | 'separate' | 'dismissed';
 
@@ -24,6 +25,9 @@ export interface IdentityReviewCandidate {
     duration_ms: number | null;
     isrc: string | null;
     duration_delta_ms: number | null;
+    /** Live track that Duplicates folded this candidate into, if it did. */
+    merged_into: number | null;
+    explicit: boolean | null;
 }
 
 export interface TrackIdentityReview {
@@ -40,6 +44,7 @@ export interface TrackIdentityReview {
     incoming_album: string | null;
     incoming_duration_ms: number | null;
     incoming_isrc: string | null;
+    incoming_explicit: boolean | null;
     linked_track_id: number | null;
     candidates: IdentityReviewCandidate[];
     created_at: string;
@@ -74,6 +79,8 @@ function normalizeCandidate(raw: unknown): IdentityReviewCandidate | null {
         duration_ms: optionalNumber(rec.duration_ms) ?? null,
         isrc: optionalString(rec.isrc),
         duration_delta_ms: optionalNumber(rec.duration_delta_ms) ?? null,
+        merged_into: optionalNumber(rec.merged_into) ?? null,
+        explicit: typeof rec.explicit === 'boolean' ? rec.explicit : null,
     };
 }
 
@@ -96,6 +103,7 @@ function normalizeReview(raw: unknown): TrackIdentityReview | null {
         incoming_album: optionalString(rec.incoming_album),
         incoming_duration_ms: optionalNumber(rec.incoming_duration_ms) ?? null,
         incoming_isrc: optionalString(rec.incoming_isrc),
+        incoming_explicit: typeof rec.incoming_explicit === 'boolean' ? rec.incoming_explicit : null,
         linked_track_id: optionalNumber(rec.linked_track_id) ?? null,
         candidates: asArray<unknown>(rec.candidates)
             .map(normalizeCandidate)
@@ -152,5 +160,7 @@ export async function resolveTrackIdentityReview(
         resolution,
         trackId: trackId ?? null,
     });
+    // S-69: a merge removes a library row; the other two leave it untouched.
+    if (resolution === 'merged') invalidateLibraryPages('library-action');
     return normalizeResolution(raw);
 }

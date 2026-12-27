@@ -131,20 +131,22 @@ export function getProviderBadgeClass(provider: string): string {
 /**
  * Sensitive key patterns to redact in objects/details
  */
-const SENSITIVE_KEY_REGEX = /(password|passwd|pwd|secret|api[_-]?key|apikey|cookie|credential|credentials|token|authorization|^auth$|[_-]auth$|[_-]auth[_-])/i
+const SENSITIVE_KEY_REGEX = /(password|passwd|pwd|secret|api[_-]?key|apikey|cookie|credential|credentials|token|authorization|^auth$|[_-]auth$|[_-]auth[_-]|(?:^|[_-])(?:arl|sp[_-]?dc|sp[_-]?key)(?:$|[_-]))/i
 
 /**
  * Regular expressions for detecting secrets in strings
  */
 const BEARER_REGEX = /\b(bearer\s+)([a-zA-Z0-9_\-\.=]+)/gi
 const BASIC_AUTH_REGEX = /\b(basic\s+)([a-zA-Z0-9+/=]{8,})/gi
-const COOKIE_HEADER_REGEX = /\b(cookie\s*:\s*)([^\r\n]+)/gi
-const KEY_VALUE_SECRET_REGEX = /\b((?:token|access_token|refresh_token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|pwd|auth_token|cookie)\s*[:=]\s*)(['"]?)([^'"\s,;&]+)(\2)/gi
+const COOKIE_HEADER_REGEX = /\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/gi
+const KEY_VALUE_SECRET_REGEX = /\b((?:token|access_token|refresh_token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|pwd|auth_token|cookie|arl|sp_dc|sp_key)\s*[:=]\s*)(['"]?)([^'"\s,;&)]+)(\2)/gi
+const SIGNED_URL_PARAM_REGEX = /\b((?:Signature|Expires|Key-Pair-Id)=)([A-Za-z0-9_\-\.%+=]+)/gi
+const OAUTH_CODE_QUERY_REGEX = /([?&]code=)([A-Za-z0-9_\-\.%+=]+)/gi
 const BASIC_AUTH_URL_REGEX = /(https?:\/\/)([^:\s]+):([^@\s]+)@/gi
 const JWT_REGEX = /\beyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]+/g
 
 /**
- * Redact sensitive strings (tokens, bearer, passwords, api keys, cookies, URLs with credentials, JWTs)
+ * Redact sensitive strings (tokens, bearer, passwords, api keys, cookies, URLs with credentials, signed URLs, JWTs)
  */
 export function redactSecretString(str: string): string {
     if (!str || typeof str !== 'string') return str
@@ -153,6 +155,8 @@ export function redactSecretString(str: string): string {
         .replace(BASIC_AUTH_REGEX, '$1[REDACTED]')
         .replace(COOKIE_HEADER_REGEX, '$1[REDACTED]')
         .replace(KEY_VALUE_SECRET_REGEX, '$1$2[REDACTED]$4')
+        .replace(SIGNED_URL_PARAM_REGEX, '$1[REDACTED]')
+        .replace(OAUTH_CODE_QUERY_REGEX, '$1[REDACTED]')
         .replace(BASIC_AUTH_URL_REGEX, '$1$2:[REDACTED]@')
         .replace(JWT_REGEX, '[REDACTED_JWT]')
 }

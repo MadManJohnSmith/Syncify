@@ -16,7 +16,7 @@ import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '
 const mockRouterPush = vi.fn();
 
 vi.mock('vue-router', () => ({
-    useRouter: () => ({ push: mockRouterPush }),
+    useRouter: () => ({ push: mockRouterPush, replace: vi.fn() }),
     useRoute: () => ({ query: {}, params: {} }),
 }));
 

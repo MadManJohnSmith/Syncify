@@ -108,6 +108,8 @@ pub use migration_batch::*;
 pub mod notifications;
 pub use notifications::*;
 
+pub mod path_confinement;
+
 // El módulo playback ya no expone comandos IPC (#132, P01): el crédito de
 // escucha lo llama el ticker vía `perform_record_local_play` (ruta completa),
 // así que sin glob re-export que quede huérfano en el binario.
@@ -164,6 +166,8 @@ pub use search::*;
 /// P10b (#409): comandos de la búsqueda de catálogo sobre el gateway de #402.
 pub mod catalog_search_commands;
 pub use catalog_search_commands::*;
+pub mod album_editions;
+pub use album_editions::*;
 pub mod full_album;
 pub use full_album::*;
 pub mod full_artist;

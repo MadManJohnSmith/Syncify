@@ -20,6 +20,8 @@ export interface Playlist {
     rules_json?: string | null;
     /** Pistas que declara el servicio, solo si la importación quedó incompleta (#888). */
     provider_track_total?: number | null;
+    /** Primary playlist standing for this one after a near-duplicate merge. */
+    merged_into?: number | null;
     /** P-04: duración total de sus pistas (ms). */
     total_duration_ms?: number;
     /** P-04: bytes de las pistas ya descargadas. */
