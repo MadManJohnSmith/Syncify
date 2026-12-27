@@ -1273,27 +1273,14 @@ pub fn get_allowed_write_directories() -> Vec<std::path::PathBuf> {
 }
 
 /// Carpetas del sistema y de credenciales donde nunca se escribe un export.
-pub fn is_protected_system_path(target_path: &std::path::Path) -> bool {
-    let path_str = target_path.to_string_lossy().replace('\\', "/");
-    let lower = path_str.to_lowercase();
-    [
-        "/etc", "/proc", "/sys", "/dev", "/var", "/usr", "/bin", "/sbin", "/boot", "/lib",
-    ]
-    .iter()
-    .any(|root| path_str == *root || path_str.starts_with(&format!("{root}/")))
-        // /var/home es el home de las distros atómicas (Silverblue, Kinoite).
-        && !path_str.starts_with("/var/home/")
-        || [
-            "/.ssh",
-            "/.gnupg",
-            "/.aws",
-            "/.config/autostart",
-            "/.local/bin",
-            ":/windows/",
-            ":/program files",
-        ]
-        .iter()
-        .any(|part| lower.contains(part))
+pub use super::path_confinement::is_protected_system_path;
+
+fn disallowed_write_extension_error(ext: &str) -> String {
+    format!(
+        "Access denied: '.{}' files aren't allowed. Allowed: {}",
+        ext,
+        ALLOWED_WRITE_EXTENSIONS.join(", ")
+    )
 }
 
 /// Validates that a target path conforms to sandbox confinement, path traversal
@@ -1302,121 +1289,17 @@ pub fn validate_safe_write_path_with_bases(
     target_path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    // 1. Must be an absolute path
-    if !target_path.is_absolute() {
-        return Err("Access denied: the path must be absolute".to_string());
-    }
-
-    // 2. Reject path traversal sequences (.. or ParentDir)
-    for component in target_path.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err("Access denied: the path contains '..'".to_string());
-        }
-    }
-
-    // 3. Filename & extension validation
-    let file_name = target_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
-
-    if file_name.starts_with('.') {
-        return Err("Access denied: hidden or configuration files can't be written".to_string());
-    }
-
-    let ext = target_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-
-    let ext_str = match &ext {
-        Some(e) => e.as_str(),
-        None => return Err("Access denied: the file needs an allowed extension".to_string()),
+    let policy = super::path_confinement::WritePathPolicy {
+        allowed_extensions: ALLOWED_WRITE_EXTENSIONS,
+        missing_extension_error: "Access denied: the file needs an allowed extension",
+        disallowed_extension_error: disallowed_write_extension_error,
+        check_protected_system_paths: true,
     };
-
-    if !ALLOWED_WRITE_EXTENSIONS.contains(&ext_str) {
-        return Err(format!(
-            "Access denied: '.{}' files aren't allowed. Allowed: {}",
-            ext_str,
-            ALLOWED_WRITE_EXTENSIONS.join(", ")
-        ));
-    }
-
-    // Defensa en profundidad: carpetas de sistema y de credenciales, también
-    // cuando la base es la carpeta que eligió el usuario.
-    if is_protected_system_path(target_path) {
-        return Err("Access denied: that is a protected system folder".to_string());
-    }
-
-    if allowed_bases.is_empty() {
-        return Err("Access denied: no allowed folders are defined".to_string());
-    }
-
-    // 4. Lexical containment check against allowed bases
-    let matches_lexical = allowed_bases
-        .iter()
-        .any(|base| target_path.starts_with(base));
-    if !matches_lexical {
-        return Err("Access denied: the path is outside the allowed folders".to_string());
-    }
-
-    // 5. Parent directory resolution and creation
-    let parent = target_path
-        .parent()
-        .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
-
-    if !parent.exists() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear el directorio {}: {}", parent.display(), e))?;
-    }
-
-    // 6. Canonicalize parent directory and verify containment
-    let canonical_parent = std::fs::canonicalize(parent)
-        .map_err(|e| format!("Could not resolve the folder {}: {}", parent.display(), e))?;
-
-    let mut canonical_allowed_bases = Vec::new();
-    for b in allowed_bases {
-        if let Ok(c) = std::fs::canonicalize(b) {
-            canonical_allowed_bases.push(c);
-        }
-        canonical_allowed_bases.push(b.clone());
-    }
-
-    if !canonical_allowed_bases
-        .iter()
-        .any(|base| canonical_parent.starts_with(base))
-    {
-        return Err(
-            "Access denied: the destination folder resolves outside the allowed folders"
-                .to_string(),
-        );
-    }
-
-    let safe_target = canonical_parent.join(file_name);
-
-    // 7. Prevent symlink overwriting or escaping via existing symlinks
-    if safe_target.is_symlink()
-        || std::fs::symlink_metadata(&safe_target)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
-    {
-        return Err("Access denied: symbolic links can't be overwritten".to_string());
-    }
-
-    if safe_target.exists() {
-        let canonical_target = std::fs::canonicalize(&safe_target)
-            .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
-        if !canonical_allowed_bases
-            .iter()
-            .any(|base| canonical_target.starts_with(base))
-        {
-            return Err(
-                "Access denied: the existing file resolves outside the allowed folders".to_string(),
-            );
-        }
-    }
-
-    Ok(safe_target)
+    super::path_confinement::validate_safe_write_path_with_policy(
+        target_path,
+        allowed_bases,
+        &policy,
+    )
 }
 
 /// Helper to validate a target path against the system's allowed base directories.

@@ -24,6 +24,40 @@ pub struct IntegrityRepairResult {
     pub message: String,
 }
 
+const AUDIO_HEADER_LEN: usize = 12;
+
+struct FilesystemAuditScan {
+    verified_files: i64,
+    missing_files: Vec<String>,
+    orphan_files: Vec<String>,
+    corrupt_or_zero_byte_files: Vec<String>,
+    abandoned_staging_files: Vec<String>,
+    is_healthy: bool,
+}
+
+fn read_header_bytes<R: std::io::Read>(
+    reader: &mut R,
+) -> std::io::Result<([u8; AUDIO_HEADER_LEN], usize)> {
+    let mut buf = [0u8; AUDIO_HEADER_LEN];
+    let mut filled = 0usize;
+
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+
+    Ok((buf, filled))
+}
+
+fn read_audio_header(path: &std::path::Path) -> std::io::Result<([u8; AUDIO_HEADER_LEN], usize)> {
+    let mut file = std::fs::File::open(path)?;
+    read_header_bytes(&mut file)
+}
+
 /// Run a comprehensive integrity audit across physical files, metadata, and SQLite database
 pub async fn perform_run_integrity_audit(
     db: &crate::DbPool,
@@ -49,105 +83,130 @@ pub async fn perform_run_integrity_audit(
             .map_err(|e| format!("Failed to query downloads: {}", e))?;
 
     report.total_tracks_scanned = downloads.len() as i64;
-    let mut known_file_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    for (_id, _track_id, file_path, _format) in downloads {
-        let p = std::path::Path::new(&file_path);
-        known_file_paths.insert(file_path.clone());
+    // Offload synchronous filesystem checks and directory traversal onto Tokio's blocking pool
+    let fs_scan = tokio::task::spawn_blocking(move || {
+        let mut scan = FilesystemAuditScan {
+            verified_files: 0,
+            missing_files: Vec::new(),
+            orphan_files: Vec::new(),
+            corrupt_or_zero_byte_files: Vec::new(),
+            abandoned_staging_files: Vec::new(),
+            is_healthy: true,
+        };
+        let mut known_file_paths: std::collections::HashSet<String> =
+            std::collections::HashSet::with_capacity(downloads.len());
 
-        if !p.exists() {
-            report.missing_files.push(format!(
-                "File registered in DB does not exist on disk: {}",
-                file_path
-            ));
-            report.is_healthy = false;
-            continue;
-        }
+        for (_id, _track_id, file_path, _format) in downloads {
+            let p = std::path::Path::new(&file_path);
+            known_file_paths.insert(file_path.clone());
 
-        // Check file size & magic header
-        match std::fs::metadata(p) {
-            Ok(meta) => {
-                if meta.len() == 0 {
-                    report
-                        .corrupt_or_zero_byte_files
-                        .push(format!("Zero-byte file detected: {}", file_path));
-                    report.is_healthy = false;
-                } else if meta.len() >= 4 {
-                    // Check magic bytes
-                    if let Ok(bytes) = std::fs::read(p) {
-                        let is_flac = bytes.starts_with(b"fLaC");
-                        let is_m4a = bytes.len() >= 8
-                            && (&bytes[4..8] == b"ftyp" || &bytes[0..4] == b"ftyp");
-                        let is_mp3 = bytes.starts_with(b"ID3")
-                            || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0);
+            if !p.exists() {
+                scan.missing_files.push(format!(
+                    "File registered in DB does not exist on disk: {}",
+                    file_path
+                ));
+                scan.is_healthy = false;
+                continue;
+            }
 
-                        if !is_flac && !is_m4a && !is_mp3 {
-                            report.corrupt_or_zero_byte_files.push(format!(
-                                "Invalid audio container magic header: {}",
-                                file_path
-                            ));
-                            report.is_healthy = false;
+            // Check file size & magic header (bounded 12-byte stack read)
+            match std::fs::metadata(p) {
+                Ok(meta) => {
+                    if meta.len() == 0 {
+                        scan.corrupt_or_zero_byte_files
+                            .push(format!("Zero-byte file detected: {}", file_path));
+                        scan.is_healthy = false;
+                    } else if meta.len() >= 4 {
+                        // Check magic bytes
+                        if let Ok((header, len)) = read_audio_header(p) {
+                            let bytes = &header[..len];
+                            let is_flac = bytes.starts_with(b"fLaC");
+                            let is_m4a = bytes.len() >= 8
+                                && (&bytes[4..8] == b"ftyp" || &bytes[0..4] == b"ftyp");
+                            let is_mp3 = bytes.starts_with(b"ID3")
+                                || (bytes.len() >= 2
+                                    && bytes[0] == 0xFF
+                                    && (bytes[1] & 0xE0) == 0xE0);
+
+                            if !is_flac && !is_m4a && !is_mp3 {
+                                scan.corrupt_or_zero_byte_files.push(format!(
+                                    "Invalid audio container magic header: {}",
+                                    file_path
+                                ));
+                                scan.is_healthy = false;
+                            } else {
+                                scan.verified_files += 1;
+                            }
                         } else {
-                            report.verified_files += 1;
+                            scan.corrupt_or_zero_byte_files
+                                .push(format!("Unreadable file: {}", file_path));
+                            scan.is_healthy = false;
                         }
-                    } else {
-                        report
-                            .corrupt_or_zero_byte_files
-                            .push(format!("Unreadable file: {}", file_path));
-                        report.is_healthy = false;
                     }
                 }
-            }
-            Err(e) => {
-                report
-                    .missing_files
-                    .push(format!("Could not read metadata for {}: {}", file_path, e));
-                report.is_healthy = false;
+                Err(e) => {
+                    scan.missing_files
+                        .push(format!("Could not read metadata for {}: {}", file_path, e));
+                    scan.is_healthy = false;
+                }
             }
         }
-    }
 
-    // 2. Check for abandoned staging (.part, .partial) and orphan audio files in staging / output directory
-    let search_dir = download_dir
-        .or_else(|| dirs::audio_dir().map(|p| p.to_string_lossy().to_string()))
-        .or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .map(|p| p.to_string_lossy().to_string())
-        })
-        .unwrap_or_else(|| ".".to_string());
+        // 2. Check for abandoned staging (.part, .partial) and orphan audio files in staging / output directory
+        let search_dir = download_dir
+            .or_else(|| dirs::audio_dir().map(|p| p.to_string_lossy().to_string()))
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| ".".to_string());
 
-    let search_path = std::path::Path::new(&search_dir);
-    if search_path.exists() {
-        for entry in walkdir::WalkDir::new(search_path)
-            .max_depth(10)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path.is_file() {
-                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-                if ext.eq_ignore_ascii_case("part") || ext.eq_ignore_ascii_case("partial") {
-                    report
-                        .abandoned_staging_files
-                        .push(path.to_string_lossy().to_string());
-                    report.is_healthy = false;
-                } else if ext.eq_ignore_ascii_case("flac")
-                    || ext.eq_ignore_ascii_case("m4a")
-                    || ext.eq_ignore_ascii_case("mp3")
-                    || ext.eq_ignore_ascii_case("wav")
-                    || ext.eq_ignore_ascii_case("alac")
-                    || ext.eq_ignore_ascii_case("aac")
-                {
-                    let path_str = path.to_string_lossy().to_string();
-                    let in_staging = path.components().any(|c| c.as_os_str() == ".staging");
-                    if !in_staging && !known_file_paths.contains(&path_str) {
-                        report.orphan_files.push(path_str);
-                        report.is_healthy = false;
+        let search_path = std::path::Path::new(&search_dir);
+        if search_path.exists() {
+            for entry in walkdir::WalkDir::new(search_path)
+                .max_depth(10)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                let path = entry.path();
+                if path.is_file() {
+                    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                    if ext.eq_ignore_ascii_case("part") || ext.eq_ignore_ascii_case("partial") {
+                        scan.abandoned_staging_files
+                            .push(path.to_string_lossy().to_string());
+                        scan.is_healthy = false;
+                    } else if ext.eq_ignore_ascii_case("flac")
+                        || ext.eq_ignore_ascii_case("m4a")
+                        || ext.eq_ignore_ascii_case("mp3")
+                        || ext.eq_ignore_ascii_case("wav")
+                        || ext.eq_ignore_ascii_case("alac")
+                        || ext.eq_ignore_ascii_case("aac")
+                    {
+                        let path_str = path.to_string_lossy().to_string();
+                        let in_staging = path.components().any(|c| c.as_os_str() == ".staging");
+                        if !in_staging && !known_file_paths.contains(&path_str) {
+                            scan.orphan_files.push(path_str);
+                            scan.is_healthy = false;
+                        }
                     }
                 }
             }
         }
+
+        scan
+    })
+    .await
+    .map_err(|e| format!("Integrity audit filesystem scan task failed: {}", e))?;
+
+    report.verified_files = fs_scan.verified_files;
+    report.missing_files = fs_scan.missing_files;
+    report.orphan_files = fs_scan.orphan_files;
+    report.corrupt_or_zero_byte_files = fs_scan.corrupt_or_zero_byte_files;
+    report.abandoned_staging_files = fs_scan.abandoned_staging_files;
+    if !fs_scan.is_healthy {
+        report.is_healthy = false;
     }
 
     // 3. Database referential consistency checks
@@ -356,4 +415,81 @@ pub async fn reconcile_downloads_from_storage(
     music_dir_override: Option<String>,
 ) -> Result<StorageReconciliationResult, String> {
     perform_reconcile_downloads_from_storage(&state.db, music_dir_override).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_header_bytes, AUDIO_HEADER_LEN};
+    use std::io::{self, Read};
+
+    struct ChunkedInterruptedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        chunk_size: usize,
+        interrupt_every: usize,
+        calls: usize,
+    }
+
+    impl Read for ChunkedInterruptedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.interrupt_every > 0 && self.calls.is_multiple_of(self.interrupt_every) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"));
+            }
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let remaining = self.data.len() - self.pos;
+            let to_copy = remaining.min(self.chunk_size).min(buf.len());
+            buf[..to_copy].copy_from_slice(&self.data[self.pos..self.pos + to_copy]);
+            self.pos += to_copy;
+            Ok(to_copy)
+        }
+    }
+
+    #[test]
+    fn read_header_bytes_handles_short_reads_and_interrupted() {
+        let payload = b"\x00\x00\x00\x20ftypM4A EXTRA_IGNORED_BYTES";
+        let mut reader = ChunkedInterruptedReader {
+            data: payload,
+            pos: 0,
+            chunk_size: 2,
+            interrupt_every: 2,
+            calls: 0,
+        };
+
+        let (buf, len) = read_header_bytes(&mut reader).expect("must succeed across EINTR");
+        assert_eq!(len, AUDIO_HEADER_LEN);
+        assert_eq!(&buf[..len], &payload[..AUDIO_HEADER_LEN]);
+        assert_eq!(reader.pos, AUDIO_HEADER_LEN);
+    }
+
+    #[test]
+    fn read_header_bytes_stops_at_eof_for_short_files() {
+        let payload = b"fLaC";
+        let mut reader = ChunkedInterruptedReader {
+            data: payload,
+            pos: 0,
+            chunk_size: 1,
+            interrupt_every: 3,
+            calls: 0,
+        };
+
+        let (buf, len) = read_header_bytes(&mut reader).expect("must succeed on short file");
+        assert_eq!(len, 4);
+        assert_eq!(&buf[..len], b"fLaC");
+    }
+
+    #[test]
+    fn read_header_bytes_propagates_non_interrupted_errors() {
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+            }
+        }
+
+        let err = read_header_bytes(&mut FailingReader).expect_err("must return error");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
 }
