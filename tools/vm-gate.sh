@@ -267,10 +267,13 @@ fi
 
 # ── 3. Entorno de Rust (exports automáticos + sccache) ─────────────────
 
+# Exportar cargo siempre para que Paso 8 (update-agents-claims.sh -> cargo metadata)
+# funcione también en --docs-only/--fe-only/--python-only en shells no-login de la VM.
+if [ -d "$HOME/.cargo/bin" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
 if [ "$run_rust" -eq 1 ]; then
-    if [ -d "$HOME/.cargo/bin" ]; then
-        export PATH="$HOME/.cargo/bin:$PATH"
-    fi
     export SYNCIFY_ANIMATED_WEBP_E2E=0
     export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
@@ -339,12 +342,15 @@ if [ "$run_rust" -eq 1 ]; then
     run_cmd cargo clippy --workspace --all-targets --locked -- -D warnings
 fi
 
-# Paso 6: Single-pass offline nextest (sin pasada online duplicada)
+# Paso 6: Precompilar fuera de unshare (compat con sccache en 127.0.0.1) y
+# ejecutar una sola pasada offline de nextest dentro de unshare -rn.
 if [ "$run_rust" -eq 1 ]; then
     offline_nextest="unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --offline'"
     if [ "$dry_run" -eq 1 ]; then
+        run_cmd cargo nextest run --workspace --locked --no-run
         echo "==> $offline_nextest"
     elif unshare -rn sh -c 'ip link set lo up' >/dev/null 2>&1; then
+        run_cmd cargo nextest run --workspace --locked --no-run
         run_shell "$offline_nextest"
     else
         echo "AVISO: unshare -rn no está disponible en este entorno; ejecutando nextest sin aislamiento de red." >&2

@@ -135,14 +135,18 @@ class VmGateTests(unittest.TestCase):
             ".venv/bin/python -m unittest discover -s scripts/tests",
             ".venv/bin/python -m unittest discover -s tools/identity_audio_bench/tests",
             "cargo clippy --workspace --all-targets --locked -- -D warnings",
+            "cargo nextest run --workspace --locked --no-run",
             "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --offline'",
             "cargo test --workspace --locked --doc",
             "cargo test --locked --test batch_50_audit_test -- --test-threads=1",
             "tools/update-agents-claims.sh --check",
         ]
         self.assertEqual(cmds, expected)
-        nextest_cmds = [cmd for cmd in cmds if "nextest" in cmd]
-        self.assertEqual(len(nextest_cmds), 1)
+        build_nextest_cmds = [cmd for cmd in cmds if "cargo nextest run --workspace --locked --no-run" == cmd]
+        exec_nextest_cmds = [cmd for cmd in cmds if "nextest" in cmd and "--no-run" not in cmd]
+        self.assertEqual(len(build_nextest_cmds), 1)
+        self.assertEqual(len(exec_nextest_cmds), 1)
+        self.assertLess(cmds.index(build_nextest_cmds[0]), cmds.index(exec_nextest_cmds[0]))
 
     def test_explicit_area_modes_and_flags(self):
         cases = [
@@ -162,6 +166,7 @@ class VmGateTests(unittest.TestCase):
                 [
                     "cargo fmt --all -- --check",
                     "cargo clippy --workspace --all-targets --locked -- -D warnings",
+                    "cargo nextest run --workspace --locked --no-run",
                     "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --offline'",
                     "cargo test --workspace --locked --doc",
                     "cargo test --locked --test batch_50_audit_test -- --test-threads=1",
