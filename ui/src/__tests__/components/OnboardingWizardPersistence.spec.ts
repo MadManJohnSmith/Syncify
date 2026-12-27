@@ -51,7 +51,7 @@ function recordingHandler(calls: InvokeCall[], overrides: Record<string, unknown
     if (command === 'get_folder_settings') {
       return {
         id: 1,
-        base_folder: '/music/library',
+        base_folder: '',
         folder_template: '{AlbumArtist}/{Album}',
         file_template: '{TrackNumber:pad2} - {Title}',
         artist_separator: ', ',
@@ -429,7 +429,10 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     wrapper.unmount()
   })
 
-  const rows = (...tiers: string[]) => tiers.map((max_quality, i) => ({ service_name: KNOWN_SERVICES[i], max_quality }))
+  const FORMATS: Record<string, string> = { hires: 'flac', lossless: 'flac', high: 'mp3', inherit: 'flac' }
+  const rows = (...tiers: string[]) => tiers.map((max_quality, i) => ({
+    service_name: KNOWN_SERVICES[i], max_quality, preferred_format: FORMATS[max_quality],
+  }))
   const clickNext = async (wrapper: Awaited<ReturnType<typeof mountWizard>>, step: number) => {
     ;(wrapper.vm as any).currentStep = step
     await wrapper.vm.$nextTick()
@@ -509,6 +512,81 @@ describe('OnboardingWizard persistence (FE-5)', () => {
 
     expect(commands()).not.toContain('save_settings_batch')
     expect(commands()).not.toContain('enqueue_downloads')
+    wrapper.unmount()
+  })
+
+  const connected = {
+    get_accounts: [{ id: 1, service_id: 1, is_active: true }],
+    get_services: [{ id: 1, name: 'qobuz' }],
+  }
+  const savedImports = () => calls
+    .filter(c => c.command === 'update_service_import_preferences')
+    .map(c => c.args?.preferences as Record<string, unknown>)
+
+  it('a resumed setup shows and keeps the stored import choices', async () => {
+    const wrapper = await mountWizard(calls, connected)
+    const vm = wrapper.vm as any
+    const selected = () => Object.fromEntries(vm.importOptions.map((o: any) => [o.id, o.selected]))
+    expect(selected()).toEqual({ favorites: true, playlists: true, albums: false, artists: false })
+
+    await vm.completeSetup()
+
+    expect(savedImports()).toEqual([expect.objectContaining({
+      favorite_tracks: true, playlists: true, favorite_albums: false, favorite_artists: false,
+    })])
+    wrapper.unmount()
+  })
+
+  it('seeded all-on preferences keep the wizard defaults until the wizard has saved them', async () => {
+    const seeded = {
+      service_name: 'qobuz', favorite_tracks: true, favorite_albums: true, favorite_artists: true,
+      playlists: true, purchases: false, library_history: false, include_appearances: false,
+    }
+    const fresh = await mountWizard(calls, { ...connected, get_service_import_preferences: seeded })
+    expect((fresh.vm as any).importOptions.find((o: any) => o.id === 'playlists').selected).toBe(false)
+    fresh.unmount()
+
+    const resumed = await mountWizard(calls, {
+      ...connected,
+      get_service_import_preferences: seeded,
+      get_kv_settings: { onboarding_imports_saved: 'qobuz' },
+    })
+    expect((resumed.vm as any).importOptions.find((o: any) => o.id === 'playlists').selected).toBe(true)
+    resumed.unmount()
+  })
+
+  it('does not restore a preset whose format was customised', async () => {
+    const custom = rows('lossless', 'lossless').map(row => ({ ...row, preferred_format: 'alac' }))
+    const wrapper = await mountWizard(calls, { get_quality_preferences: custom })
+    await clickNext(wrapper, 3)
+
+    expect((wrapper.vm as any).selectedQuality).toBe('')
+    expect(savedTiers()).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('prefers the folder settings over a stale download path key', async () => {
+    const wrapper = await mountWizard(calls, {
+      get_folder_settings: { base_folder: '/music/current' },
+      get_kv_settings: { dl_download_path: '/music/stale' },
+    })
+    expect((wrapper.vm as any).downloadPath).toBe('/music/current')
+    wrapper.unmount()
+  })
+
+  it('a failed folder read can be retried', async () => {
+    const wrapper = await mountWizard(calls, { get_folder_settings: new Error('db locked') })
+    const vm = wrapper.vm as any
+    expect(vm.downloadPath).toBe('')
+    vm.currentStep = 1
+    await wrapper.vm.$nextTick()
+
+    mockInvoke(recordingHandler(calls, { get_folder_settings: { base_folder: '/music/back' } }))
+    await wrapper.find('[data-testid="onboarding-folder-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(vm.downloadPath).toBe('/music/back')
+    expect(wrapper.find('[data-testid="onboarding-folder-read-failed"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

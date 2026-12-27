@@ -2,9 +2,10 @@
 """
 Syncify Maintenance Script: Purge Orphan Empty Albums (TASK-70)
 ==============================================================
-Purges orphan empty albums (0 tracks in `tracks`) while strictly preserving
-legitimate stub albums (`is_stub = 1`), and cleans up corresponding orphan
-references in `album_artists`.
+Purges orphan empty albums while strictly preserving stub albums
+(`is_stub = 1`) and any album with something to lose (UPC, service or
+MusicBrainz id, favorite, linked track or collection membership), and cleans
+up corresponding orphan references in `album_artists`.
 
 Features:
 - Mandatory pre-repair snapshot via `VACUUM INTO` in `--backup-dir` (/tmp default).
@@ -46,6 +47,61 @@ def column_exists(cur: sqlite3.Cursor, table: str, column: str) -> bool:
     return column in columns
 
 
+def table_exists(cur: sqlite3.Cursor, table: str) -> bool:
+    cur.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?;", (table,))
+    return cur.fetchone() is not None
+
+
+def purge_criterion(cur: sqlite3.Cursor) -> str:
+    """WHERE clause over `albums` for rows with nothing to lose.
+
+    Same guards as ORPHAN_ALBUM_SQL in src-tauri/src/services/orphan_albums.rs:
+    no tracks by any path, no collection membership, no UPC, no service or
+    MusicBrainz id, not a favorite and not a stub. Columns and tables that an
+    old schema does not have are skipped.
+    """
+    guards = ["id NOT IN (SELECT album_id FROM tracks WHERE album_id IS NOT NULL)"]
+    if table_exists(cur, "track_album_links"):
+        guards.append("id NOT IN (SELECT album_id FROM track_album_links)")
+    if table_exists(cur, "library_memberships"):
+        guards.append(
+            "id NOT IN (SELECT collection_id FROM library_memberships "
+            "WHERE collection_type = 'album' AND collection_id IS NOT NULL)"
+        )
+    for column in (
+        "upc",
+        "musicbrainz_id",
+        "musicbrainz_release_group_id",
+        "spotify_id",
+        "tidal_id",
+        "qobuz_id",
+    ):
+        if column_exists(cur, "albums", column):
+            guards.append(f"NULLIF(TRIM(COALESCE({column}, '')), '') IS NULL")
+    for column in ("is_favorite", "is_stub"):
+        if column_exists(cur, "albums", column):
+            guards.append(f"COALESCE({column}, 0) != 1")
+    return " AND ".join(guards)
+
+
+def verify_backup(db_path: str, backup_path: str) -> None:
+    """Fail unless the copy opens, passes quick_check and holds every album."""
+    live = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True)
+    copy = sqlite3.connect(f"file:{os.path.abspath(backup_path)}?mode=ro", uri=True)
+    try:
+        check = copy.execute("PRAGMA quick_check;").fetchone()[0]
+        live_albums = live.execute("SELECT COUNT(*) FROM albums;").fetchone()[0]
+        copy_albums = copy.execute("SELECT COUNT(*) FROM albums;").fetchone()[0]
+    finally:
+        live.close()
+        copy.close()
+    if check != "ok" or live_albums != copy_albums:
+        raise BridgeFailure(
+            f"[TASK-70] Backup check failed (quick_check={check}, albums copy={copy_albums} "
+            f"live={live_albums}); nothing was purged"
+        )
+
+
 def purge_orphan_empty_albums(
     db_path: str,
     backup_dir: str = "/tmp",
@@ -59,7 +115,7 @@ def purge_orphan_empty_albums(
     # 1. Safety snapshot (if not dry-run)
     if not dry_run:
         os.makedirs(backup_dir, exist_ok=True)
-        timestamp = int(time.time())
+        timestamp = time.time_ns()
         backup_path = os.path.join(backup_dir, f"syncify_backup_pre_repair_TASK-70_{timestamp}.db")
         print(f"[TASK-70] Creating safety snapshot at {backup_path}...")
         try:
@@ -71,6 +127,10 @@ def purge_orphan_empty_albums(
             print(f"[TASK-70] VACUUM INTO failed ({e}), falling back to file copy...")
             shutil.copy2(db_path, backup_path)
             print(f"[TASK-70] Safety snapshot created successfully via copy: {backup_path}")
+        try:
+            verify_backup(db_path, backup_path)
+        except sqlite3.Error as e:
+            raise BridgeFailure(f"[TASK-70] Backup check failed ({e}); nothing was purged")
 
     # 2. Open connection
     if dry_run:
@@ -89,37 +149,21 @@ def purge_orphan_empty_albums(
         "SELECT COUNT(*) FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL);"
     ).fetchone()[0]
 
+    criterion = purge_criterion(cur)
+    doomed = f"SELECT id FROM albums WHERE {criterion}"
     if has_is_stub:
         preserved_stubs_count = cur.execute(
             "SELECT COUNT(*) FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL) AND is_stub = 1;"
         ).fetchone()[0]
-        orphan_albums_to_purge = cur.execute(
-            "SELECT COUNT(*) FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL) AND (is_stub != 1 OR is_stub IS NULL);"
-        ).fetchone()[0]
-        orphan_album_artists_count = cur.execute(
-            """
-            SELECT COUNT(*) FROM album_artists
-            WHERE album_id IN (
-                SELECT id FROM albums
-                WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-                  AND (is_stub != 1 OR is_stub IS NULL)
-            )
-            OR album_id NOT IN (SELECT id FROM albums);
-            """
-        ).fetchone()[0]
     else:
         preserved_stubs_count = 0
-        orphan_albums_to_purge = empty_albums_count
-        orphan_album_artists_count = cur.execute(
-            """
-            SELECT COUNT(*) FROM album_artists
-            WHERE album_id IN (
-                SELECT id FROM albums
-                WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-            )
-            OR album_id NOT IN (SELECT id FROM albums);
-            """
-        ).fetchone()[0]
+    orphan_albums_to_purge = cur.execute(
+        f"SELECT COUNT(*) FROM albums WHERE {criterion};"
+    ).fetchone()[0]
+    orphan_album_artists_count = cur.execute(
+        f"SELECT COUNT(*) FROM album_artists WHERE album_id IN ({doomed}) "
+        "OR album_id NOT IN (SELECT id FROM albums);"
+    ).fetchone()[0]
 
     print("\n[TASK-70] ══════════════ DATABASE AUDIT BEFORE PURGE ══════════════")
     print(f"[TASK-70] Total albums in database:          {total_albums}")
@@ -138,47 +182,14 @@ def purge_orphan_empty_albums(
             cur.execute("BEGIN IMMEDIATE;")
 
             # 1. Delete orphan album_artists
-            if has_is_stub:
-                cur.execute(
-                    """
-                    DELETE FROM album_artists
-                    WHERE album_id IN (
-                        SELECT id FROM albums
-                        WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-                          AND (is_stub != 1 OR is_stub IS NULL)
-                    )
-                    OR album_id NOT IN (SELECT id FROM albums);
-                    """
-                )
-            else:
-                cur.execute(
-                    """
-                    DELETE FROM album_artists
-                    WHERE album_id IN (
-                        SELECT id FROM albums
-                        WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-                    )
-                    OR album_id NOT IN (SELECT id FROM albums);
-                    """
-                )
+            cur.execute(
+                f"DELETE FROM album_artists WHERE album_id IN ({doomed}) "
+                "OR album_id NOT IN (SELECT id FROM albums);"
+            )
             deleted_album_artists = cur.rowcount
 
             # 2. Delete orphan empty albums
-            if has_is_stub:
-                cur.execute(
-                    """
-                    DELETE FROM albums
-                    WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-                      AND (is_stub != 1 OR is_stub IS NULL);
-                    """
-                )
-            else:
-                cur.execute(
-                    """
-                    DELETE FROM albums
-                    WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL);
-                    """
-                )
+            cur.execute(f"DELETE FROM albums WHERE {criterion};")
             deleted_albums = cur.rowcount
 
             conn.commit()
@@ -211,21 +222,20 @@ def purge_orphan_empty_albums(
     remaining_empty_albums = cur.execute(
         "SELECT COUNT(*) FROM albums WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL);"
     ).fetchone()[0]
-    if has_is_stub:
-        remaining_stubs = cur.execute("SELECT COUNT(*) FROM albums WHERE is_stub = 1;").fetchone()[0]
-    else:
-        remaining_stubs = 0
+    remaining_purgeable = cur.execute(
+        f"SELECT COUNT(*) FROM albums WHERE {criterion};"
+    ).fetchone()[0]
 
     print("\n[TASK-70] ══════════════ POST-PURGE VERIFICATION ═══════════════")
     print(f"[TASK-70] Remaining total albums:            {remaining_total_albums}")
-    print(f"[TASK-70] Remaining empty albums:            {remaining_empty_albums} (all must be stubs)")
-    print(f"[TASK-70] Remaining stubs (is_stub = 1):     {remaining_stubs}")
+    print(f"[TASK-70] Remaining empty albums:            {remaining_empty_albums} (stubs or albums with identity)")
+    print(f"[TASK-70] Remaining purgeable albums:        {remaining_purgeable}")
     print("[TASK-70] ═══════════════════════════════════════════════════════════\n")
 
-    if not dry_run and remaining_empty_albums != remaining_stubs:
+    if not dry_run and remaining_purgeable != 0:
         conn.close()
         raise BridgeFailure(
-            f"[TASK-70] WARNING: Empty albums ({remaining_empty_albums}) != Stubs ({remaining_stubs})"
+            f"[TASK-70] WARNING: {remaining_purgeable} purgeable empty albums remain"
         )
 
     conn.close()

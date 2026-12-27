@@ -15,7 +15,7 @@ use crate::services::library_data_repair::{self, LibraryRepairApplied, LibraryRe
 use crate::services::library_dedup::{
     self, DedupGroupIds, LibraryDedupApplied, LibraryDedupPreview,
 };
-use crate::services::orphan_albums::{backup_and_verify, backup_path_beside};
+use crate::services::orphan_albums::{backup_and_verify, backup_path_beside, prune_backups};
 
 /// Qué álbumes y artistas se fusionarían. Solo lee.
 #[tauri::command]
@@ -105,5 +105,8 @@ pub async fn link_empty_upc_album(
     backup_and_verify(&state.db, &backup).await?;
     library_dedup::link_empty_upc_album(&state.db, album_id, twin_id)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    // Solo tras ligar: cinco intentos fallidos no deben llevarse las buenas.
+    prune_backups(&backup, "empty_album_link", 5);
+    Ok(())
 }

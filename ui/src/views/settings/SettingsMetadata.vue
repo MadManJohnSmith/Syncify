@@ -196,14 +196,8 @@
         <span class="text-sm">Loading scoring settings...</span>
       </div>
       <div v-else class="space-y-4">
-        <div class="flex items-center justify-between text-xs text-ink-2 pb-1">
+        <div class="text-xs text-ink-2 pb-1">
           <span>Adjust the relative importance of each field (0 to 10).</span>
-          <span v-if="metadataSettings.isSaving.value" class="text-accent-ink font-medium flex items-center gap-1 animate-pulse">
-            <span class="material-symbols-outlined text-[14px]">sync</span> Saving...
-          </span>
-          <span v-else class="text-ok font-medium flex items-center gap-1">
-            <span class="material-symbols-outlined text-[14px]">check</span> Changes saved
-          </span>
         </div>
 
         <SliderInput
@@ -472,15 +466,17 @@
             title="Only analyze missing BPM" 
             subtitle="Skip tracks that already have verified BPM" 
             :checked="tempo.onlyMissing.value"
-            @click="tempo.onlyMissing.value = !tempo.onlyMissing.value"
+            @click="toggleTempoScope(tempo.onlyMissing, tempo.forceReanalyze)"
           />
           <BaseToggle 
             title="Force re-analyze existing" 
             subtitle="Override existing non-manual BPM values" 
             :checked="tempo.forceReanalyze.value"
-            @click="tempo.forceReanalyze.value = !tempo.forceReanalyze.value"
+            @click="toggleTempoScope(tempo.forceReanalyze, tempo.onlyMissing)"
           />
         </div>
+
+        <p class="text-xs text-ink-2">The two switches and the threshold below apply to the next analysis run; they are not saved.</p>
 
         <SliderInput 
           label="Confidence Threshold (%)" 
@@ -559,6 +555,12 @@ import SliderInput from './SliderInput.vue'
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()
 const tempo = useTempoAnalysis()
+
+// «Only missing» y «Force re-analyze» se contradicen: encender uno apaga el otro.
+function toggleTempoScope(toggled: { value: boolean }, other: { value: boolean }) {
+  toggled.value = !toggled.value
+  if (toggled.value) other.value = false
+}
 
 // Misma cuenta que `services/metadata_score.rs`: cada campo vale sus puntos base
 // por su peso, y entre todos se reparten 80. Título y artista valen 10 cada uno.

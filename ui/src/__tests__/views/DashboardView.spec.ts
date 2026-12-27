@@ -218,6 +218,16 @@ describe('DashboardView.vue — empty library', () => {
     localStorage.clear()
   })
 
+  it('L-19: hides the checklist when there is an account but no tracks yet', async () => {
+    mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('0')
+    expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('L-19: shows the checklist again after the last account is deleted', async () => {
     vi.useFakeTimers()
     try {
@@ -741,6 +751,49 @@ describe('DashboardView.vue — WP-24', () => {
     }
   })
 
+  it('a background refresh recounts the picks it keeps, so Shuffle wakes up', async () => {
+    vi.useFakeTimers()
+    try {
+      let total = 4
+      mockInvoke((command, args) => baseHandler({
+        query_library_albums: { albums, total, hasMore: false },
+        query_library_artists: { artists: [], total: 0, hasMore: false },
+      })(command, args))
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+      expect(wrapper.get('[aria-label="Shuffle albums"]').attributes('disabled')).toBeDefined()
+
+      total = 9
+      emitMockEvent('library-updated', {})
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushPromises()
+
+      expect(wrapper.get('[aria-label="Shuffle albums"]').attributes('disabled')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('watches the carousel size and lets go of it on unmount', async () => {
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      observe = observe
+      disconnect = disconnect
+    })
+    mockInvoke(baseHandler())
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(observe).toHaveBeenCalled()
+    disconnect.mockClear()
+
+    wrapper.unmount()
+
+    expect(disconnect).toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
   it('L-17: the confirm button names how many duplicates it resolves', async () => {
     const track = (id: number) => ({ id, title: `T${id}`, artist: 'A', album: 'B', sources: [], accounts: [] })
     mockInvoke(baseHandler({
@@ -768,5 +821,51 @@ describe('DashboardView.vue — WP-24', () => {
     Object.defineProperty(panel.element, 'clientWidth', { value: 300, configurable: true })
     await panel.trigger('scroll')
     expect(wrapper.get('[data-testid="listening-next"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('refreshes carousel chevrons when ResizeObserver reports a container resize', async () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    const observed: Element[] = []
+    const resizeCallbacks: ResizeObserverCallback[] = []
+    const disconnect = vi.fn()
+
+    class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback)
+      }
+      observe(target: Element) {
+        observed.push(target)
+      }
+      unobserve() {}
+      disconnect() {
+        disconnect()
+      }
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    try {
+      mockInvoke(baseHandler())
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+
+      const panel = wrapper.get('[data-testid="continue-listening"]')
+      expect(observed.includes(panel.element)).toBe(true)
+      expect(wrapper.get('[data-testid="listening-next"]').attributes('disabled')).toBeDefined()
+
+      Object.defineProperty(panel.element, 'scrollWidth', { value: 900, configurable: true })
+      Object.defineProperty(panel.element, 'clientWidth', { value: 300, configurable: true })
+      expect(resizeCallbacks.length).toBeGreaterThan(0)
+      for (const callback of resizeCallbacks) {
+        callback([], {} as ResizeObserver)
+      }
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="listening-next"]').attributes('disabled')).toBeUndefined()
+
+      wrapper.unmount()
+      expect(disconnect).toHaveBeenCalled()
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver
+    }
   })
 })

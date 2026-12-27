@@ -88,6 +88,16 @@ pub fn join_multi_value_genre(raw: &str, separator: &str) -> String {
     }
 }
 
+/// Igual que el género, para el sello (`TPUB`): con un solo sello, tal cual.
+pub fn join_multi_value_label(raw: &str, separator: &str) -> String {
+    let labels = syncify_metadata_domain::fuse_labels(&[raw]);
+    if labels.len() < 2 {
+        raw.to_string()
+    } else {
+        join_multi_value(&labels, Some(separator))
+    }
+}
+
 /// Opciones del escritor derivadas de la política.
 pub fn tag_write_options(prefs: &MetadataPreferences) -> TagWriteOptions {
     TagWriteOptions {
