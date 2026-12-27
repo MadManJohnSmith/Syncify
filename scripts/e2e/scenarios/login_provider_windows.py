@@ -37,9 +37,14 @@ def _start(app, service):
         lambda: any(w["label"] == label for w in _windows(app)),
         f"la ventana de {service}",
     )
+    page = App(app.bridge, app.artifacts, window=label)
     # La página (sin red: la de error) tiene que haber terminado de cargar.
-    time.sleep(2.0)
-    return started["profile_key"], label, App(app.bridge, app.artifacts, window=label)
+    page.wait_for(
+        "return document.readyState === 'complete'",
+        timeout=10.0,
+        what=f"carga de la ventana de {service}",
+    )
+    return started["profile_key"], label, page
 
 
 def _cancel(app, profile_key, label):

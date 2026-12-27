@@ -95,13 +95,12 @@ def run(session, app):
     stack = session.audio
     capture = app.artifacts / "capture.wav"
     stack.start_recording(capture)
-    time.sleep(0.5)
     loaded = app.eval(
         "return await window.__TAURI_INTERNALS__.invoke('player_load_track',"
         f" {{trackId: {track_id}, autoplay: true, volume: 0.8}})"
     )
     assert loaded and loaded.get("seq"), f"player_load_track no cargó la pista local: {loaded!r}"
-    time.sleep(1.0)
+    stack.wait_for_tone(TONES, "LOCAL", min_duration=0.2, timeout=5.0)
     stack.stop_recording()
     segments = audio.merge_short(audio.analyze(capture, TONES))
     heard = audio.first(segments, "LOCAL")
