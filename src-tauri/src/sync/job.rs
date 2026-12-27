@@ -159,7 +159,6 @@ impl<E: SyncProgressEmitter, R: SyncRunEmitter> SyncProgressEmitter for RunProgr
 
 /// Resultado de la corrida tal como queda en la fila.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // `reported_total`/`error_count` los leen `tests/sync_run_job_fake_source_test.rs` y `tests/sync_run_qobuz_parity_test.rs`.
 pub struct SyncRunResult {
     pub status: &'static str,
     pub reported_total: Option<i64>,

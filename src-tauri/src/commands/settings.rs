@@ -571,7 +571,6 @@ pub async fn update_quality_preference(
 /// AQ-05: Returns the list of allowable quality options for a given service based on
 /// what is reported in the `services` table.
 /// Options: "inherit", and any quality rank <= service reported max_quality.
-#[allow(dead_code)]
 pub async fn perform_get_available_qualities_for_service(
     db: &crate::DbPool,
     service_name: &str,
@@ -2215,14 +2214,6 @@ pub async fn resolve_effective_download_paths(
     })
 }
 
-/// Perform get effective download paths
-#[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs`.
-pub async fn perform_get_effective_download_paths(
-    db: &crate::DbPool,
-) -> Result<EffectiveDownloadPaths, String> {
-    resolve_effective_download_paths(db).await
-}
-
 /// Perform save a single setting and keep canonical folder_settings in sync
 pub async fn perform_save_setting(
     db: &crate::DbPool,
@@ -3000,7 +2991,6 @@ pub async fn update_fallback_action(
 
 /// Sidecar settings DTO
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs`.
 pub struct SidecarSettingsDto {
     pub generate_lyrics_lrc: bool,
     pub generate_cover_art: bool,
@@ -3049,7 +3039,7 @@ pub async fn perform_get_sidecar_settings(
 }
 
 /// Perform update sidecar generation flags
-#[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn perform_update_sidecar_settings(
     db: &crate::DbPool,
     settings: SidecarSettingsDto,

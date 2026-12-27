@@ -115,9 +115,6 @@ impl<'a> DeezerLibrarySource<'a> {
         })
     }
 
-    #[allow(dead_code)]
-    // Huella de playlist: la cubren los tests de #405 y el brazo de playlists
-    // la adoptará al mover su recorrido al adaptador; el bin aún no la llama.
     /// Página de playlists de la cuenta. El listado público no publica
     /// `mod_date`; la huella disponible es el conteo de pistas que declara
     /// cada playlist, igual que en Tidal y Qobuz.
@@ -140,10 +137,8 @@ impl<'a> DeezerLibrarySource<'a> {
         })
     }
 
-    #[allow(dead_code)]
-    // Cubierta por los tests de #405; el recorrido de playlists del bin la
-    // adoptará cuando mueva su expansión al adaptador.
     /// Página de pistas de una playlist (`/playlist/{id}/tracks`).
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn fetch_playlist_tracks_page(
         &self,
         playlist_id: &str,

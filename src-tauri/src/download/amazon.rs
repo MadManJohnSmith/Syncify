@@ -112,12 +112,6 @@ struct StatusResponse {
 
 #[derive(Debug, Deserialize)]
 struct CurrentTrack {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-    name: Option<String>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-    artist: Option<String>,
     #[serde(flatten)]
     quality: QualityFields,
 }

@@ -55,7 +55,6 @@ impl SyncScope {
 /// `Unsupported` es la declaración de capacidad ausente (decisión 7): los
 /// adaptadores de colecciones futuras la devuelven hasta sus tickets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // La taxonomía completa es contrato (ADR-0006); `Unsupported` y los constructores la consumen los tests y los tickets siguientes.
 pub enum SourceErrorKind {
     /// Reintenta con backoff; si persiste, hueco registrado y la corrida
     /// continúa (decisión 17).
@@ -79,7 +78,6 @@ pub struct SourceError {
     pub message: String,
 }
 
-#[allow(dead_code)] // Constructores del contrato tipado; cubiertos por `tests/sync_run_job_fake_source_test.rs`.
 impl SourceError {
     pub fn new(kind: SourceErrorKind, message: impl Into<String>) -> Self {
         Self {

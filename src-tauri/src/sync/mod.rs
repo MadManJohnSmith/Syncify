@@ -14,6 +14,7 @@ pub mod batch;
 pub mod collection;
 pub mod deezer_source;
 pub mod events;
+#[cfg(any(test, feature = "test-helpers"))]
 pub mod fake;
 pub mod job;
 pub mod mirror;

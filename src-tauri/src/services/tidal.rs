@@ -148,7 +148,6 @@ impl TidalAlbum {
 
 /// Helper to construct a high-resolution Tidal cover image URL from an image ID or direct URL.
 /// Defaults to standard 1280x1280 resolution.
-#[allow(dead_code)] // Cubierta por `tests/cover_art_resolution_upgrade_test.rs`.
 pub fn get_tidal_cover_url(cover_id_or_url: &str, width: u32, height: u32) -> String {
     if cover_id_or_url.starts_with("http") {
         cover_id_or_url.to_string()
@@ -404,8 +403,6 @@ pub struct TidalPlaylistTracksResponse {
 pub struct TidalPlaylistTrackItem {
     pub item: TidalTrack,
     #[serde(rename = "type")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub item_type: String,
 }
 
@@ -436,8 +433,6 @@ impl TidalSearchResponse {
 pub struct TidalSearchTracks {
     pub items: Vec<TidalTrack>,
     #[serde(rename = "totalNumberOfItems", default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub total: i32,
 }
 
@@ -469,9 +464,7 @@ pub struct TidalSearchResult {
 }
 
 /// Detailed report for single playlist scoped import (S164)
-// Tipo de retorno de `TidalClient::import_single_playlist_scoped`, cubierta por
-// `tests/s164_fresh_import_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TidalSinglePlaylistImportReport {
     pub account_id: i64,
@@ -498,8 +491,6 @@ pub struct TidalSinglePlaylistImportReport {
 /// field is optional — Tidal omits what it does not want to expose.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TidalUserProfile {
-    #[allow(dead_code)]
-    // contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub id: Option<i64>,
     pub username: Option<String>,
     pub email: Option<String>,
@@ -1315,7 +1306,6 @@ impl TidalClient {
     }
 
     /// Get tracks in an album (paginated)
-    #[allow(dead_code)] // Cubierta por `tests/dead_commands_hygiene_test.rs`, `tests/queries_consistency_test.rs`.
     pub async fn get_album_tracks(
         &self,
         album_id: i64,
@@ -2416,7 +2406,7 @@ impl TidalClient {
     }
 
     /// Import a single Tidal playlist scoped up to `max_tracks` (S164)
-    #[allow(dead_code)] // Cubierta por `tests/s164_fresh_import_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn import_single_playlist_scoped(
         &self,
         db: &SqlitePool,

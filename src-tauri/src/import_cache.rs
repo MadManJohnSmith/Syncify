@@ -376,7 +376,7 @@ impl ImportCache {
 }
 
 /// Helper to sanitize track title and purge redundant remaster suffixes when the album title declares a remaster edition.
-#[allow(dead_code)] // Cubierta por `tests/redundant_remaster_strip_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn process_track_title(track_title: &str, album_title: Option<&str>) -> String {
     let clean_title = syncify_core_domain::metadata::sanitize_track_title(track_title);
     if let Some(album) = album_title {

@@ -466,7 +466,7 @@ pub async fn get_favorites_tracks(
     perform_search_favorites_tracks(&state.db, service, offset, limit, &filter).await
 }
 
-#[allow(dead_code)] // Cubierta por `tests/album_stubs_and_placeholders_test.rs` y `tests/favorites_service_filtering_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn perform_get_favorites_albums(
     db: &sqlx::Pool<sqlx::Sqlite>,
     service: Option<String>,

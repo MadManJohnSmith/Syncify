@@ -865,8 +865,6 @@ fn skipped_track_reason<'a>(
 /// Metadata needed to create a download request
 #[derive(Debug, FromRow)]
 struct TrackMeta {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     title: Option<String>,
     isrc: Option<String>,
     duration_ms: Option<i64>,
@@ -876,8 +874,6 @@ struct TrackMeta {
     album_name: Option<String>,
     release_date: Option<String>,
     spotify_id: Option<String>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     artist_name: Option<String>,
     album_artist: Option<String>,
     musicbrainz_id: Option<String>,

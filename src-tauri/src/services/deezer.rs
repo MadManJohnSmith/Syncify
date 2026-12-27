@@ -49,18 +49,12 @@ pub struct DeezerTrack {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeezerApiResponse {
     pub results: Option<DeezerResults>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub error: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeezerResults {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub data: Option<Vec<DeezerTrack>>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub total: Option<i32>,
     #[serde(rename = "checkForm")]
     pub check_form: Option<String>,
@@ -88,11 +82,7 @@ pub struct DeezerUser {
 pub struct DeezerAlbumSummary {
     pub id: String,
     pub title: String,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub nb_tracks: Option<i32>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub cover: Option<String>,
     pub artist_name: Option<String>,
 }
@@ -209,14 +199,14 @@ impl DeezerClient {
 
     /// S189 test seam: redirect the gw-light endpoint (init/auth).
     /// Production never calls this; mirrors the S187 Tidal injectable base URL.
-    #[allow(dead_code)] // Cubierta por `tests/s189_deezer_unified_engine_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_api_base(mut self, base: String) -> Self {
         self.api_base = base;
         self
     }
 
     /// S189 test seam: redirect the public API endpoint.
-    #[allow(dead_code)] // Cubierta por `tests/s189_deezer_unified_engine_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_public_api_base(mut self, base: String) -> Self {
         self.public_api_base = base;
         self
@@ -518,10 +508,6 @@ impl DeezerClient {
         }
         #[derive(Deserialize)]
         struct PublicArtist {
-            // Campo del contrato de la API pública de Deezer: lo puebla la
-            // deserialización de la respuesta, no el código Rust.
-            #[allow(dead_code)]
-            id: i64,
             name: String,
         }
         #[derive(Deserialize)]

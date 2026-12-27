@@ -71,7 +71,7 @@ use std::time::{Duration, Instant};
 static CACHED_APPLE_MUSIC_TOKEN: RwLock<Option<(String, Instant)>> = RwLock::new(None);
 
 /// Clear the Apple Music token cache (useful for testing or re-authentication)
-#[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn clear_apple_music_token_cache() {
     if let Ok(mut guard) = CACHED_APPLE_MUSIC_TOKEN.write() {
         *guard = None;
@@ -197,7 +197,7 @@ static ANIMATED_COVER_ALBUM_CACHE: RwLock<Option<HashMap<String, CachedAlbumCove
     RwLock::new(None);
 
 /// Clear the album-level animated cover cache (useful for testing)
-#[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`, `tests/fresh_install_adversarial_pipeline_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn clear_animated_cover_cache() {
     if let Ok(mut guard) = ANIMATED_COVER_ALBUM_CACHE.write() {
         *guard = Some(HashMap::new());
@@ -205,7 +205,7 @@ pub fn clear_animated_cover_cache() {
 }
 
 /// Set an animated cover in the album-level cache directly (useful for testing)
-#[allow(dead_code)] // Cubierta por `tests/fresh_install_adversarial_pipeline_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn set_cached_animated_cover_bytes(artist: &str, album: &str, bytes: Vec<u8>) {
     let cache_key = format!(
         "{}:::{}",
@@ -473,7 +473,7 @@ pub fn validate_hls_stream_url(m3u8_url: &str) -> Result<reqwest::Url, String> {
 
 /// Helper specifically for testing or local development environments to validate
 /// stream URLs allowing loopback/localhost.
-#[allow(dead_code)] // Cubierta por `tests/animated_cover_security_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn validate_hls_stream_url_for_test(m3u8_url: &str) -> Result<reqwest::Url, String> {
     validate_hls_stream_url_opts(m3u8_url, true)
 }
@@ -886,7 +886,7 @@ pub async fn associate_animated_cover_in_db(
 }
 
 /// Associate the `animated_cover.mp4` path to an album by title in SQLite if the column exists [TASK-77].
-#[allow(dead_code)] // Cubierta por `tests/animated_cover_mp4_sidecar_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn associate_animated_cover_by_title_in_db(
     pool: &sqlx::SqlitePool,
     album_title: &str,

@@ -64,7 +64,6 @@ pub struct ProviderRequest {
 
 // Constructores de los tests del gateway y de los adaptadores; producción
 // construye el literal con el enrutado del sitio.
-#[allow(dead_code)]
 impl ProviderRequest {
     pub fn new(request: DownloadRequest) -> Self {
         Self {
@@ -91,7 +90,6 @@ impl ProviderRequest {
 #[derive(Debug, Clone)]
 // El despachador actual consume `result`; los campos normalizados son el
 // contrato de entrega para el veredicto de provenance y la persistencia.
-#[allow(dead_code)]
 pub struct ProviderDelivery {
     pub file_path: String,
     pub format: Option<String>,

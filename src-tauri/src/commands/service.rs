@@ -3592,7 +3592,6 @@ pub async fn import_service(
 }
 
 /// Perform unified synchronization for a service using real auth checks and granular preferences (delegates to perform_sync_service_with_emitter)
-#[allow(dead_code)] // Cubierta por `tests/import_preferences_sync_test.rs` y `tests/sync_progress_events_test.rs`.
 pub async fn perform_sync_service(
     db: &sqlx::SqlitePool,
     service_name: &str,

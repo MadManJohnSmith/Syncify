@@ -284,9 +284,10 @@ impl<R: Runtime> LibraryActionEmitter for tauri::AppHandle<R> {
 }
 
 /// Emisor de pruebas: dos closures, sin runtime de Tauri.
-#[allow(dead_code)] // Cubierta por `tests/library_actions_test.rs` (el binario no la construye).
+#[cfg(any(test, feature = "test-helpers"))]
 pub struct LibraryActionCallback<F, G>(pub F, pub G);
 
+#[cfg(any(test, feature = "test-helpers"))]
 impl<F, G> LibraryActionEmitter for LibraryActionCallback<F, G>
 where
     F: Fn(&LibraryActionProgress) + Send + Sync,

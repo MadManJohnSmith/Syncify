@@ -16,11 +16,8 @@ use tokio::{
     sync::mpsc::UnboundedSender,
 };
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 const CHUNK: usize = 10_000;
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 const SCHEMA_VERSION: i64 = 1;
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 const TABLES: [&str; 4] = ["recording", "artist", "artist_credit_name", "isrc"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -136,7 +133,6 @@ pub async fn start_import(
     }
 }
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 async fn write_state(
     db: &SqlitePool,
     path: &str,
@@ -152,7 +148,6 @@ async fn write_state(
     Ok(())
 }
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 fn command(path: &Path, table: &str) -> tokio::process::Command {
     let mut cmd = crate::cmd_utils::create_tokio_command("tar");
     // GNU tar treats archive paths containing ':' before '/' as remote rsh/rmt targets unless
@@ -168,7 +163,6 @@ fn command(path: &Path, table: &str) -> tokio::process::Command {
     cmd
 }
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 async fn count_table(path: &Path, table: &str) -> Result<u64, String> {
     let mut child = command(path, table)
         .spawn()
@@ -201,7 +195,6 @@ async fn count_table(path: &Path, table: &str) -> Result<u64, String> {
     result
 }
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 fn field<'a>(cols: &'a [&'a str], index: usize, table: &str) -> Result<&'a str, String> {
     match cols.get(index).copied() {
         Some("\\N") | Some("") | None => Err(format!(
@@ -210,13 +203,11 @@ fn field<'a>(cols: &'a [&'a str], index: usize, table: &str) -> Result<&'a str, 
         Some(v) => Ok(v),
     }
 }
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 fn number(cols: &[&str], index: usize, table: &str) -> Result<i64, String> {
     field(cols, index, table)?
         .parse::<i64>()
         .map_err(|e| format!("{table}: invalid integer in column {index}: {e}"))
 }
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 fn optional_number(cols: &[&str], index: usize, table: &str) -> Result<Option<i64>, String> {
     if cols[index] == "\\N" {
         Ok(None)
@@ -224,7 +215,6 @@ fn optional_number(cols: &[&str], index: usize, table: &str) -> Result<Option<i6
         number(cols, index, table).map(Some)
     }
 }
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 fn validate(table: &str, cols: &[&str]) -> Result<(), String> {
     let expected = match table {
         "recording" => 9,
@@ -284,7 +274,6 @@ fn validate(table: &str, cols: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 async fn import_table(
     path: &Path,
     table: &'static str,
@@ -352,7 +341,6 @@ async fn import_table(
     result
 }
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 fn count_for<'a>(c: &'a mut ImportCounts, table: &str) -> &'a mut u64 {
     match table {
         "recording" => &mut c.recording,
@@ -363,7 +351,6 @@ fn count_for<'a>(c: &'a mut ImportCounts, table: &str) -> &'a mut u64 {
     }
 }
 
-#[allow(dead_code)] // Cubierto por `tests/mb_dump_import_test.rs`.
 async fn commit_chunk(db: &SqlitePool, table: &str, rows: &[String]) -> Result<(), String> {
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     for line in rows {

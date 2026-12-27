@@ -339,29 +339,29 @@ if [ "$run_rust" -eq 1 ]; then
         echo "==> ui/dist ausente: construyendo frontend para tauri::generate_context!()"
         npm --prefix ui run build
     fi
-    run_cmd cargo clippy --workspace --all-targets --locked -- -D warnings
+    run_cmd cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
 fi
 
 # Paso 6: Precompilar fuera de unshare (compat con sccache en 127.0.0.1) y
 # ejecutar una sola pasada offline de nextest dentro de unshare -rn.
 if [ "$run_rust" -eq 1 ]; then
-    offline_nextest="unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --offline'"
+    offline_nextest="unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --offline'"
     if [ "$dry_run" -eq 1 ]; then
-        run_cmd cargo nextest run --workspace --locked --no-run
+        run_cmd cargo nextest run --workspace --locked --features syncify-tauri/test-helpers --no-run
         echo "==> $offline_nextest"
     elif unshare -rn sh -c 'ip link set lo up' >/dev/null 2>&1; then
-        run_cmd cargo nextest run --workspace --locked --no-run
+        run_cmd cargo nextest run --workspace --locked --features syncify-tauri/test-helpers --no-run
         run_shell "$offline_nextest"
     else
         echo "AVISO: unshare -rn no está disponible en este entorno; ejecutando nextest sin aislamiento de red." >&2
-        run_cmd cargo nextest run --workspace --locked --no-fail-fast
+        run_cmd cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers
     fi
 fi
 
 # Paso 7: doctests y batch_50 serializado
 if [ "$run_rust" -eq 1 ]; then
     run_cmd cargo test --workspace --locked --doc
-    run_cmd cargo test --locked --test batch_50_audit_test -- --test-threads=1
+    run_cmd cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1
 fi
 
 # Paso 8: cifras de AGENTS.md

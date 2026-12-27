@@ -122,17 +122,8 @@ pub struct EnrichmentJobSummary {
 #[derive(Default)]
 pub struct EnrichmentMemoryCache {
     pub isrc_cache: HashMap<String, Option<MusicBrainzRecording>>,
-    // Caché en memoria que esta sesión escribe pero todavía no consulta (lectura
-    // diferida); cubierta por los tests del worker de enriquecimiento.
-    #[allow(dead_code)]
     pub mbid_cache: HashMap<String, Option<MusicBrainzRecording>>,
-    // Caché en memoria que esta sesión escribe pero todavía no consulta (lectura
-    // diferida); cubierta por los tests del worker de enriquecimiento.
-    #[allow(dead_code)]
     pub album_cache: HashMap<String, Option<Release>>,
-    // Caché en memoria que esta sesión escribe pero todavía no consulta (lectura
-    // diferida); cubierta por los tests del worker de enriquecimiento.
-    #[allow(dead_code)]
     pub artist_mbid_cache: HashMap<String, Option<String>>,
 }
 
@@ -167,14 +158,6 @@ impl IncrementalEnrichmentService {
             cache: Arc::new(RwLock::new(EnrichmentMemoryCache::default())),
             cancellation_token: Arc::new(AtomicBool::new(false)),
             active_job: Arc::new(RwLock::new(None)),
-        }
-    }
-
-    /// Clear all in-memory caches
-    #[allow(dead_code)] // Cubierta por `tests/enrichment_incremental_test.rs`.
-    pub fn clear_cache(&self) {
-        if let Ok(mut c) = self.cache.write() {
-            *c = EnrichmentMemoryCache::default();
         }
     }
 
@@ -1071,7 +1054,6 @@ impl IncrementalEnrichmentService {
 
 /// Internal database row structure for candidate tracks
 #[derive(Debug, sqlx::FromRow)]
-#[allow(dead_code)] // Fila completa del SELECT de candidatos; sqlx la puebla por nombre de columna.
 pub struct CandidateTrackRow {
     pub id: i64,
     pub title: String,

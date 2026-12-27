@@ -164,9 +164,6 @@ pub struct QobuzTracksContainer {
 #[derive(Debug, Deserialize)]
 struct StreamResponse {
     url: Option<String>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-    error: Option<String>,
 }
 
 /// Map quality string to Qobuz format_id (deterministic cascade).
@@ -919,7 +916,6 @@ impl QobuzDownloader {
     /// Kept as the catalogue-order compatibility arm; every identity-aware
     /// download/stream path now calls the verified variant, which degrades to
     /// exactly this behavior when no title/artist context exists.
-    #[allow(dead_code)]
     pub async fn search_by_isrc(
         &self,
         isrc: &str,
@@ -1733,7 +1729,7 @@ impl QobuzDownloader {
     }
 
     /// Download stream payload into staging file with byte progress and automatic retries
-    #[allow(dead_code)] // Cubierta por `tests/network_resilience_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn download_to_staging(
         &self,
         download_url: &str,

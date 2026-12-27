@@ -43,7 +43,6 @@ pub struct PhysicalAudioMetadata {
 // quality_string, has_valid_streaminfo_md5, verify_physical_integrity): los
 // ejercitan `tests/audio_quality_reconciliation_test.rs` y
 // `tests/hires_quality_reconciliation_test.rs`.
-#[allow(dead_code)]
 impl PhysicalAudioMetadata {
     /// Classifies the physical audio metadata into canonical AudioTier
     pub fn classify_tier(&self) -> AudioTier {
@@ -132,8 +131,6 @@ pub fn classify_physical_audio_quality(
 /// Verifies claimed/requested quality against physical audio on disk.
 /// Specifically prevents labeling a stream as "hires" if the physical audio is 16-bit/44.1kHz
 /// or <=16-bit and <=48kHz.
-// Cubierta por `tests/hires_quality_reconciliation_test.rs`.
-#[allow(dead_code)]
 pub fn enforce_post_download_quality_gate(
     claimed_quality: Option<&str>,
     bit_depth: i32,
@@ -397,7 +394,6 @@ pub fn inspect_physical_audio_file(path: &Path) -> Option<PhysicalAudioMetadata>
 /// Inspects and verifies physical FLAC stream integrity (STREAMINFO MD5 bit-exact check or decode-check mode) (TASK-132).
 // Re-exportada por `download/mod.rs`; el contrato FLAC lo cubre el crate
 // `syncify-flac-writer` (crates/syncify-flac-writer/tests/flac_streaminfo_md5_test.rs).
-#[allow(dead_code)]
 pub fn verify_flac_stream_integrity(
     path: &Path,
 ) -> Result<syncify_flac_writer::FlacIntegrityReport, String> {
@@ -407,7 +403,6 @@ pub fn verify_flac_stream_integrity(
 /// Populates or restores the MD5 signature in the FLAC STREAMINFO metadata block (TASK-132).
 // Re-exportada por `download/mod.rs`; el contrato FLAC lo cubre el crate
 // `syncify-flac-writer` (crates/syncify-flac-writer/tests/flac_streaminfo_md5_test.rs).
-#[allow(dead_code)]
 pub fn populate_flac_streaminfo_md5(path: &Path) -> Result<[u8; 16], String> {
     syncify_flac_writer::populate_streaminfo_md5(path)
 }
@@ -524,35 +519,6 @@ pub fn parse_ebur128_output(stderr: &str, target_lufs: f64) -> Result<LoudnessAn
     }
 }
 
-/// Runs synchronous `ffmpeg` EBU R128 analysis on physical audio file.
-// Usada por `AudioAnalyzer::run_ffmpeg_ebur128`, cubierto por los tests de
-// `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`.
-#[allow(dead_code)]
-pub fn calculate_loudness_ebur128(
-    path: &Path,
-    target_lufs: Option<f64>,
-) -> Result<LoudnessAnalysis, String> {
-    if !path.exists() {
-        return Err(format!("Audio file does not exist: {:?}", path));
-    }
-    let target = target_lufs.unwrap_or(-18.0);
-    let output = crate::cmd_utils::create_std_command("ffmpeg")
-        .arg("-hide_banner")
-        .arg("-nostats")
-        .arg("-i")
-        .arg(path)
-        .arg("-af")
-        .arg("ebur128=peak=true")
-        .arg("-f")
-        .arg("null")
-        .arg("-")
-        .output()
-        .map_err(|e| format!("Failed to run ffmpeg ebur128: {}", e))?;
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    parse_ebur128_output(&stderr, target)
-}
-
 /// Runs asynchronous `ffmpeg` EBU R128 analysis on physical audio file.
 pub async fn calculate_loudness_ebur128_async(
     path: &Path,
@@ -583,8 +549,7 @@ pub async fn calculate_loudness_ebur128_async(
 /// Computes album-level ReplayGain metrics across multiple tracks by summing acoustic energy.
 /// Energy average: 10 * log10(mean(10^(LUFS / 10))).
 /// Peak is the max of track peaks.
-// Cubierta por `tests/loudness_replaygain_test.rs` y `tests/loudness_domain_tag_contract_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn calculate_album_replaygain(
     tracks: &[LoudnessAnalysis],
     target_lufs: Option<f64>,

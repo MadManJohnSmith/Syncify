@@ -4522,7 +4522,7 @@ pub async fn auto_resolve_duplicates(
     auto_resolve_duplicates_inner(&state.db).await
 }
 
-#[allow(dead_code)] // Cubierta por `tests/duplicates_level2_3_merge_test.rs` y `tests/album_total_tracks_recalculation_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn merge_level2_3_duplicates_inner(
     db: &crate::db::DbPool,
 ) -> Result<AutoResolveResult, String> {
@@ -6065,14 +6065,11 @@ pub async fn perform_reconcile_library_physical_state(
         dl_id: i64,
         track_id: Option<i64>,
         file_path: String,
-        #[allow(dead_code)]
-        // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-        service_id: Option<i64>,
         effective_service: Option<String>,
     }
     let mut missing_items = Vec::new();
 
-    for (dl_id, track_id_opt, file_path, svc_id, eff_svc) in download_rows {
+    for (dl_id, track_id_opt, file_path, _svc_id, eff_svc) in download_rows {
         let path = std::path::Path::new(&file_path);
         if !path.exists() || !path.is_file() {
             missing_files.push(file_path.clone());
@@ -6080,7 +6077,6 @@ pub async fn perform_reconcile_library_physical_state(
                 dl_id,
                 track_id: track_id_opt,
                 file_path: file_path.clone(),
-                service_id: svc_id,
                 effective_service: eff_svc.clone(),
             });
 
@@ -7502,8 +7498,8 @@ async fn load_local_scoring_weights(
 /// Only FLAC tags are read; other formats use filename/directory guesses.
 /// Standalone scans keep the default weights; synchronization supplies the
 /// persisted preferences via `scan_local_audio_files_with_weights`.
-/// Kept for external Rust callers; the binary only invokes the sync command.
-#[allow(dead_code)]
+/// Kept for unit tests; the binary only invokes the sync command.
+#[cfg(test)]
 pub fn scan_local_audio_files(
     dir_path: &std::path::Path,
     recursive: bool,

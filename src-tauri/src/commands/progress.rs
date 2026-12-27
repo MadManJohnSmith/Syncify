@@ -95,9 +95,10 @@ impl<R: Runtime> SyncProgressEmitter for tauri::Window<R> {
 }
 
 /// Closure wrapper implementing `SyncProgressEmitter`
-#[allow(dead_code)] // Cubierta por `tests/ipc_events_contract_test.rs` y `tests/sync_progress_events_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub struct SyncCallback<F>(pub F);
 
+#[cfg(any(test, feature = "test-helpers"))]
 impl<F> SyncProgressEmitter for SyncCallback<F>
 where
     F: Fn(&SyncProgressEvent) + Send + Sync,

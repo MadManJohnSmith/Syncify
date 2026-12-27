@@ -243,7 +243,7 @@ jobs:
     # namespace sin red (ver «Suite de tests completa (sin red)»).
     - name: Compilar binarios de test sin ejecutar (base del manifiesto comctl32)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
-      run: cargo test --workspace --locked --no-run
+      run: cargo test --workspace --locked --no-run --features syncify-tauri/test-helpers
     - name: Embeber manifiesto comctl32 v6 en los exe de test
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       shell: pwsh
@@ -283,10 +283,10 @@ jobs:
       # (los mocks HTTP locales siguen funcionando) y un test que salga a la
       # red falla siempre en Linux, no a veces en Windows.
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
-      run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --profile ci --failure-output final --status-level fail --offline'
+      run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --profile ci --failure-output final --status-level fail --offline'
     - name: Suite de tests completa
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
-      run: cargo nextest run --workspace --locked --no-fail-fast --profile ci --failure-output final --status-level fail
+      run: cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --profile ci --failure-output final --status-level fail
     - name: Doctests
       # nextest no ejecuta doctests; `cargo test --workspace` si lo hacia.
       run: cargo test --workspace --locked --doc
@@ -305,14 +305,16 @@ jobs:
       run: |
         set -euo pipefail
         log="$RUNNER_TEMP/batch_50.log"
-        cargo test --locked --test batch_50_audit_test -- --test-threads=1 2>&1 | tee "$log"
+        cargo test --locked --features test-helpers --test batch_50_audit_test -- --test-threads=1 2>&1 | tee "$log"
         if grep -q "Compiling syncify-tauri" "$log"; then
           echo "::error::El paso serializado recompilo syncify-tauri: algo que el build script vigila cambio durante la suite."
           exit 1
         fi
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: cargo clippy estricto
-      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      run: |
+        cargo clippy --workspace --all-targets --locked -- -D warnings
+        cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Preparar permisos de la caché apt (post-save)
       run: |
