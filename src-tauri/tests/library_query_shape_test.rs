@@ -91,8 +91,8 @@ async fn seed() -> SqlitePool {
          INSERT INTO artists (id, name) VALUES (1, 'Artist'); \
          INSERT INTO albums (id, title) VALUES (1, 'Album'); \
          WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < {TRACKS}) \
-           INSERT INTO tracks (id, title, album_id, created_at, library_added_at) \
-           SELECT n, printf('Track %05d', n), 1, '2026-01-01', \
+           INSERT INTO tracks (id, title, album_id, duration_ms, created_at, library_added_at) \
+           SELECT n, printf('Track %05d', n), 1, 200000, '2026-01-01', \
                   printf('2025-%02d-%02dT00:00:00Z', (n % 12) + 1, (n % 28) + 1) FROM seq; \
          INSERT INTO track_artists (track_id, artist_id, role) SELECT id, 1, 'primary' FROM tracks; \
          INSERT INTO library_entries (account_id, track_id, added_at) \
@@ -160,9 +160,15 @@ async fn la_pagina_por_defecto_entra_por_indice_y_el_contador_por_cuenta_filtra_
         "la página por defecto no puede ordenar toda la tabla: {page_plan:#?}"
     );
 
-    // #622: el contador por cuenta evalúa el filtro una sola vez.
+    // #622: el contador por cuenta evalúa el filtro una sola vez, y sin
+    // títulos coincidentes no se consulta `facts` (ni `track_artists` vía
+    // `json_each`) para candidatos de duplicados.
     query_library_counts(&pool, query).await.unwrap();
     let statements = capture.take();
+    assert!(
+        !statements.iter().any(|sql| sql.contains("json_each")),
+        "query_library_counts no debe consultar facts/track_artists cuando los títulos no coinciden: {statements:#?}"
+    );
     let by_account = single(&statements, "WITH matched AS");
     let by_account_plan = plan(&pool, by_account).await;
     let filter_scans = by_account_plan

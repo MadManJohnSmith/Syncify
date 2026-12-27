@@ -2720,15 +2720,10 @@ impl QobuzDownloader {
             let (real_bit_depth, real_sample_rate) = if is_flac {
                 if let Some(info) = AudioByteValidator::parse_flac_streaminfo(&header_bytes) {
                     (info.bits_per_sample as i32, info.sample_rate as f64)
-                } else if let Ok(tag) = metaflac::Tag::read_from_path(&staging_path) {
-                    if let Some(info) = tag.get_streaminfo() {
-                        (info.bits_per_sample as i32, info.sample_rate as f64)
-                    } else {
-                        (
-                            track.max_bit_depth.unwrap_or(16),
-                            track.max_sample_rate.unwrap_or(44.1) * 1000.0,
-                        )
-                    }
+                } else if let Some(info) =
+                    crate::download::file_io::read_flac_streaminfo(&staging_path).await
+                {
+                    info
                 } else {
                     (
                         track.max_bit_depth.unwrap_or(16),
@@ -3355,10 +3350,34 @@ impl QobuzDownloader {
                     }
                 }
 
-                // Serialize deletion with tagging and promotion, not only staging.
-                let _lyrics_promotion_guard =
-                    crate::commands::lyrics::lyrics_file_guard().lock().await;
+                // SB03 (#198): load read-only tag policy outside the per-track lock.
+                let tag_prefs = if let Some(db) = db_opt {
+                    crate::services::tag_writer::load_tag_policy(db).await
+                } else {
+                    crate::models::MetadataPreferences::default()
+                };
+                flac_meta.download_date = Some(chrono::Utc::now().to_rfc3339());
+                flac_meta.quality_score = Some(
+                    syncify_core_domain::quality::classify_audio_tier(
+                        flac_meta.bit_depth,
+                        flac_meta.sample_rate.map(|r| r as i32),
+                        None,
+                        Some("FLAC"),
+                    )
+                    .as_str()
+                    .to_string(),
+                );
+                let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
+
+                // Serialize deletion with tagging and promotion per track/path, not globally.
                 let lyrics_track_id = lyrics_identity.track_id();
+                let _lyrics_promotion_guard = crate::commands::lyrics::acquire_lyrics_file_guard(
+                    lyrics_track_id,
+                    Some(staging_path),
+                    "qobuz_flac_tag",
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
                 let (lrc_blocked, plain_blocked) = if lyrics_identity.lyrics_fail_closed() {
                     (true, true)
                 } else if let (Some(pool), Some(tid)) = (db_opt, lyrics_track_id) {
@@ -3398,26 +3417,7 @@ impl QobuzDownloader {
                 }
                 // 7e. Tagging phase
                 phase_tracker.start_phase(DownloadPhase::Tagging);
-                // SB03 (#198): los flags write_* de metadata_preferences
-                // filtran el DTO; sin BD, defaults de fábrica (histórico).
-                let tag_prefs = if let Some(db) = db_opt {
-                    crate::services::tag_writer::load_tag_policy(db).await
-                } else {
-                    crate::models::MetadataPreferences::default()
-                };
-                flac_meta.download_date = Some(chrono::Utc::now().to_rfc3339());
-                flac_meta.quality_score = Some(
-                    syncify_core_domain::quality::classify_audio_tier(
-                        flac_meta.bit_depth,
-                        flac_meta.sample_rate.map(|r| r as i32),
-                        None,
-                        Some("FLAC"),
-                    )
-                    .as_str()
-                    .to_string(),
-                );
                 crate::services::tag_writer::apply_tag_policy(&mut flac_meta, &tag_prefs);
-                let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
                 match tag_flac(staging_path, flac_meta, tag_opts).await {
                     Ok(verified) => {
                         info!(

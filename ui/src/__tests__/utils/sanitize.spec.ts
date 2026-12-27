@@ -101,12 +101,17 @@ describe('sanitize utilities (TASK-08)', () => {
       // Set search query that triggers search via teleported input
       const input = document.body.querySelector('input')
       expect(input).not.toBeNull()
-      input!.value = 'Malicious'
-      input!.dispatchEvent(new Event('input'))
-      await flushPromises()
+      vi.useFakeTimers()
+      try {
+        input!.value = 'Malicious'
+        input!.dispatchEvent(new Event('input'))
+        await flushPromises()
 
-      // Allow debounce/search promise to settle
-      await new Promise((resolve) => setTimeout(resolve, 350))
+        // Allow debounce/search promise to settle
+        await vi.advanceTimersByTimeAsync(350)
+      } finally {
+        vi.useRealTimers()
+      }
       await flushPromises()
 
       const html = document.body.innerHTML

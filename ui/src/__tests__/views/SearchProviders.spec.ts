@@ -189,9 +189,14 @@ async function openProviders(
     await flushPromises();
 
     const input = document.body.querySelector('[data-testid="search-modal-input"]') as HTMLInputElement;
-    input.value = query;
-    input.dispatchEvent(new Event('input'));
-    await new Promise(resolve => setTimeout(resolve, 600));
+    vi.useFakeTimers();
+    try {
+        input.value = query;
+        input.dispatchEvent(new Event('input'));
+        await vi.advanceTimersByTimeAsync(600);
+    } finally {
+        vi.useRealTimers();
+    }
     await flushPromises();
     await flushPromises();
 

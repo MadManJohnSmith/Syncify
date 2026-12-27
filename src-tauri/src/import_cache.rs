@@ -56,54 +56,6 @@ pub async fn get_or_create_canonical_various_artists(db: &SqlitePool) -> Result<
     get_or_create_canonical_various_artists_conn(&mut conn).await
 }
 
-/// Ítem 22: same-title album candidates for one edition identity — the album
-/// linked to the (normalized) artist, or any compilation when importing under
-/// Various Artists. Ordered most-complete first: primary link, imported track
-/// count, total duration, oldest id last, so the caller can reuse the row that
-/// best describes the edition instead of an arbitrary one.
-async fn find_album_candidates(
-    db: &SqlitePool,
-    title: &str,
-    artist_id: i64,
-    effective_is_compilation: bool,
-) -> Result<Vec<(i64,)>, String> {
-    if effective_is_compilation {
-        sqlx::query_as(
-            "SELECT a.id
-             FROM albums a
-             JOIN album_artists aa ON aa.album_id = a.id
-             WHERE LOWER(a.title) = LOWER(?) AND (aa.artist_id = ? OR a.is_compilation = 1)
-             GROUP BY a.id
-             ORDER BY MAX(a.is_compilation) DESC,
-                      (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = a.id) DESC,
-                      (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC,
-                      a.id ASC",
-        )
-        .bind(title)
-        .bind(artist_id)
-        .fetch_all(db)
-        .await
-        .map_err(|e| format!("DB error: {}", e))
-    } else {
-        sqlx::query_as(
-            "SELECT a.id
-             FROM albums a
-             JOIN album_artists aa ON aa.album_id = a.id
-             WHERE LOWER(a.title) = LOWER(?) AND aa.artist_id = ?
-             GROUP BY a.id
-             ORDER BY MAX(aa.is_primary) DESC,
-                      (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = a.id) DESC,
-                      (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC,
-                      a.id ASC",
-        )
-        .bind(title)
-        .bind(artist_id)
-        .fetch_all(db)
-        .await
-        .map_err(|e| format!("DB error: {}", e))
-    }
-}
-
 /// Cache for artist and album IDs during import
 /// Reduces redundant DB lookups when multiple tracks share artists/albums
 #[derive(Default)]
@@ -149,35 +101,12 @@ impl ImportCache {
             return Ok(id);
         }
 
-        // Try to find existing (case-insensitive)
-        let existing: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM artists WHERE LOWER(name) = LOWER(?)")
-                .bind(&clean_name)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| format!("DB error: {}", e))?;
-
-        let id = if let Some((id,)) = existing {
-            id
-        } else {
-            // Create new (use INSERT OR IGNORE in case of race condition)
-            let _ = crate::db::write_or_log(
-                "cache_get_or_create_artist",
-                sqlx::query("INSERT OR IGNORE INTO artists (name) VALUES (?)")
-                    .bind(&clean_name)
-                    .execute(db),
-            )
-            .await;
-
-            // Always SELECT to get the ID (handles both new insert and race condition)
-            let (id,): (i64,) =
-                sqlx::query_as("SELECT id FROM artists WHERE LOWER(name) = LOWER(?)")
-                    .bind(&clean_name)
-                    .fetch_one(db)
-                    .await
-                    .map_err(|e| format!("Failed to get artist ID for '{}': {}", clean_name, e))?;
-            id
-        };
+        let id = crate::services::catalog_upsert::get_or_create_artist(
+            db,
+            &clean_name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::IMPORT_CACHE,
+        )
+        .await?;
 
         // Cache the result
         self.artists.insert(clean_name, id);
@@ -231,111 +160,16 @@ impl ImportCache {
         }
 
         // Ítem 22: match the album by edition identity (title normalized + artist
-        // link), not by title alone. When several candidates share the normalized
-        // title, the tie is broken by how complete each row is — imported track
-        // count, then total duration — and the tie is registered in the log,
-        // keeping every candidate row intact (no data merging here).
-        let candidates = find_album_candidates(
+        // link), not by title alone.
+        let id = crate::services::catalog_upsert::get_or_create_album_with_compilation(
             db,
             &clean_name,
             effective_artist_id,
+            release_date,
+            image_url,
             effective_is_compilation,
         )
         .await?;
-        if candidates.len() > 1 {
-            tracing::warn!(
-                album_title = %clean_name,
-                artist_id = effective_artist_id,
-                candidates = candidates.len(),
-                chosen_album_id = candidates[0].0,
-                "Album title collision for the same edition identity: resolved by imported track count and total duration; all candidate rows kept, tie recorded in this log entry"
-            );
-        }
-
-        let is_comp_flag = if effective_is_compilation { 1 } else { 0 };
-
-        let id = if let Some(&(id,)) = candidates.first() {
-            if effective_is_compilation {
-                let _ = crate::db::write_or_log(
-                    "cache_get_or_create_album",
-                    sqlx::query(
-                        "UPDATE albums SET is_compilation = 1 WHERE id = ? AND is_compilation != 1",
-                    )
-                    .bind(id)
-                    .execute(db),
-                )
-                .await;
-                let _ = crate::db::write_or_log(
-                    "cache_get_or_create_album",
-                    sqlx::query("INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)")
-                        .bind(id)
-                        .bind(effective_artist_id)
-                        .execute(db),
-                )
-                .await;
-            }
-            id
-        } else {
-            // Create the row and read back OUR id via RETURNING: the old
-            // "INSERT OR IGNORE + SELECT newest row with this title" could land
-            // on another artist's same-titled album under concurrency.
-            let mut created = sqlx::query_scalar::<_, i64>(
-                "INSERT INTO albums (title, release_date, cover_art_url, is_compilation) VALUES (?, ?, ?, ?) RETURNING id",
-            )
-            .bind(&clean_name)
-            .bind(release_date)
-            .bind(image_url)
-            .bind(is_comp_flag)
-            .fetch_one(db)
-            .await;
-
-            if created.is_err() {
-                // Concurrent import may have created the row between the
-                // candidate lookup and this insert: re-run the match once
-                // before duplicating the row.
-                match find_album_candidates(
-                    db,
-                    &clean_name,
-                    effective_artist_id,
-                    effective_is_compilation,
-                )
-                .await
-                {
-                    Ok(retry) if !retry.is_empty() => {
-                        created = Ok(retry[0].0);
-                    }
-                    _ => {
-                        created = sqlx::query_scalar::<_, i64>(
-                            "INSERT INTO albums (title, release_date, cover_art_url, is_compilation) VALUES (?, ?, ?, ?) RETURNING id",
-                        )
-                        .bind(&clean_name)
-                        .bind(release_date)
-                        .bind(image_url)
-                        .bind(is_comp_flag)
-                        .fetch_one(db)
-                        .await;
-                    }
-                }
-            }
-
-            let id =
-                created.map_err(|e| format!("Failed to create album '{}': {}", clean_name, e))?;
-
-            // Link to primary artist (INSERT OR IGNORE handles duplicates)
-            let _ = crate::db::write_or_log(
-                "cache_get_or_create_album",
-                sqlx::query(
-                    "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)"
-                )
-                .bind(id)
-                .bind(effective_artist_id)
-                .execute(db),
-            )
-            .await;
-            // Ignore errors - link might already exist
-
-            id
-        };
 
         // Cache the result under canonical key and VA alias
         self.albums.insert(canonical_key.clone(), id);
@@ -359,12 +193,7 @@ impl ImportCache {
             return Ok(id);
         }
 
-        let (id,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-
+        let id = crate::services::catalog_upsert::get_service_id(db, name).await?;
         self.service_ids.insert(name.to_string(), id);
         Ok(id)
     }
