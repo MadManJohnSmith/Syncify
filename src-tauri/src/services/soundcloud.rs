@@ -756,85 +756,37 @@ impl SoundCloudClient {
             "{}/users/{}/track_likes/{}",
             self.api_base, user_id, track_id
         );
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "soundcloud",
+            operation: "SoundCloud track like",
+            error_prefix: "Track like",
+            non_transient_format:
+                crate::services::http_retry::NonTransientErrorFormat::FailedWithStatus {
+                    prefix: "Track like",
+                    max_bytes: 200,
+                },
+        };
 
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
-
-        for attempt in 0..max_attempts {
-            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
-                .acquire("soundcloud")
-                .await;
-
-            let response = self
-                .client
+        let resp = crate::services::http_retry::send_with_retry(&options, || {
+            self.client
                 .request(method.clone(), &url)
                 .header("Authorization", format!("OAuth {}", self.oauth_token))
                 .send()
-                .await;
+        })
+        .await?;
 
-            match response {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        tracing::info!(
-                            "{} track {} on SoundCloud likes ({} {})",
-                            if method == Method::PUT {
-                                "Added"
-                            } else {
-                                "Removed"
-                            },
-                            track_id,
-                            method,
-                            status
-                        );
-                        return Ok(());
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        crate::services::rate_limiter::penalize_on_rate_limit(
-                            "soundcloud",
-                            status,
-                            resp.headers(),
-                        )
-                        .await;
-                        let text = resp.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "SoundCloud track like attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        let text = resp.text().await.unwrap_or_default();
-                        return Err(format!(
-                            "Track like failed ({}): {}",
-                            status,
-                            &text[..text.len().min(200)]
-                        ));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "SoundCloud track like attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Track like failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+        tracing::info!(
+            "{} track {} on SoundCloud likes ({} {})",
+            if method == Method::PUT {
+                "Added"
+            } else {
+                "Removed"
+            },
+            track_id,
+            method,
+            resp.status()
+        );
+        Ok(())
     }
 }
 

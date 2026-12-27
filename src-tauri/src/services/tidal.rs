@@ -3029,69 +3029,29 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
 
         let url = format!("{}/users/{}/favorites/tracks", self.base_url, user_id);
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "tidal",
+            operation: "Tidal add_to_favorites",
+            error_prefix: "Add to favorites",
+            non_transient_format:
+                crate::services::http_retry::NonTransientErrorFormat::FailedWithStatus {
+                    prefix: "Add to favorites",
+                    max_bytes: 200,
+                },
+        };
 
-        for attempt in 0..max_attempts {
-            let response = self
-                .client
+        crate::services::http_retry::send_with_retry(&options, || {
+            self.client
                 .post(&url)
                 .bearer_auth(&self.access_token)
                 .query(&[("countryCode", &self.country_code)])
                 .form(&[("trackIds", track_id)])
                 .send()
-                .await;
+        })
+        .await?;
 
-            match response {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        tracing::debug!("Added track {} to Tidal favorites", track_id);
-                        return Ok(());
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        // Rate limited or server error - retry
-                        let text = resp.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "Tidal add_to_favorites attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        // Client error - don't retry
-                        let text = resp.text().await.unwrap_or_default();
-                        return Err(format!(
-                            "Add to favorites failed ({}): {}",
-                            status,
-                            &text[..text.len().min(200)]
-                        ));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "Tidal add_to_favorites attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            // Exponential backoff: 500ms, 1s, 2s
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Add to favorites failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+        tracing::debug!("Added track {} to Tidal favorites", track_id);
+        Ok(())
     }
 
     /// Match a track by metadata (fallback when no ISRC)
