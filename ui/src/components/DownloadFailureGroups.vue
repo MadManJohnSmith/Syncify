@@ -49,7 +49,7 @@
       class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-line bg-surface px-4 py-3 text-xs"
       data-testid="cause-detail"
     >
-      <div class="min-w-[260px] flex-1">
+      <div class="min-w-[min(260px,100%)] flex-1">
         <h3 class="text-sm font-semibold text-ink">
           {{ activeGroup.label }} · {{ activeGroup.count.toLocaleString() }} track{{ activeGroup.count === 1 ? '' : 's' }}
         </h3>
