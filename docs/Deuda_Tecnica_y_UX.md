@@ -323,24 +323,6 @@ condicionado, cuyo contrato es declarar solo lo que espera a un tercero.
   reiniciar (o leer) `isFavorite` en `loadArtist`, con un test de carrera A→B.
 - **Cierra**: la secuenciación + captura de id + `isFavorite` con su test de carrera.
 
-### D-13 — `download_bridge.py` sobrevive como tombstone tras D14
-
-- **Observado (2026-11-26, #126)**: D14 retiró los caminos de descarga de
-  `scripts/services/` (Qobuz, Tidal, Deezer y SoundCloud) y dejó
-  `scripts/download_bridge.py` como tombstone que responde con error y exit 1.
-  El fichero no puede borrarse en un carril Python/docs porque dos suites Rust
-  exigen su ruta y su contrato de entorno:
-  `src-tauri/tests/python_module_hygiene_test.rs`
-  (`test_legitimate_production_bridges_exist`) y
-  `src-tauri/tests/qobuz_credentials_leak_test.rs`
-  (`test_qobuz_bridges_keep_env_override_contract`).
-- **Corrección que lo cerraría**: en un carril que toque `src-tauri/**`, quitar
-  `download_bridge.py` de la lista de puentes requeridos, retirar el caso de
-  override de Qobuz (su sujeto ya no existe) y borrar el fichero junto con sus
-  entradas en las listas de empaquetado.
-- **Cierra**: el fichero y sus referencias desaparecen del árbol y las suites
-  Rust siguen verdes.
-
 ## Cerrado en esta revisión
 
 | ID | Qué se cerró | Evidencia |
@@ -371,6 +353,7 @@ condicionado, cuyo contrato es declarar solo lo que espera a un tercero.
 | C-21 ✔ | El alta de pista con un ISRC ya presente se perdía en silencio (`UNIQUE constraint failed: tracks.isrc`: 51 avisos el 2026-10-19 y 65 el 2026-10-20, sobre 736 descargas) | `INSERT_PISTA_SQL` con `ON CONFLICT DO NOTHING` (sin objetivo: cubre el UNIQUE BINARY de la columna y el índice NOCASE parcial de 0064:186) y resolución por `isrc COLLATE NOCASE`; completa lo que falte sin mover la pista de álbum; test rojo→verde con el 2067 real (variante de caja) |
 | C-22 ✔ | La app se cerraba al abrir el menú de bandeja durante una descarga: `RefCell already borrowed` en `tray-icon-0.25.1` (`set_tooltip` dentro del despacho del evento), panic en el hilo principal y cierre sin aviso | `0e53dad`: el tooltip se publica con `run_on_main_thread`, fuera del despacho; lib 478/0, suite 2779/0/13. Verificación en runtime (menú abierto con descarga activa) pendiente del usuario |
 | C-23 ✔ | La cola de descargas solo se probaba por piezas; ningún test recorría job, cola, worker y fichero final (#127, #451) | `tests/downloads_worker_e2e_test.rs` (favoritos, parcial, reintentar, cancelar, reiniciar), `tests/mp3_external_reader_test.rs` (ID3 y portada leídos con `ffprobe`) y presupuestos de estimación y encolado con 30.000 pistas |
+| C-24 ✔ | Puentes Python retirados o sin llamadores (`download_bridge.py`, `organizer_bridge.py`) y scripts de benchmark (`scripts/bench/`) seguían versionados y empaquetados (D-13) | Borrados `scripts/download_bridge.py`, `scripts/organizer_bridge.py`, `scripts/bench/` y sus dos suites exclusivas; actualizadas las listas de `src-tauri/tests/python_module_hygiene_test.rs` (con aserciones de ausencia) y los tests de empaquetado Python |
 
 Nota sobre esta tabla: los IDs **C-12, C-13 y C-14 aparecen dos veces**
 (filas 12–14: flac/sync_favorites/docs; filas 15–17: fmt/clippy/selector de
