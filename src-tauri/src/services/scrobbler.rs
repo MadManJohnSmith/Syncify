@@ -647,7 +647,7 @@ pub async fn flush_scrobble_queue_with_endpoints(
             if let Some(base) = lastfm_base_url {
                 client = client.with_base_url(base);
             }
-            flush_lastfm_queue(db, &client, now_ts, &mut report).await?;
+            flush_lastfm_queue(db, &client, &config, now_ts, &mut report).await?;
         }
     }
 
@@ -657,7 +657,7 @@ pub async fn flush_scrobble_queue_with_endpoints(
             if let Some(base) = listenbrainz_base_url {
                 client = client.with_base_url(base);
             }
-            flush_listenbrainz_queue(db, &client, now_ts, &mut report).await?;
+            flush_listenbrainz_queue(db, &client, &config, now_ts, &mut report).await?;
         }
     }
 
@@ -743,10 +743,24 @@ async fn fail_queue_rows(db: &DbPool, ids: &[i64], error_msg: &str) -> Result<()
 async fn flush_lastfm_queue(
     db: &DbPool,
     client: &LastFmClient,
+    initial_config: &ScrobbleConfig,
     now_ts: i64,
     report: &mut FlushReport,
 ) -> Result<(), String> {
+    let mut first_batch = true;
     loop {
+        if !first_batch {
+            let latest = load_scrobble_config(db).await?;
+            if !latest.lastfm_ready()
+                || latest.lastfm_auth_paused
+                || latest.lastfm_api_key != initial_config.lastfm_api_key
+                || latest.lastfm_api_secret != initial_config.lastfm_api_secret
+                || latest.lastfm_session_key != initial_config.lastfm_session_key
+            {
+                break;
+            }
+        }
+        first_batch = false;
         let batch =
             fetch_due_batch(db, ScrobbleProvider::LastFm, now_ts, LASTFM_MAX_BATCH_SIZE).await?;
         if batch.is_empty() {
@@ -794,10 +808,22 @@ async fn flush_lastfm_queue(
 async fn flush_listenbrainz_queue(
     db: &DbPool,
     client: &ListenBrainzClient,
+    initial_config: &ScrobbleConfig,
     now_ts: i64,
     report: &mut FlushReport,
 ) -> Result<(), String> {
+    let mut first_batch = true;
     loop {
+        if !first_batch {
+            let latest = load_scrobble_config(db).await?;
+            if !latest.listenbrainz_ready()
+                || latest.listenbrainz_auth_paused
+                || latest.listenbrainz_user_token != initial_config.listenbrainz_user_token
+            {
+                break;
+            }
+        }
+        first_batch = false;
         let batch = fetch_due_batch(
             db,
             ScrobbleProvider::ListenBrainz,

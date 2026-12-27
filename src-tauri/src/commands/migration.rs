@@ -5297,14 +5297,16 @@ async fn fetch_standalone_source_playlists(
         .await
         .map_err(|e| format!("Failed to load standalone source playlists: {}", e))?;
 
-    let mut ordered_names: Vec<String> = Vec::new();
-    let mut by_name: std::collections::HashMap<String, (String, Vec<MigrationSourceTrack>)> =
+    let mut ordered_ids: Vec<String> = Vec::new();
+    let mut by_source_id: std::collections::HashMap<String, (String, Vec<MigrationSourceTrack>)> =
         std::collections::HashMap::new();
     for (playlist_source_id, name, external_id, title, artist, album) in rows {
-        let entry = by_name.entry(name.clone()).or_insert_with(|| {
-            ordered_names.push(name.clone());
-            (playlist_source_id.clone(), Vec::new())
-        });
+        let entry = by_source_id
+            .entry(playlist_source_id.clone())
+            .or_insert_with(|| {
+                ordered_ids.push(playlist_source_id.clone());
+                (name.clone(), Vec::new())
+            });
         entry.1.push(MigrationSourceTrack {
             external_id,
             title,
@@ -5315,12 +5317,12 @@ async fn fetch_standalone_source_playlists(
         });
     }
 
-    Ok(ordered_names
+    Ok(ordered_ids
         .into_iter()
-        .filter_map(|name| {
-            by_name
-                .remove(&name)
-                .map(|(source_id, tracks)| (source_id, name, tracks))
+        .filter_map(|source_id| {
+            by_source_id
+                .remove(&source_id)
+                .map(|(name, tracks)| (source_id, name, tracks))
         })
         .collect())
 }
@@ -5387,37 +5389,71 @@ pub async fn resolve_standalone_job_playlists<
                 let retry = &policy.retry;
                 async move {
                     if review_skips.contains(&track.external_id) {
-                        return Ok((track.external_id.clone(), None));
+                        return Ok((track.clone(), None, None));
                     }
-                    let dest_id = if let Some(dest_id) = manual_matches.get(&track.external_id) {
-                        Some(dest_id.clone())
-                    } else if let Some(dest_id) = local_matches.get(&track.external_id) {
-                        Some(dest_id.clone())
-                    } else {
-                        let (confidence, _method, dest_id, _error) =
-                            retry_track_match(retry, || {
-                                gateway.match_track(
-                                    isrc_map.get(&track.external_id).map(String::as_str),
-                                    &track.title,
-                                    &track.artist,
-                                )
-                            })
-                            .await;
-                        if confidence >= options.match_threshold {
-                            dest_id
+                    let (dest_id, match_error) =
+                        if let Some(dest_id) = manual_matches.get(&track.external_id) {
+                            (Some(dest_id.clone()), None)
+                        } else if let Some(dest_id) = local_matches.get(&track.external_id) {
+                            (Some(dest_id.clone()), None)
                         } else {
-                            None
-                        }
-                    };
+                            let (confidence, _method, dest_id, error) =
+                                retry_track_match(retry, || {
+                                    gateway.match_track(
+                                        isrc_map.get(&track.external_id).map(String::as_str),
+                                        &track.title,
+                                        &track.artist,
+                                    )
+                                })
+                                .await;
+                            if confidence >= options.match_threshold {
+                                (dest_id, None)
+                            } else {
+                                (None, error)
+                            }
+                        };
                     let dest_id = dest_id.filter(|id| !id.trim().is_empty());
-                    Ok::<(String, Option<String>), String>((track.external_id.clone(), dest_id))
+                    Ok::<(MigrationSourceTrack, Option<String>, Option<String>), String>((
+                        track.clone(),
+                        dest_id,
+                        match_error,
+                    ))
                 }
             })
             .collect::<Vec<_>>();
         let outcomes = collect_batch(batch_items, policy.effective_concurrency()).await?;
-        for (source_id, dest_id) in outcomes {
+        for (track, dest_id, match_error) in outcomes {
             if let Some(dest_id) = dest_id {
-                resolved.insert(source_id, dest_id);
+                resolved.insert(track.external_id, dest_id);
+            } else if let Some(error) = match_error {
+                tracing::warn!(
+                    job_id = scope.job_id,
+                    source_track_id = %track.external_id,
+                    error = %error,
+                    "Standalone playlist track lookup failed after retries"
+                );
+                sqlx::query(
+                    "INSERT INTO migration_items \
+                     (job_id, kind, source_track_id, source_track_title, source_track_artist, \
+                      source_track_album, source_playlist_id, source_playlist_name, status, error_message, processed_at) \
+                     VALUES (?, 'track', ?, ?, ?, ?, ?, ?, 'failed', ?, CURRENT_TIMESTAMP)",
+                )
+                .bind(scope.job_id)
+                .bind(&track.external_id)
+                .bind(&track.title)
+                .bind(&track.artist)
+                .bind(&track.album)
+                .bind(&track.playlist_id)
+                .bind(&track.playlist_name)
+                .bind(&error)
+                .execute(db)
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Failed to record standalone playlist track error for {}: {}",
+                        track.external_id, e
+                    )
+                })?;
             }
         }
     }
@@ -5669,19 +5705,40 @@ pub async fn run_scheduled_migration_template<R: tauri::Runtime>(
     )
     .await?;
 
-    let job_status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = ?")
-            .bind(&job_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| {
-                format!(
-                    "Failed to check status for scheduled template job {}: {}",
-                    job_id, e
-                )
-            })?;
-    if job_status.as_deref() == Some("cancelled") {
-        return Ok(job_id);
+    let job_outcome: Option<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT status, COALESCE(failed_items, 0), error_message FROM migration_jobs WHERE id = ?",
+    )
+    .bind(&job_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| {
+        format!(
+            "Failed to check status for scheduled template job {}: {}",
+            job_id, e
+        )
+    })?;
+    if let Some((status, failed_items, error_message)) = job_outcome {
+        if status == "cancelled" {
+            return Ok(job_id);
+        }
+        let standalone_failed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND status = 'failed'",
+        )
+        .bind(&job_id)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+        if failed_items > 0 || standalone_failed > 0 {
+            let total_failed = failed_items.max(standalone_failed);
+            return Err(error_message
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    format!(
+                        "Scheduled migration template {} finished with {} failed item(s)",
+                        template_id, total_failed
+                    )
+                }));
+        }
     }
 
     sqlx::query("UPDATE migration_templates SET last_run_at = CURRENT_TIMESTAMP WHERE id = ?")

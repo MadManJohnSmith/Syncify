@@ -3710,6 +3710,7 @@ function openMergeModal(playlist: Playlist | null) {
 async function submitMergePlaylists() {
   const anchor = mergeAnchorPlaylist.value
   if (!anchor || isMergingPlaylists.value || !canSubmitMerge.value) return
+  if (mergeMode.value === 'append' && !(await ensureConflictModeBeforeEdit(anchor))) return
   isMergingPlaylists.value = true
   try {
     const result = await playlistsApi.mergePlaylists({
@@ -3832,6 +3833,7 @@ async function cloneTargetPlaylist(playlist: Playlist | null) {
 async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
   const playlist = selectedPlaylist.value
   if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
+  if (!(await ensureConflictModeBeforeEdit(playlist))) return
   let direction: PlaylistTrackSortDirection = 'asc'
   if (sortBy !== 'shuffle') {
     if (activeTrackSort.value?.by === sortBy && activeTrackSort.value.direction === 'asc') {

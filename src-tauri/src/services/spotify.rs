@@ -1934,16 +1934,11 @@ impl SpotifyClient {
                 if retries >= max_retries {
                     return Err("Rate limited: max retries exceeded".into());
                 }
-                let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(1 << retries);
-                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(
-                    tokio::time::Duration::from_secs(retry_after),
-                ))
-                .await;
+                let wait = crate::services::rate_limiter::retry_after_delay(
+                    response.headers(),
+                    tokio::time::Duration::from_secs(1 << retries),
+                );
+                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(wait)).await;
                 retries += 1;
                 continue;
             }
@@ -2098,16 +2093,11 @@ impl SpotifyClient {
                 if retries >= max_retries {
                     return Err("Rate limited: max retries exceeded".into());
                 }
-                let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(1 << retries);
-                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(
-                    tokio::time::Duration::from_secs(retry_after),
-                ))
-                .await;
+                let wait = crate::services::rate_limiter::retry_after_delay(
+                    response.headers(),
+                    tokio::time::Duration::from_secs(1 << retries),
+                );
+                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(wait)).await;
                 retries += 1;
                 continue;
             }

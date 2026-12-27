@@ -543,13 +543,21 @@ impl LastFmClient {
             }
         }
         let body = self.signed_post(params).await?;
-        let parsed: RawScrobbleResponse =
-            serde_json::from_str(&body).unwrap_or(RawScrobbleResponse { scrobbles: None });
-        let (accepted, ignored) = parsed
-            .scrobbles
-            .and_then(|s| s.attr)
-            .map(|a| (a.accepted.unwrap_or(items.len()), a.ignored.unwrap_or(0)))
-            .unwrap_or((items.len(), 0));
+        let parsed: RawScrobbleResponse = serde_json::from_str(&body).map_err(|e| {
+            LastFmError::Retryable(format!(
+                "Invalid Last.fm scrobble acknowledgement JSON: {e}"
+            ))
+        })?;
+        let attr = parsed.scrobbles.and_then(|s| s.attr).ok_or_else(|| {
+            LastFmError::Retryable(
+                "Last.fm scrobble response missing required @attr acknowledgement".to_string(),
+            )
+        })?;
+        let (Some(accepted), Some(ignored)) = (attr.accepted, attr.ignored) else {
+            return Err(LastFmError::Retryable(
+                "Last.fm scrobble response missing accepted/ignored counts".to_string(),
+            ));
+        };
         Ok(LastFmScrobbleResponse { accepted, ignored })
     }
 
