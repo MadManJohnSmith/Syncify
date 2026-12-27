@@ -1149,8 +1149,8 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
+import { toolsApi } from '@/api/tools'
 import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylistUrl, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
@@ -2927,13 +2927,13 @@ async function downloadExistingAsM3u() {
   if (playlistId === null) return
   isExportingM3u.value = true
   try {
-    const path = await saveDialog({
+    const target = await toolsApi.pickSaveFilePath({
       title: 'Export Playlist (.m3u)',
       defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? 'playlist')}.m3u`,
       filters: [{ name: 'Playlist M3U', extensions: ['m3u'] }],
     })
-    if (!path) return // cancelled by the user
-    const res = await exportPlaylistM3u(playlistId, path)
+    if (!target) return // cancelled by the user
+    const res = await exportPlaylistM3u(playlistId, target.path, target.grantToken)
     downloadResult.value = {
       mode: 'm3u',
       total: res.total_tracks,

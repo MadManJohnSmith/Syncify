@@ -1313,7 +1313,6 @@ import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '../api/library'
 import { lyricsApi, type KaraokeRefetchResult } from '../api/lyrics'
 import { parseTokenDocument, validateTokenDocument, serializeTokenDocument, tokenDocumentChanged, type TokenDocument } from '../api/lyricTokens'
@@ -2271,14 +2270,12 @@ async function associateLyricsFile() {
   const trackId = selectedTrackId.value
   if (!trackId || isImportingLyricsFile.value) return
   try {
-    const selection = await openDialog({
-      multiple: false,
-      directory: false,
+    const selection = await toolsApi.pickOpenFilePath({
       filters: [{ name: 'Lyrics', extensions: ['lrc', 'txt'] }]
     })
-    if (!selection || Array.isArray(selection)) return
+    if (!selection) return
     isImportingLyricsFile.value = true
-    const result = await lyricsApi.importLyricsFile(trackId, selection)
+    const result = await lyricsApi.importLyricsFile(trackId, selection.path, selection.grantToken)
     if (showSavedLyrics(trackId, result)) isEditing.value = false
     await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics file associated successfully', 'success')
@@ -2978,22 +2975,24 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
 
   try {
     if (built.length === 1) {
-      const target = await saveDialog({
+      const target = await toolsApi.pickSaveFilePath({
         defaultPath: built[0].name,
         filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
       })
       if (!target) return
-      await toolsApi.writeTextFile(target, built[0].content)
-      notify(`Exportado: ${target}`, 'success')
+      await toolsApi.writeTextFile(target.path, built[0].content, target.grantToken)
+      notify(`Exportado: ${target.path}`, 'success')
     } else {
-      const dir = await openDialog({ directory: true, multiple: false })
-      if (!dir || Array.isArray(dir)) return
+      const dir = await toolsApi.pickExportDirectoryPath()
+      if (!dir) return
+      const sep = dir.path.includes('\\') && !dir.path.includes('/') ? '\\' : '/'
+      const baseDir = dir.path.replace(new RegExp(`${sep === '\\' ? '\\\\' : '/'}+$`), '')
       let written = 0
       for (const f of built) {
-        await toolsApi.writeTextFile(`${dir}/${f.name}`, f.content)
+        await toolsApi.writeTextFile(`${baseDir}${sep}${f.name}`, f.content, dir.grantToken)
         written++
       }
-      notify(`${written} files exported to ${dir}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
+      notify(`${written} files exported to ${dir.path}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
     }
   } catch (err) {
     console.error('Lyrics export failed:', err)

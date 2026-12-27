@@ -5,7 +5,7 @@ All service implementations (Qobuz, Tidal, Deezer, etc.) must inherit from this.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Optional, Dict, Any
+from typing import Any
 from enum import Enum
 
 
@@ -37,19 +37,19 @@ class DownloadQuality(Enum):
 @dataclass
 class ServiceCredentials:
     """Authentication credentials for a music service."""
-    service_type: Optional[ServiceType] = None
-    username: Optional[str] = None
-    password: Optional[str] = None
-    token: Optional[str] = None
-    refresh_token: Optional[str] = None
-    client_id: Optional[str] = None
-    client_secret: Optional[str] = None
-    extra: Optional[Dict[str, Any]] = None
+    service_type: ServiceType | None = None
+    username: str | None = None
+    password: str | None = None
+    token: str | None = None
+    refresh_token: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = None
+    extra: dict[str, Any] | None = None
     # Compatibility keyword arguments
-    access_token: Optional[str] = None
-    arl: Optional[str] = None
-    app_id: Optional[str] = None
-    app_secret: Optional[str] = None
+    access_token: str | None = None
+    arl: str | None = None
+    app_id: str | None = None
+    app_secret: str | None = None
 
     def __post_init__(self):
         if self.access_token and not self.token:
@@ -83,39 +83,39 @@ class TrackMetadata:
     
     # Basic info
     title: str
-    artists: List[str]
+    artists: list[str]
     album: str
-    album_artist: Optional[str] = None
+    album_artist: str | None = None
     
     # Track details
-    track_number: Optional[int] = None
-    disc_number: Optional[int] = None
-    duration_ms: Optional[int] = None
+    track_number: int | None = None
+    disc_number: int | None = None
+    duration_ms: int | None = None
     
     # Release info
-    release_date: Optional[str] = None
-    year: Optional[int] = None
-    label: Optional[str] = None
+    release_date: str | None = None
+    year: int | None = None
+    label: str | None = None
     
     # Classification
-    genres: Optional[List[str]] = None
-    release_type: Optional[str] = None  # "album", "single", "compilation", "live", etc.
+    genres: list[str] | None = None
+    release_type: str | None = None  # "album", "single", "compilation", "live", etc.
     
     # Quality
-    quality: Optional[DownloadQuality] = None
-    sample_rate: Optional[int] = None
-    bit_depth: Optional[int] = None
+    quality: DownloadQuality | None = None
+    sample_rate: int | None = None
+    bit_depth: int | None = None
     
     # Media
-    artwork_url: Optional[str] = None
-    lyrics: Optional[str] = None
+    artwork_url: str | None = None
+    lyrics: str | None = None
     
     # Identifiers
-    isrc: Optional[str] = None
-    upc: Optional[str] = None
+    isrc: str | None = None
+    upc: str | None = None
     
     # Custom tags
-    custom_tags: Optional[Dict[str, str]] = None
+    custom_tags: dict[str, str] | None = None
     
     def __post_init__(self):
         """Initialize empty lists if None."""
@@ -144,14 +144,14 @@ class AlbumMetadata:
     service_type: ServiceType
     title: str
     artist: str
-    artists: List[str]
-    release_date: Optional[str] = None
-    year: Optional[int] = None
-    label: Optional[str] = None
-    genres: Optional[List[str]] = None
-    track_count: Optional[int] = None
-    artwork_url: Optional[str] = None
-    upc: Optional[str] = None
+    artists: list[str]
+    release_date: str | None = None
+    year: int | None = None
+    label: str | None = None
+    genres: list[str] | None = None
+    track_count: int | None = None
+    artwork_url: str | None = None
+    upc: str | None = None
 
 
 @dataclass
@@ -160,11 +160,11 @@ class PlaylistMetadata:
     service_id: str
     service_type: ServiceType
     name: str
-    description: Optional[str] = None
-    owner: Optional[str] = None
-    track_count: Optional[int] = None
+    description: str | None = None
+    owner: str | None = None
+    track_count: int | None = None
     is_public: bool = False
-    artwork_url: Optional[str] = None
+    artwork_url: str | None = None
 
 
 @dataclass
@@ -174,12 +174,12 @@ class SearchResult:
     service_id: str
     service_type: ServiceType
     title: str
-    artist: Optional[str] = None
-    album: Optional[str] = None
-    year: Optional[int] = None
-    duration_ms: Optional[int] = None
-    artwork_url: Optional[str] = None
-    quality: Optional[DownloadQuality] = None
+    artist: str | None = None
+    album: str | None = None
+    year: int | None = None
+    duration_ms: int | None = None
+    artwork_url: str | None = None
+    quality: DownloadQuality | None = None
 
     @property
     def id(self) -> str:
@@ -236,7 +236,7 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def search(self, query: str, result_type: str = "track", limit: int = 10) -> List[SearchResult]:
+    async def search(self, query: str, result_type: str = "track", limit: int = 10) -> list[SearchResult]:
         """
         Search the service catalog.
         
@@ -251,7 +251,7 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def get_track_metadata(self, track_id: str) -> Optional[TrackMetadata]:
+    async def get_track_metadata(self, track_id: str) -> TrackMetadata | None:
         """
         Retrieve detailed metadata for a track.
         
@@ -264,7 +264,7 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def get_album_metadata(self, album_id: str) -> Optional[AlbumMetadata]:
+    async def get_album_metadata(self, album_id: str) -> AlbumMetadata | None:
         """
         Retrieve album metadata.
         
@@ -277,7 +277,7 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def get_album_tracks(self, album_id: str) -> List[TrackMetadata]:
+    async def get_album_tracks(self, album_id: str) -> list[TrackMetadata]:
         """
         Get all tracks in an album.
         
@@ -290,7 +290,7 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def get_playlist_metadata(self, playlist_id: str) -> Optional[PlaylistMetadata]:
+    async def get_playlist_metadata(self, playlist_id: str) -> PlaylistMetadata | None:
         """
         Retrieve playlist metadata.
         
@@ -303,7 +303,7 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
+    async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """
         Get all tracks in a playlist.
         
@@ -316,7 +316,7 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def get_available_qualities(self, track_id: str) -> List[DownloadQuality]:
+    async def get_available_qualities(self, track_id: str) -> list[DownloadQuality]:
         """
         Get available quality options for a track.
         

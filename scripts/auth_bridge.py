@@ -344,9 +344,7 @@ def handle_qobuz(action: str):
     auth = QobuzAuth(verbose=True)
     
     if action == "login":
-        loop = asyncio.new_event_loop()
-        success, result = loop.run_until_complete(auth.login_with_browser())
-        loop.close()
+        success, result = asyncio.run(auth.login_with_browser())
         
         if success:
             # Get stored session for Rust to save
@@ -444,9 +442,7 @@ def handle_soundcloud(action: str):
     auth = SoundCloudAuth(verbose=True)
     
     if action == "login":
-        loop = asyncio.new_event_loop()
-        success, result = loop.run_until_complete(auth.login_with_browser())
-        loop.close()
+        success, result = asyncio.run(auth.login_with_browser())
         
         if success:
             oauth_token = result
@@ -503,9 +499,7 @@ def handle_apple_music(action: str):
     
     if action == "login":
         auth = AppleMusicAuth(verbose=True)
-        loop = asyncio.new_event_loop()
-        success, result = loop.run_until_complete(auth.login_with_browser())
-        loop.close()
+        success, result = asyncio.run(auth.login_with_browser())
         
         if success:
             # result is the music user token

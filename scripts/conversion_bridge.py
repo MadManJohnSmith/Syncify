@@ -265,7 +265,7 @@ def _handle(args):
         return get_audio_info(args.audio_file)
     elif args.command == "convert":
         return convert_audio(args.input, args.output, args.format, args.quality)
-    raise BridgeFailure("Unknown command: %s" % args.command)
+    raise BridgeFailure(f"Unknown command: {args.command}")
 
 
 if __name__ == "__main__":
