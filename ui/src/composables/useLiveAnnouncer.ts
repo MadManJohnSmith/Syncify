@@ -11,16 +11,23 @@ export interface ProgressAnnounceOptions {
 
 const politeMessage = ref('')
 const assertiveMessage = ref('')
+let politeSeq = 0
+let assertiveSeq = 0
 const lastMilestoneByKey = new Map<string, number>()
 
-function writeRegion(target: typeof politeMessage, message: string): void {
+function writeRegion(target: typeof politeMessage, politeness: LivePoliteness, message: string): void {
   const trimmed = message.trim()
   if (!trimmed) return
+
+  const seq = politeness === 'assertive' ? ++assertiveSeq : ++politeSeq
 
   if (target.value === trimmed) {
     target.value = ''
     void nextTick(() => {
-      target.value = trimmed
+      const currentSeq = politeness === 'assertive' ? assertiveSeq : politeSeq
+      if (currentSeq === seq) {
+        target.value = trimmed
+      }
     })
     return
   }
@@ -29,11 +36,11 @@ function writeRegion(target: typeof politeMessage, message: string): void {
 }
 
 function announcePolite(message: string): void {
-  writeRegion(politeMessage, message)
+  writeRegion(politeMessage, 'polite', message)
 }
 
 function announceAssertive(message: string): void {
-  writeRegion(assertiveMessage, message)
+  writeRegion(assertiveMessage, 'assertive', message)
 }
 
 function announce(message: string, politeness: LivePoliteness = 'polite'): void {
@@ -90,6 +97,8 @@ function clearProgressKey(key: string): void {
 }
 
 export function resetLiveAnnouncer(): void {
+  politeSeq++
+  assertiveSeq++
   politeMessage.value = ''
   assertiveMessage.value = ''
   lastMilestoneByKey.clear()

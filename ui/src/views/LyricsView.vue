@@ -165,7 +165,7 @@
           retry-label="Try Again"
           retry-testid="lyrics-load-retry"
           secondary-label="Dismiss"
-          @retry="loadTracks()"
+          @retry="refreshTracks()"
           @secondary="loadError = null"
         />
       </div>

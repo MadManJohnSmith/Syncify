@@ -385,13 +385,14 @@ export function useGlobalTasks() {
                 ? 'requires_auth'
                 : (success ? 'completed' : 'failed')
 
+            const pendingProgress = pendingDownloadProgress.get(id)
             pendingDownloadProgress.delete(id)
 
             const next = new Map(tasks.value)
             const updatedTask: GlobalTask = {
                 ...task,
                 status,
-                progress: success ? 100 : task.progress,
+                progress: success ? 100 : (pendingProgress?.progress ?? task.progress),
                 error,
                 requiresAuth: !!isAuth,
                 ...(options?.imported !== undefined && { importedCount: options.imported }),
