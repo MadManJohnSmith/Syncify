@@ -96,6 +96,7 @@ describe('SearchView', () => {
             artist: 'Search Hit Artist',
             album: 'Search Hit Album',
             coverUrl: null,
+            durationMs: 210000,
         });
     });
 
@@ -178,5 +179,24 @@ describe('SearchView', () => {
 
         Element.prototype.scrollIntoView = original;
         wrapper.unmount();
+    });
+
+    it('C-39: el corazón de un resultado no lo reproduce', async () => {
+        const sent: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'search_tracks') return mockSearchResults;
+            if (cmd === 'get_favorite_ids') return [];
+            if (cmd === 'set_favorite') {
+                sent.push(args);
+                return { entityType: 'track', entityId: 501, isFavorite: true, localOnly: false, pushed: ['qobuz'], failed: [], unsupported: [] };
+            }
+            return null;
+        });
+        await openWithQuery('Search Hit');
+        const heart = modal().querySelector('[data-testid="search-result-row"] [data-testid="favorite-button"]') as HTMLElement;
+        heart.click();
+        await flushPromises();
+        expect(sent).toEqual([{ entityType: 'track', entityId: 501, isFavorite: true }]);
+        expect(mockPlayerPlay).not.toHaveBeenCalled();
     });
 });

@@ -145,7 +145,7 @@ function rawMerge(id = 1, status = 'applied') {
     }
 }
 
-async function mountView() {
+async function mountView(location = '/library/duplicates') {
     const router = createRouter({
         history: createMemoryHistory(),
         routes: [
@@ -155,7 +155,7 @@ async function mountView() {
             { path: '/library/duplicates', name: 'LibraryDuplicates', component: LibraryDuplicatesView },
         ],
     })
-    await router.push('/library/duplicates')
+    await router.push(location)
     await router.isReady()
     const wrapper = mount(LibraryDuplicatesView, { global: { plugins: [router], stubs: { teleport: true } } })
     await flushPromises()
@@ -487,5 +487,47 @@ describe('LibraryDuplicatesView — «Not duplicates» y deshacer (#516)', () =>
         expect(calls[1]).toEqual(['undo_track_duplicate_dismissal', { dismissalId: 7 }])
         expect(wrapper.findAll('[data-testid="duplicate-group"]')).toHaveLength(1)
         expect(wrapper.findAll('[data-testid="duplicate-dismissal"]')).toHaveLength(0)
+    })
+})
+
+describe('LibraryDuplicatesView — enlace desde Reviews y fichas legibles (WP-20)', () => {
+    beforeEach(() => {
+        resetMocks()
+        resetLibraryTabCachesForTests()
+        document.body.innerHTML = ''
+    })
+
+    it('enfoca la propuesta pedida (?proposal)', async () => {
+        const proposal = (keep: number, merge: number) => ({
+            rule: 'same_song',
+            keep: rawTrack(keep),
+            merge: [rawTrack(merge)],
+        })
+        mockInvoke((cmd) => {
+            if (cmd === 'get_track_merge_proposals') return [proposal(21, 22), proposal(31, 32)]
+            return []
+        })
+        const { wrapper } = await mountView('/library/duplicates?proposal=same_song-31')
+        await flushPromises()
+
+        const rows = wrapper.findAll('[data-testid="merge-proposal"]')
+        expect(rows.map(row => row.attributes('aria-current'))).toEqual([undefined, 'true'])
+    })
+
+    it('despliega el grupo pedido y distingue las opciones de fusión', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_track_duplicate_clusters') {
+                return [rawCluster([rawTrack(11, { title: 'Song' }), rawTrack(12, { title: 'Song' })])]
+            }
+            if (cmd === 'get_track_merges') return [rawMerge(1)]
+            return []
+        })
+        const { wrapper } = await mountView('/library/duplicates?cluster=101')
+        await flushPromises()
+
+        expect(wrapper.find('[data-testid="duplicate-group-toggle"]').attributes('aria-expanded')).toBe('true')
+        expect(wrapper.find('[data-testid="duplicate-group"]').attributes('aria-current')).toBe('true')
+        const labels = wrapper.findAll('[data-testid="duplicate-source-select"] option').map(o => o.text())
+        expect(new Set(labels).size).toBe(2)
     })
 })

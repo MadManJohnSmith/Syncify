@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { ref } from 'vue'
+import { mockInvoke } from '../setup'
 
 const positionSec = ref(30)
 const durationSec = ref(120)
@@ -151,5 +152,23 @@ describe('SidebarPlayerDock', () => {
     await flushPromises()
     await wrapper.find('[data-testid="lyric-line-2"]').trigger('click')
     expect(seek).toHaveBeenCalledWith(50)
+  })
+
+  it('C-39: el dock tiene el corazón de la pista que suena', async () => {
+    const sent: unknown[] = []
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_favorite_ids') return [7]
+      if (cmd !== 'set_favorite') return null
+      sent.push(args)
+      return { entityType: 'track', entityId: 7, isFavorite: false, localOnly: false, pushed: ['qobuz'], failed: [], unsupported: [] }
+    })
+    const wrapper = mountDock()
+    await flushPromises()
+    const heart = wrapper.find('[data-testid="favorite-button"]')
+    expect(heart.attributes('aria-pressed')).toBe('true')
+    await heart.trigger('click')
+    await flushPromises()
+    expect(sent).toEqual([{ entityType: 'track', entityId: 7, isFavorite: false }])
+    expect(heart.attributes('aria-pressed')).toBe('false')
   })
 })
