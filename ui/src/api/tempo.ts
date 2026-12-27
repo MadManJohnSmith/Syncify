@@ -51,10 +51,6 @@ export async function cancelBpmAnalysis(): Promise<void> {
   return await invoke<void>('cancel_bpm_analysis');
 }
 
-export async function updateTrackBpmManual(trackId: number, bpm: number): Promise<void> {
-  return await invoke<void>('update_track_bpm_manual', { trackId, bpm });
-}
-
 export async function listenBpmProgress(callback: (event: BpmProgressEvent) => void): Promise<UnlistenFn> {
   return await listen<BpmProgressEvent>(TauriEvents.BPM_ANALYSIS_PROGRESS, (e) => {
     callback(e.payload);

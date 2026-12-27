@@ -9,7 +9,7 @@ import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { recordFavorite } from '@/composables/favoriteState';
 import { enqueueDownloads } from './downloadEnqueue';
 import { asArray, asNumber, asString, asBoolean, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
-import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, TrackPreflightResult } from './types';
+import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TrackSourceAvailability, TrackPreflightResult } from './types';
 import type {
     LibraryQuery,
     SetFavoriteResult,
@@ -107,27 +107,6 @@ export async function getLibrary(offset?: number, limit?: number): Promise<Libra
  */
 export async function getFavoriteTracks(offset?: number, limit?: number): Promise<LibraryPage> {
     return normalizeLibraryPage(await invokeCommand<unknown>('get_favorite_tracks', { offset, limit }), offset, limit);
-}
-
-/**
- * Toggle favorite status of a track
- */
-export async function toggleTrackFavorite(trackId: number): Promise<boolean> {
-    const state = await invokeCommand<boolean>('toggle_favorite', { trackId });
-    recordFavorite('track', trackId, state);
-    // L13 (#110): el favorito cambia la fila y el contador de la biblioteca.
-    invalidateLibraryPages('favorite');
-    return state;
-}
-
-/**
- * Set favorite status of a track explicitly
- */
-export async function setTrackFavorite(trackId: number, isFavorite: boolean): Promise<boolean> {
-    const state = await invokeCommand<boolean>('set_track_favorite', { trackId, isFavorite });
-    recordFavorite('track', trackId, state);
-    invalidateLibraryPages('favorite');
-    return state;
 }
 
 /**
@@ -548,23 +527,6 @@ export interface LocalSyncReport {
 }
 
 /**
- * Scan a directory for audio files
- */
-export async function scanLocalLibrary(
-    directory: string,
-    options?: {
-        recursive?: boolean;
-        limit?: number;
-    }
-): Promise<ScanResult> {
-    return invokeCommand<ScanResult>('scan_local_library', {
-        directory,
-        recursive: options?.recursive ?? true,
-        limit: options?.limit ?? null,
-    });
-}
-
-/**
  * Scan a directory for audio files with progress events
  *
  * FE-6: `watchForChanges` launches a backend auto-rescan watcher for the
@@ -671,13 +633,6 @@ export async function showInFolder(trackId: number): Promise<void> {
 }
 
 /**
- * Get metadata for a single audio file
- */
-export async function getLocalTrackMetadata(filePath: string): Promise<ScanResult> {
-    return invokeCommand<ScanResult>('get_local_track_metadata', { filePath });
-}
-
-/**
  * Get album detail with tracks
  */
 export async function getAlbum(albumId: number): Promise<AlbumDetail> {
@@ -701,14 +656,6 @@ export async function getArtist(artistId: number): Promise<ArtistDetail> {
         top_tracks: asArray(rec.top_tracks).map((track) => normalizeArtistTrackRow(track)),
         tracks_total: optionalNumber(rec.tracks_total),
     };
-}
-
-/**
- * Get top artists by track count
- */
-export async function getTopArtists(limit: number = 5): Promise<TopArtist[]> {
-    const raw = await invokeCommand<unknown>('get_top_artists', { limit });
-    return asArray<TopArtist>(raw);
 }
 
 
@@ -842,54 +789,6 @@ export async function setFavorite(
 }
 
 /**
- * Toggle favorite status of an album
- */
-export async function toggleAlbumFavorite(albumId: number): Promise<boolean> {
-    const state = await invokeCommand<boolean>('toggle_album_favorite', { albumId });
-    recordFavorite('album', albumId, state);
-    invalidateLibraryPages('favorite');
-    return state;
-}
-
-/**
- * Toggle favorite status of an artist
- */
-export async function toggleArtistFavorite(artistId: number): Promise<boolean> {
-    const state = await invokeCommand<boolean>('toggle_artist_favorite', { artistId });
-    recordFavorite('artist', artistId, state);
-    invalidateLibraryPages('favorite');
-    return state;
-}
-
-/**
- * Push favorite update to external service
- */
-export async function pushFavoriteToService(
-    service: string,
-    itemType: string,
-    serviceItemId: string,
-    isFavorite: boolean
-): Promise<PushFavoriteResponse> {
-    const raw = await invokeCommand<unknown>('push_favorite_to_service', {
-        service,
-        itemType,
-        serviceItemId,
-        isFavorite,
-    });
-    return {
-        service: asString(pick(raw, ['service'])),
-        item_type: asString(pick(raw, ['item_type', 'itemType'])),
-        service_item_id: asString(pick(raw, ['service_item_id', 'serviceItemId'])),
-        is_favorite: pick(raw, ['is_favorite', 'isFavorite']) === true,
-        status: asString(pick(raw, ['status'])),
-        message: asString(pick(raw, ['message'])),
-    };
-}
-
-
-
-
-/**
  * Reorder download queue (drag-and-drop)
  */
 export async function reorderQueue(queueIds: number[]): Promise<void> {
@@ -902,13 +801,6 @@ export async function reorderQueue(queueIds: number[]): Promise<void> {
 export async function retryFailed(queueId?: number): Promise<number> {
     const retried = await invokeCommand<unknown>('retry_failed', { queueId });
     return typeof retried === 'number' ? retried : 0;
-}
-
-/**
- * Cancel a download
- */
-export async function cancelDownload(queueId: number): Promise<void> {
-    return invokeCommand<void>('cancel_download', { queueId });
 }
 
 /**
@@ -925,13 +817,6 @@ export interface EnrichmentStatus {
     pending_count: number;
     completed_count: number;
     failed_count: number;
-}
-
-/**
- * Start background enrichment worker
- */
-export async function startEnrichmentWorker(): Promise<void> {
-    return invokeCommand<void>('start_enrichment_worker');
 }
 
 /**
@@ -1016,36 +901,6 @@ export interface IntegrityRepairResult {
     purged_staging_files: number;
     cleaned_database_entries: number;
     message: string;
-}
-
-/**
- * Run a full physical and database library integrity audit
- */
-export async function runIntegrityAudit(downloadDir?: string): Promise<IntegrityAuditReport> {
-    const raw = await invokeCommand<unknown>('run_integrity_audit', { downloadDir });
-    return {
-        total_tracks_scanned: pickNumber(raw, ['total_tracks_scanned', 'totalTracksScanned']),
-        verified_files: pickNumber(raw, ['verified_files', 'verifiedFiles']),
-        missing_files: pickArray<string>(raw, ['missing_files', 'missingFiles']),
-        orphan_files: pickArray<string>(raw, ['orphan_files', 'orphanFiles']),
-        corrupt_or_zero_byte_files: pickArray<string>(raw, ['corrupt_or_zero_byte_files', 'corruptOrZeroByteFiles']),
-        abandoned_staging_files: pickArray<string>(raw, ['abandoned_staging_files', 'abandonedStagingFiles']),
-        database_inconsistencies: pickArray<string>(raw, ['database_inconsistencies', 'databaseInconsistencies']),
-        is_healthy: pick(raw, ['is_healthy', 'isHealthy']) === true,
-        timestamp: asString(pick(raw, ['timestamp'])),
-    };
-}
-
-/**
- * Repair detected library integrity issues
- */
-export async function repairIntegrityIssues(stagingFilesToPurge?: string[]): Promise<IntegrityRepairResult> {
-    const raw = await invokeCommand<unknown>('repair_integrity_issues', { stagingFilesToPurge });
-    return {
-        purged_staging_files: pickNumber(raw, ['purged_staging_files', 'purgedStagingFiles']),
-        cleaned_database_entries: pickNumber(raw, ['cleaned_database_entries', 'cleanedDatabaseEntries']),
-        message: asString(pick(raw, ['message'])),
-    };
 }
 
 export type ReconciliationScope =
@@ -1245,63 +1100,11 @@ export interface SearchLibraryParams {
 }
 
 /**
- * High-performance unified search across library
- */
-export async function searchLibrary(params: SearchLibraryParams): Promise<UnifiedSearchResult> {
-    const raw = await invokeCommand<unknown>('search_library', { params });
-    return {
-        query: asString(pick(raw, ['query'])),
-        tracks: asArray<SearchResultTrack>(pick(raw, ['tracks'])).filter((t) => asRecord(t) !== null),
-        albums: asArray<SearchResultAlbum>(pick(raw, ['albums'])).filter((a) => asRecord(a) !== null),
-        artists: asArray<SearchResultArtist>(pick(raw, ['artists'])).filter((a) => asRecord(a) !== null),
-        playlists: asArray<SearchResultPlaylist>(pick(raw, ['playlists'])).filter((p) => asRecord(p) !== null),
-        total_tracks: pickNumber(raw, ['total_tracks', 'totalTracks']),
-        total_albums: pickNumber(raw, ['total_albums', 'totalAlbums']),
-        total_artists: pickNumber(raw, ['total_artists', 'totalArtists']),
-        total_playlists: pickNumber(raw, ['total_playlists', 'totalPlaylists']),
-    };
-}
-
-export async function getTopGenres(limit: number = 10): Promise<TopGenre[]> {
-    const raw = await invokeCommand<unknown>('get_top_genres', { limit });
-    return asArray<TopGenre>(raw);
-}
-
-export async function getAudioQualityDistribution(): Promise<QualityBucket[]> {
-    const raw = await invokeCommand<unknown>('get_audio_quality_distribution');
-    return asArray<QualityBucket>(raw);
-}
-
-/**
  * Fetch detailed per-provider source availability for a track
  */
 export async function getTrackSourcesAvailability(trackId: number): Promise<TrackSourceAvailability[]> {
     const raw = await invokeCommand<unknown>('get_track_sources_availability', { trackId });
     return asArray<TrackSourceAvailability>(raw);
-}
-
-/**
- * Perform non-destructive availability check for a track
- */
-export async function checkTrackAvailability(trackId: number, service?: string): Promise<TrackSourceAvailability[]> {
-    const raw = await invokeCommand<unknown>('check_track_availability', { trackId, service });
-    return asArray<TrackSourceAvailability>(raw);
-}
-
-/**
- * Perform non-destructive availability check for a batch of tracks
- */
-export async function checkTracksAvailability(trackIds: number[]): Promise<Record<number, TrackSourceAvailability[]>> {
-    const raw = await invokeCommand<unknown>('check_tracks_availability', { trackIds });
-    const rec = asRecord(raw);
-    if (!rec) return {};
-    const result: Record<number, TrackSourceAvailability[]> = {};
-    for (const [key, value] of Object.entries(rec)) {
-        const trackId = Number(key);
-        if (!Number.isFinite(trackId)) continue;
-        result[trackId] = asArray<TrackSourceAvailability>(value).filter((s) => asRecord(s) !== null);
-    }
-    return result;
 }
 
 // ==============================================
@@ -1549,15 +1352,6 @@ export async function getPlaybackAnimatedCover(track: {
  * credits once per session on its own — the UI never times playback.
  */
 
-/**
- * Repair tracks missing their artist links (creates Unknown Artist entries
- * for orphan tracks). Returns the backend JSON report.
- */
-export async function repairArtistLinks(): Promise<Record<string, unknown>> {
-    const raw = await invokeCommand<unknown>('repair_artist_links');
-    return asRecord(raw) ?? {};
-}
-
 /** Ghost-artists resolution report (matches Rust GhostArtistReport). */
 export interface GhostArtistReport {
     duplicates_merged: number;
@@ -1576,28 +1370,12 @@ function countRecord(raw: unknown, keys: string[]): Record<string, number> {
     return out;
 }
 
-/**
- * Resolve ghost favorite artists (merge duplicates, link MusicBrainz/external ids).
- */
-export async function resolveGhostArtists(): Promise<GhostArtistReport> {
-    const raw = await invokeCommand<unknown>('resolve_ghost_artists');
-    return countRecord(raw, ['duplicates_merged', 'musicbrainz_resolved', 'external_ids_linked', 'total_processed']) as unknown as GhostArtistReport;
-}
-
 /** Stub-album hydration report (matches Rust StubAlbumHydrationReport). */
 export interface StubAlbumHydrationReport {
     duplicate_stubs_merged: number;
     albums_hydrated: number;
     tracks_inserted: number;
     total_processed: number;
-}
-
-/**
- * Hydrate stub favorite albums with tracklists from MusicBrainz or the library.
- */
-export async function hydrateStubAlbums(): Promise<StubAlbumHydrationReport> {
-    const raw = await invokeCommand<unknown>('hydrate_stub_albums');
-    return countRecord(raw, ['duplicate_stubs_merged', 'albums_hydrated', 'tracks_inserted', 'total_processed']) as unknown as StubAlbumHydrationReport;
 }
 
 /**
@@ -1621,41 +1399,11 @@ export interface AlbumTotalTracksReconcileReport {
     divergent_after: number;
 }
 
-/**
- * Recalculate and reconcile albums.total_tracks against actual track counts.
- */
-export async function recalculateAlbumTotalTracks(albumIds?: number[]): Promise<AlbumTotalTracksReconcileReport> {
-    const raw = await invokeCommand<unknown>('recalculate_album_total_tracks', {
-        albumIds: albumIds ?? null
-    });
-    const rec = asRecord(raw);
-    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-    return {
-        updated_albums: num(rec?.updated_albums),
-        divergent_before: num(rec?.divergent_before),
-        divergent_after: num(rec?.divergent_after),
-    };
-}
-
 /** Orphan empty albums purge report (TASK-70). */
 export interface PurgeOrphanEmptyAlbumsReport {
     purged_albums_count: number;
     purged_album_artists_count: number;
     preserved_stubs_count: number;
-}
-
-/**
- * Purge empty orphan albums (0 tracks) and clean up orphan album_artists rows.
- */
-export async function purgeOrphanEmptyAlbums(): Promise<PurgeOrphanEmptyAlbumsReport> {
-    const raw = await invokeCommand<unknown>('purge_orphan_empty_albums');
-    const rec = asRecord(raw);
-    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-    return {
-        purged_albums_count: num(rec?.purged_albums_count),
-        purged_album_artists_count: num(rec?.purged_album_artists_count),
-        preserved_stubs_count: num(rec?.preserved_stubs_count),
-    };
 }
 
 /** Storage reconciliation result (matches Rust StorageReconciliationResult). */
@@ -1665,25 +1413,6 @@ export interface StorageReconciliationResult {
     purged_staging_files: number;
     ambiguous_files: string[];
     message: string;
-}
-
-/**
- * Reconcile orphan audio files on disk into `downloads` and purge .staging/*.part
- * residuals.
- */
-export async function reconcileDownloadsFromStorage(musicDirOverride?: string): Promise<StorageReconciliationResult> {
-    const raw = await invokeCommand<unknown>('reconcile_downloads_from_storage', {
-        musicDirOverride: musicDirOverride ?? null
-    });
-    const rec = asRecord(raw);
-    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-    return {
-        scanned_audio_files: num(rec?.scanned_audio_files),
-        relinked_downloads: num(rec?.relinked_downloads),
-        purged_staging_files: num(rec?.purged_staging_files),
-        ambiguous_files: asArray<string>(rec?.ambiguous_files).filter((f): f is string => typeof f === 'string'),
-        message: asString(rec?.message),
-    };
 }
 
 // Export as namespace
@@ -1703,16 +1432,10 @@ export const libraryApi = {
     getFavoritesAlbums,
     getFavoritesArtists,
     syncFavorites,
-    pushFavoriteToService,
-    runIntegrityAudit,
-    repairIntegrityIssues,
     reconcileLibraryPhysicalState,
     exportLibrary,
     importLibrary,
-    searchLibrary,
-    toggleAlbumFavorite,
     setFavorite,
-    toggleArtistFavorite,
     getLibraryStats,
     searchTracks,
     getPlaylists,
@@ -1721,33 +1444,18 @@ export const libraryApi = {
     createPlaylist,
     reconcileQueue,
     normalizeQualityPreference,
-    scanLocalLibrary,
     scanLocalLibraryWithProgress,
     syncLocalLibrary,
-    getLocalTrackMetadata,
     removeTrack,
     stopLibraryWatcher,
     bulkRemoveTracks,
     toggleFavorite,
-    toggleTrackFavorite,
-    setTrackFavorite,
     showInFolder,
     getAlbum,
     getArtist,
-    getTopArtists,
-    getTopGenres,
-    getAudioQualityDistribution,
     getTrackSourcesAvailability,
-    checkTrackAvailability,
-    checkTracksAvailability,
     getTrackMetadata,
     getPlaybackAnimatedCover,
-    repairArtistLinks,
-    resolveGhostArtists,
-    hydrateStubAlbums,
-    recalculateAlbumTotalTracks,
-    purgeOrphanEmptyAlbums,
-    reconcileDownloadsFromStorage,
     getTrackDetail,
     deleteTrackAudio,
     restoreTrackFromQuarantine,

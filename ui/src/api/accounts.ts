@@ -195,25 +195,6 @@ export async function reauthenticateAccount(accountId: number): Promise<AccountL
     return invokeCommand<AccountLoginStart>('reauthenticate_account', { accountId });
 }
 
-/**
- * Add a new account
- */
-export async function addAccount(params: {
-    service_id: number;
-    display_name: string;
-    email?: string;
-    credentials_json: string;
-}): Promise<number> {
-    return invokeCommand<number>('add_account', params);
-}
-
-/**
- * Remove an account
- */
-export async function removeAccount(id: number): Promise<void> {
-    return invokeCommand<void>('remove_account', { accountId: id });
-}
-
 /** Result of a lifecycle transition (`set_account_state`). */
 export interface AccountLifecycleChange {
     account_id: number;
@@ -326,22 +307,8 @@ export async function setAccountDisplayName(id: number, name: string): Promise<v
     return invokeCommand<void>('set_account_display_name', { accountId: id, name });
 }
 
-/**
- * Toggle account active status
- */
-export async function toggleAccountActive(id: number, isActive: boolean): Promise<void> {
-    return invokeCommand<void>('toggle_account_active', { accountId: id, isActive });
-}
-
-/**
- * Update account sync time
- */
 export async function setActiveAccount(id: number): Promise<void> {
     return invokeCommand<void>('set_active_account', { accountId: id });
-}
-
-export async function updateAccountSyncTime(id: number): Promise<void> {
-    return invokeCommand<void>('update_account_sync_time', { accountId: id });
 }
 
 // ==============================================
@@ -353,27 +320,6 @@ export async function updateAccountSyncTime(id: number): Promise<void> {
  */
 export async function startAuthAndSave(service: string): Promise<AuthResult> {
     return invokeCommand<AuthResult>('start_auth_and_save', { service });
-}
-
-/**
- * Start auth flow (without saving)
- */
-export async function startAuth(service: string, action: string): Promise<AuthResult> {
-    return invokeCommand<AuthResult>('start_auth', { service, action });
-}
-
-/**
- * Get auth status for a service
- */
-export async function getAuthStatus(service: string): Promise<AuthResult> {
-    return invokeCommand<AuthResult>('get_auth_status', { service });
-}
-
-/**
- * Check auth status for a service (alias to getAuthStatus)
- */
-export async function checkAuthStatus(service: string): Promise<AuthResult> {
-    return getAuthStatus(service);
 }
 
 /**
@@ -389,32 +335,6 @@ export async function logoutService(service: string, accountId?: number | null):
 export async function validateAllSessions(): Promise<SessionStatus[]> {
     const raw = await invokeCommand<unknown>('validate_all_sessions');
     return asArray<SessionStatus>(raw).filter((s) => asRecord(s) !== null);
-}
-
-// ==============================================
-// SPOTIFY AUTH
-// ==============================================
-
-/**
- * Start Spotify OAuth flow
- */
-export async function startSpotifyAuth(): Promise<string> {
-    return invokeCommand<string>('start_spotify_auth');
-}
-
-/**
- * Handle Spotify OAuth callback
- */
-export async function spotifyAuthCallback(code: string): Promise<string> {
-    return invokeCommand<string>('spotify_auth_callback', { code });
-}
-
-/**
- * Authenticate Spotify via native WebView2 window (S65)
- * Bypasses Playwright/headless Chromium WAF restrictions
- */
-export async function spotifyAuthWebview(): Promise<AuthResult> {
-    return invokeCommand<AuthResult>('spotify_auth_webview');
 }
 
 // ==============================================
@@ -576,66 +496,10 @@ export async function saveSpotifyApiConfig(
 // ==============================================
 
 /**
- * Import from a specific service (dispatches to appropriate importer)
- */
-export async function importService(serviceName: string): Promise<string> {
-    return invokeCommand<string>('import_service', { serviceName });
-}
-
-/**
  * Import Spotify library
  */
 export async function importSpotifyLibrary(): Promise<ImportResult> {
     return normalizeImportResult(await invokeCommand<unknown>('import_spotify_library'));
-}
-
-/**
- * Import Spotify playlists and their tracks
- */
-export async function importSpotifyPlaylists(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('import_spotify_playlists'));
-}
-
-/**
- * Import Qobuz library
- */
-export async function importQobuzLibrary(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('import_qobuz_library'));
-}
-
-/**
- * Import Qobuz playlists
- */
-export async function importQobuzPlaylists(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('import_qobuz_playlists'));
-}
-
-/**
- * Import Tidal library
- */
-export async function importTidalLibrary(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('import_tidal_library'));
-}
-
-/**
- * Import Deezer library
- */
-export async function importDeezerLibrary(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('import_deezer_library'));
-}
-
-/**
- * Import SoundCloud library
- */
-export async function importSoundCloudLibrary(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('import_soundcloud_library'));
-}
-
-/**
- * Import Apple Music library
- */
-export async function importAppleMusicLibrary(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('import_apple_music_library'));
 }
 
 /**
@@ -674,31 +538,10 @@ export async function updateServiceImportPreferences(preferences: ImportPreferen
 // ==============================================
 
 /**
- * Enrich album metadata (label, UPC) for Spotify albums.
- */
-export async function enrichAlbumMetadata(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('enrich_album_metadata'));
-}
-
-/**
- * Enrich album metadata (label, UPC) for Qobuz albums.
- */
-export async function enrichQobuzAlbumMetadata(): Promise<ImportResult> {
-    return normalizeImportResult(await invokeCommand<unknown>('enrich_qobuz_album_metadata'));
-}
-
-/**
  * Import Qobuz purchased tracks into the library with is_purchased = 1 (TASK-108).
  */
 export async function importQobuzPurchases(): Promise<ImportResult> {
     return normalizeImportResult(await invokeCommand<unknown>('import_qobuz_purchases'));
-}
-
-/**
- * Refresh the Spotify session access token via the auth bridge (SEC-022).
- */
-export async function refreshSpotifySession(spDc: string): Promise<AuthResult> {
-    return invokeCommand<AuthResult>('refresh_spotify_session', { spDc });
 }
 
 /**
@@ -769,28 +612,17 @@ export const accountsApi = {
     getAccountsSubscriptionValidity,
     getAccountPauses,
     reauthenticateAccount,
-    addAccount,
-    removeAccount,
     setAccountState,
     logoutAccount,
     deleteAccount,
     resetAccountSyncData,
     refreshAccountIdentities,
     setAccountDisplayName,
-    toggleAccountActive,
     setActiveAccount,
-    updateAccountSyncTime,
     // Auth
     startAuthAndSave,
-    startAuth,
-    getAuthStatus,
-    checkAuthStatus,
     logoutService,
     validateAllSessions,
-    // Spotify
-    startSpotifyAuth,
-    spotifyAuthCallback,
-    spotifyAuthWebview,
     // In-app login per account (issue #84)
     startAccountLogin,
     cancelAccountLogin,
@@ -806,20 +638,9 @@ export const accountsApi = {
     syncService,
     getServiceImportPreferences,
     updateServiceImportPreferences,
-    importService,
     importSpotifyLibrary,
-    importSpotifyPlaylists,
-    importQobuzLibrary,
-    importQobuzPlaylists,
-    importTidalLibrary,
-    importDeezerLibrary,
-    importSoundCloudLibrary,
-    importAppleMusicLibrary,
     // Maintenance
-    enrichAlbumMetadata,
-    enrichQobuzAlbumMetadata,
     importQobuzPurchases,
-    refreshSpotifySession,
     getServiceAuthStatus,
     purgeStaleCredentials,
 };

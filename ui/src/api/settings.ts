@@ -11,8 +11,6 @@ import { asArray, asNumber, asRecord } from './normalize';
 import type {
     AppSettings,
     HealthCheck,
-    DependencyCheckResult,
-    BridgeResult,
     ServicePreference,
     SyncSettings,
     ServiceSyncSettings,
@@ -36,13 +34,6 @@ import type {
 // ==============================================
 // SETTINGS
 // ==============================================
-
-/**
- * Get application settings
- */
-export async function getSettings(): Promise<AppSettings> {
-    return invokeCommand<AppSettings>('get_app_settings');
-}
 
 /**
  * Get the OS-aware default download path
@@ -88,38 +79,6 @@ export async function saveSettingsBatch(settings: Record<string, string>): Promi
  */
 export async function runHealthCheck(): Promise<HealthCheck> {
     return invokeCommand<HealthCheck>('run_health_check');
-}
-
-// ==============================================
-// DEPENDENCY MANAGEMENT
-// ==============================================
-
-/**
- * Check all dependencies
- */
-export async function checkDependencies(): Promise<DependencyCheckResult> {
-    return invokeCommand<DependencyCheckResult>('check_dependencies');
-}
-
-/**
- * Install a specific dependency
- */
-export async function installDependency(name: string): Promise<BridgeResult> {
-    return invokeCommand<BridgeResult>('install_dependency', { name });
-}
-
-/**
- * Install all dependencies
- */
-export async function installAllDependencies(): Promise<BridgeResult> {
-    return invokeCommand<BridgeResult>('install_all_dependencies');
-}
-
-/**
- * Ensure a dependency is available
- */
-export async function ensureDependency(name: string): Promise<BridgeResult> {
-    return invokeCommand<BridgeResult>('ensure_dependency', { name });
 }
 
 // ==============================================
@@ -553,21 +512,6 @@ export interface LoudnessStats {
     average_loudness_lufs: number | null;
 }
 
-/**
- * Get library loudness normalization statistics (IN-5: exposed capability).
- */
-export async function getLoudnessStats(): Promise<LoudnessStats> {
-    const raw = await invokeCommand<unknown>('get_loudness_stats');
-    const rec = asRecord(raw);
-    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-    return {
-        total_tracks: num(rec?.total_tracks),
-        normalized_tracks: num(rec?.normalized_tracks),
-        pending_normalization: num(rec?.pending_normalization),
-        average_loudness_lufs: typeof rec?.average_loudness_lufs === 'number' ? rec.average_loudness_lufs : null,
-    };
-}
-
 export interface DownloadSettings {
 
     download_path: string;
@@ -657,17 +601,6 @@ export function determinePathStatus(validation: PathValidationResult | null | un
     if (!validation.is_writable) return 'not_writable';
     if (validation.valid) return 'valid';
     return 'unavailable';
-}
-
-/**
- * Get default temporary staging directory
- */
-export async function getDefaultTempPath(): Promise<string> {
-    try {
-        return await invokeCommand<string>('get_default_temp_path');
-    } catch {
-        return '';
-    }
 }
 
 /**
@@ -923,18 +856,12 @@ export async function testLyricsProvider(providerId: string): Promise<boolean> {
 
 // Export as namespace
 export const settingsApi = {
-    getSettings,
     getDefaultDownloadPath,
-    getLoudnessStats,
     saveSettings,
     getSettingsByKeys,
     saveSetting,
     saveSettingsBatch,
     runHealthCheck,
-    checkDependencies,
-    installDependency,
-    installAllDependencies,
-    ensureDependency,
     // Sprint 1: Service Preferences & Sync Settings
     getServicePreferences,
     updateServicePreference,
@@ -967,7 +894,6 @@ export const settingsApi = {
     saveDownloadSettings,
     updateFallbackAction,
     setMaxConcurrentDownloads,
-    getDefaultTempPath,
     validateDirectoryPath,
     // Sprint 3: Lyrics Tab + Settings
     getLyricsProviders,

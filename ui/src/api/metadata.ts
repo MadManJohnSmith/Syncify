@@ -432,13 +432,6 @@ export async function enrichGenreLastfm(): Promise<string> {
 // ==============================================
 
 /**
- * Check if fingerprinting is available
- */
-export async function checkFingerprintAvailable(): Promise<boolean> {
-    return invokeCommand<boolean>('check_fingerprint_available');
-}
-
-/**
  * A single AcoustID fingerprint match.
  *
  * Contract owner: `scripts/fingerprint_bridge.py` (`identify` command) emits
@@ -1093,7 +1086,6 @@ export const metadataApi = {
     autoMatchMusicBrainz,
     enrichMetadataMusicBrainz,
     enrichGenreLastfm,
-    checkFingerprintAvailable,
     identifyAudio,
     findAudioDuplicates,
     updateTrackMetadata,

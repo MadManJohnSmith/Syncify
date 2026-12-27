@@ -615,21 +615,6 @@ export async function importPlaylistUrl(url: string, accountId?: number | null):
     return result;
 }
 
-/**
- * Export playlist to a service
- */
-export async function exportPlaylist(playlistId: number, service: string): Promise<{ success: boolean; error?: string }> {
-    const raw = await invokeCommand<unknown>('export_playlist', {
-        playlistId,
-        service
-    });
-    const rec = asRecord(raw);
-    return {
-        success: rec?.success === true,
-        error: typeof rec?.error === 'string' ? rec.error : undefined,
-    };
-}
-
 export interface PlaylistServiceSummary {
     service: string;
     playlists: number;
@@ -843,48 +828,6 @@ export interface PlaylistBridgeResult {
     error?: string | null;
 }
 
-/**
- * Fetch the tracks of a remote service playlist (playlist_bridge.py `get`).
- * Exposes `fetch_remote_playlist_tracks`, the only way to inspect a remote
- * playlist's contents before importing it.
- */
-export async function fetchRemotePlaylistTracks(
-    service: string,
-    playlistId: string
-): Promise<PlaylistBridgeResult> {
-    const raw = await invokeCommand<unknown>('fetch_remote_playlist_tracks', { service, playlistId });
-    const rec = asRecord(raw);
-    return {
-        success: rec?.success === true,
-        data: asRecord(rec?.data ?? null),
-        error: typeof rec?.error === 'string' ? rec.error : undefined,
-    };
-}
-
-/**
- * Classify the entries of a playlist file by ISRC availability for a transfer to
- * `targetService` (playlist_bridge.py `match`).
- *
- * The target service catalog is NOT queried: the bridge reports which entries carry
- * an ISRC. Real ISRC matching happens against the local library in Rust
- * (commands::playlists::match_entry_to_track).
- */
-export async function matchPlaylistToService(
-    playlistFile: string,
-    targetService: string
-): Promise<PlaylistBridgeResult> {
-    const raw = await invokeCommand<unknown>('match_playlist_to_service', {
-        playlistFile,
-        targetService
-    });
-    const rec = asRecord(raw);
-    return {
-        success: rec?.success === true,
-        data: asRecord(rec?.data ?? null),
-        error: typeof rec?.error === 'string' ? rec.error : undefined,
-    };
-}
-
 /** TASK-107 sanitization statistics (camelCase, matches Rust PlaylistSanitizationStats). */
 export interface PlaylistSanitizationStats {
     duplicate_tracks_purged: number;
@@ -1005,7 +948,6 @@ export const playlistsApi = {
     reorderPlaylistTracks,
     importPlaylists,
     importTidalMix,
-    exportPlaylist,
     exportPlaylistM3u,
     writePlaylistM3u8,
     syncPlaylists,
@@ -1013,8 +955,6 @@ export const playlistsApi = {
     previewSmartPlaylist,
     createSmartPlaylist,
     updateSmartPlaylist,
-    fetchRemotePlaylistTracks,
-    matchPlaylistToService,
     sanitizePlaylists,
     importPlaylistFromFile,
     getPlaylistConflictState,

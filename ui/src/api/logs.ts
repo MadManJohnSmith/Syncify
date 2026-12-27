@@ -80,24 +80,6 @@ export async function exportSystemLogs(): Promise<string> {
     return typeof exported === 'string' ? exported : '';
 }
 
-/**
- * Record a custom log entry in the backend buffer
- */
-export async function recordSystemLog(entry: {
-    level: string;
-    target?: string;
-    module?: string;
-    message: string;
-}): Promise<SystemLogEntry> {
-    const raw = await invokeCommand<unknown>('record_system_log', {
-        level: entry.level,
-        target: entry.target,
-        module: entry.module,
-        message: entry.message,
-    });
-    return normalizeLogEntry(raw, 0);
-}
-
 export interface LoggingStatus {
     is_development: boolean;
     file_logging_active: boolean;
@@ -131,6 +113,5 @@ export const logsApi = {
     getSystemLogs,
     clearSystemLogs,
     exportSystemLogs,
-    recordSystemLog,
     getLoggingStatus,
 };

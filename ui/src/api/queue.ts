@@ -11,7 +11,6 @@ import type {
     QueueItem,
     QueueStats,
     WorkerStatus,
-    DownloadItem,
     PreflightBatchResponse,
     TrackPreflightResult,
     PreflightSummaryCounts,
@@ -171,28 +170,6 @@ export async function getQueueStats(): Promise<QueueStats> {
 }
 
 /**
- * Get download queue (legacy)
- */
-export async function getDownloadQueue(): Promise<DownloadItem[]> {
-    return invokeCommand<DownloadItem[]>('get_download_queue');
-}
-
-/**
- * Get failed downloads
- */
-export async function getFailedDownloads(): Promise<DownloadItem[]> {
-    return invokeCommand<DownloadItem[]>('get_failed_downloads');
-}
-
-/**
- * Update queue item priority
- */
-export async function updatePriority(id: number, priority: number): Promise<void> {
-    return invokeCommand<void>('update_queue_priority', { queueId: id, priority });
-}
-
-
-/**
  * Cancel a queue item
  */
 export async function cancelItem(id: number): Promise<void> {
@@ -234,17 +211,6 @@ export async function clearAllFailed(): Promise<string> {
  */
 export async function clearQueue(status?: string): Promise<number> {
     const cleared = await invokeCommand<unknown>('clear_queue', { status });
-    return typeof cleared === 'number' ? cleared : 0;
-}
-
-/**
- * Clear download history records (finished queue entries: complete/failed/cancelled),
- * optionally scoped to specific tracks. Preserves the downloads ledger.
- */
-export async function clearDownloadHistory(trackIds?: number[]): Promise<number> {
-    const cleared = await invokeCommand<unknown>('clear_download_history', {
-        trackIds: trackIds ?? null
-    });
     return typeof cleared === 'number' ? cleared : 0;
 }
 
@@ -305,31 +271,10 @@ export async function getWorkerStatus(): Promise<WorkerStatus> {
 }
 
 /**
- * Pause all downloads
- */
-export async function pauseDownloads(): Promise<void> {
-    return invokeCommand<void>('pause_downloads');
-}
-
-/**
- * Resume all downloads
- */
-export async function resumeDownloads(): Promise<void> {
-    return invokeCommand<void>('resume_downloads');
-}
-
-/**
  * Set max concurrent downloads
  */
 export async function setMaxConcurrent(count: number): Promise<void> {
     return invokeCommand<void>('set_max_concurrent_downloads', { max: count });
-}
-
-/**
- * Start worker (alias for resume)
- */
-export async function startWorker(): Promise<void> {
-    return invokeCommand<void>('start_worker');
 }
 
 /**
@@ -351,23 +296,16 @@ export const queueApi = {
     getQueue,
     getQueueRows,
     getQueueStats,
-    getDownloadQueue,
-    getFailedDownloads,
-    updatePriority,
     cancelItem,
     retryItem,
     retryAllFailed,
     clearAllFailed,
     clearQueue,
-    clearDownloadHistory,
     removeFromQueue,
     countMissingDownloadFiles,
     removeMissingDownloadRows,
     restoreInterrupted,
     getWorkerStatus,
-    pauseDownloads,
-    resumeDownloads,
-    startWorker,
     resumeWorker,
     pauseWorker,
     setMaxConcurrent,

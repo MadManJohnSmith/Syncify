@@ -140,13 +140,6 @@ export async function fetchLyrics(trackId: number): Promise<Lyrics | null> {
 }
 
 /**
- * Batch fetch missing lyrics
- */
-export async function batchFetchLyrics(trackIds: number[]): Promise<BatchLyricsResult> {
-    return normalizeBatchResult(await invokeCommand<unknown>('batch_fetch_lyrics', { trackIds }));
-}
-
-/**
  * Batch fetch lyrics with real-time progress events
  * Listen to 'lyrics-fetch-progress' event for updates
  */
@@ -535,7 +528,6 @@ export const lyricsApi = {
     unpinLyricsVersion,
     searchLyrics,
     fetchLyrics,
-    batchFetchLyrics,
     batchFetchLyricsWithProgress,
     newBatchRunId,
     cancelBatchFetchLyrics,
