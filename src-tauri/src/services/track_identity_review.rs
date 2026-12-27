@@ -61,6 +61,7 @@ pub const TRACK_REFERENCE_TABLES: &[(&str, &str)] = &[
     ("playback_listens", "track_id"),
     ("player_queue_entries", "track_id"),
     ("playlist_tracks", "track_id"),
+    ("scrobble_queue", "track_id"),
     ("track_album_links", "track_id"),
     ("track_appearances", "track_id"),
     ("track_artists", "track_id"),
@@ -1219,6 +1220,7 @@ async fn merge_supporting_rows(
         "download_queue",
         "player_queue_entries",
         "playback_listens",
+        "scrobble_queue",
         "operation_journal",
     ] {
         sqlx::query(&format!(
