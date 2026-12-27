@@ -79,9 +79,12 @@ mantienen sus dos patas y Docs corre sus tres puertas. Las patas
 `E2E (Windows · WebView2)` además de los 6 de `ci.yml`) son checks requeridos
 con `strict=true`. En PRs que no tocan código de la app ni `scripts/e2e/`, los
 jobs E2E terminan en verde rápido sin compilar ni levantar Xvfb/WebView2. El job
-Docs mide el árbol del head del PR, no el merge con la base, para que una base
-que avanza no invalide los recuentos de un carril (#368). El consolidado a
-`main` es la red final: corre la matriz completa sobre el árbol fusionado.
+Docs también se ejecuta cuando cambian rutas de código UI o Rust (`ui/**`,
+`src-tauri/**`, `crates/**`, `Cargo.toml`) además de ediciones de documentación,
+para validar cifras y referencias antes del merge, y mide el árbol del head del
+PR, no el merge con la base, para que una base que avanza no invalide los
+recuentos de un carril (#368). El consolidado a `main` es la red final: corre
+la matriz completa sobre el árbol fusionado.
 
 ### Puerta previa al push
 
