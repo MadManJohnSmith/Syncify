@@ -170,6 +170,7 @@ import {
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard';
 import { nextFormId } from '@/utils/formId';
+import { formatActionError } from '@/composables/useActionError';
 
 const formId = nextFormId('metadata-edit');
 
@@ -309,7 +310,7 @@ async function saveMetadata() {
     emit('update:modelValue', false);
     error.value = null;
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to save metadata';
+    error.value = formatActionError(err, 'Failed to save metadata');
   } finally {
     isSaving.value = false;
   }

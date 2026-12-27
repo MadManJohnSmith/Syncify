@@ -6,6 +6,7 @@
  * and maintains history across tab changes without mock logs.
  */
 
+import { formatActionError } from './useActionError'
 import { ref, computed, readonly, toRaw, triggerRef } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -548,7 +549,7 @@ export function useLogs() {
             return true
         } catch (e) {
             console.error('[useLogs] Failed to export log history:', e)
-            toast.error('Export Failed', `Could not export the log history: ${e instanceof Error ? e.message : String(e)}`)
+            toast.error('Export Failed', `Could not export the log history: ${formatActionError(e)}`)
             return false
         }
     }

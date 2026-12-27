@@ -34,6 +34,7 @@
  * - Engine events carry the load `seq`: everything from an already replaced
  *   track is discarded.
  */
+import { formatActionError } from './useActionError'
 import { computed, ref, watch } from 'vue'
 import { getTrackMetadata, type TrackMetadataWithSources } from '../api/library'
 import {
@@ -152,7 +153,7 @@ function uuidV4(): string {
 }
 
 function messageOf(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
+    return formatActionError(err);
 }
 
 /**

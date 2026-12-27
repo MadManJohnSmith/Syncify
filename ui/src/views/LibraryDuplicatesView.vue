@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * LibraryDuplicatesView.vue — 107b (issue #447): vista de duplicados de la
  * biblioteca.
@@ -236,7 +237,7 @@ async function confirmProposals(): Promise<void> {
   } catch (e) {
     // La lista pudo cambiar bajo la vista previa: se vuelve a leer para que
     // la siguiente confirmación sea sobre lo que hay.
-    const message = e instanceof Error ? e.message : String(e)
+    const message = formatActionError(e)
     proposalConfirmation.value = null
     invalidateDuplicatesSnapshot()
     await reload()
@@ -305,7 +306,7 @@ async function compare(cluster: DuplicateCluster): Promise<void> {
   try {
     diffByCluster.value[cluster.clusterId] = await getTrackDuplicateDiff(source.id, target.id)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
     delete diffByCluster.value[cluster.clusterId]
   } finally {
     diffLoading.value[cluster.clusterId] = false
@@ -332,7 +333,7 @@ async function confirmMerge(): Promise<void> {
     invalidateDuplicatesSnapshot()
     await reload()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     busy.value = false
   }
@@ -360,7 +361,7 @@ async function runDismissalChange(change: () => Promise<string>): Promise<void> 
   try {
     message = await change()
   } catch (e) {
-    failure = e instanceof Error ? e.message : String(e)
+    failure = formatActionError(e)
   }
   invalidateDuplicatesSnapshot()
   await reload()
@@ -403,7 +404,7 @@ async function requestUndo(merge: TrackMerge): Promise<void> {
     delete undoBlockers.value[merge.id]
     undoConfirmation.value = merge
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     busy.value = false
   }
@@ -422,7 +423,7 @@ async function confirmUndo(): Promise<void> {
     invalidateDuplicatesSnapshot()
     await reload()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     busy.value = false
   }
@@ -452,7 +453,7 @@ async function reload(options?: { silent?: boolean }): Promise<void> {
     for (const cluster of nextClusters) initializeSelection(cluster)
   } catch (e) {
     loadFailed.value = true
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     loading.value = false
   }

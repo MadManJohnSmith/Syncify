@@ -273,6 +273,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -500,14 +501,14 @@ async function syncFavoritesIfRequested(serviceParam: string | undefined, typePa
       try {
         await syncFavorites(serviceParam, favType)
       } catch (syncError) {
-        failed.push(`${serviceParam}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
+        failed.push(`${serviceParam}: ${formatActionError(syncError)}`)
       }
     }
     for (const account of targets) {
       try {
         await syncFavorites(account.service_name, favType, account.id)
       } catch (syncError) {
-        failed.push(`${account.service_name}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
+        failed.push(`${account.service_name}: ${formatActionError(syncError)}`)
       }
     }
     if (failed.length > 0) {

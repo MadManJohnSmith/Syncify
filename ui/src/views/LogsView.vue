@@ -292,7 +292,7 @@ import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, typ
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
 import { useLogs } from '@/composables/useLogs'
 import { useToast } from '@/composables/useToast'
-import { reportActionError } from '@/composables/useActionError'
+import { formatActionError, reportActionError } from '@/composables/useActionError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { copyText } from '@/utils/clipboard'
@@ -562,7 +562,7 @@ async function exportReport(): Promise<void> {
     if (result.status === 'saved') toast.success('Report exported', `${result.bytes} bytes → ${result.path}`)
   } catch (e) {
     console.error('Failed to export the diagnostic report:', e)
-    toast.error('Export failed', e instanceof Error ? e.message : String(e))
+    toast.error('Export failed', formatActionError(e))
   } finally {
     exportingReport.value = false
   }

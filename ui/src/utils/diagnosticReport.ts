@@ -8,6 +8,7 @@
  * backend; nunca `<a download>`, que WebKitGTK guardaba sin preguntar en el
  * cwd del proceso.
  */
+import { formatActionError } from '@/composables/useActionError'
 import { getVersion } from '@tauri-apps/api/app'
 import { downloadDir } from '@tauri-apps/api/path'
 import { dashboardApi } from '@/api/dashboard'
@@ -19,7 +20,7 @@ import { toolsApi } from '@/api/tools'
 function settledValue<T>(result: PromiseSettledResult<T>): T | { error: string } {
   if (result.status === 'fulfilled') return result.value
   const reason = result.reason
-  return { error: reason instanceof Error ? reason.message : String(reason) }
+  return { error: formatActionError(reason) }
 }
 
 /** Arma el informe; cada fuente que falle queda como `{ error }` sin tumbar el resto. */

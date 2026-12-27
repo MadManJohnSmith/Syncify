@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 /**
  * LibraryAlbumsView.vue — L07 (#104, spec #96): pestaña de álbumes.
@@ -187,7 +188,7 @@ async function loadPage(refresh: boolean, options?: { silent?: boolean }): Promi
     lastSyncedFilterKey = currentFilterKey()
   } catch (e) {
     if (seq !== requestSeq) return
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     if (seq === requestSeq) {
       loading.value = false

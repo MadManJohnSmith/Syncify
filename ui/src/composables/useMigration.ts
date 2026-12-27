@@ -282,7 +282,7 @@ export function useMigration() {
         } catch (e) {
             if (sequence !== previewSequence) return null;
             console.error('Failed to preview migration:', e);
-            previewFailure.value = e instanceof Error ? e.message : String(e);
+            previewFailure.value = formatActionError(e);
             return null;
         } finally {
             if (sequence === previewSequence) {

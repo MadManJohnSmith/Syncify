@@ -243,6 +243,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import BaseModal from '@/components/ui/BaseModal.vue';
 import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -408,7 +409,7 @@ async function fetchPlan() {
   } catch (err) {
     if (request !== planRequest) return;
     plan.value = null;
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatActionError(err);
     // #885: una cancelación pedida por el usuario no es un error que mostrar.
     if (message.startsWith('Cancelled')) {
       cancelled = true;
@@ -469,7 +470,7 @@ async function cancelExecution() {
     toast.info('Stopping after the current track…', 'Already repaired tracks will be preserved');
   } catch (err) {
     isCancellingExecution.value = false;
-    toast.error('Could not cancel repair', err instanceof Error ? err.message : String(err));
+    toast.error('Could not cancel repair', formatActionError(err));
   }
 }
 
@@ -550,7 +551,7 @@ async function applyRepair() {
       );
     }
   } catch (err) {
-    errText = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
+    errText = formatActionError(err);
     toast.error('Disambiguation repair failed', errText);
   } finally {
     if (unlisten) {

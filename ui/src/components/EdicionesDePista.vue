@@ -93,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { computed, ref, watch } from 'vue'
 import { AppIcon } from '@/components/ui'
@@ -151,7 +152,7 @@ async function cargar(trackId: number | null) {
   try {
     ediciones.value = await getEdicionesDePista(trackId)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
     ediciones.value = []
   } finally {
     loading.value = false
@@ -166,7 +167,7 @@ async function resolver(edicion: EdicionDePista, confirmar: boolean) {
     await resolverAparicion(edicion.item_id, props.trackId, confirmar)
     await cargar(props.trackId)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     resolviendo.value = null
   }

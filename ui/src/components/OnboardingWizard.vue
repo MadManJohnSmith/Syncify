@@ -484,6 +484,7 @@ import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSe
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import { formatActionError } from '@/composables/useActionError'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -859,7 +860,7 @@ async function scanTypedFolder() {
     }
   } catch (err) {
     scanFailed.value = true
-    scanStatus.value = err instanceof Error ? err.message : String(err)
+    scanStatus.value = formatActionError(err)
   } finally {
     isScanning.value = false
   }
@@ -885,7 +886,7 @@ async function browseAndScanLocalFolder() {
     await scanFolder(selected)
   } catch (err) {
     scanFailed.value = true
-    scanStatus.value = err instanceof Error ? err.message : String(err)
+    scanStatus.value = formatActionError(err)
   } finally {
     isScanning.value = false
   }
@@ -910,7 +911,7 @@ async function importFromUrlInput() {
     importUrl.value = ''
   } catch (err) {
     urlImportFailed.value = true
-    urlImportStatus.value = err instanceof Error ? err.message : String(err)
+    urlImportStatus.value = formatActionError(err)
   } finally {
     isImportingUrl.value = false
   }
@@ -928,7 +929,7 @@ async function saveDownloadLocation(): Promise<string[]> {
     try {
       await saveSettingsBatch({ dl_download_path: path, download_dir: path })
     } catch (err) {
-      failures.push(`download location (${err instanceof Error ? err.message : String(err)})`)
+      failures.push(`download location (${formatActionError(err)})`)
     }
   }
   return failures
@@ -943,7 +944,7 @@ async function saveQuality(): Promise<string[]> {
     try {
       await downloadSettings.updateGlobalQuality(quality.maxQuality, quality.preferredFormat)
     } catch (err) {
-      failures.push(`quality (${err instanceof Error ? err.message : String(err)})`)
+      failures.push(`quality (${formatActionError(err)})`)
     }
   }
   return failures
@@ -978,7 +979,7 @@ async function saveImportOptions(): Promise<string[]> {
         await saveSetting(IMPORTS_SAVED_KEY, [...savedImportServices].join(','))
           .catch(err => console.warn('[OnboardingWizard] Could not note the saved import options:', err))
       } catch (err) {
-        failures.push(`import options for ${service.name} (${err instanceof Error ? err.message : String(err)})`)
+        failures.push(`import options for ${service.name} (${formatActionError(err)})`)
       }
     }
   }

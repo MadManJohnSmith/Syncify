@@ -178,6 +178,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
   syncProfileApi,
@@ -263,7 +264,7 @@ async function load(): Promise<void> {
     }
     applyProfile(loaded)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     loading.value = false
   }
@@ -304,7 +305,7 @@ async function resetCollections(): Promise<void> {
     profile.value = saved
     Object.assign(form.collections, saved.collections)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     saving.value = false
   }
@@ -327,7 +328,7 @@ async function save(): Promise<void> {
     })
     applyProfile(saved)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     saving.value = false
   }

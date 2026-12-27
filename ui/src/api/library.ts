@@ -7,6 +7,7 @@
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { recordFavorite } from '@/composables/favoriteState';
+import { formatActionError } from '@/composables/useActionError';
 import { enqueueDownloads } from './downloadEnqueue';
 import { asArray, asNumber, asString, asBoolean, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
 import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, TrackPreflightResult } from './types';
@@ -1836,7 +1837,7 @@ export function normalizeTrackDetailError(error: unknown): TrackDetailError {
     if (raw !== null && typeof raw === 'object' && (raw as Record<string, unknown>).kind === 'track_not_found') {
         return { kind: 'track_not_found', trackId: asNumber((raw as Record<string, unknown>).trackId) };
     }
-    const message = error instanceof Error ? error.message : asString(error as string | undefined, 'Unknown error');
+    const message = formatActionError(error, 'Unknown error');
     return { kind: 'database', message };
 }
 

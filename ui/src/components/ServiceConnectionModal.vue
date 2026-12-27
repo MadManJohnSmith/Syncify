@@ -125,6 +125,7 @@ import ServiceLogo from '@/components/ui/ServiceLogo.vue';
 import { ICONS } from '@/design/icons';
 import { ref, watch } from 'vue';
 import { startAuthAndSave } from '@/api/accounts';
+import { formatActionError } from '@/composables/useActionError';
 
 const props = defineProps<{
   modelValue: boolean
@@ -188,10 +189,7 @@ async function connectService(serviceName: string) {
       error.value = result.error || `Failed to connect to ${serviceName}`;
     }
   } catch (err) {
-    error.value =
-      err instanceof Error && err.message.trim() !== ''
-        ? err.message
-        : `Failed to connect to ${serviceName}`;
+    error.value = formatActionError(err, `Failed to connect to ${serviceName}`);
   } finally {
     isConnecting.value = false;
     connectingService.value = null;

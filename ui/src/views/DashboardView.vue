@@ -725,6 +725,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { listPlaylistConflictReviews } from '@/api/playlists'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
@@ -860,7 +861,7 @@ const artistTotal = ref(0)
 const discoveryError = ref<string | null>(null)
 
 function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
+  return formatActionError(e)
 }
 
 // Helper to format bytes
@@ -1517,7 +1518,7 @@ async function handleAutoResolveDuplicates() {
     await fetchData()
   } catch (e) {
     console.error('Failed to auto-resolve duplicates:', e)
-    toast.error('Failed to resolve duplicates', e instanceof Error ? e.message : String(e))
+    toast.error('Failed to resolve duplicates', formatActionError(e))
   } finally {
     isAutoResolving.value = false
   }
@@ -1599,7 +1600,7 @@ async function fetchData({ keepPicks = false }: { keepPicks?: boolean } = {}) {
     if (background) {
       toast.error('Could not refresh the dashboard', messageOf(e))
     } else {
-      error.value = e instanceof Error ? e.message : 'Failed to load data'
+      error.value = formatActionError(e, 'Failed to load data')
       lastUpdated.value = 'error'
     }
   } finally {

@@ -22,6 +22,7 @@ import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { ref, computed } from 'vue'
 import { accountsApi } from '@/api/accounts'
 import { useToast } from '@/composables/useToast'
+import { formatActionError } from './useActionError'
 import type { Service, Account, ServiceStatus, StoredCredentialState, SubscriptionValidity, AccountPause } from '@/api/types'
 
 // Service icon/style mappings.
@@ -614,9 +615,7 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
       accountPauses.value = pauseData
       error.value = null
     } catch (e: unknown) {
-      const errorMessage = e instanceof Error 
-        ? e.message 
-        : (typeof e === 'string' ? e : 'Error loading account status')
+      const errorMessage = formatActionError(e, 'Error loading account status')
       error.value = errorMessage
       console.error('Failed to fetch accounts data:', e)
       toast.error('Error loading accounts', errorMessage)

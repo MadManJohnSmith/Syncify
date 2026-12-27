@@ -2,6 +2,7 @@ import { ref, reactive } from 'vue'
 import { settingsApi } from '@/api/settings'
 import { dashboardApi } from '@/api/dashboard'
 import type { AdvancedSettings, DiagnosticResult } from '@/api/types'
+import { formatActionError } from './useActionError'
 
 /**
  * Composable for managing advanced application settings.
@@ -74,7 +75,7 @@ function createAdvancedSettings() {
             Object.assign(settings, data)
             loaded.value = true
         } catch (e) {
-            error.value = e instanceof Error ? e.message : 'Failed to load settings'
+            error.value = formatActionError(e, 'Failed to load settings')
             console.error('Failed to load advanced settings:', e)
         } finally {
             isLoading.value = false
@@ -93,7 +94,7 @@ function createAdvancedSettings() {
             const updated = await settingsApi.updateAdvancedSettings({ ...settings })
             Object.assign(settings, updated)
         } catch (e) {
-            error.value = e instanceof Error ? e.message : 'Failed to save settings'
+            error.value = formatActionError(e, 'Failed to save settings')
             console.error('Failed to save advanced settings:', e)
         } finally {
             isSaving.value = false
@@ -124,7 +125,7 @@ function createAdvancedSettings() {
             await settingsApi.vacuumDatabase()
             return true
         } catch (e) {
-            error.value = e instanceof Error ? e.message : 'Failed to vacuum database'
+            error.value = formatActionError(e, 'Failed to vacuum database')
             return false
         } finally {
             isVacuuming.value = false
@@ -139,7 +140,7 @@ function createAdvancedSettings() {
         try {
             diagnostics.value = await settingsApi.runDiagnostics()
         } catch (e) {
-            error.value = e instanceof Error ? e.message : 'Failed to run diagnostics'
+            error.value = formatActionError(e, 'Failed to run diagnostics')
         } finally {
             isRunningDiagnostics.value = false
         }
@@ -154,7 +155,7 @@ function createAdvancedSettings() {
         try {
             batchHealthReport.value = await dashboardApi.runBatchHealthCheck()
         } catch (e) {
-            error.value = e instanceof Error ? e.message : 'Failed to run batch health check'
+            error.value = formatActionError(e, 'Failed to run batch health check')
         } finally {
             isRunningBatchHealthCheck.value = false
         }
@@ -166,7 +167,7 @@ function createAdvancedSettings() {
             await settingsApi.resetToDefaults(settingsType)
             await loadSettings()
         } catch (e) {
-            error.value = e instanceof Error ? e.message : 'Failed to reset settings'
+            error.value = formatActionError(e, 'Failed to reset settings')
         }
     }
 
