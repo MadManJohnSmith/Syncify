@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import MetadataEditModal from '@/components/MetadataEditModal.vue'
 import { useDialog } from '@/composables/useToast'

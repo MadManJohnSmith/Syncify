@@ -67,8 +67,9 @@
         title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
-        Sidecars .lrc
+        {{ isMaterializingSidecars ? `Sidecars ${sweepLabel('lrc_sidecars')}` : 'Sidecars .lrc' }}
       </button>
+      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
       <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
       <button
         @click="materializeCoverSidecars"
@@ -1350,6 +1351,7 @@ import {
   normalizeText,
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard'
+import { reportActionError } from '@/composables/useActionError'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -2029,14 +2031,16 @@ function showSavedLyrics(trackId: number, lyrics: Lyrics | null): boolean {
 }
 
 /** S200: sweep the disk for lyrics this app never saw (sidecars + embedded). */
-type SweepKind = 'lyrics' | 'covers'
+type SweepKind = 'lyrics' | 'covers' | 'lrc_sidecars'
 const SWEEP_TASK: Record<SweepKind, { id: string; name: string }> = {
   lyrics: { id: 'library-sweep-lyrics', name: 'Scan disk for lyrics' },
   covers: { id: 'library-sweep-covers', name: 'Write cover sidecars' },
+  lrc_sidecars: { id: 'library-sweep-lrc-sidecars', name: 'Write .lrc sidecars' },
 }
 const sweepProgress = ref<Record<SweepKind, { current: number; total: number }>>({
   lyrics: { current: 0, total: 0 },
   covers: { current: 0, total: 0 },
+  lrc_sidecars: { current: 0, total: 0 },
 })
 
 function sweepLabel(kind: SweepKind): string {
@@ -2116,9 +2120,11 @@ async function materializeLrcSidecars() {
   if (isMaterializingSidecars.value) return
   isMaterializingSidecars.value = true
   try {
-    const r = await lyricsApi.materializeMissingLrcSidecars()
+    const r = await runLibrarySweep('lrc_sidecars', () => lyricsApi.materializeMissingLrcSidecars())
     notify(
-      r.materialized > 0
+      r.cancelled
+        ? `.lrc sidecars stopped: ${r.materialized} written before Cancel (${r.scanned} checked)`
+        : r.materialized > 0
         ? `.lrc sidecars: ${r.materialized} written, ${r.already_present} already present, ${r.failed} failed`
         : `.lrc sidecars: nothing to write (${r.scanned} tracks checked, ${r.failed} failed)`,
       r.materialized > 0 ? 'success' : 'info'
@@ -2245,7 +2251,12 @@ async function cancelKaraokeRefetchAction(): Promise<void> {
     await lyricsApi.cancelKaraokeRefetch()
     notify('Cancelling after the current track…', 'info')
   } catch (err) {
-    console.error('Cancel failed:', err)
+    reportActionError({
+      title: 'Could not cancel karaoke refetch',
+      error: err,
+      context: 'Cancel failed:',
+      retry: () => cancelKaraokeRefetchAction(),
+    })
   }
 }
 

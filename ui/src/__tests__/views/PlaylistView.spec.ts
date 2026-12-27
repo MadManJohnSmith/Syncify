@@ -732,7 +732,7 @@ describe('PlaylistView smart playlist builder (#430)', () => {
         const wrapper = mount(PlaylistView, { attachTo: document.body });
         await flushPromises();
 
-        const smartItem = wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Old Smart'));
+        const smartItem = wrapper.findAll('.playlist-item').find((el) => el.text().includes('Old Smart'));
         await smartItem!.trigger('click');
         await flushPromises();
 

@@ -1525,6 +1525,7 @@ import {
   normalizeText,
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard'
+import { reportActionError } from '@/composables/useActionError'
 import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
 import type { MetadataIssueFilter } from '@/api/types/library'
 import MetadataEditModal from '@/components/MetadataEditModal.vue'
@@ -3613,7 +3614,12 @@ async function cancelCoverSweepAction(): Promise<void> {
     await lyricsApi.cancelAnimatedCoverSweep()
     showToast('Cancelling after the current album…', 'info')
   } catch (err) {
-    console.error('Cover sweep cancel failed:', err)
+    reportActionError({
+      title: 'Could not cancel animated cover sweep',
+      error: err,
+      context: 'Cover sweep cancel failed:',
+      retry: () => cancelCoverSweepAction(),
+    })
   }
 }
 

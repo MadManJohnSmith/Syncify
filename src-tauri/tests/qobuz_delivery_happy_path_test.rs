@@ -352,6 +352,7 @@ async fn seed_offline_edges(pool: &SqlitePool) {
             releases: None,
             genres: None,
             tags: None,
+            isrcs: None,
         }),
     );
     // La portada animada se resuelve contra Apple Music; una entrada de caché
