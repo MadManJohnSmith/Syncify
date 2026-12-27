@@ -478,7 +478,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       player.current.value = sampleTrack
       player.queue.value = [
         {
-          queueId: 'q-42',
+          entryId: 'q-42',
           trackId: 42,
           track: {
             id: 42,

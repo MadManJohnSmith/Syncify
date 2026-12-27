@@ -1113,6 +1113,7 @@
       @resolve="onResolveConflict"
       @close="showConflictReviewsDialog = false; focusedConflictId = null"
     />
+  </div>
     <!-- #49: menú contextual central en las pistas de la playlist -->
     <ContextMenu
       :open="!!trackMenuAt"
