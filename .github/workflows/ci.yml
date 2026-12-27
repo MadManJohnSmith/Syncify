@@ -507,6 +507,9 @@ jobs:
     - name: Cifras del AGENTS.md
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
+    - name: Ratchets de calidad (Rust, UI y SQLx)
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
+      run: python -m unittest -v scripts/tests/test_allow_and_copy_ratchets.py scripts/tests/test_dead_code_allow_ratchet.py scripts/tests/test_silent_write_ratchet.py
     - name: Verificar freeze del protocolo de audio
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       # Un cambio solo en docs/DT-M-protocolo-audio-identidad.md o en su

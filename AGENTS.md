@@ -43,7 +43,7 @@ cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 313 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): Vue + @eslint/js + typescript-eslint, tope 770 avisos
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 425 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 429 tests (2 skipped)
 
 ```
 
@@ -84,9 +84,13 @@ con `strict=true`. En PRs que no tocan código de la app ni `scripts/e2e/`, los
 jobs E2E terminan en verde rápido sin compilar ni levantar Xvfb/WebView2. El job
 Docs también se ejecuta cuando cambian rutas de código UI o Rust (`ui/**`,
 `src-tauri/**`, `crates/**`, `Cargo.toml`) además de ediciones de documentación,
-para validar cifras y referencias antes del merge, y mide el árbol del head del
+para validar cifras, referencias y las tres suites de ratchets de calidad
+(`test_allow_and_copy_ratchets.py`, `test_dead_code_allow_ratchet.py`,
+`test_silent_write_ratchet.py`) antes del merge, y mide el árbol del head del
 PR, no el merge con la base, para que una base que avanza no invalide los
-recuentos de un carril (#368). El consolidado a `main` es la red final: corre
+recuentos de un carril (#368). Para ejecutar solo los tres ratchets en local:
+`python3 -m unittest -v scripts/tests/test_allow_and_copy_ratchets.py scripts/tests/test_dead_code_allow_ratchet.py scripts/tests/test_silent_write_ratchet.py`.
+El consolidado a `main` es la red final: corre
 la matriz completa sobre el árbol fusionado.
 
 ### Puerta previa al push
