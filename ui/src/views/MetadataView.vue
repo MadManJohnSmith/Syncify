@@ -1539,6 +1539,7 @@ import { settingsApi } from '@/api/settings'
 import { toolsApi } from '@/api/tools'
 import { TauriEvents } from '@/api/tauri'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useToast } from '@/composables/useToast'
 import { reportActionError } from '@/composables/useActionError'
 import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
@@ -2190,16 +2191,50 @@ function onContextMenuKeydown(event: KeyboardEvent) {
   }
 }
 
+let initialMetadataLoad: Promise<void> | null = null
+let trackLookupToken = 0
+
+// #24 (pruebas v0.6.6): «Show metadata» abre esta vista con ?trackId. La
+// pista puede no estar en la primera página: se siguen pidiendo páginas
+// hasta encontrarla (con tope), y entonces se selecciona y se trae a la vista.
+async function applyTrackIdQuery(rawTrackId: string) {
+  const targetId = Number(rawTrackId)
+  if (!Number.isFinite(targetId) || targetId <= 0) return
+
+  const token = ++trackLookupToken
+  if (initialMetadataLoad) {
+    await initialMetadataLoad
+  }
+  if (!isMounted || token !== trackLookupToken) return
+
+  let found = tracks.value.find(t => t.id === targetId)
+  for (let page = 0; !found && browser.hasMore.value && page < 80 && isMounted && token === trackLookupToken; page++) {
+    await browser.loadMore()
+    if (!isMounted || token !== trackLookupToken) return
+    found = tracks.value.find(t => t.id === targetId)
+  }
+  if (found && isMounted && token === trackLookupToken) {
+    if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
+      filterType.value = 'all'
+    }
+    selectTrack(found)
+    await nextTick()
+    if (!isMounted || token !== trackLookupToken) return
+    scrollToTrack(targetId)
+  }
+}
+
 // Initialize on mount
 onMounted(async () => {
   isMounted = true
   window.addEventListener('resize', closeContextMenu)
   window.addEventListener('keydown', onContextMenuKeydown)
-  try {
-    await Promise.all([loadTracks(), loadMetadataStats(), loadScoreWeights()])
-  } catch (err) {
-    console.error('Failed to load initial metadata:', err)
-  }
+  initialMetadataLoad = Promise.all([loadTracks(), loadMetadataStats(), loadScoreWeights()])
+    .then(() => undefined)
+    .catch((err) => {
+      console.error('Failed to load initial metadata:', err)
+    })
+  await initialMetadataLoad
   if (!isMounted) return
 
   void loadLastfmKeyStatus()
@@ -2210,30 +2245,9 @@ onMounted(async () => {
     trackViewportHeight.value = trackContainerRef.value.clientHeight
   }
 
-  const filterParam = route.query.filter
+  const filterParam = route?.query?.filter
   if (filterParam === 'needs_work') {
     filterType.value = 'needs_work'
-  }
-
-  // #24 (pruebas v0.6.6): «Show metadata» abre esta vista con ?trackId. La
-  // pista puede no estar en la primera página: se siguen pidiendo páginas
-  // hasta encontrarla (con tope), y entonces se selecciona y se trae a la vista.
-  const trackIdParam = route.query.trackId
-  if (trackIdParam) {
-    const targetId = Number(trackIdParam)
-    let found = tracks.value.find(t => t.id === targetId)
-    for (let page = 0; !found && browser.hasMore.value && page < 80 && isMounted; page++) {
-      await browser.loadMore()
-      found = tracks.value.find(t => t.id === targetId)
-    }
-    if (found && isMounted) {
-      if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
-        filterType.value = 'all'
-      }
-      selectTrack(found)
-      await nextTick()
-      scrollToTrack(targetId)
-    }
   }
 
   // Subscribe to background enrichment status events
@@ -3029,13 +3043,15 @@ function formatAvailabilityLabel(status: string): string {
 }
 
 // Watch for filter query changes
-watch(() => route.query.filter, (newFilter) => {
+watch(() => route?.query?.filter, (newFilter) => {
   if (newFilter === 'needs_work') {
     filterType.value = 'needs_work'
   } else if (newFilter === 'all' || !newFilter) {
     filterType.value = 'all'
   }
 })
+
+useRouteQuery('trackId', applyTrackIdQuery)
 
 // Batch fields
 const batchFields = reactive({

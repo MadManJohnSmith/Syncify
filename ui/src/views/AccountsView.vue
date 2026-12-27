@@ -1608,7 +1608,6 @@ import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter } from 'vue-router'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useWebviewLoginSession, safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
@@ -1634,6 +1633,7 @@ import { useGlobalTasks, formatServiceName } from '@/composables/useGlobalTasks'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, SERVICE_ICON_SYMBOLS, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
 import SpotifyApiConfigCard from '@/components/SpotifyApiConfigCard.vue'
 import AccountSyncProfile from '@/components/AccountSyncProfile.vue'
@@ -1641,7 +1641,6 @@ import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import { syncProfileApi } from '@/api/syncProfile'
 import { libraryRootsApi, type LibraryRoot } from '@/api/libraryRoots'
 
-const router = useRouter()
 const toast = useToast()
 const eventBus = useEventBus()
 
@@ -3607,15 +3606,41 @@ async function loadEnrichmentStatus(): Promise<void> {
   }
 }
 
-onMounted(async () => {
-  void loadEnrichmentStatus()
-  await fetchData()
-  await loadLibraryPaths()
+let initialFetchPromise: Promise<void> | null = null
+let accountsViewMounted = false
 
-  // D-27: «Reconnect» de Descargas llega con el servicio que hay que arreglar.
-  const wanted = router?.currentRoute?.value?.query?.service
-  const linked = services.value.find(service => service.id === wanted)
-  if (linked) void openServiceSettings(linked)
+async function consumeServiceQuery(rawService: string): Promise<boolean> {
+  const normalized = rawService.trim().toLowerCase()
+  if (!normalized) return false
+
+  if (services.value.length === 0) {
+    await (initialFetchPromise ?? fetchData())
+  }
+  if (!accountsViewMounted) return false
+
+  const matched = services.value.find(service => service.id.toLowerCase() === normalized)
+  if (!matched) return false
+
+  activeSection.value = 'services'
+  selectedServiceId.value = matched.id
+  await nextTick()
+  if (!accountsViewMounted) return false
+
+  const card = document.querySelector<HTMLElement>(`[data-testid="service-card-${matched.id}"]`)
+  card?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+  return true
+}
+
+onBeforeUnmount(() => {
+  accountsViewMounted = false
+})
+
+onMounted(async () => {
+  accountsViewMounted = true
+  void loadEnrichmentStatus()
+  initialFetchPromise = fetchData()
+  await initialFetchPromise
+  await loadLibraryPaths()
 
   // S196: rehydrate the backend Spotify credential cache on every view mount
   // so a packaged app (no .env) can connect right after configuring the UI.
@@ -3797,6 +3822,8 @@ onMounted(async () => {
   await eventBus.on(TauriEvents.SYNC_RUN_FINISHED, onSyncRunTerminal)
   await eventBus.on(TauriEvents.SYNC_RUN_ERROR, onSyncRunTerminal)
 })
+
+useRouteQuery('service', consumeServiceQuery, { consume: true })
 </script>
 
 <style scoped>

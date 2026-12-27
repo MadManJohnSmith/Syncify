@@ -1206,6 +1206,7 @@ import {
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { formatServiceName } from '@/composables/useGlobalTasks'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
     emptySmartPlaylistRules,
     hasSmartCondition,
@@ -1950,7 +1951,6 @@ onMounted(() => {
   void consumePlaylistIdQuery()
   void consumeReviewQuery()
   void loadPendingConflictReviews()
-  void consumeCreateQuery()
   document.addEventListener('click', closePlaylistMenu)
   document.addEventListener('keydown', onMenuKeydown)
   window.addEventListener('resize', closePlaylistMenu)
@@ -1959,18 +1959,16 @@ onMounted(() => {
 })
 
 // Item 46: the "New Playlist" quick action (App.handleNewPlaylist) navigates to
-// /playlists?create=1. Mounting with that flag opens the creation form and
-// the parameter is ALWAYS consumed so reloading or going back does not
-// reopen it (same pattern as LibraryView with ?track=).
-async function consumeCreateQuery() {
-  if (route?.query?.create !== '1') return
-
-  const rest: LocationQueryRaw = { ...route.query }
-  delete rest.create
-  await router.replace({ query: rest })
-
+// /playlists?create=1. Opening the creation form works on initial mount and on
+// same-view navigation, and the parameter is ALWAYS consumed so reloading or
+// going back does not reopen it (same pattern as LibraryView with ?track=).
+function consumeCreateQuery(value: string): boolean {
+  if (value !== '1') return false
   showCreateModal.value = true
+  return true
 }
+
+useRouteQuery('create', consumeCreateQuery, { consume: true })
 
 function clearSelectedTracks() {
   selectedTracks.value = []
