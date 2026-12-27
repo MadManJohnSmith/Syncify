@@ -1039,7 +1039,20 @@ const inFlightQueueMeta = new Set<number>()
 
 function resolvedQueueTrack(entry: QueueEntryLike): PlayerTrack | undefined {
   const hydrated = queueTrackMeta.value[entry.trackId]
-  if (entry.track && hydrated) return { ...hydrated, ...entry.track }
+  if (entry.track && hydrated) {
+    return {
+      ...hydrated,
+      ...entry.track,
+      album: entry.track.album ?? hydrated.album,
+      coverUrl: entry.track.coverUrl ?? hydrated.coverUrl,
+      durationMs: entry.track.durationMs ?? hydrated.durationMs,
+      quality: entry.track.quality ?? hydrated.quality,
+      albumId: entry.track.albumId ?? hydrated.albumId,
+      artistId: entry.track.artistId ?? hydrated.artistId,
+      explicit: entry.track.explicit ?? hydrated.explicit,
+      isFavorite: entry.track.isFavorite ?? hydrated.isFavorite,
+    }
+  }
   return entry.track ?? hydrated
 }
 

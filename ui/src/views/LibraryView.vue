@@ -1191,15 +1191,15 @@
               <button @click.stop="openTrackDetail(track.id)" class="library-action-extra w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors" title="Track detail" :aria-label="`Track detail for ${track.title}`" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">right_panel_open</span></button>
               <button
                 @click.stop="handleToggleFavorite(track)"
-                :aria-pressed="!!track.isFavorite"
-                :aria-label="track.isFavorite ? `Remove ${track.title} from favorites` : `Add ${track.title} to favorites`"
+                :aria-pressed="!!(favoriteState('track', track.id) ?? track.isFavorite)"
+                :aria-label="(favoriteState('track', track.id) ?? track.isFavorite) ? `Remove ${track.title} from favorites` : `Add ${track.title} to favorites`"
                 :class="[
                   'library-action-extra w-8 h-8 flex items-center justify-center rounded-[8px] transition-colors hover:bg-elevated',
-                  track.isFavorite ? 'text-heart' : 'text-ink-3 hover:text-heart'
+                  (favoriteState('track', track.id) ?? track.isFavorite) ? 'text-heart' : 'text-ink-3 hover:text-heart'
                 ]"
-                :title="track.isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+                :title="(favoriteState('track', track.id) ?? track.isFavorite) ? 'Remove from favorites' : 'Add to favorites'"
               >
-                <span :class="['material-symbols-outlined text-[18px]', track.isFavorite ? 'material-symbols-filled' : '']" aria-hidden="true">favorite</span>
+                <span :class="['material-symbols-outlined text-[18px]', (favoriteState('track', track.id) ?? track.isFavorite) ? 'material-symbols-filled' : '']" aria-hidden="true">favorite</span>
               </button>
               <button v-if="track.downloadStatus !== 'downloaded'" @click.stop="handleDownload(track)" class="library-action-extra w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors" title="Download" :aria-label="`Download ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span></button>
               <button @click.stop="openContextMenu($event, track)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-ink hover:bg-elevated transition-colors" title="More options" :aria-label="`More options for ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span></button>
@@ -1705,6 +1705,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
+import { favoriteState } from '@/composables/favoriteState'
 import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'

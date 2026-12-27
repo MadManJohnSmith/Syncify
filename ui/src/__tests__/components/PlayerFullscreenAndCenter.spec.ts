@@ -456,6 +456,52 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       wrapper.unmount()
     })
 
+    it('resolvedQueueTrack conserva album/coverUrl hidratados cuando la cola trae null explícito', async () => {
+      mockInvoke(async (cmd) => {
+        if (cmd === 'get_track_metadata') {
+          return {
+            id: 42,
+            title: 'Hydrated Song',
+            artist_name: 'Artist',
+            album_name: 'Hydrated Album',
+            cover_art_url: 'https://example.com/cover.jpg',
+            duration_ms: 215000,
+            is_favorite: true,
+            explicit: true,
+            album_id: 99,
+            artist_id: 77,
+          }
+        }
+        return null
+      })
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.queue.value = [
+        {
+          queueId: 'q-42',
+          trackId: 42,
+          track: {
+            id: 42,
+            title: 'Hydrated Song',
+            artist: 'Artist',
+            album: null,
+            coverUrl: null,
+          },
+        },
+      ]
+      player.openFullscreen()
+      await paint()
+      docQuery('[data-testid="tab-queue"]')!.click()
+      await paint()
+      await paint()
+
+      const row = docQuery('[data-testid="queue-row"]')!
+      expect(row).not.toBe(null)
+      expect(row.textContent).toContain('Hydrated Album')
+      expect(row.querySelector('[data-testid="explicit-badge"]')).not.toBe(null)
+      wrapper.unmount()
+    })
+
     it('el servicio se identifica con su logo y conserva el nombre accesible', async () => {
       useRichMetadata()
       player.streamQuality.value = {

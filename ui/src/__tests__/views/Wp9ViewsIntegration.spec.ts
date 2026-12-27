@@ -241,17 +241,11 @@ describe('QA WP-9 view integrations (no literal copy assertions)', () => {
 
     const dash = mount(DashboardView, { attachTo: document.body })
     await flushPromises()
-    const tracksTab = dash.find('[data-testid="listening-tab-tracks"]')
-    if (tracksTab.exists()) {
-      await tracksTab.trigger('click')
-      await flushPromises()
-      const topTrack = dash.find('[data-testid="top-track"]')
-      if (topTrack.exists()) {
-        await topTrack.trigger('contextmenu', { clientX: 30, clientY: 30 })
-        await flushPromises()
-        expect(document.body.querySelector('[data-testid="dashboard-context-menu"]')).not.toBeNull()
-      }
-    }
+    await dash.get('[data-testid="listening-tab-tracks"]').trigger('click')
+    await flushPromises()
+    await dash.get('[data-testid="top-track"]').trigger('contextmenu', { clientX: 30, clientY: 30 })
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="dashboard-context-menu"]')).not.toBeNull()
     dash.unmount()
   })
 
@@ -320,12 +314,10 @@ describe('QA WP-9 view integrations (no literal copy assertions)', () => {
 
     const meta = mount(MetadataView, { attachTo: document.body })
     await flushPromises()
-    const metaInput = meta.find('input')
-    if (metaInput.exists()) {
-      metaInput.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }))
-      await flushPromises()
-      expect(meta.find('[data-testid="batch-selection-overlay"]').exists()).toBe(false)
-    }
+    const metaInput = meta.get('input')
+    metaInput.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(meta.find('[data-testid="batch-selection-overlay"]').exists()).toBe(false)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }))
     await flushPromises()
     expect(meta.find('[data-testid="batch-selection-overlay"]').exists()).toBe(true)
