@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import LyricsView from '@/views/LyricsView.vue';
+import { useGlobalTasks } from '@/composables/useGlobalTasks';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack, Lyrics } from '@/api/types';
 
@@ -106,6 +107,57 @@ describe('LyricsView (fully wired tab)', () => {
         finish({ scanned: 3, sidecar_found: 0, embedded_found: 0, failed: 0, cancelled: true });
         await flushPromises();
         expect(wrapper.find('[data-testid="sweep-cancel-lyrics"]').exists()).toBe(false);
+    });
+
+    // #885: Sidecars .lrc muestra progreso en vivo, se registra en useGlobalTasks y se puede cancelar.
+    it('tracks LRC sidecar materialization in useGlobalTasks, updates live counts, and cancels cleanly', async () => {
+        let finish: (value: unknown) => void = () => {};
+        const cancels: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ lyrics_type: 'synced' })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            if (cmd === 'materialize_missing_lrc_sidecars') return new Promise((resolve) => { finish = resolve; });
+            if (cmd === 'cancel_library_sweep') { cancels.push(args); return null; }
+            return null;
+        });
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+
+        const sidecarBtn = () => wrapper.findAll('button').find(b => b.attributes('title')?.includes('Write missing .lrc sidecars'))!;
+        await sidecarBtn().trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="sweep-cancel-lrc_sidecars"]').exists()).toBe(true);
+        const taskBefore = useGlobalTasks().tasks.value.get('library-sweep-lrc-sidecars');
+        expect(taskBefore?.status).toBe('running');
+
+        emitMockEvent('library-sweep-progress', {
+            kind: 'lrc_sidecars',
+            current: 25,
+            total: 100,
+            done: false,
+            cancelled: false,
+        });
+        await flushPromises();
+
+        expect(sidecarBtn().text()).toMatch(/25\s*\/\s*100/);
+        const taskDuring = useGlobalTasks().tasks.value.get('library-sweep-lrc-sidecars');
+        expect(taskDuring?.current).toBe(25);
+        expect(taskDuring?.total).toBe(100);
+        expect(taskDuring?.progress).toBe(25);
+
+        await wrapper.find('[data-testid="sweep-cancel-lrc_sidecars"]').trigger('click');
+        await flushPromises();
+        expect(cancels).toEqual([{ kind: 'lrc_sidecars' }]);
+
+        finish({ scanned: 25, materialized: 10, already_present: 15, missing_audio_file: 0, failed: 0, cancelled: true });
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="sweep-cancel-lrc_sidecars"]').exists()).toBe(false);
+        // X-31: a user-initiated cancel removes the task instead of marking it failed.
+        expect(useGlobalTasks().tasks.value.get('library-sweep-lrc-sidecars')).toBeUndefined();
     });
 
     // #852: una letra que sigue tapada tras descensurar lleva la marca; una

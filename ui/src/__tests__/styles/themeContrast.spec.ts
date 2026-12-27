@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { contrastRatio } from '@/utils/colorContrast'
+import { compositeOver, contrastRatio } from '@/utils/colorContrast'
 import { THEMES } from '@/composables/useTheme'
 import { resolveColor, resolveSurfaces, themeVars } from '../helpers/themeTokens'
 
@@ -79,6 +79,22 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
         const color = resolveColor(c.themeId, token, bg, c.overrides)
         expect(contrastRatio(color, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
       }
+    }
+  })
+
+  // Status chips paint the color over a 10% tint of itself (`text-X bg-X/10`);
+  // accent chips paint `--accent-ink` over `--accent-soft`. Both are small text.
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: text on tinted chips ≥ 4.5:1', (_label, c) => {
+    const s = resolveSurfaces(c.themeId, c.overrides)
+    for (const [name, bg] of Object.entries(s)) {
+      for (const token of ['--ok', '--warn', '--error', '--info']) {
+        const color = resolveColor(c.themeId, token, bg, c.overrides)
+        const tint = compositeOver({ ...color, a: 0.1 }, bg)
+        expect(contrastRatio(color, tint), `${token} on its tint over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
+      }
+      const ink = resolveColor(c.themeId, '--accent-ink', bg, c.overrides)
+      const soft = resolveColor(c.themeId, '--accent-soft', bg, c.overrides)
+      expect(contrastRatio(ink, soft), `--accent-ink on --accent-soft over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
     }
   })
 

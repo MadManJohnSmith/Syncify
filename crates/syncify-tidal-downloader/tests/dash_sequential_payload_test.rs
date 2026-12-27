@@ -165,6 +165,7 @@ async fn segmentos_en_orden_y_flac_identico_a_la_referencia() {
     let salida = dir.path().join("track.flac");
 
     let bytes = TidalDownloader::new()
+        .with_allow_loopback_for_test(true)
         .download_audio_payload_with_progress(&spec_dash(&server.base, 4), &salida, |_, _, _| {})
         .await
         .expect("descarga DASH completa");
@@ -256,6 +257,7 @@ async fn salto_de_segmento_no_promociona_parcial() {
     let salida = dir.path().join("track.flac");
 
     let res = TidalDownloader::new()
+        .with_allow_loopback_for_test(true)
         .download_audio_payload_with_progress(&spec_dash(&server.base, 4), &salida, |_, _, _| {})
         .await;
 
@@ -294,6 +296,7 @@ async fn recuento_declarado_manda_y_el_orden_se_cumple() {
     let salida = dir.path().join("track.flac");
 
     TidalDownloader::new()
+        .with_allow_loopback_for_test(true)
         .download_audio_payload_with_progress(&spec_dash(&server.base, 2), &salida, |_, _, _| {})
         .await
         .expect("descarga con 2 segmentos declarados");
@@ -317,6 +320,7 @@ async fn fallo_en_init_no_deja_temporal() {
     let salida = dir.path().join("track.flac");
     let spec = "DASH_MANIFEST|http://127.0.0.1:9/init.mp4|http://127.0.0.1:9/seg_$Number$.mp4|4";
     let res = TidalDownloader::new()
+        .with_allow_loopback_for_test(true)
         .download_audio_payload_with_progress(spec, &salida, |_, _, _| {})
         .await;
     let err = res.expect_err("sin servidor debe fallar");
@@ -338,6 +342,7 @@ async fn un_403_de_segmento_pide_un_manifiesto_nuevo() {
     let contador = peticiones.clone();
 
     TidalDownloader::new()
+        .with_allow_loopback_for_test(true)
         .download_audio_payload_refreshing_manifest(
             &caducado,
             &salida,
@@ -365,6 +370,7 @@ async fn un_segundo_403_falla() {
     let otra_vez = caducado.clone();
 
     let error = TidalDownloader::new()
+        .with_allow_loopback_for_test(true)
         .download_audio_payload_refreshing_manifest(
             &caducado,
             &salida,
@@ -377,4 +383,130 @@ async fn un_segundo_403_falla() {
     assert!(error.to_string().contains("HTTP 403"), "{error}");
     assert!(!salida.exists());
     server.handle.abort();
+}
+
+/// SSRF regression probe: default `TidalDownloader::new()` must reject
+/// loopback `http://127.0.0.1` for both direct stream URLs and `DASH_MANIFEST`
+/// specs before opening any TCP connection (zero hits recorded).
+#[tokio::test]
+async fn ssrf_loopback_probe_rejects_direct_and_dash_with_zero_hits() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let hits_task = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok(Ok((mut socket, _))) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await
+            else {
+                break;
+            };
+            let mut buf = [0u8; 1024];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            hits_task.lock().unwrap().push(req);
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let direct_out = dir.path().join("direct.flac");
+    let dash_out = dir.path().join("dash.flac");
+    let downloader = TidalDownloader::new();
+
+    let direct_res = downloader
+        .download_audio_payload_with_progress(
+            &format!("http://{}/ssrf-direct-probe?token=secret", addr),
+            &direct_out,
+            |_, _, _| {},
+        )
+        .await;
+    let dash_spec = format!(
+        "DASH_MANIFEST|http://{}/ssrf-dash-init?token=secret|http://{}/ssrf-dash-seg-$Number$|1",
+        addr, addr
+    );
+    let dash_res = downloader
+        .download_audio_payload_with_progress(&dash_spec, &dash_out, |_, _, _| {})
+        .await;
+
+    assert!(direct_res.is_err() && dash_res.is_err());
+    assert!(
+        !direct_res.unwrap_err().to_string().contains("secret"),
+        "error message must redact query tokens"
+    );
+    assert!(
+        !dash_res.unwrap_err().to_string().contains("secret"),
+        "error message must redact query tokens"
+    );
+
+    let recorded_hits = hits.lock().unwrap().clone();
+    assert_eq!(recorded_hits.len(), 0, "no request may reach loopback");
+    server.abort();
+}
+
+/// SSRF redirect policy regression: `TidalDownloader::new().client()` must
+/// abort redirects to loopback or link-local metadata endpoints.
+#[tokio::test]
+async fn ssrf_redirect_policy_blocks_loopback_and_link_local_targets() {
+    let target_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind target");
+    let target_addr = target_listener.local_addr().expect("target addr");
+    let target_hits = Arc::new(Mutex::new(0usize));
+    let target_hits_clone = target_hits.clone();
+    let target_server = tokio::spawn(async move {
+        if let Ok(Ok((mut socket, _))) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), target_listener.accept()).await
+        {
+            *target_hits_clone.lock().unwrap() += 1;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    for redirect_location in [
+        format!("http://{}/secret", target_addr),
+        "http://169.254.169.254/latest/meta-data/".to_string(),
+        "https://10.0.0.1/internal".to_string(),
+    ] {
+        let hop_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind hop");
+        let hop_addr = hop_listener.local_addr().expect("hop addr");
+        let loc = redirect_location.clone();
+        let hop_server = tokio::spawn(async move {
+            if let Ok(Ok((mut socket, _))) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), hop_listener.accept()).await
+            {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    loc
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let downloader = TidalDownloader::new();
+        let res = downloader
+            .client()
+            .get(format!("http://{}/start", hop_addr))
+            .send()
+            .await;
+        assert!(
+            res.is_err(),
+            "redirect to {} must be aborted by SSRF redirect policy",
+            redirect_location
+        );
+        hop_server.abort();
+    }
+
+    assert_eq!(
+        *target_hits.lock().unwrap(),
+        0,
+        "redirect target must never receive a request"
+    );
+    target_server.abort();
 }

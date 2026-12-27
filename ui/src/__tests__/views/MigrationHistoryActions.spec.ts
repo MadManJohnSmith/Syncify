@@ -38,12 +38,38 @@ const jobs = [
   job('job-cancelled', 'cancelled', 1, 0),
 ]
 
-async function setup(opts: { retryError?: string } = {}) {
+const defaultAccounts = [
+  {
+    id: 1,
+    service_id: 1,
+    service_name: 'spotify',
+    display_name: 'Ana Spotify',
+    email: 'ana@spotify.com',
+    is_active: true,
+    last_synced: null,
+    created_at: null,
+    credentials_invalid: false,
+  },
+  {
+    id: 2,
+    service_id: 2,
+    service_name: 'qobuz',
+    display_name: 'Ana Qobuz',
+    email: 'an•••@qobuz.com',
+    is_active: true,
+    last_synced: null,
+    created_at: null,
+    credentials_invalid: false,
+  },
+]
+
+async function setup(opts: { retryError?: string; accounts?: typeof defaultAccounts } = {}) {
   const calls: string[] = []
+  const accounts = opts.accounts ?? defaultAccounts
   mockInvoke((cmd) => {
     calls.push(cmd)
     if (cmd === 'get_service_statuses') return statuses
-    if (cmd === 'get_accounts') return []
+    if (cmd === 'get_accounts') return accounts
     if (cmd === 'get_migration_destinations') return ['qobuz']
     if (cmd === 'get_migration_capabilities') return []
     if (cmd === 'get_migration_history') return jobs
@@ -87,7 +113,20 @@ describe('historial de Migrate', () => {
     confirmMock.mockResolvedValueOnce(false)
     await wrapper.findAll('[data-testid="migration-retry"]')[1].trigger('click')
     await flushPromises()
-    expect(String(confirmMock.mock.calls[0][0])).toMatch(/account 2/)
+    const promptText = String(confirmMock.mock.calls[0][0])
+    expect(promptText).toMatch(/Qobuz \(Ana Qobuz \(an•••@qobuz\.com\)\)/)
+    expect(promptText).not.toMatch(/account 2/)
+    expect(calls.includes('retry_failed_items')).toBe(false)
+  })
+
+  it('reintentar usa un rótulo limpio cuando la cuenta histórica ya no existe', async () => {
+    const { wrapper, calls } = await setup({ accounts: [] })
+    confirmMock.mockResolvedValueOnce(false)
+    await wrapper.findAll('[data-testid="migration-retry"]')[1].trigger('click')
+    await flushPromises()
+    const promptText = String(confirmMock.mock.calls[0][0])
+    expect(promptText).toMatch(/Qobuz \(removed account\)/)
+    expect(promptText).not.toMatch(/account 2/)
     expect(calls.includes('retry_failed_items')).toBe(false)
   })
 
