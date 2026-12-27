@@ -82,8 +82,6 @@ export interface ServiceCardData {
   favoriteTracks: string
   playlists: string
   lastSync: string
-  /** @deprecated use identityLabel — raw backend string, may be opaque. */
-  email: string
   accounts: Account[]
   invalidReason?: string | null
   lastAuthError?: string | null
@@ -515,7 +513,8 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
       }
 
       const serviceAccounts = accountsForService(status.name)
-      const identity = resolveAccountIdentity(pickPrimaryAccount(serviceAccounts))
+      const primaryAccount = pickPrimaryAccount(serviceAccounts)
+      const identity = resolveAccountIdentity(primaryAccount ?? { email: status.account_email })
       // Rust ServiceStatus serializes this additive snake_case field; older builds omit it.
       const snapshots = (status as ServiceStatus & { account_import_counts?: AccountImportSnapshot[] }).account_import_counts ?? []
       // Provider currently persists favorites/albums/playlists snapshots, not a
@@ -558,7 +557,6 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
         favoriteTracks: (status.favorites_count ?? 0).toLocaleString(), // real total, active account
         playlists: (status.playlists_count ?? 0).toLocaleString(), // real total, active account
         lastSync: status.last_synced ? formatTimeAgo(status.last_synced) : 'Never',
-        email: status.account_email || '',
         accounts: serviceAccounts,
         invalidReason: status.invalid_reason,
         lastAuthError: status.last_auth_error,
@@ -567,7 +565,7 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
         identitySource: identity.source,
         accountCount: serviceAccounts.length,
         hasMultipleAccounts: serviceAccounts.length > 1,
-        primaryAccountId: pickPrimaryAccount(serviceAccounts)?.id ?? null,
+        primaryAccountId: primaryAccount?.id ?? null,
       }
     })
   })
