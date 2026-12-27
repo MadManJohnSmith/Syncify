@@ -1,6 +1,8 @@
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use syncify_tauri_lib::commands::validate_safe_mb_dump_path_with_bases;
-use syncify_tauri_lib::services::mb_dump_import::{import_state, start_import};
+#[cfg(unix)]
+use syncify_tauri_lib::services::mb_dump_import::import_state;
+use syncify_tauri_lib::services::mb_dump_import::start_import;
 use tempfile::TempDir;
 
 fn unbounded(
