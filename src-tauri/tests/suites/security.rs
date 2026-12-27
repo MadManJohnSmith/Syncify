@@ -30,6 +30,8 @@ mod qobuz_credentials_leak_test;
 mod secrets_isolation_security_test;
 #[path = "../sensitive_masking_and_logging_test.rs"]
 mod sensitive_masking_and_logging_test;
+#[path = "../ssrf_url_guard_security_test.rs"]
+mod ssrf_url_guard_security_test;
 #[path = "../staging_purge_traversal_test.rs"]
 mod staging_purge_traversal_test;
 #[path = "../tools_whitelist_test.rs"]

@@ -471,10 +471,19 @@ async fn combine_tracks(
             "explicit",
             "CASE WHEN o.explicit = 1 THEN 1 ELSE t.explicit END",
         ),
-        ("is_favorite", "MAX(t.is_favorite, o.is_favorite)"),
+        // La decisión local del destino (0163, ya combinada) manda.
+        (
+            "is_favorite",
+            "COALESCE((SELECT f.is_favorite FROM favorite_local_overrides f \
+              WHERE f.entity_type = 'track' AND f.entity_id = t.id), \
+              MAX(t.is_favorite, o.is_favorite))",
+        ),
         (
             "favorite_at",
-            "CASE WHEN t.favorite_at IS NULL THEN o.favorite_at \
+            "CASE WHEN EXISTS (SELECT 1 FROM favorite_local_overrides f \
+              WHERE f.entity_type = 'track' AND f.entity_id = t.id AND f.is_favorite = 0) \
+             THEN NULL \
+             WHEN t.favorite_at IS NULL THEN o.favorite_at \
              WHEN o.favorite_at IS NULL THEN t.favorite_at \
              ELSE MIN(t.favorite_at, o.favorite_at) END",
         ),
