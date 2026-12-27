@@ -5,7 +5,7 @@ All service implementations (Qobuz, Tidal, Deezer, etc.) must inherit from this.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import List, Optional, Dict, Any
 from enum import Enum
 
 
@@ -44,7 +44,7 @@ class ServiceCredentials:
     refresh_token: str | None = None
     client_id: str | None = None
     client_secret: str | None = None
-    extra: dict[str, Any] | None = None
+    extra: dict[str, Any | None] = None
     # Compatibility keyword arguments
     access_token: str | None = None
     arl: str | None = None
@@ -98,7 +98,7 @@ class TrackMetadata:
     label: str | None = None
     
     # Classification
-    genres: list[str] | None = None
+    genres: list[str | None] = None
     release_type: str | None = None  # "album", "single", "compilation", "live", etc.
     
     # Quality
@@ -115,7 +115,7 @@ class TrackMetadata:
     upc: str | None = None
     
     # Custom tags
-    custom_tags: dict[str, str] | None = None
+    custom_tags: dict[str, str | None] = None
     
     def __post_init__(self):
         """Initialize empty lists if None."""
@@ -137,67 +137,13 @@ class TrackMetadata:
         return (self.duration_ms or 0) // 1000
 
 
-@dataclass
-class AlbumMetadata:
-    """Unified album metadata."""
-    service_id: str
-    service_type: ServiceType
-    title: str
-    artist: str
-    artists: list[str]
-    release_date: str | None = None
-    year: int | None = None
-    label: str | None = None
-    genres: list[str] | None = None
-    track_count: int | None = None
-    artwork_url: str | None = None
-    upc: str | None = None
-
-
-@dataclass
-class PlaylistMetadata:
-    """Unified playlist metadata."""
-    service_id: str
-    service_type: ServiceType
-    name: str
-    description: str | None = None
-    owner: str | None = None
-    track_count: int | None = None
-    is_public: bool = False
-    artwork_url: str | None = None
-
-
-@dataclass
-class SearchResult:
-    """Unified search result."""
-    result_type: str  # "track", "album", "artist", "playlist"
-    service_id: str
-    service_type: ServiceType
-    title: str
-    artist: str | None = None
-    album: str | None = None
-    year: int | None = None
-    duration_ms: int | None = None
-    artwork_url: str | None = None
-    quality: DownloadQuality | None = None
-
-    @property
-    def id(self) -> str:
-        return self.service_id
-
-    @property
-    def duration(self) -> int:
-        return (self.duration_ms or 0) // 1000
-
-
 class MusicService(ABC):
     """
     Abstract base class for music service integrations.
-    
+
     Each service implementation must provide:
     1. Authentication
-    2. Search functionality
-    3. Metadata retrieval
+    2. Playlist track retrieval
 
     La descarga no es parte del contrato: los caminos Python se retiraron en
     D14 (#126) y la descarga vive en Rust (ADR-0009).
@@ -236,73 +182,6 @@ class MusicService(ABC):
         pass
     
     @abstractmethod
-    async def search(self, query: str, result_type: str = "track", limit: int = 10) -> list[SearchResult]:
-        """
-        Search the service catalog.
-        
-        Args:
-            query: Search query string
-            result_type: Type of results ("track", "album", "artist", "playlist")
-            limit: Maximum number of results
-            
-        Returns:
-            List of search results
-        """
-        pass
-    
-    @abstractmethod
-    async def get_track_metadata(self, track_id: str) -> TrackMetadata | None:
-        """
-        Retrieve detailed metadata for a track.
-        
-        Args:
-            track_id: Service-specific track identifier
-            
-        Returns:
-            TrackMetadata object or None if not found
-        """
-        pass
-    
-    @abstractmethod
-    async def get_album_metadata(self, album_id: str) -> AlbumMetadata | None:
-        """
-        Retrieve album metadata.
-        
-        Args:
-            album_id: Service-specific album identifier
-            
-        Returns:
-            AlbumMetadata object or None if not found
-        """
-        pass
-    
-    @abstractmethod
-    async def get_album_tracks(self, album_id: str) -> list[TrackMetadata]:
-        """
-        Get all tracks in an album.
-        
-        Args:
-            album_id: Service-specific album identifier
-            
-        Returns:
-            List of TrackMetadata objects
-        """
-        pass
-    
-    @abstractmethod
-    async def get_playlist_metadata(self, playlist_id: str) -> PlaylistMetadata | None:
-        """
-        Retrieve playlist metadata.
-        
-        Args:
-            playlist_id: Service-specific playlist identifier
-            
-        Returns:
-            PlaylistMetadata object or None if not found
-        """
-        pass
-    
-    @abstractmethod
     async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """
         Get all tracks in a playlist.
@@ -312,19 +191,6 @@ class MusicService(ABC):
             
         Returns:
             List of TrackMetadata objects
-        """
-        pass
-    
-    @abstractmethod
-    async def get_available_qualities(self, track_id: str) -> list[DownloadQuality]:
-        """
-        Get available quality options for a track.
-        
-        Args:
-            track_id: Service-specific track identifier
-            
-        Returns:
-            List of available quality levels
         """
         pass
     
