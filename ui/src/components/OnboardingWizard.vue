@@ -195,12 +195,12 @@
             <div v-if="activeLogin" class="mb-6" data-testid="onboarding-login-pending">
               <div class="flex items-center justify-between gap-3 text-sm text-ink-2">
                 <p>Finish signing in to continue.</p>
-                <button type="button" @click="cancelActiveLogin" class="min-h-8 px-3 py-1 rounded border border-line hover:bg-elevated text-ink">
+                <button type="button" @click="cancelLogin" class="min-h-8 px-3 py-1 rounded border border-line hover:bg-elevated text-ink">
                   Cancel
                 </button>
               </div>
               <TidalLoginPanel
-                v-if="activeLogin.serviceId === 'tidal'"
+                v-if="activeLogin.service === 'tidal'"
                 :key="activeLogin.profileKey"
                 :profile-key="activeLogin.profileKey"
               />
@@ -480,14 +480,22 @@
   <!-- App Tour Overlay: teleported so it can spotlight the real app UI after the wizard closes -->
   <Teleport to="body">
     <Transition name="fade">
-      <div v-if="showTourOverlay" class="app-tour fixed inset-0 z-[300]">
+      <div
+        v-if="showTourOverlay"
+        ref="tourOverlayRef"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="app-tour-title"
+        tabindex="-1"
+        class="app-tour fixed inset-0 z-[300]"
+      >
 
         <!-- Spotlight Effect (its box-shadow dims everything outside the target) -->
         <div class="spotlight-effect" :style="spotlightStyle"></div>
 
         <!-- Tour Tooltip -->
         <div class="tour-tooltip absolute bg-surface border border-line rounded-xl p-5 shadow-2xl max-w-sm" :style="tooltipStyle">
-          <p class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
+          <p id="app-tour-title" class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
           <p class="text-sm text-ink-2 mb-4">{{ tourSteps[tourIndex].description }}</p>
           <div class="flex items-center justify-between">
             <span class="text-xs text-ink-2">{{ tourIndex + 1 }} of {{ tourSteps.length }}</span>
@@ -509,8 +517,7 @@ import { QUALITY_TIERS } from '@/utils/downloadQuality'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { TauriEvents } from '@/api/tauri'
+import { useWebviewLoginSession, safeAuthError } from '@/composables/useWebviewLoginSession'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import { accountsApi } from '@/api/accounts'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
@@ -518,6 +525,7 @@ import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSe
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import type { ImportPreferences } from '@/api/types'
@@ -544,6 +552,7 @@ const downloadSettings = useDownloadSettings()
 // Wizard State
 const isVisible = ref(true)
 const dialogEl = ref<HTMLElement | null>(null)
+useFocusTrap(dialogEl, isVisible)
 const currentStep = ref(0)
 
 // Step 1: Download Location
@@ -650,6 +659,8 @@ const setupSaveErrors = ref<string[]>([])
 
 // Tour State — targets are real shell elements marked with data-tour
 const showTourOverlay = ref(false)
+const tourOverlayRef = ref<HTMLElement | null>(null)
+useFocusTrap(tourOverlayRef, showTourOverlay)
 const tourIndex = ref(0)
 const tourSteps = ref([
   { title: 'Library Tab', description: 'This is your unified music collection from all connected services.', target: '[data-tour="library"]' },
@@ -1115,81 +1126,22 @@ async function testConnection(serviceOrId: OnboardingService | string): Promise<
     service.connected = !!matched && accounts.some(a => a.service_id === matched.id && a.is_active)
   } catch (err: unknown) {
     service.connected = false
-    service.error = safeError(err)
+    service.error = safeAuthError(err)
   }
   return service.connected
 }
 
 // ── In-app login (#84): the same path Accounts and Settings use ────────────
-type LoginOutcome = 'completed' | 'failed' | 'cancelled' | 'gone'
-interface LoginPayload { profile_key?: string; error?: string | null }
-
-const activeLogin = ref<{ serviceId: string; profileKey: string } | null>(null)
 const isConnecting = computed(() => services.value.some(s => s.loading))
-let loginUnlisteners: UnlistenFn[] = []
-let settlePendingLogin: (() => void) | null = null
-let disposed = false
-
-/** Never render URLs (they may carry tokens) from a provider error. */
-function safeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  return message.replace(/https?:\/\/\S+/gi, '[URL omitted]').slice(0, 300)
-}
-
-function awaitLoginOutcome(profileKey: string): Promise<{ outcome: LoginOutcome; payload: LoginPayload }> {
-  return new Promise((resolve, reject) => {
-    let settled = false
-    const release = () => {
-      settled = true
-      settlePendingLogin = null
-      loginUnlisteners.forEach(unlisten => unlisten())
-      loginUnlisteners = []
-    }
-    const finish = (outcome: LoginOutcome, payload: LoginPayload = {}) => {
-      if (settled) return
-      release()
-      resolve({ outcome, payload })
-    }
-    settlePendingLogin = () => finish('cancelled')
-    const register = (outcome: LoginOutcome, event: string) =>
-      listen<LoginPayload>(event, e => {
-        const payload = e?.payload ?? {}
-        if (payload.profile_key && payload.profile_key !== profileKey) return
-        finish(outcome, payload)
-      }).then(unlisten => {
-        if (settled) unlisten()
-        else loginUnlisteners.push(unlisten)
-      })
-    void Promise.all([
-      register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
-      register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
-      register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
-    ]).then(async () => {
-      if (settled) return
-      // #565/#576: the attempt may have ended before the listeners existed.
-      const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
-      if (settled || alive) return
-      const recorded = await accountsApi.getAccountLoginOutcome(profileKey).catch(() => null)
-      if (recorded) finish(recorded.outcome, recorded.payload as LoginPayload)
-      else finish('gone')
-    }).catch((err: unknown) => {
-      if (settled) return
-      release()
-      reject(err)
-    })
-  })
-}
-
-async function cancelActiveLogin() {
-  const attempt = activeLogin.value
-  if (!attempt) return
-  try {
-    await accountsApi.cancelAccountLogin(attempt.profileKey)
-    settlePendingLogin?.()
-  } catch (err) {
-    toast.error(`Could not cancel the login: ${safeError(err)}`)
-  }
-}
+const {
+  activeLogin,
+  startLogin,
+  cancel: cancelLogin,
+} = useWebviewLoginSession({
+  onCancelError: (_err, safeMessage) => {
+    toast.error(`Could not cancel the login: ${safeMessage}`)
+  },
+})
 
 async function connectService(service: OnboardingService) {
   // One login at a time (#662).
@@ -1209,25 +1161,18 @@ async function connectService(service: OnboardingService) {
         return
       }
     }
-    const started = await accountsApi.startAccountLogin(backendName)
-    if (disposed) {
-      await accountsApi.cancelAccountLogin(started.profile_key).catch(() => {})
-      return
-    }
-    activeLogin.value = { serviceId: service.id, profileKey: started.profile_key }
-    const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
+    const { outcome, payload } = await startLogin(backendName)
     if (outcome === 'completed') {
       service.connected = true
       importsRestored = restoreImports()
     } else if (outcome === 'failed') {
-      service.error = safeError(payload.error || `Failed to connect to ${service.name}`)
+      service.error = safeAuthError(payload.error || `Failed to connect to ${service.name}`)
     } else if (outcome === 'gone') {
       await testConnection(service)
     }
   } catch (err: unknown) {
-    service.error = safeError(err)
+    service.error = safeAuthError(err)
   } finally {
-    activeLogin.value = null
     service.loading = false
   }
 }
@@ -1237,18 +1182,14 @@ function handleEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || isSavingSetup.value) return
   if (showTourOverlay.value) skipTour()
   else if (!isVisible.value) return
-  else if (activeLogin.value) void cancelActiveLogin()
+  else if (activeLogin.value) void cancelLogin()
   else if (currentStep.value > 0) prevStep()
   else void skipSetup()
 }
 
 onBeforeUnmount(() => {
-  disposed = true
   window.removeEventListener('keydown', handleEscape)
   window.removeEventListener('resize', handleTourResize)
-  const attempt = activeLogin.value
-  if (attempt) void accountsApi.cancelAccountLogin(attempt.profileKey).catch(() => {})
-  settlePendingLogin?.()
 })
 
 /**
