@@ -536,7 +536,7 @@
                     </div>
                     <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
                     <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown artist' }}</p>
-                    <p v-if="track.last_played" class="text-xs text-ink-3 truncate" data-testid="recent-track-time">{{ formatTimeAgo(sqliteUtc(track.last_played)) }}</p>
+                    <p v-if="track.last_played" class="text-xs text-ink-3 truncate" data-testid="recent-track-time">{{ formatRelativeTime(parseSqliteUtc(track.last_played), Date.now(), { style: 'compact' }) }}</p>
                   </button>
                 </div>
                 <p v-else class="text-xs text-ink-2">Downloaded tracks you play show up here.</p>
@@ -726,6 +726,9 @@
 
 <script setup lang="ts">
 import { listPlaylistConflictReviews } from '@/api/playlists'
+import { formatClock } from '@/utils/clock'
+import { formatBytes } from '@/utils/downloadRow'
+import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
@@ -863,33 +866,14 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-// Helper to format bytes
-function formatBytes(bytes: number, decimals = 2) {
-  if (!bytes) return '0 Bytes'
-  const k = 1024
-  const dm = decimals < 0 ? 0 : decimals
-  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
-}
-
-function formatTimeAgo(dateStr: string): string {
-  const diffSec = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000)
-  if (isNaN(diffSec) || diffSec < 60) return 'Just now'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`
-  return `${Math.floor(diffSec / 86400)}d ago`
-}
-
-/** `CURRENT_TIMESTAMP` de SQLite es UTC sin zona: se lee como UTC. */
-function sqliteUtc(value: string): string {
-  return /[zZ]$|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(' ', 'T')}Z`
-}
-
-function formatClock(totalSec: number): string {
-  const s = Math.max(0, Math.round(totalSec))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
+const STORAGE_BYTE_OPTIONS = {
+  empty: '0 Bytes',
+  byteLabel: 'Bytes',
+  minUnit: 'B',
+  maxUnit: 'YB',
+  decimals: 2,
+  trimTrailingZeros: true,
+} as const
 
 function playsLabel(count: number): string {
   return `${count.toLocaleString()} ${count === 1 ? 'play' : 'plays'}`
@@ -918,7 +902,7 @@ const stats = computed(() => {
     downloadedTracks,
     streamingTracks: Math.max(0, totalTracks - downloadedTracks),
     downloadedPercent,
-    storageUsed: storageData.value ? formatBytes(storageData.value.used_bytes) : '-- GB',
+    storageUsed: storageData.value ? formatBytes(storageData.value.used_bytes, STORAGE_BYTE_OPTIONS) : '-- GB',
   }
 })
 
@@ -1002,7 +986,7 @@ const pendingReviews = computed(() => {
 const freeSpaceLabel = computed(() => {
   const storage = storageData.value
   if (!storage || storage.total_bytes <= 0) return 'Free space unavailable'
-  return `${formatBytes(storage.available_bytes)} free on disk`
+  return `${formatBytes(storage.available_bytes, STORAGE_BYTE_OPTIONS)} free on disk`
 })
 
 const diskUsedPercent = computed<number | null>(() => {
@@ -1024,10 +1008,10 @@ const lastSyncLabel = computed(() => {
   const times = serviceStatuses.value
     .map(s => s.last_synced)
     .filter((t): t is string => typeof t === 'string' && t !== '')
-    .map(t => new Date(sqliteUtc(t)).getTime())
+    .map(t => parseSqliteUtc(t)?.getTime() ?? NaN)
     .filter(t => Number.isFinite(t))
   if (times.length === 0) return 'Never synced'
-  return `Last sync ${formatTimeAgo(new Date(Math.max(...times)).toISOString())}`
+  return `Last sync ${formatRelativeTime(new Date(Math.max(...times)), Date.now(), { style: 'compact' })}`
 })
 
 const queueActive = computed(() => (queueStats.value?.queued ?? 0) + (queueStats.value?.downloading ?? 0))
@@ -1051,7 +1035,7 @@ const storageSegments = computed(() => {
     .sort((a, b) => b.size_bytes - a.size_bytes)
     .map((b, i) => ({
       format: b.format || 'Other',
-      sizeLabel: formatBytes(b.size_bytes),
+      sizeLabel: formatBytes(b.size_bytes, STORAGE_BYTE_OPTIONS),
       percent: Math.round((b.size_bytes / total) * 1000) / 10,
       swatch: SEGMENT_SWATCHES[Math.min(i, SEGMENT_SWATCHES.length - 1)],
     }))
@@ -1060,8 +1044,8 @@ const storageSegments = computed(() => {
 const vaultTotalLabel = computed(() => {
   const storage = storageData.value
   if (!storage) return ''
-  if (storage.total_bytes > 0) return `${formatBytes(storage.used_bytes)} / ${formatBytes(storage.total_bytes)}`
-  return formatBytes(storage.used_bytes)
+  if (storage.total_bytes > 0) return `${formatBytes(storage.used_bytes, STORAGE_BYTE_OPTIONS)} / ${formatBytes(storage.total_bytes, STORAGE_BYTE_OPTIONS)}`
+  return formatBytes(storage.used_bytes, STORAGE_BYTE_OPTIONS)
 })
 
 // ---------------------------------------------------------------------------
@@ -1258,7 +1242,7 @@ const continueItems = computed<ContinueItem[]>(() => {
       key: `current-${current.id}`,
       track: current,
       isCurrent: true,
-      detail: duration > 0 ? `${formatClock(duration - position)} left` : 'Now playing',
+      detail: duration > 0 ? `${formatClock(duration - position, { rounding: 'round', showHours: false })} left` : 'Now playing',
       progress: duration > 0 ? Math.min(100, Math.round((position / duration) * 100)) : null,
     })
     seen.add(current.id)

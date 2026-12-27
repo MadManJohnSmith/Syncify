@@ -45,7 +45,7 @@
         <div v-if="notEnoughSpace" class="notice-banner is-warn" data-testid="bulk-download-space-warning">
           <AppIcon :name="ICONS.status.warning" size="md" />
           <p>
-            This may not fit: about {{ formatSizeMb(totalSizeMb) }} needed and {{ formatBytes(freeBytes) }} free in {{ freePath || 'the download folder' }}.
+            This may not fit: about {{ formatSizeMb(totalSizeMb) }} needed and {{ formatSizeMb(freeBytes / (1024 * 1024)) }} free in {{ freePath || 'the download folder' }}.
           </p>
         </div>
 
@@ -138,6 +138,7 @@ import { enqueueDownloads, isAlreadyQueued } from '@/api/downloadEnqueue'
 import { syncFavorites } from '@/api/library'
 import { getAccounts } from '@/api/accounts'
 import { getGlobalMaxQuality } from '@/api/settings'
+import { formatSizeMb } from '@/utils/downloadRow'
 import { qualityName, type JobQuality } from '@/utils/downloadQuality'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { useToast } from '@/composables/useToast'
@@ -344,16 +345,6 @@ function close(): void {
 function openAdvanced(): void {
   close()
   emit('advanced')
-}
-
-function formatSizeMb(mb: number): string {
-  if (!mb || mb <= 0) return '0 MB'
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`
-  return `${Math.round(mb)} MB`
-}
-
-function formatBytes(bytes: number): string {
-  return formatSizeMb(bytes / (1024 * 1024))
 }
 
 watch(

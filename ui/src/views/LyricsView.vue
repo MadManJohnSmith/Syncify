@@ -1400,7 +1400,9 @@ import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import { useLyricsSettings } from '../composables/useLyricsSettings'
 import { syncLevelLabel } from '../utils/lyricsType'
-import { lrcOffsetSec } from '../utils/lrcParser'
+import { formatClock, lrcOffsetSec } from '../utils/lrcParser'
+import { formatClock as formatPlaybackClock } from '@/utils/clock'
+import { formatTrackDuration } from '@/utils/playerTrack'
 import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDirection } from '../utils/lyricsPresentation'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
@@ -1540,15 +1542,6 @@ function parseLrc(content: string): ParsedLine[] {
   }
   out.sort((a, b) => a.t - b.t)
   return out
-}
-
-function formatClock(sec: number): string {
-  const s = Math.max(0, sec)
-  const mm = Math.floor(s / 60)
-  const rest = s - mm * 60
-  const whole = Math.floor(rest)
-  const cents = Math.round((rest - whole) * 100)
-  return `${String(mm).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(Math.min(cents, 99)).padStart(2, '0')}`
 }
 
 /** Word timings (`<mm:ss.xx>`) of enhanced LRC. */
@@ -1744,7 +1737,7 @@ const currentTrack = computed(() => {
     ...track,
     artist: track.artist_name ?? 'Unknown Artist',
     album: track.album_name ?? 'Unknown Album',
-    duration: formatDuration(track.duration_ms),
+    duration: formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }),
     filePath: track.file_path,
     coverUrl: track.cover_art_url,
     lyricsStatus: lyricsStatus.value,
@@ -1793,13 +1786,8 @@ const progressPercent = computed(() => {
   return Math.min(100, Math.max(0, (playbackPosition.value / dur) * 100))
 })
 
-const currentTimeLabel = computed(() => formatDurationSec(playbackPosition.value))
-const totalTimeLabel = computed(() => formatDurationSec(effectiveDurationSec.value))
-
-function formatDurationSec(sec: number): string {
-  const s = Math.max(0, Math.floor(sec))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
+const currentTimeLabel = computed(() => formatPlaybackClock(playbackPosition.value, { showHours: false }))
+const totalTimeLabel = computed(() => formatPlaybackClock(effectiveDurationSec.value, { showHours: false }))
 
 const activeLineIndex = computed(() => {
   const lines = syncedLyrics.value
@@ -2458,14 +2446,6 @@ function parseTimestampSec(label: string): number {
   return m * 60 + s + cs / 100
 }
 
-function formatTimestampSec(sec: number): string {
-  const clamped = Math.max(0, sec)
-  const m = Math.floor(clamped / 60)
-  const s = Math.floor(clamped % 60)
-  const cs = Math.floor((clamped % 1) * 100)
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`
-}
-
 /** Header tags of the text the visual lines were read from. */
 let visualHeader: string[] = []
 
@@ -2533,7 +2513,7 @@ function nudgeVisualLine(idx: number, delta: number) {
   const line = visualLines.value[idx]
   if (!line) return
   const cur = parseTimestampSec(line.label)
-  line.label = formatTimestampSec(cur + delta)
+  line.label = formatClock(cur + delta, { centisecondRounding: 'floor' })
   updateTextFromVisualLines()
 }
 
@@ -2542,7 +2522,7 @@ function setVisualLineFromPlayer(idx: number) {
   if (!line || !requireSelectedPlaying()) return
   // The editor shows stored stamps; `[offset:]` is applied on top when playing.
   const t = (player.positionSec.value || 0) + lrcOffsetSec(editableLyrics.value)
-  line.label = formatTimestampSec(t)
+  line.label = formatClock(t, { centisecondRounding: 'floor' })
   updateTextFromVisualLines()
 }
 
@@ -2550,7 +2530,7 @@ function insertVisualLineAfter(idx: number) {
   const prevLine = visualLines.value.slice(0, idx + 1).reverse().find(l => l.label)
   const newTime = prevLine ? parseTimestampSec(prevLine.label) + 2.0 : 0
   visualLines.value.splice(idx + 1, 0, {
-    label: formatTimestampSec(newTime),
+    label: formatClock(newTime, { centisecondRounding: 'floor' }),
     text: '',
   })
   updateTextFromVisualLines()
@@ -2565,7 +2545,7 @@ function addVisualLine() {
   const last = [...visualLines.value].reverse().find(l => l.label)
   const newTime = last ? parseTimestampSec(last.label) + 3.0 : 0
   visualLines.value.push({
-    label: formatTimestampSec(newTime),
+    label: formatClock(newTime, { centisecondRounding: 'floor' }),
     text: '',
   })
   updateTextFromVisualLines()
@@ -3904,11 +3884,6 @@ function mapLyricsType(type: string | null): 'synced' | 'unsynced' | 'instrument
   if (type === 'synced' || type === 'timed' || type === 'lrc' || type === 'ttml') return 'synced'
   if (type === 'plain') return 'unsynced'
   return 'none'
-}
-
-function formatDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  return formatDurationSec(ms / 1000)
 }
 
 // Initialize

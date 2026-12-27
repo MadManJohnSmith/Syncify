@@ -870,11 +870,11 @@
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">Duration</span>
-                    <p class="text-sm font-medium text-ink">{{ formatDuration(currentTrack?.durationMs) }}</p>
+                    <p class="text-sm font-medium text-ink">{{ formatTrackDuration(currentTrack?.durationMs, { showHours: false }) }}</p>
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">File Size</span>
-                    <p class="text-sm font-medium text-ink">{{ formatFileSize(currentTrack?.fileSize) }}</p>
+                    <p class="text-sm font-medium text-ink">{{ formatBytes(currentTrack?.fileSize, { empty: '—', minUnit: 'B' }) }}</p>
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">Sample Rate</span>
@@ -1520,6 +1520,8 @@
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import { formatTrackDuration } from '@/utils/playerTrack'
+import { formatBytes } from '@/utils/downloadRow'
 import { nextFormId } from '@/utils/formId'
 
 const formId = nextFormId('metadata-view')
@@ -3697,28 +3699,10 @@ function getScoreBackground(score: number): string {
   return 'bg-error/10 text-error'
 }
 
-// Format duration from milliseconds to mm:ss
-function formatDuration(ms: number | null | undefined): string {
-  if (!ms) return '—'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
-}
-
 // Format bitrate to kbps
 function formatBitrate(bitrate: number | null | undefined): string {
   if (!bitrate) return '—'
   return `${bitrate.toLocaleString()} kbps`
-}
-
-// Format file size from bytes to human readable
-function formatFileSize(bytes: number | null | undefined): string {
-  if (!bytes) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 // Format sample rate to Hz

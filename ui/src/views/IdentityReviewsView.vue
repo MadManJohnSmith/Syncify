@@ -36,6 +36,7 @@ import { listMetadataReviews } from '@/api/metadataReviews'
 import { getTrackDuplicateClusters, getTrackMergeProposals } from '@/api/trackDuplicates'
 import { listDownloadReviews, type DownloadReview } from '@/api/downloadReviews'
 import DownloadReviewsPanel from '@/components/DownloadReviewsPanel.vue'
+import { formatTrackDuration } from '@/utils/playerTrack'
 import { listLibrarySignals, resolveLibrarySignal, type LibrarySignal } from '@/api/librarySignals'
 import {
   getPendingTrackIdentityReviews,
@@ -462,14 +463,6 @@ function evidence(value: string | null | undefined): string {
   return trimmed ? trimmed : '—'
 }
 
-function formatDuration(ms: number | null): string {
-  if (ms === null || ms <= 0) return '—'
-  const totalSeconds = Math.round(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${String(seconds).padStart(2, '0')}`
-}
-
 function formatDelta(ms: number | null): string {
   if (ms === null) return 'duration not published'
   if (ms === 0) return 'exact duration'
@@ -769,7 +762,7 @@ onMounted(load)
                 </div>
                 <div class="flex justify-between gap-3">
                   <dt class="text-ink-2 shrink-0">Duration</dt>
-                  <dd class="text-ink text-right font-mono text-xs tabular-nums">{{ formatDuration(selectedReview.incoming_duration_ms) }}</dd>
+                  <dd class="text-ink text-right font-mono text-xs tabular-nums">{{ formatTrackDuration(selectedReview.incoming_duration_ms, { rounding: 'round', showHours: false }) }}</dd>
                 </div>
                 <div class="reviews-meta-span flex justify-between gap-3">
                   <dt class="text-ink-2 shrink-0">ISRC</dt>
@@ -814,7 +807,7 @@ onMounted(load)
                           <ExplicitBadge :explicit="candidate.explicit" />
                         </span>
                         <span class="block text-xs text-ink-2 truncate">
-                          {{ evidence(candidate.album) }} · {{ formatDuration(candidate.duration_ms) }} · track #{{ candidate.track_id }}
+                          {{ evidence(candidate.album) }} · {{ formatTrackDuration(candidate.duration_ms, { rounding: 'round', showHours: false }) }} · track #{{ candidate.track_id }}
                         </span>
                         <span
                           v-if="candidate.merged_into !== null"

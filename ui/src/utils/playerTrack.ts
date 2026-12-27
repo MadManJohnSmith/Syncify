@@ -34,10 +34,23 @@ export interface PlayerTrackInput {
   explicit?: boolean | null
 }
 
+export interface FormatTrackDurationOptions {
+  /** Fallback string when duration is missing, non-finite, or `<= 0`. Defaults to `'—'`. */
+  empty?: string
+  /** How milliseconds are rounded to whole seconds. Defaults to `'floor'`. */
+  rounding?: 'floor' | 'round'
+  /** Whether to emit `h:mm:ss` at or above 1 hour (`true`) or keep `m:ss` (`false`). Defaults to `true`. */
+  showHours?: boolean
+}
+
 /** Formats a millisecond track duration as `m:ss` (or `h:mm:ss`), returning `—` when missing. */
-export function formatTrackDuration(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms) || ms <= 0) return '—'
-  return formatClock(Math.floor(ms / 1000))
+export function formatTrackDuration(
+  ms: number | null | undefined,
+  options: FormatTrackDurationOptions = {},
+): string {
+  const { empty = '—', rounding = 'floor', showHours = true } = options
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return empty
+  return formatClock(ms / 1000, { rounding, showHours })
 }
 
 function formatKhz(sampleRate: number): string {

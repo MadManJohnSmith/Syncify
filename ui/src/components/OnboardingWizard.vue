@@ -473,6 +473,7 @@
 
 <script setup lang="ts">
 import { QUALITY_TIERS } from '@/utils/downloadQuality'
+import { formatBytes } from '@/utils/downloadRow'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -775,16 +776,6 @@ function backendServiceNameOf(serviceId: string): string {
   return serviceId === 'apple' ? 'apple_music' : serviceId
 }
 
-/** Formats a byte count as a human-readable disk-space label. */
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return ''
-  const gb = bytes / (1024 ** 3)
-  if (gb >= 1) return `${gb >= 100 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`
-  const mb = bytes / (1024 ** 2)
-  if (mb >= 1) return `${Math.round(mb)} MB`
-  return `${Math.round(bytes)} B`
-}
-
 /**
  * Queries the real free disk space for the chosen download location via the
  * existing path-validation command. The metric is hidden when it cannot be
@@ -802,7 +793,13 @@ async function refreshAvailableSpace() {
       typeof (validation as { available_bytes?: unknown }).available_bytes === 'number' &&
       (validation as { available_bytes: number }).available_bytes > 0
     ) {
-      availableSpaceLabel.value = formatBytes((validation as { available_bytes: number }).available_bytes)
+      availableSpaceLabel.value = formatBytes((validation as { available_bytes: number }).available_bytes, {
+        empty: '',
+        units: ['B', 'MB', 'GB'],
+        decimals: { B: 0, MB: 0, GB: 1 },
+        trimTrailingZeros: true,
+        compactAbove: 100,
+      })
     }
   } catch {
     // Space unknown — keep the metric hidden rather than inventing a value

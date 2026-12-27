@@ -84,7 +84,7 @@
             <p class="font-medium text-sm text-ink truncate">{{ track.title }}</p>
             <p class="text-xs text-ink-2 truncate">{{ track.artist || album.artist || 'Unknown Artist' }}</p>
           </div>
-          <span class="text-xs text-ink-2 font-mono shrink-0 tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
+          <span class="text-xs text-ink-2 font-mono shrink-0 tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
           <div class="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
             <button
               v-if="provider.supports_playback"
@@ -139,6 +139,7 @@ import { AppBadge, AppIcon, ShellBanner } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import { catalogCapabilityLabel, catalogDownloadTitle } from '@/utils/catalogCapability'
 import { catalogFailureLabel } from '@/utils/catalogFailure'
+import { formatTrackDuration } from '@/utils/playerTrack'
 import type {
   CatalogAlbum,
   CatalogProviderSearch,
@@ -175,12 +176,4 @@ const releaseYear = computed(() => {
   const date = new Date(props.album.released_at * 1000)
   return Number.isNaN(date.getTime()) ? null : date.getFullYear().toString()
 })
-
-function formatDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
-}
 </script>
