@@ -193,7 +193,7 @@ Open Accounts to Sync
       <div class="relative">
         <button
           type="button"
-          class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors"
+          class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors appearance-none bg-transparent text-left"
           @click="toggleNetworkPopover"
           data-testid="status-bar-network"
           title="Network status"
@@ -428,7 +428,7 @@ Open Accounts to Sync
          right-3. -->
     <button
       type="button"
-      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0"
+      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0 appearance-none text-left"
       @click="toggleStoragePopover"
       title="Storage usage"
       aria-haspopup="dialog"

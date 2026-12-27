@@ -125,7 +125,7 @@
                   v-for="(track, index) in tracks"
                   :key="track.id"
                   :class="[
-                    'row-height flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
+                    'row-height relative flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
                     density === 'compact' ? 'py-0.5' : 'py-2',
                     { 'bg-accent-tint': index === selectedIndex },
                   ]"
@@ -165,14 +165,14 @@
                     </div>
                   </div>
 
-                  <FavoriteButton :id="track.id" :name="track.title" size="sm" />
+                  <FavoriteButton :id="track.id" :name="track.title" size="sm" class="relative z-10" />
 
                   <!-- Duration -->
                   <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
 
                   <button
                     type="button"
-                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                     title="Show in Library"
                     aria-label="Show in Library"
                     data-testid="search-show-in-library"
@@ -184,7 +184,7 @@
                   <!-- Download button -->
                   <button
                     type="button"
-                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                     title="Download Track"
                     aria-label="Download Track"
                     @click.stop="downloadTrack(track)"

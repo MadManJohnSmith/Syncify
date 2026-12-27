@@ -15,6 +15,12 @@
         ref="searchInput"
         v-model="query"
         type="text"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-controls="command-palette-listbox"
+        :aria-expanded="totalResults > 0 ? 'true' : 'false'"
+        :aria-activedescendant="activeOptionId"
+        aria-label="Search commands, tracks, and settings"
         data-autofocus
         aria-label="Command palette search"
         v-bind="combobox.inputAttrs.value"
@@ -122,15 +128,6 @@
             <AppIcon :name="ICONS.nav.library" size="md" />
           </button>
         </div>
-        <button
-          v-if="filteredTracks.length > visibleTrackCount"
-          type="button"
-          class="w-full h-8 px-5 text-xs font-medium text-accent-ink hover:underline text-left target-min"
-          @click="showMoreTracks"
-        >
-          Show {{ Math.min(TRACKS_PAGE_SIZE, filteredTracks.length - visibleTrackCount) }} more tracks...
-        </button>
-      </div>
 
       <!-- Actions Results -->
       <div v-if="filteredActions.length > 0" class="result-category">
@@ -150,18 +147,47 @@
           <div class="w-8 h-8 rounded-md bg-accent-tint text-accent-ink flex items-center justify-center shrink-0">
             <span class="material-symbols-outlined icon-md" aria-hidden="true">{{ action.icon }}</span>
           </div>
-          <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-ink">
-              <template v-for="(seg, sIdx) in highlightSegments(action.name)" :key="sIdx">
-                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
-                <template v-else>{{ seg.text }}</template>
-              </template>
-            </p>
-            <p class="text-xs text-ink-2">{{ action.description }}</p>
+          <div
+            v-for="(track, index) in visibleTracks"
+            :key="'track-' + track.id"
+            :id="`palette-option-${getGlobalIndex('tracks', index)}`"
+            role="option"
+            :aria-selected="getGlobalIndex('tracks', index) === selectedIndex ? 'true' : 'false'"
+            :class="[
+              'result-item result-track flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+              getGlobalIndex('tracks', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+            ]"
+            @click="selectTrack(track)"
+          >
+            <div class="w-10 h-10 rounded-md bg-elevated border border-line shrink-0 flex items-center justify-center">
+              <AppIcon :name="ICONS.media.track" size="md" class="text-accent-ink" />
+            </div>
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium text-ink truncate">
+                <template v-for="(seg, sIdx) in highlightSegments(track.title)" :key="sIdx">
+                  <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+              <p class="text-xs text-ink-2 truncate">{{ track.artist }} · {{ track.album }}</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <AppBadge v-if="track.service" tone="neutral">{{ track.service }}</AppBadge>
+              <AppBadge v-if="track.quality" tone="accent">{{ track.quality }}</AppBadge>
+              <!-- Secondary pointer shortcut (keyboard equivalent: Shift+Enter);
+                   kept out of the accessibility tree to avoid nested-interactive inside role="option". -->
+              <span
+                class="btn btn--ghost btn--icon target-min inline-flex items-center justify-center"
+                title="Show in Library (Shift+Enter)"
+                aria-hidden="true"
+                data-testid="palette-show-in-library"
+                @click.stop="showInLibrary(track)"
+              >
+                <AppIcon :name="ICONS.nav.library" size="md" />
+              </span>
+            </div>
           </div>
-          <AppIcon :name="ICONS.nav.next" size="md" class="text-ink-3 shrink-0" />
         </div>
-      </div>
 
       <!-- Settings Results -->
       <div v-if="filteredSettings.length > 0" class="result-category">
@@ -181,14 +207,95 @@
           <div class="w-8 h-8 rounded-md bg-elevated text-ink-2 flex items-center justify-center shrink-0">
             <AppIcon :name="setting.icon" size="md" />
           </div>
-          <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-ink">
-              <template v-for="(seg, sIdx) in highlightSegments(setting.name)" :key="sIdx">
-                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
-                <template v-else>{{ seg.text }}</template>
-              </template>
-            </p>
-            <p class="text-xs text-ink-2">{{ setting.path }}</p>
+          <div
+            v-for="(action, index) in filteredActions"
+            :key="'action-' + action.id"
+            :id="`palette-option-${getGlobalIndex('actions', index)}`"
+            role="option"
+            :aria-selected="getGlobalIndex('actions', index) === selectedIndex ? 'true' : 'false'"
+            :class="[
+              'result-item result-action flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+              getGlobalIndex('actions', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+            ]"
+            @click="executeAction(action)"
+          >
+            <div class="w-8 h-8 rounded-md bg-accent-tint text-accent-ink flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined icon-md" aria-hidden="true">{{ action.icon }}</span>
+            </div>
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium text-ink">
+                <template v-for="(seg, sIdx) in highlightSegments(action.name)" :key="sIdx">
+                  <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+              <p class="text-xs text-ink-2">{{ action.description }}</p>
+            </div>
+            <AppIcon :name="ICONS.nav.next" size="md" class="text-ink-3 shrink-0" />
+          </div>
+        </div>
+
+        <!-- Settings Results -->
+        <div v-if="filteredSettings.length > 0" class="result-category" role="group" aria-labelledby="palette-heading-settings">
+          <div id="palette-heading-settings" role="presentation" class="px-5 py-2">
+            <span class="text-label-md font-semibold text-ink-3 uppercase">Settings</span>
+          </div>
+          <div
+            v-for="(setting, index) in filteredSettings"
+            :key="'setting-' + setting.id"
+            :id="`palette-option-${getGlobalIndex('settings', index)}`"
+            role="option"
+            :aria-selected="getGlobalIndex('settings', index) === selectedIndex ? 'true' : 'false'"
+            :class="[
+              'result-item result-setting flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+              getGlobalIndex('settings', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+            ]"
+            @click="openSetting(setting)"
+          >
+            <div class="w-8 h-8 rounded-md bg-elevated text-ink-2 flex items-center justify-center shrink-0">
+              <AppIcon :name="ICONS.nav.settings" size="md" />
+            </div>
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium text-ink">
+                <template v-for="(seg, sIdx) in highlightSegments(setting.name)" :key="sIdx">
+                  <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+              <p class="text-xs text-ink-2">{{ setting.path }}</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Navigation Results -->
+        <div v-if="filteredNav.length > 0" class="result-category" role="group" aria-labelledby="palette-heading-nav">
+          <div id="palette-heading-nav" role="presentation" class="px-5 py-2">
+            <span class="text-label-md font-semibold text-ink-3 uppercase">Navigation</span>
+          </div>
+          <div
+            v-for="(nav, index) in filteredNav"
+            :key="'nav-' + nav.id"
+            :id="`palette-option-${getGlobalIndex('nav', index)}`"
+            role="option"
+            :aria-selected="getGlobalIndex('nav', index) === selectedIndex ? 'true' : 'false'"
+            :class="[
+              'result-item result-nav flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+              getGlobalIndex('nav', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+            ]"
+            @click="navigate(nav)"
+          >
+            <div class="w-8 h-8 rounded-md bg-lowest border border-line text-ok flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined icon-md" aria-hidden="true">{{ nav.icon }}</span>
+            </div>
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium text-ink">
+                <template v-for="(seg, sIdx) in highlightSegments(nav.name)" :key="sIdx">
+                  <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+            </div>
+            <kbd class="keyboard-key keyboard-key-sm">{{ nav.shortcut }}</kbd>
           </div>
         </div>
       </div>
@@ -569,6 +676,12 @@ const totalResults = computed(() => {
          filteredSettings.value.length +
          filteredNav.value.length
 })
+
+const activeOptionId = computed(() => (
+  totalResults.value > 0 && selectedIndex.value >= 0 && selectedIndex.value < totalResults.value
+    ? `palette-option-${selectedIndex.value}`
+    : undefined
+))
 
 // FE-12: reveal the next page of track results.
 function showMoreTracks() {

@@ -35,13 +35,11 @@
             ></span>
           </div>
 
-          <div
-            v-else
+          <button
+            v-else-if="item.line.words.length === 0"
+            type="button"
             :ref="el => setItemRef(el, i)"
-            role="button"
-            tabindex="0"
             class="lyrics-line"
-            :class="{ 'lyrics-line--words': item.line.words.length > 0 }"
             :data-testid="`lyric-line-${item.index}`"
             :data-state="itemState(i, activeIndex, firstActiveIndex)"
             :aria-current="isActive(i) ? 'true' : undefined"
@@ -52,17 +50,30 @@
             @keydown.space.prevent="emit('seek', item.line.timeSec)"
           >
             <!-- Per-word/syllable fill (LY10, #181); no inline timings → line-level highlight -->
-            <p v-if="item.line.words.length === 0" class="lyrics-line__text">{{ item.line.text }}</p>
-            <p v-else class="lyrics-line__text">
-              <span
+            <span class="lyrics-line__text block">{{ item.line.text }}</span>
+          </button>
+
+          <div
+            v-else
+            :ref="el => setItemRef(el, i)"
+            class="lyrics-line lyrics-line--words"
+            :data-testid="`lyric-line-${item.index}`"
+            :data-state="itemState(i, activeIndex, firstActiveIndex)"
+            :aria-current="isActive(i) ? 'true' : undefined"
+            :dir="textDirection(item.line.text)"
+            :style="{ '--lyric-opacity': lyricOpacity(distanceToActive(i)) }"
+          >
+            <p class="lyrics-line__text">
+              <button
                 v-for="(word, wIdx) in item.line.words"
                 :key="wIdx"
+                type="button"
                 :data-testid="`lyric-word-${item.index}-${wIdx}`"
                 :data-word-start="word.startSec"
                 :class="['karaoke-word', wordClass(i, item, wIdx)]"
                 :style="wordStyle(i, item, wIdx)"
                 @click.stop="emit('seek', word.startSec)"
-                >{{ word.text }}</span>
+                >{{ word.text }}</button>
             </p>
           </div>
         </template>
@@ -339,6 +350,15 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
   outline-offset: 2px;
 }
 
+button.lyrics-line {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  text-align: inherit;
+  width: 100%;
+}
+
 .lyrics-line__text {
   margin: 0;
   overflow-wrap: anywhere;
@@ -348,6 +368,14 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
    filled left-to-right with the sung share (`--word-fill`), and pending words
    stay dim so the eye sees what is coming. */
 .karaoke-word {
+  appearance: none;
+  background-color: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  display: inline;
   white-space: pre-wrap;
   cursor: pointer;
   /* #850: sin transición de color. Al pasar de «activa» (color transparente
@@ -355,6 +383,12 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
      deja el texto semitransparente sin degradado: parpadeo al gris. El cambio
      de estado debe ser instantáneo; el barrido ya lo da `--word-fill`. */
   transition: none;
+}
+
+.karaoke-word:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 .karaoke-word--sung {

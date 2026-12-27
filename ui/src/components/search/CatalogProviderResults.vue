@@ -155,10 +155,14 @@
               <div
                 v-for="album in items(provider.albums)"
                 :key="album.id"
-                class="flex items-center gap-2 rounded-md border border-line bg-base p-2 text-left cursor-pointer hover:border-line-hover transition-colors"
+                class="relative flex items-center gap-2 rounded-md border border-line bg-base p-2 text-left cursor-pointer hover:border-line-hover transition-colors"
                 data-testid="catalog-album"
                 @click="emit('openAlbum', album, provider)"
               >
+                <StretchedButton
+                  :label="`Open album ${album.title} by ${album.artist || 'Unknown Artist'}`"
+                  rounded-class="rounded-md"
+                />
                 <TrackCover :src="album.cover_url" :alt="album.title" size-class="w-12 h-12" />
                 <span class="min-w-0 flex-1">
                   <span class="block text-sm font-medium text-ink truncate">{{ album.title }}</span>
@@ -168,7 +172,7 @@
                 <button
                   type="button"
                   :disabled="!provider.supports_download"
-                  class="btn btn--ghost btn--icon rounded-full target-min shrink-0"
+                  class="relative z-10 btn btn--ghost btn--icon rounded-full target-min shrink-0"
                   :title="downloadTitle(provider)"
                   :aria-label="downloadTitle(provider)"
                   data-testid="catalog-download-album"
@@ -239,7 +243,7 @@ import { formatServiceName } from '@/composables/useGlobalTasks'
  * resultados» (ADR-0010, decisión 5 y enmienda 6).
  */
 import TrackCover from '@/components/TrackCover.vue'
-import { AppBadge, AppIcon, EmptyState, ShellBanner } from '@/components/ui'
+import { AppBadge, AppIcon, EmptyState, ShellBanner, StretchedButton } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import { catalogCapabilityLabel, catalogDownloadTitle } from '@/utils/catalogCapability'
 import { catalogFailureLabel } from '@/utils/catalogFailure'
