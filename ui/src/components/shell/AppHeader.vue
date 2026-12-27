@@ -83,7 +83,6 @@
            que Ctrl/⌘+F. Tiene forma de campo para que se lea como búsqueda. -->
       <button
         type="button"
-        data-tour="search"
         data-testid="header-search"
         class="flex items-center gap-2 h-9 md:w-64 lg:w-80 xl:w-96 px-3 md:pl-3 md:pr-2 rounded-lg bg-surface border border-line hover:border-line-strong text-ink-2 hover:text-ink transition-colors"
         aria-label="Search"

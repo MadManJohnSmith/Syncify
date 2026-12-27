@@ -15,7 +15,6 @@ export interface NavItem {
   /** Prefijos de ruta que cuentan como esta sección (p. ej. /album/:id en Library). */
   prefixes?: string[]
   testid?: string
-  tour?: string
 }
 
 export interface NavGroup {
@@ -35,7 +34,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'collection',
     label: 'Collection',
     items: [
-      { to: '/library', label: 'Library', icon: ICONS.nav.library, prefixes: ['/library/', '/album/', '/artist/'], tour: 'library' },
+      { to: '/library', label: 'Library', icon: ICONS.nav.library, prefixes: ['/library/', '/album/', '/artist/'] },
       { to: '/playlists', label: 'Playlists', icon: ICONS.nav.playlists },
       { to: '/favorites', label: 'Favorites', icon: ICONS.nav.favorites, testid: 'nav-sidebar-favorites' },
       { to: '/reviews', label: 'Reviews', icon: ICONS.nav.reviews, testid: 'nav-sidebar-reviews' },
@@ -45,9 +44,9 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'transfer',
     label: 'Sync & Transfer',
     items: [
-      { to: '/downloads', label: 'Downloads', icon: ICONS.nav.downloads, tour: 'downloads' },
+      { to: '/downloads', label: 'Downloads', icon: ICONS.nav.downloads },
       { to: '/migration', label: 'Migrate', icon: ICONS.nav.migrate },
-      { to: '/accounts', label: 'Accounts', icon: ICONS.nav.accounts, tour: 'accounts' },
+      { to: '/accounts', label: 'Accounts', icon: ICONS.nav.accounts },
     ],
   },
   {
@@ -63,7 +62,7 @@ export const NAV_GROUPS: NavGroup[] = [
 /** Destinos de la barra de estado: no están en la barra lateral del diseño. */
 export const UTILITY_ITEMS: NavItem[] = [
   { to: '/logs', label: 'Logs', icon: ICONS.nav.logs, testid: 'nav-status-logs' },
-  { to: '/settings', label: 'Settings', icon: ICONS.nav.settings, testid: 'nav-sidebar-settings', tour: 'settings' },
+  { to: '/settings', label: 'Settings', icon: ICONS.nav.settings, testid: 'nav-sidebar-settings' },
 ]
 
 /** Pestañas de la barra inferior en ventanas estrechas; «More» abre el menú completo. */

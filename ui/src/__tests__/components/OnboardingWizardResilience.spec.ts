@@ -128,46 +128,27 @@ describe('OnboardingWizard Resilience & Determinism (TASK-62)', () => {
     })
   })
 
-  describe('Events and Persistence in App.vue', () => {
+  describe('Inline First-Run in App.vue', () => {
+    it('does not mount OnboardingWizard on startup even with zero accounts', async () => {
+      mockInvoke((cmd) => {
+        if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
+        if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
+        return []
+      })
 
-    it.each(['skip', 'complete'])(
-      'App.vue saves completion state in localStorage when OnboardingWizard emits @%s',
-      async (event) => {
-        mockInvoke((cmd) => {
-          if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
-          if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-          return []
-        })
-
-        const wrapper = mount(App, {
-          global: {
-            stubs: {
-              RouterView: true,
-              RouterLink: true,
-              OnboardingWizard: {
-                name: 'OnboardingWizard',
-                template: `<div class="stubbed-onboarding"><button class="btn-${event}" @click="$emit('${event}')">${event}</button></div>`,
-                emits: ['complete', 'skip'],
-              },
-            },
+      const wrapper = mount(App, {
+        global: {
+          stubs: {
+            RouterView: true,
+            RouterLink: true,
           },
-        })
-        await flushPromises()
+        },
+      })
+      await flushPromises()
 
-        // Force showOnboarding to true for testing handler
-        const vm = wrapper.vm as any
-        vm.showOnboarding = true
-        await wrapper.vm.$nextTick()
-
-        const button = wrapper.find(`.btn-${event}`)
-        expect(button.exists()).toBe(true)
-
-        await button.trigger('click')
-        await flushPromises()
-
-        expect(localStorage.getItem('syncify_onboarding_completed')).toBe('true')
-        expect(vm.showOnboarding).toBe(false)
-      },
-    )
+      expect(wrapper.findComponent(OnboardingWizard).exists()).toBe(false)
+      expect(wrapper.find('.onboarding-wizard').exists()).toBe(false)
+      wrapper.unmount()
+    })
   })
 })

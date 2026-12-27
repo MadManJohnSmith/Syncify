@@ -84,17 +84,51 @@
       <template v-else>
         <!-- L-19: primer arranque, sin cuentas ni pistas. -->
         <section v-if="showSetupChecklist" class="tp-card" aria-labelledby="setup-checklist-title" data-testid="setup-checklist">
-          <h2 id="setup-checklist-title" class="text-sm font-semibold text-ink">Set up your library</h2>
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <h2 id="setup-checklist-title" class="text-sm font-semibold text-ink">Set up your library</h2>
+                <span class="text-xs text-ink-2 tabular-nums" data-testid="setup-checklist-progress">{{ setupCompletedCount }} of {{ setupSteps.length }} completed</span>
+              </div>
+              <p class="text-xs text-ink-2 mt-0.5">Connect an account or add local tracks to get started.</p>
+            </div>
+            <button
+              type="button"
+              class="btn btn--compact btn--ghost shrink-0 text-ink-2 hover:text-ink"
+              aria-label="Dismiss setup checklist"
+              data-testid="setup-checklist-dismiss"
+              @click="dismissSetupChecklist"
+            >
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+              Dismiss
+            </button>
+          </div>
           <ol class="mt-3 tp-setup-grid gap-(--tp-gutter)">
-            <li v-for="(step, index) in SETUP_STEPS" :key="step.id">
+            <li v-for="(step, index) in setupSteps" :key="step.id">
               <button
                 type="button"
-                class="w-full h-full text-left p-3 rounded-lg border border-line hover:border-line-strong transition-colors"
+                class="w-full h-full text-left p-3 rounded-lg border transition-colors flex flex-col justify-between gap-2"
+                :class="step.done ? 'border-ok/40 bg-ok/5 hover:border-ok/60' : 'border-line hover:border-line-strong'"
                 :data-testid="`setup-${step.id}`"
+                :data-completed="String(step.done)"
                 @click="router.push(step.to)"
               >
-                <span class="block text-sm font-medium text-ink">{{ index + 1 }}. {{ step.title }}</span>
-                <span class="block text-xs text-ink-2 mt-1">{{ step.hint }}</span>
+                <div class="flex items-start justify-between gap-2">
+                  <span class="flex items-center gap-2 text-sm font-medium text-ink">
+                    <span
+                      class="material-symbols-outlined text-[18px] shrink-0"
+                      :class="step.done ? 'text-ok' : 'text-ink-3'"
+                      aria-hidden="true"
+                    >{{ step.done ? 'check_circle' : 'radio_button_unchecked' }}</span>
+                    <span>{{ index + 1 }}. {{ step.title }}</span>
+                  </span>
+                  <span
+                    class="text-[11px] font-medium px-2 py-0.5 rounded shrink-0"
+                    :class="step.done ? 'bg-ok/15 text-ok' : 'bg-surface text-ink-2'"
+                    :data-testid="`setup-${step.id}-status`"
+                  >{{ step.done ? 'Done' : 'Pending' }}</span>
+                </div>
+                <span class="block text-xs text-ink-2">{{ step.hint }}</span>
               </button>
             </li>
           </ol>
@@ -712,6 +746,7 @@ import { dashboardApi, type ListeningOverview, type ListeningTrack } from '@/api
 import { getPendingTrackIdentityReviews } from '@/api/trackIdentityReviews'
 import { listMetadataReviews } from '@/api/metadataReviews'
 import { getStorageStats, type StorageStats } from '@/api/storage'
+import { getDownloadSettings } from '@/api/settings'
 import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
@@ -895,14 +930,57 @@ const trackDelta = computed<number | null>(() => {
   return libraryStats.value.total_tracks - oldest.total_tracks
 })
 
-const SETUP_STEPS = [
-  { id: 'service', title: 'Connect a service', hint: 'Bring in your favorites and playlists.', to: '/accounts' },
-  { id: 'folder', title: 'Add a music folder', hint: 'Scan files you already have, under Accounts → Local Library.', to: '/accounts' },
-  { id: 'location', title: 'Choose a download location', hint: 'Decide where new downloads are saved.', to: '/settings?tab=general' },
-]
+const SETUP_CHECKLIST_DISMISSED_KEY = 'syncify.setupChecklistDismissed.v1'
+
+function readChecklistDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(SETUP_CHECKLIST_DISMISSED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+const setupChecklistDismissed = ref(readChecklistDismissed())
+const configuredDownloadPath = ref('')
+
+function dismissSetupChecklist() {
+  setupChecklistDismissed.value = true
+  try {
+    window.localStorage.setItem(SETUP_CHECKLIST_DISMISSED_KEY, 'true')
+  } catch {
+    /* private mode: keep dismissal in memory */
+  }
+}
+
+const setupSteps = computed(() => [
+  {
+    id: 'service',
+    title: 'Connect a service',
+    hint: 'Bring in your favorites and playlists.',
+    to: '/accounts',
+    done: accounts.value.length > 0,
+  },
+  {
+    id: 'folder',
+    title: 'Add a music folder',
+    hint: 'Scan files you already have, under Accounts → Local Library.',
+    to: '/accounts',
+    done: stats.value.totalTracks > 0,
+  },
+  {
+    id: 'location',
+    title: 'Choose a download location',
+    hint: 'Decide where new downloads are saved.',
+    to: '/settings?tab=general',
+    done: configuredDownloadPath.value.length > 0,
+  },
+])
+
+const setupCompletedCount = computed(() => setupSteps.value.filter(step => step.done).length)
+
 // Solo con lecturas buenas: un fallo al leer las cuentas no es «no hay cuentas».
 const showSetupChecklist = computed(() =>
-  accountsLoaded.value && accounts.value.length === 0 && stats.value.totalTracks === 0)
+  !setupChecklistDismissed.value && accountsLoaded.value && accounts.value.length === 0 && stats.value.totalTracks === 0)
 
 const identifiedCount = computed(() => metadataStats.value?.with_musicbrainz_id ?? 0)
 const identifiedPercent = computed(() => {
@@ -1452,10 +1530,21 @@ async function handleAutoResolveDuplicates() {
 const REFRESH_SKELETON_DELAY_MS = 4000
 const hasLoadedOnce = ref(false)
 
+async function loadDownloadLocation() {
+  try {
+    const settings = await getDownloadSettings()
+    configuredDownloadPath.value = typeof settings?.download_path === 'string'
+      ? settings.download_path.trim()
+      : ''
+  } catch {
+    configuredDownloadPath.value = ''
+  }
+}
+
 // Los paneles secundarios cargan en paralelo con las cifras principales y
 // cada uno lleva su propio error: ninguno retrasa ni tumba el refresco.
 function loadSecondaryPanels(keepPicks: boolean): Promise<unknown> {
-  return Promise.allSettled([loadReviews(), loadListening(), loadProviders(), loadDiscovery(keepPicks), resolveHistoryTracks()])
+  return Promise.allSettled([loadReviews(), loadListening(), loadProviders(), loadDiscovery(keepPicks), resolveHistoryTracks(), loadDownloadLocation()])
 }
 
 // L-18: a fast load never flashes the skeleton.
