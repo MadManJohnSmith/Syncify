@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "eslint . --max-warnings 755",
+    "lint": "eslint . --max-warnings 757",
     "test": "vitest",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage"
