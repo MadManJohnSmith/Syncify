@@ -201,50 +201,14 @@ pub fn create_http_client_with_timeout(timeout: Duration) -> Client {
     }
 }
 
-/// Helper to parse HTTP-date (IMF-fixdate / RFC 2822 / RFC 1123)
-fn parse_http_date_to_secs(date_str: &str) -> Option<i64> {
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(date_str) {
-        return Some(dt.timestamp());
-    }
-
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(date_str, "%a, %d %b %Y %H:%M:%S GMT")
-    {
-        return Some(naive.and_utc().timestamp());
-    }
-
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(date_str, "%d %b %Y %H:%M:%S GMT") {
-        return Some(naive.and_utc().timestamp());
-    }
-
-    None
-}
-
 /// Parses a `Retry-After` header value into a `Duration`.
 /// Supports integer seconds ("120") and HTTP-date ("Sun, 06 Nov 1994 08:49:37 GMT").
+///
+/// Delegates to the canonical parser in
+/// [`crate::services::http_retry::HttpRetryPolicy::parse_retry_after_header`].
 pub fn parse_retry_after(headers: &header::HeaderMap, now: SystemTime) -> Option<Duration> {
     let val_str = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
-    let trimmed = val_str.trim();
-
-    // 1. Try parsing integer seconds
-    if let Ok(seconds) = trimmed.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-
-    // 2. Try parsing HTTP-date
-    if let Some(target_secs) = parse_http_date_to_secs(trimmed) {
-        let now_secs = now
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-
-        if target_secs > now_secs {
-            return Some(Duration::from_secs((target_secs - now_secs) as u64));
-        } else {
-            return Some(Duration::from_secs(0));
-        }
-    }
-
-    None
+    crate::services::http_retry::HttpRetryPolicy::parse_retry_after_header(val_str, now)
 }
 
 /// Calculate exponential backoff with full jitter
@@ -542,6 +506,8 @@ mod tests {
 
     #[test]
     fn test_parse_retry_after_http_date() {
+        // Unix timestamp for "Sun, 06 Nov 1994 08:49:37 GMT".
+        const DATE_SECS: i64 = 784_111_777;
         // (valor de Retry-After, segundos respecto a la fecha, retardo esperado)
         let cases = [
             ("Sun, 06 Nov 1994 08:49:37 GMT", -30i64, 30u64),
@@ -555,8 +521,7 @@ mod tests {
             let mut headers = header::HeaderMap::new();
             headers.insert(header::RETRY_AFTER, header::HeaderValue::from_static(value));
 
-            let date_secs = parse_http_date_to_secs(value).unwrap();
-            let now = SystemTime::UNIX_EPOCH + Duration::from_secs((date_secs + now_offset) as u64);
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs((DATE_SECS + now_offset) as u64);
 
             assert_eq!(
                 parse_retry_after(&headers, now),

@@ -102,6 +102,182 @@ fn search_attempts() -> u32 {
     crate::services::network_settings::max_attempts(MAX_SEARCH_ATTEMPTS)
 }
 
+/// Espera exponencial acotada por los ajustes de red para un reintento de búsqueda.
+fn retry_delay(base_delay: Duration, attempt: u32) -> Duration {
+    crate::services::network_settings::delay(base_delay * 2u32.pow(attempt))
+}
+
+struct CatalogFetchOptions<'a> {
+    provider: &'a str,
+    rate_limit_key: &'a str,
+    target: &'a str,
+    failure_suffix: &'a str,
+    auth_rejected_phrase: &'a str,
+    retry_base_delay: Duration,
+}
+
+/// Bucle compartido de reintentos HTTP para los seis proveedores de búsqueda de catálogo.
+///
+/// Aplica el limitador compartido (`GLOBAL_RATE_LIMITER`), respeta `Retry-After` en 429,
+/// clasifica 401/403 (invocando `on_auth_expired`) y estados transitorios antes de leer
+/// el cuerpo, y reintenta lecturas truncadas del cuerpo dentro del mismo presupuesto.
+async fn fetch_with_retry<F, Fut, OnAuth, OnAuthFut>(
+    opts: &CatalogFetchOptions<'_>,
+    mut on_auth_expired: OnAuth,
+    mut send_request: F,
+) -> Result<String, CatalogSearchError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    OnAuth: FnMut() -> OnAuthFut,
+    OnAuthFut: Future<Output = ()>,
+{
+    let mut attempt = 0u32;
+
+    loop {
+        GLOBAL_RATE_LIMITER.acquire(opts.rate_limit_key).await;
+
+        let response = match send_request().await {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt + 1 < search_attempts() {
+                    let delay = retry_delay(opts.retry_base_delay, attempt);
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] {} {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                        opts.provider,
+                        opts.target,
+                        attempt + 1,
+                        search_attempts(),
+                        delay,
+                        error
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(CatalogSearchError::retryable(format!(
+                    "{} {} request failed after {} attempts: {}",
+                    opts.provider,
+                    opts.target,
+                    search_attempts(),
+                    error
+                )));
+            }
+        };
+
+        let status = response.status();
+        let headers = response.headers().clone();
+
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let retry_after = penalize_on_rate_limit(opts.rate_limit_key, status, &headers)
+                .await
+                .unwrap_or(DEFAULT_429_PENALTY);
+            if attempt + 1 < search_attempts() {
+                // La penalización del limitador compartido se respeta en
+                // el siguiente `acquire`; no se duerme dos veces.
+                attempt += 1;
+                tracing::warn!(
+                    "[catalog_search] {} {} rate limited (attempt {}/{}), retry after {:?}",
+                    opts.provider,
+                    opts.target,
+                    attempt,
+                    search_attempts(),
+                    retry_after
+                );
+                continue;
+            }
+            return Err(CatalogSearchError::rate_limited(
+                format!(
+                    "{} {} stayed rate limited after {} attempts",
+                    opts.provider,
+                    opts.target,
+                    search_attempts()
+                ),
+                retry_after,
+            ));
+        }
+
+        // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
+        // sesión caducada, no un fallo reintentable.
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            on_auth_expired().await;
+            return Err(CatalogSearchError::auth_expired(format!(
+                "{} {} {} (HTTP {})",
+                opts.provider, opts.target, opts.auth_rejected_phrase, status
+            )));
+        }
+
+        if is_transient_status(status) {
+            if attempt + 1 < search_attempts() {
+                let delay = retry_delay(opts.retry_base_delay, attempt);
+                attempt += 1;
+                tracing::warn!(
+                    "[catalog_search] {} {} transient status {} (attempt {}/{}), retrying in {:?}",
+                    opts.provider,
+                    opts.target,
+                    status,
+                    attempt + 1,
+                    search_attempts(),
+                    delay
+                );
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            return Err(CatalogSearchError::retryable(format!(
+                "{} {}{} failed with HTTP {} after {} attempts",
+                opts.provider,
+                opts.target,
+                opts.failure_suffix,
+                status,
+                search_attempts()
+            )));
+        }
+
+        // Un 200 con el cuerpo truncado es un fallo de transporte: se
+        // reintenta en vez de devolver la respuesta a medias.
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(error) => {
+                if attempt + 1 < search_attempts() {
+                    let delay = retry_delay(opts.retry_base_delay, attempt);
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] {} {} body read failed (attempt {}/{}), retrying in {:?}: {}",
+                        opts.provider,
+                        opts.target,
+                        attempt + 1,
+                        search_attempts(),
+                        delay,
+                        error
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(CatalogSearchError::retryable(format!(
+                    "{} {} response body failed after {} attempts: {}",
+                    opts.provider,
+                    opts.target,
+                    search_attempts(),
+                    error
+                )));
+            }
+        };
+
+        if status.is_success() {
+            return Ok(body);
+        }
+
+        return Err(CatalogSearchError::permanent(format!(
+            "{} {}{} failed with HTTP {}: {}",
+            opts.provider,
+            opts.target,
+            opts.failure_suffix,
+            status,
+            truncate_for_error(&body)
+        )));
+    }
+}
+
 /// Petición de página, independiente del proveedor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CatalogPageRequest {
@@ -779,10 +955,6 @@ impl QobuzCatalogProvider {
         *self.cached_token.lock().await = None;
     }
 
-    fn retry_delay(&self, attempt: u32) -> Duration {
-        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
-    }
-
     /// Petición GET con la política de T02: límite compartido, reintento
     /// acotado para 5xx/timeout/transporte, `Retry-After` para 429 y sin
     /// reintento para 401/403.
@@ -816,134 +988,34 @@ impl QobuzCatalogProvider {
         params: &[(&str, &str)],
     ) -> Result<String, CatalogSearchError> {
         let url = format!("{}/{}", self.base_url.trim_end_matches('/'), endpoint);
-        let mut attempt = 0u32;
+        let opts = CatalogFetchOptions {
+            provider: "Qobuz",
+            rate_limit_key: "qobuz",
+            target: endpoint,
+            failure_suffix: "",
+            auth_rejected_phrase: "rejected the account credentials",
+            retry_base_delay: self.retry_base_delay,
+        };
 
         // `track/search`, `album/search` y `artist/search` se autentican con
         // `X-App-Id` + `X-User-Auth-Token`, igual que `QobuzClient::search_track`;
         // no llevan `request_sig`. El adaptador no reescribe el cliente: solo
         // añade la paginación y la clasificación de estados que ese método no
         // expone.
-        loop {
-            GLOBAL_RATE_LIMITER.acquire("qobuz").await;
-
-            let response = self
-                .client
-                .get(&url)
-                .header("X-App-Id", &self.app_id)
-                .header("X-User-Auth-Token", token)
-                .header("User-Agent", crate::download::http_client::get_user_agent())
-                .query(params)
-                .send()
-                .await;
-
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] Qobuz {} transport failure (attempt {}/{}), retrying in {:?}: {}",
-                            endpoint,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "Qobuz {} request failed after {} attempts: {}",
-                        endpoint,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            let status = response.status();
-            let headers = response.headers().clone();
-
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = penalize_on_rate_limit("qobuz", status, &headers)
-                    .await
-                    .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < search_attempts() {
-                    // La penalización del limitador compartido se respeta en
-                    // el siguiente `acquire`; no se duerme dos veces.
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] Qobuz {} rate limited (attempt {}/{}), retry after {:?}",
-                        endpoint,
-                        attempt,
-                        search_attempts(),
-                        retry_after
-                    );
-                    continue;
-                }
-                return Err(CatalogSearchError::rate_limited(
-                    format!(
-                        "Qobuz {} stayed rate limited after {} attempts",
-                        endpoint,
-                        search_attempts()
-                    ),
-                    retry_after,
-                ));
-            }
-
-            let body = response.text().await.map_err(|error| {
-                CatalogSearchError::retryable(format!(
-                    "Failed to read the Qobuz {} response: {}",
-                    endpoint, error
-                ))
-            })?;
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-                self.forget_token().await;
-                // El cuerpo de un 401 puede repetir el token; solo se
-                // propaga el estado.
-                return Err(CatalogSearchError::auth_expired(format!(
-                    "Qobuz {} rejected the account credentials (HTTP {})",
-                    endpoint, status
-                )));
-            }
-
-            if is_transient_status(status) && attempt + 1 < search_attempts() {
-                let delay = self.retry_delay(attempt);
-                attempt += 1;
-                tracing::warn!(
-                    "[catalog_search] Qobuz {} transient status {} (attempt {}/{}), retrying in {:?}",
-                    endpoint,
-                    status,
-                    attempt + 1,
-                    search_attempts(),
-                    delay
-                );
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-
-            if is_transient_status(status) {
-                return Err(CatalogSearchError::retryable(format!(
-                    "Qobuz {} failed with HTTP {} after {} attempts",
-                    endpoint,
-                    status,
-                    search_attempts()
-                )));
-            }
-
-            return Err(CatalogSearchError::permanent(format!(
-                "Qobuz {} failed with HTTP {}: {}",
-                endpoint,
-                status,
-                truncate_for_error(&body)
-            )));
-        }
+        fetch_with_retry(
+            &opts,
+            || self.forget_token(),
+            || {
+                self.client
+                    .get(&url)
+                    .header("X-App-Id", &self.app_id)
+                    .header("X-User-Auth-Token", token)
+                    .header("User-Agent", crate::download::http_client::get_user_agent())
+                    .query(params)
+                    .send()
+            },
+        )
+        .await
     }
 
     async fn search_page(
@@ -1144,10 +1216,6 @@ impl SpotifyCatalogProvider {
         *self.cached_token.lock().await = None;
     }
 
-    fn retry_delay(&self, attempt: u32) -> Duration {
-        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
-    }
-
     /// `GET /search?type=…`: reintento acotado para 429/5xx/timeout, sin
     /// reintento para 401/403 (solo un re-login los arregla).
     async fn fetch_search_page(
@@ -1160,128 +1228,32 @@ impl SpotifyCatalogProvider {
         let url = format!("{}/search", self.base_url.trim_end_matches('/'));
         let limit = page.limit.to_string();
         let offset = page.offset.to_string();
-        let mut attempt = 0u32;
+        let opts = CatalogFetchOptions {
+            provider: "Spotify",
+            rate_limit_key: "spotify",
+            target: entity,
+            failure_suffix: "",
+            auth_rejected_phrase: "rejected the account credentials",
+            retry_base_delay: self.retry_base_delay,
+        };
 
-        loop {
-            GLOBAL_RATE_LIMITER.acquire("spotify").await;
-
-            let response = self
-                .client
-                .get(&url)
-                .bearer_auth(token)
-                .query(&[
-                    ("q", query),
-                    ("type", entity),
-                    ("limit", limit.as_str()),
-                    ("offset", offset.as_str()),
-                ])
-                .send()
-                .await;
-
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] Spotify {} transport failure (attempt {}/{}), retrying in {:?}: {}",
-                            entity,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "Spotify {} request failed after {} attempts: {}",
-                        entity,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            let status = response.status();
-            let headers = response.headers().clone();
-
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = penalize_on_rate_limit("spotify", status, &headers)
-                    .await
-                    .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < search_attempts() {
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] Spotify {} rate limited (attempt {}/{}), retry after {:?}",
-                        entity,
-                        attempt,
-                        search_attempts(),
-                        retry_after
-                    );
-                    continue;
-                }
-                return Err(CatalogSearchError::rate_limited(
-                    format!(
-                        "Spotify {} stayed rate limited after {} attempts",
-                        entity,
-                        search_attempts()
-                    ),
-                    retry_after,
-                ));
-            }
-
-            let body = response.text().await.map_err(|error| {
-                CatalogSearchError::retryable(format!(
-                    "Failed to read the Spotify {} response: {}",
-                    entity, error
-                ))
-            })?;
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-                self.forget_token().await;
-                return Err(CatalogSearchError::auth_expired(format!(
-                    "Spotify {} rejected the account credentials (HTTP {})",
-                    entity, status
-                )));
-            }
-
-            if is_transient_status(status) && attempt + 1 < search_attempts() {
-                let delay = self.retry_delay(attempt);
-                attempt += 1;
-                tracing::warn!(
-                    "[catalog_search] Spotify {} transient status {} (attempt {}/{}), retrying in {:?}",
-                    entity,
-                    status,
-                    attempt + 1,
-                    search_attempts(),
-                    delay
-                );
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-
-            if is_transient_status(status) {
-                return Err(CatalogSearchError::retryable(format!(
-                    "Spotify {} failed with HTTP {} after {} attempts",
-                    entity,
-                    status,
-                    search_attempts()
-                )));
-            }
-
-            return Err(CatalogSearchError::permanent(format!(
-                "Spotify {} failed with HTTP {}: {}",
-                entity,
-                status,
-                truncate_for_error(&body)
-            )));
-        }
+        fetch_with_retry(
+            &opts,
+            || self.forget_token(),
+            || {
+                self.client
+                    .get(&url)
+                    .bearer_auth(token)
+                    .query(&[
+                        ("q", query),
+                        ("type", entity),
+                        ("limit", limit.as_str()),
+                        ("offset", offset.as_str()),
+                    ])
+                    .send()
+            },
+        )
+        .await
     }
 
     async fn search_page(
@@ -1701,10 +1673,6 @@ impl TidalCatalogProvider {
         *self.cached_credentials.lock().await = None;
     }
 
-    fn retry_delay(&self, attempt: u32) -> Duration {
-        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
-    }
-
     /// Petición GET con la política de T02: límite compartido, reintento
     /// acotado para 5xx/timeout/transporte, `Retry-After` para 429 y sin
     /// reintento para 401/403.
@@ -1742,130 +1710,30 @@ impl TidalCatalogProvider {
         let url = format!("{}/{}", self.base_url.trim_end_matches('/'), path);
         let mut query: Vec<(&str, &str)> = params.to_vec();
         query.push(("countryCode", credentials.country_code.as_str()));
-        let mut attempt = 0u32;
+        let opts = CatalogFetchOptions {
+            provider: "Tidal",
+            rate_limit_key: "tidal",
+            target: entity,
+            failure_suffix: "",
+            auth_rejected_phrase: "rejected the account credentials",
+            retry_base_delay: self.retry_base_delay,
+        };
 
-        loop {
-            GLOBAL_RATE_LIMITER.acquire("tidal").await;
-
-            // Los endpoints de búsqueda de Tidal se autentican con el bearer
-            // del usuario, igual que `TidalClient::search_track`; el país es
-            // obligatorio para que el catálogo no mezcle regiones.
-            let response = self
-                .client
-                .get(&url)
-                .bearer_auth(&credentials.access_token)
-                .query(&query)
-                .send()
-                .await;
-
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] Tidal {} transport failure (attempt {}/{}), retrying in {:?}: {}",
-                            entity,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "Tidal {} request failed after {} attempts: {}",
-                        entity,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            let status = response.status();
-            let headers = response.headers().clone();
-
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = penalize_on_rate_limit("tidal", status, &headers)
-                    .await
-                    .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < search_attempts() {
-                    // La penalización del limitador compartido se respeta en
-                    // el siguiente `acquire`; no se duerme dos veces.
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] Tidal {} rate limited (attempt {}/{}), retry after {:?}",
-                        entity,
-                        attempt,
-                        search_attempts(),
-                        retry_after
-                    );
-                    continue;
-                }
-                return Err(CatalogSearchError::rate_limited(
-                    format!(
-                        "Tidal {} stayed rate limited after {} attempts",
-                        entity,
-                        search_attempts()
-                    ),
-                    retry_after,
-                ));
-            }
-
-            let body = response.text().await.map_err(|error| {
-                CatalogSearchError::retryable(format!(
-                    "Failed to read the Tidal {} response: {}",
-                    entity, error
-                ))
-            })?;
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-                self.forget_credentials().await;
-                // El cuerpo de un 401 puede repetir el token; solo se
-                // propaga el estado.
-                return Err(CatalogSearchError::auth_expired(format!(
-                    "Tidal {} rejected the account credentials (HTTP {})",
-                    entity, status
-                )));
-            }
-
-            if is_transient_status(status) && attempt + 1 < search_attempts() {
-                let delay = self.retry_delay(attempt);
-                attempt += 1;
-                tracing::warn!(
-                    "[catalog_search] Tidal {} transient status {} (attempt {}/{}), retrying in {:?}",
-                    entity,
-                    status,
-                    attempt + 1,
-                    search_attempts(),
-                    delay
-                );
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-
-            if is_transient_status(status) {
-                return Err(CatalogSearchError::retryable(format!(
-                    "Tidal {} failed with HTTP {} after {} attempts",
-                    entity,
-                    status,
-                    search_attempts()
-                )));
-            }
-
-            return Err(CatalogSearchError::permanent(format!(
-                "Tidal {} failed with HTTP {}: {}",
-                entity,
-                status,
-                truncate_for_error(&body)
-            )));
-        }
+        // Los endpoints de búsqueda de Tidal se autentican con el bearer
+        // del usuario, igual que `TidalClient::search_track`; el país es
+        // obligatorio para que el catálogo no mezcle regiones.
+        fetch_with_retry(
+            &opts,
+            || self.forget_credentials(),
+            || {
+                self.client
+                    .get(&url)
+                    .bearer_auth(&credentials.access_token)
+                    .query(&query)
+                    .send()
+            },
+        )
+        .await
     }
 
     async fn search_page(
@@ -2263,10 +2131,6 @@ impl DeezerCatalogProvider {
             .unwrap_or_else(|_| Client::new())
     }
 
-    fn retry_delay(&self, attempt: u32) -> Duration {
-        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
-    }
-
     /// Petición GET con la política de T02: límite compartido, reintento
     /// acotado para 5xx/timeout/transporte, `Retry-After` para 429 y sin
     /// reintento para 401/403.
@@ -2279,128 +2143,30 @@ impl DeezerCatalogProvider {
         let url = format!("{}/search/{}", self.base_url.trim_end_matches('/'), entity);
         let limit = page.limit.to_string();
         let offset = page.offset.to_string();
-        let mut attempt = 0u32;
+        let opts = CatalogFetchOptions {
+            provider: "Deezer",
+            rate_limit_key: "deezer",
+            target: entity,
+            failure_suffix: " search",
+            auth_rejected_phrase: "search rejected the request",
+            retry_base_delay: self.retry_base_delay,
+        };
 
-        loop {
-            GLOBAL_RATE_LIMITER.acquire("deezer").await;
-
-            let response = self
-                .client
-                .get(&url)
-                .query(&[
-                    ("q", query),
-                    ("limit", limit.as_str()),
-                    ("offset", offset.as_str()),
-                ])
-                .send()
-                .await;
-
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] Deezer {} transport failure (attempt {}/{}), retrying in {:?}: {}",
-                            entity,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "Deezer {} request failed after {} attempts: {}",
-                        entity,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            let status = response.status();
-            let headers = response.headers().clone();
-
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = penalize_on_rate_limit("deezer", status, &headers)
-                    .await
-                    .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < search_attempts() {
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] Deezer {} rate limited (attempt {}/{}), retry after {:?}",
-                        entity,
-                        attempt,
-                        search_attempts(),
-                        retry_after
-                    );
-                    continue;
-                }
-                return Err(CatalogSearchError::rate_limited(
-                    format!(
-                        "Deezer {} stayed rate limited after {} attempts",
-                        entity,
-                        search_attempts()
-                    ),
-                    retry_after,
-                ));
-            }
-
-            let body = response.text().await.map_err(|error| {
-                CatalogSearchError::retryable(format!(
-                    "Failed to read the Deezer {} response: {}",
-                    entity, error
-                ))
-            })?;
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
-            // La búsqueda pública no manda token, pero un 401/403 sigue siendo
-            // un rechazo de credenciales: se muestra como sesión y no se
-            // reintenta.
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-                return Err(CatalogSearchError::auth_expired(format!(
-                    "Deezer {} search rejected the request (HTTP {})",
-                    entity, status
-                )));
-            }
-
-            if is_transient_status(status) && attempt + 1 < search_attempts() {
-                let delay = self.retry_delay(attempt);
-                attempt += 1;
-                tracing::warn!(
-                    "[catalog_search] Deezer {} transient status {} (attempt {}/{}), retrying in {:?}",
-                    entity,
-                    status,
-                    attempt + 1,
-                    search_attempts(),
-                    delay
-                );
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-
-            if is_transient_status(status) {
-                return Err(CatalogSearchError::retryable(format!(
-                    "Deezer {} search failed with HTTP {} after {} attempts",
-                    entity,
-                    status,
-                    search_attempts()
-                )));
-            }
-
-            return Err(CatalogSearchError::permanent(format!(
-                "Deezer {} search failed with HTTP {}: {}",
-                entity,
-                status,
-                truncate_for_error(&body)
-            )));
-        }
+        fetch_with_retry(
+            &opts,
+            || async {},
+            || {
+                self.client
+                    .get(&url)
+                    .query(&[
+                        ("q", query),
+                        ("limit", limit.as_str()),
+                        ("offset", offset.as_str()),
+                    ])
+                    .send()
+            },
+        )
+        .await
     }
 
     async fn search_page(
@@ -2848,10 +2614,6 @@ impl SoundCloudCatalogProvider {
         *self.cached_token.lock().await = None;
     }
 
-    fn retry_delay(&self, attempt: u32) -> Duration {
-        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
-    }
-
     /// `GET /search/{entity}` con el token OAuth de la cuenta y la misma
     /// política de T02 que el resto de adaptadores.
     async fn fetch_search_page(
@@ -2864,149 +2626,31 @@ impl SoundCloudCatalogProvider {
         let url = format!("{}/{}", self.base_url.trim_end_matches('/'), endpoint);
         let limit = page.limit.to_string();
         let offset = page.offset.to_string();
-        let mut attempt = 0u32;
+        let opts = CatalogFetchOptions {
+            provider: "SoundCloud",
+            rate_limit_key: "soundcloud",
+            target: endpoint,
+            failure_suffix: " search",
+            auth_rejected_phrase: "rejected the account credentials",
+            retry_base_delay: self.retry_base_delay,
+        };
 
-        loop {
-            GLOBAL_RATE_LIMITER.acquire("soundcloud").await;
-
-            let response = self
-                .client
-                .get(&url)
-                .header("Authorization", format!("OAuth {}", token))
-                .query(&[
-                    ("q", query),
-                    ("limit", limit.as_str()),
-                    ("offset", offset.as_str()),
-                ])
-                .send()
-                .await;
-
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] SoundCloud {} transport failure (attempt {}/{}), retrying in {:?}: {}",
-                            endpoint,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "SoundCloud {} request failed after {} attempts: {}",
-                        endpoint,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            let status = response.status();
-            let headers = response.headers().clone();
-
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = penalize_on_rate_limit("soundcloud", status, &headers)
-                    .await
-                    .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < search_attempts() {
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] SoundCloud {} rate limited (attempt {}/{}), retry after {:?}",
-                        endpoint,
-                        attempt,
-                        search_attempts(),
-                        retry_after
-                    );
-                    continue;
-                }
-                return Err(CatalogSearchError::rate_limited(
-                    format!(
-                        "SoundCloud {} stayed rate limited after {} attempts",
-                        endpoint,
-                        search_attempts()
-                    ),
-                    retry_after,
-                ));
-            }
-
-            // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
-            // sesión caducada, no un fallo reintentable.
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-                self.forget_token().await;
-                return Err(CatalogSearchError::auth_expired(format!(
-                    "SoundCloud {} rejected the account credentials (HTTP {})",
-                    endpoint, status
-                )));
-            }
-
-            if is_transient_status(status) {
-                if attempt + 1 < search_attempts() {
-                    let delay = self.retry_delay(attempt);
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] SoundCloud {} transient status {} (attempt {}/{}), retrying in {:?}",
-                        endpoint,
-                        status,
-                        attempt + 1,
-                        search_attempts(),
-                        delay
-                    );
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
-                return Err(CatalogSearchError::retryable(format!(
-                    "SoundCloud {} search failed with HTTP {} after {} attempts",
-                    endpoint,
-                    status,
-                    search_attempts()
-                )));
-            }
-
-            // Un 200 con el cuerpo truncado es un fallo de transporte: se
-            // reintenta en vez de devolver la respuesta a medias.
-            let body = match response.text().await {
-                Ok(body) => body,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] SoundCloud {} body read failed (attempt {}/{}), retrying in {:?}: {}",
-                            endpoint,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "SoundCloud {} response body failed after {} attempts: {}",
-                        endpoint,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
-            return Err(CatalogSearchError::permanent(format!(
-                "SoundCloud {} search failed with HTTP {}: {}",
-                endpoint,
-                status,
-                truncate_for_error(&body)
-            )));
-        }
+        fetch_with_retry(
+            &opts,
+            || self.forget_token(),
+            || {
+                self.client
+                    .get(&url)
+                    .header("Authorization", format!("OAuth {}", token))
+                    .query(&[
+                        ("q", query),
+                        ("limit", limit.as_str()),
+                        ("offset", offset.as_str()),
+                    ])
+                    .send()
+            },
+        )
+        .await
     }
 
     async fn search_page(
@@ -3385,10 +3029,6 @@ impl AppleMusicCatalogProvider {
         *self.cached_credentials.lock().await = None;
     }
 
-    fn retry_delay(&self, attempt: u32) -> Duration {
-        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
-    }
-
     /// La página normalizada declara el límite realmente pedido a MusicKit, no
     /// el que el gateway aceptó: si se pidió 100 y la API solo sirve 25, la
     /// página se describe con 25.
@@ -3415,163 +3055,45 @@ impl AppleMusicCatalogProvider {
         );
         let limit = page.limit.to_string();
         let offset = page.offset.to_string();
-        let mut attempt = 0u32;
+        let opts = CatalogFetchOptions {
+            provider: "Apple Music",
+            rate_limit_key: "apple_music",
+            target: entity,
+            failure_suffix: "",
+            auth_rejected_phrase: "rejected the account credentials",
+            retry_base_delay: self.retry_base_delay,
+        };
 
         // `AppleMusicClient` solo expone `search_track` y devuelve `String` en
         // los fallos; el gateway necesita los tres tipos y la clasificación de
         // estados. Igual que el adaptador Qobuz, este brazo reutiliza la
         // costura y los tipos del servicio sin reescribir su cliente.
-        loop {
-            GLOBAL_RATE_LIMITER.acquire("apple_music").await;
-
-            let response = self
-                .client
-                .get(&url)
-                .header(
-                    "Authorization",
-                    format!("Bearer {}", credentials.developer_token),
-                )
-                .header("media-user-token", &credentials.music_user_token)
-                .header("Origin", "https://music.apple.com")
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                )
-                .query(&[
-                    ("term", query),
-                    ("types", entity),
-                    ("limit", limit.as_str()),
-                    ("offset", offset.as_str()),
-                ])
-                .send()
-                .await;
-
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] Apple Music {} transport failure (attempt {}/{}), retrying in {:?}: {}",
-                            entity,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "Apple Music {} request failed after {} attempts: {}",
-                        entity,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            let status = response.status();
-            let headers = response.headers().clone();
-
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                let retry_after = penalize_on_rate_limit("apple_music", status, &headers)
-                    .await
-                    .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < search_attempts() {
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] Apple Music {} rate limited (attempt {}/{}), retry after {:?}",
-                        entity,
-                        attempt,
-                        search_attempts(),
-                        retry_after
-                    );
-                    continue;
-                }
-                return Err(CatalogSearchError::rate_limited(
-                    format!(
-                        "Apple Music {} stayed rate limited after {} attempts",
-                        entity,
-                        search_attempts()
-                    ),
-                    retry_after,
-                ));
-            }
-
-            // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
-            // sesión caducada, no un fallo reintentable.
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-                self.forget_credentials().await;
-                return Err(CatalogSearchError::auth_expired(format!(
-                    "Apple Music {} rejected the account credentials (HTTP {})",
-                    entity, status
-                )));
-            }
-
-            if is_transient_status(status) {
-                if attempt + 1 < search_attempts() {
-                    let delay = self.retry_delay(attempt);
-                    attempt += 1;
-                    tracing::warn!(
-                        "[catalog_search] Apple Music {} transient status {} (attempt {}/{}), retrying in {:?}",
-                        entity,
-                        status,
-                        attempt + 1,
-                        search_attempts(),
-                        delay
-                    );
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
-                return Err(CatalogSearchError::retryable(format!(
-                    "Apple Music {} failed with HTTP {} after {} attempts",
-                    entity,
-                    status,
-                    search_attempts()
-                )));
-            }
-
-            // Un 200 con el cuerpo truncado es un fallo de transporte: se
-            // reintenta en vez de devolver la respuesta a medias.
-            let body = match response.text().await {
-                Ok(body) => body,
-                Err(error) => {
-                    if attempt + 1 < search_attempts() {
-                        let delay = self.retry_delay(attempt);
-                        attempt += 1;
-                        tracing::warn!(
-                            "[catalog_search] Apple Music {} body read failed (attempt {}/{}), retrying in {:?}: {}",
-                            entity,
-                            attempt + 1,
-                            search_attempts(),
-                            delay,
-                            error
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return Err(CatalogSearchError::retryable(format!(
-                        "Apple Music {} response body failed after {} attempts: {}",
-                        entity,
-                        search_attempts(),
-                        error
-                    )));
-                }
-            };
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
-            return Err(CatalogSearchError::permanent(format!(
-                "Apple Music {} failed with HTTP {}: {}",
-                entity,
-                status,
-                truncate_for_error(&body)
-            )));
-        }
+        fetch_with_retry(
+            &opts,
+            || self.forget_credentials(),
+            || {
+                self.client
+                    .get(&url)
+                    .header(
+                        "Authorization",
+                        format!("Bearer {}", credentials.developer_token),
+                    )
+                    .header("media-user-token", &credentials.music_user_token)
+                    .header("Origin", "https://music.apple.com")
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    )
+                    .query(&[
+                        ("term", query),
+                        ("types", entity),
+                        ("limit", limit.as_str()),
+                        ("offset", offset.as_str()),
+                    ])
+                    .send()
+            },
+        )
+        .await
     }
 
     async fn search_page(
@@ -5480,5 +5002,69 @@ mod tests {
             .await
             .expect_err("no account must fail");
         assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn qobuz_checks_401_before_body_and_retries_truncated_200_body() {
+        // 1) 401 with a truncated body must classify as AuthExpired immediately (1 hit).
+        let listener_401 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_401 = listener_401.local_addr().unwrap();
+        let hits_401 = Arc::new(AtomicUsize::new(0));
+        let hits_401_srv = hits_401.clone();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener_401.accept().await {
+                hits_401_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                // Advertise 100 bytes but close immediately without sending them.
+                let _ = stream
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 100\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let provider_401 = fixed_token_provider(format!("http://{}", addr_401));
+        let err = provider_401
+            .search_tracks(Some(7), "daft", page())
+            .await
+            .expect_err("401 with truncated body must fail as AuthExpired");
+        assert_eq!(err.kind, CatalogSearchErrorKind::AuthExpired);
+        assert_eq!(hits_401.load(Ordering::SeqCst), 1);
+
+        // 2) 200 with a truncated body must retry and succeed on the next attempt.
+        let listener_trunc = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_trunc = listener_trunc.local_addr().unwrap();
+        let hits_trunc = Arc::new(AtomicUsize::new(0));
+        let hits_trunc_srv = hits_trunc.clone();
+        tokio::spawn(async move {
+            for attempt in 0..2 {
+                if let Ok((mut stream, _)) = listener_trunc.accept().await {
+                    hits_trunc_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    if attempt == 0 {
+                        // Truncated 200 body: claims 500 bytes, sends only 5 then closes.
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{\"tra")
+                            .await;
+                    } else {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            TRACKS_FIXTURE.len(),
+                            TRACKS_FIXTURE
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                }
+            }
+        });
+
+        let provider_trunc = fixed_token_provider(format!("http://{}", addr_trunc));
+        let result = provider_trunc
+            .search_tracks(Some(7), "daft", page())
+            .await
+            .expect("truncated 200 body should retry and succeed");
+        assert_eq!(hits_trunc.load(Ordering::SeqCst), 2);
+        assert!(!result.items.is_empty());
     }
 }

@@ -1867,70 +1867,30 @@ impl QobuzClient {
             .as_ref()
             .ok_or("Not authenticated - call login() first")?;
 
-        let url = format!("{}/favorite/create", QOBUZ_API_BASE);
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
+        let url = format!("{}/favorite/create", self.base_url.trim_end_matches('/'));
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "qobuz",
+            operation: "Qobuz add_to_favorites",
+            error_prefix: "Add to favorites",
+            non_transient_format:
+                crate::services::http_retry::NonTransientErrorFormat::FailedWithStatus {
+                    prefix: "Add to favorites",
+                    max_bytes: 200,
+                },
+        };
 
-        for attempt in 0..max_attempts {
-            let response = self
-                .client
+        crate::services::http_retry::send_with_retry(&options, || {
+            self.client
                 .get(&url)
                 .header("X-User-Auth-Token", token)
                 .header("X-App-Id", &self.app_id)
                 .query(&[("track_ids", track_id)])
                 .send()
-                .await;
+        })
+        .await?;
 
-            match response {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        tracing::info!("Added track {} to Qobuz favorites", track_id);
-                        return Ok(());
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        // Rate limited or server error - retry
-                        let text = resp.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "Qobuz add_to_favorites attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        // Client error - don't retry
-                        let text = resp.text().await.unwrap_or_default();
-                        return Err(format!(
-                            "Add to favorites failed ({}): {}",
-                            status,
-                            &text[..text.len().min(200)]
-                        ));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "Qobuz add_to_favorites attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            // Exponential backoff: 500ms, 1s, 2s
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Add to favorites failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+        tracing::info!("Added track {} to Qobuz favorites", track_id);
+        Ok(())
     }
 
     /// Match a track from another service by metadata (fallback when no ISRC)
@@ -2254,5 +2214,52 @@ mod login_entitlement_contract_tests {
             QobuzClient::parse_qobuz_login(&browser_token_only),
             Ok(("fixture-token".into(), None))
         );
+    }
+
+    #[tokio::test]
+    async fn add_to_favorites_uses_base_url_and_retries_transient_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        tokio::spawn(async move {
+            for i in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    assert!(
+                        req.starts_with("GET /favorite/create?track_ids=12345 "),
+                        "unexpected request line: {req}"
+                    );
+                    let resp = if i == 0 {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let client = QobuzClient::new_with_token(
+            "test-app".to_string(),
+            "test-secret".to_string(),
+            "test-token".to_string(),
+        )
+        .with_base_url(format!("http://{}", addr));
+
+        client
+            .add_to_favorites("12345")
+            .await
+            .expect("should succeed against self.base_url after retrying 503");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }
