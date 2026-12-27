@@ -252,7 +252,7 @@ describe('StatusBar Background Processes popover actions', () => {
     expect(wrapper.find('.status-popover').exists()).toBe(false)
   })
 
-  it('retries the latest failed sync task via retryTask without navigating when retry succeeds', async () => {
+  it('retries failed sync tasks newest-first via retryTask without navigating when retry succeeds', async () => {
     const wrapper = await mountStatusBar()
     const { addTask, updateTask } = useGlobalTasks()
 
@@ -281,13 +281,14 @@ describe('StatusBar Background Processes popover actions', () => {
     await wrapper.find('.sync-status').trigger('click')
     await nextTick()
 
-    const actionButton = wrapper.find('.status-popover button.w-full')
+    const actionButton = wrapper.find('[data-testid="status-bar-retry-sync"]')
     expect(actionButton.text()).toBe('Retry Sync')
 
     await actionButton.trigger('click')
     await flushPromises()
 
-    expect(mockedSyncService).toHaveBeenCalledWith('qobuz', 4)
+    expect(mockedSyncService).toHaveBeenNthCalledWith(1, 'qobuz', 4)
+    expect(mockedSyncService).toHaveBeenNthCalledWith(2, 'tidal', 1)
     expect(routerPush).not.toHaveBeenCalled()
     expect(wrapper.find('.status-popover').exists()).toBe(false)
   })
@@ -311,7 +312,7 @@ describe('StatusBar Background Processes popover actions', () => {
     await wrapper.find('.sync-status').trigger('click')
     await nextTick()
 
-    const actionButton = wrapper.find('.status-popover button.w-full')
+    const actionButton = wrapper.find('[data-testid="status-bar-retry-sync"]')
     expect(actionButton.text()).toBe('Retry Sync')
 
     await actionButton.trigger('click')
@@ -339,7 +340,7 @@ describe('StatusBar Background Processes popover actions', () => {
     await wrapper.find('.sync-status').trigger('click')
     await nextTick()
 
-    const actionButton = wrapper.find('.status-popover button.w-full')
+    const actionButton = wrapper.find('[data-testid="status-bar-reconnect"]')
     expect(actionButton.text()).toBe('Reconnect in Accounts')
 
     await actionButton.trigger('click')
@@ -350,9 +351,9 @@ describe('StatusBar Background Processes popover actions', () => {
     expect(wrapper.find('.status-popover').exists()).toBe(false)
   })
 
-  it('falls back to /accounts when error state is caused by a failed non-sync background task', async () => {
+  it('shows only Dismiss when error state is caused by a failed non-sync background task', async () => {
     const wrapper = await mountStatusBar()
-    const { addTask } = useGlobalTasks()
+    const { addTask, allTasks } = useGlobalTasks()
 
     addTask({
       id: 'metadata-1',
@@ -367,14 +368,17 @@ describe('StatusBar Background Processes popover actions', () => {
     await wrapper.find('.sync-status').trigger('click')
     await nextTick()
 
-    const actionButton = wrapper.find('.status-popover button.w-full')
-    expect(actionButton.text()).toBe('Retry Sync')
+    expect(wrapper.find('[data-testid="status-bar-retry-sync"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="status-bar-reconnect"]').exists()).toBe(false)
+    const dismissButton = wrapper.find('[data-testid="status-bar-dismiss-failed"]')
+    expect(dismissButton.text()).toBe('Dismiss')
 
-    await actionButton.trigger('click')
+    await dismissButton.trigger('click')
     await flushPromises()
 
     expect(mockedSyncService).not.toHaveBeenCalled()
-    expect(routerPush).toHaveBeenCalledWith('/accounts')
+    expect(routerPush).not.toHaveBeenCalled()
+    expect(allTasks.value).toHaveLength(0)
     expect(wrapper.find('.status-popover').exists()).toBe(false)
   })
 })

@@ -3,6 +3,7 @@
  * Manages migration state and backend integration
  */
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
+import { formatActionError } from './useActionError'
 import { ref, reactive, computed, getCurrentInstance, onUnmounted } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriEvents } from '@/api/tauri';
@@ -564,14 +565,19 @@ export function useMigration() {
     // Migration schema/state audit (IN-5: exposed backend capability)
     const migrationAudit = ref<MigrationReport | null>(null);
     const isRunningAudit = ref(false);
+    const auditError = ref<string | null>(null);
 
     /** Run the migration schema/state audit shown in MigrationView. */
     async function runAudit(): Promise<MigrationReport | null> {
         if (isRunningAudit.value) return null;
         isRunningAudit.value = true;
+        auditError.value = null;
         try {
             migrationAudit.value = await runMigrationAudit();
             return migrationAudit.value;
+        } catch (err) {
+            auditError.value = formatActionError(err, 'Could not check migration database.');
+            throw err;
         } finally {
             isRunningAudit.value = false;
         }
@@ -581,6 +587,7 @@ export function useMigration() {
         // State
         migrationAudit,
         isRunningAudit,
+        auditError,
         isStartingMigration,
         isPreviewing,
         isSearching,

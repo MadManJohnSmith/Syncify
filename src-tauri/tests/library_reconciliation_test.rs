@@ -358,3 +358,459 @@ async fn test_library_physical_reconciliation_lifecycle() {
         vec![track3_file.to_str().unwrap()]
     );
 }
+
+async fn setup_reconciliation_schema(pool: &sqlx::SqlitePool) {
+    sqlx::query(
+        r#"
+        CREATE TABLE services (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            supports_download INTEGER DEFAULT 1
+        );
+        INSERT INTO services (id, name) VALUES (1, 'spotify'), (2, 'qobuz'), (3, 'tidal');
+
+        CREATE TABLE artists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL
+        );
+
+        CREATE TABLE albums (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            artist_id INTEGER,
+            cover_art_url TEXT
+        );
+
+        CREATE TABLE tracks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            album_id INTEGER,
+            isrc TEXT,
+            duration_ms INTEGER,
+            download_status TEXT
+        );
+
+        CREATE TABLE track_artists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_id INTEGER NOT NULL,
+            artist_id INTEGER NOT NULL,
+            role TEXT DEFAULT 'primary'
+        );
+
+        CREATE TABLE track_sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_id INTEGER NOT NULL,
+            service_id INTEGER NOT NULL,
+            service_track_id TEXT,
+            available INTEGER DEFAULT 1
+        );
+
+        CREATE TABLE downloads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_id INTEGER UNIQUE REFERENCES tracks(id),
+            source_service_id INTEGER REFERENCES services(id),
+            file_path TEXT NOT NULL,
+            file_format TEXT,
+            file_size_bytes INTEGER,
+            file_hash TEXT,
+            bit_depth INTEGER,
+            sample_rate INTEGER,
+            metadata_completeness INTEGER DEFAULT 0,
+            downloaded_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            effective_service TEXT,
+            effective_service_track_id TEXT
+        );
+
+        CREATE TABLE folder_settings (
+            id INTEGER PRIMARY KEY,
+            base_folder TEXT NOT NULL
+        );
+        "#,
+    )
+    .execute(pool)
+    .await
+    .expect("Failed to create reconciliation test schema");
+}
+
+fn write_minimal_flac_with_payload(path: &std::path::Path, payload_len: usize) {
+    let mut data = Vec::with_capacity(46 + payload_len);
+    data.extend_from_slice(b"fLaC");
+    data.extend_from_slice(&[0x00, 0x00, 0x00, 0x22]); // STREAMINFO header
+    data.extend_from_slice(&[0u8; 34]); // STREAMINFO body (34 bytes)
+    data.extend_from_slice(&[0x81, 0x00, 0x00, 0x00]); // PADDING header (last metadata block)
+    for i in 0..payload_len {
+        data.push(((i * 31 + 17) & 0xFF) as u8);
+    }
+    std::fs::write(path, &data).expect("Failed to write test FLAC file");
+}
+
+#[tokio::test]
+async fn test_reconcile_scopes_do_not_flag_tracked_files_as_orphans() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("Failed to connect to in-memory test database");
+    setup_reconciliation_schema(&pool).await;
+
+    let temp_root = TempDir::new().unwrap();
+    let music_dir = temp_root.path().join("Music");
+    let root_a = music_dir.join("RootA");
+    let root_b = music_dir.join("RootB");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+
+    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, ?)")
+        .bind(music_dir.to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let track_a_id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Track A') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let track_b_id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Track B') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let file_a = root_a.join("01 - Track A.flac");
+    let file_b = root_b.join("02 - Track B.flac");
+    let orphan_file = root_a.join("03 - True Orphan.flac");
+    write_minimal_flac_with_payload(&file_a, 1024);
+    write_minimal_flac_with_payload(&file_b, 1024);
+    write_minimal_flac_with_payload(&orphan_file, 1024);
+
+    let dl_a_id: i64 = sqlx::query_scalar(
+        "INSERT INTO downloads (track_id, source_service_id, file_path, file_format, file_size_bytes) VALUES (?, 2, ?, 'FLAC', 1070) RETURNING id",
+    )
+    .bind(track_a_id)
+    .bind(file_a.to_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let _dl_b_id: i64 = sqlx::query_scalar(
+        "INSERT INTO downloads (track_id, source_service_id, file_path, file_format, file_size_bytes) VALUES (?, 2, ?, 'FLAC', 1070) RETURNING id",
+    )
+    .bind(track_b_id)
+    .bind(file_b.to_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let expected_orphans = vec![orphan_file.to_str().unwrap().to_string()];
+
+    // 1. SelectedDownloadIds containing only dl_a_id must NOT flag file_b as an orphan
+    let report_selected_ids = perform_reconcile_library_physical_state(
+        &pool,
+        Some(ReconciliationOptions {
+            dry_run: true,
+            scope: ReconciliationScope::SelectedDownloadIds(vec![dl_a_id]),
+            missing_file_policy: MissingFilePolicy::ReportOnly,
+            orphan_policy: OrphanPolicy::ReportOnly,
+            staging_policy: StagingPolicy::ReportOnly,
+            confirm_delete: None,
+            base_folder_override: Some(music_dir.to_str().unwrap().to_string()),
+        }),
+    )
+    .await
+    .expect("SelectedDownloadIds reconciliation must succeed");
+    assert_eq!(
+        report_selected_ids.orphan_files, expected_orphans,
+        "SelectedDownloadIds must not flag tracked files outside the selected IDs as orphans"
+    );
+
+    // 2. Empty SelectedDownloadIds must still NOT flag any tracked files as orphans
+    let report_empty_ids = perform_reconcile_library_physical_state(
+        &pool,
+        Some(ReconciliationOptions {
+            dry_run: true,
+            scope: ReconciliationScope::SelectedDownloadIds(vec![]),
+            missing_file_policy: MissingFilePolicy::ReportOnly,
+            orphan_policy: OrphanPolicy::ReportOnly,
+            staging_policy: StagingPolicy::ReportOnly,
+            confirm_delete: None,
+            base_folder_override: Some(music_dir.to_str().unwrap().to_string()),
+        }),
+    )
+    .await
+    .expect("Empty SelectedDownloadIds reconciliation must succeed");
+    assert_eq!(
+        report_empty_ids.orphan_files, expected_orphans,
+        "Empty SelectedDownloadIds must not flag tracked files as orphans"
+    );
+
+    // 3. SelectedRoot(root_a) with parent base_folder_override must NOT flag tracked file_b in root_b
+    let report_selected_root = perform_reconcile_library_physical_state(
+        &pool,
+        Some(ReconciliationOptions {
+            dry_run: true,
+            scope: ReconciliationScope::SelectedRoot(root_a.to_str().unwrap().to_string()),
+            missing_file_policy: MissingFilePolicy::ReportOnly,
+            orphan_policy: OrphanPolicy::ReportOnly,
+            staging_policy: StagingPolicy::ReportOnly,
+            confirm_delete: None,
+            base_folder_override: Some(music_dir.to_str().unwrap().to_string()),
+        }),
+    )
+    .await
+    .expect("SelectedRoot reconciliation must succeed");
+    assert_eq!(
+        report_selected_root.orphan_files, expected_orphans,
+        "SelectedRoot must not flag tracked files outside the selected root as orphans"
+    );
+
+    // 4. All scope must detect only the true orphan
+    let report_all = perform_reconcile_library_physical_state(
+        &pool,
+        Some(ReconciliationOptions {
+            dry_run: true,
+            scope: ReconciliationScope::All,
+            missing_file_policy: MissingFilePolicy::ReportOnly,
+            orphan_policy: OrphanPolicy::ReportOnly,
+            staging_policy: StagingPolicy::ReportOnly,
+            confirm_delete: None,
+            base_folder_override: Some(music_dir.to_str().unwrap().to_string()),
+        }),
+    )
+    .await
+    .expect("All scope reconciliation must succeed");
+    assert_eq!(
+        report_all.orphan_files, expected_orphans,
+        "All scope must detect only the true orphan"
+    );
+}
+
+#[tokio::test]
+async fn test_reconcile_streaming_orphan_hash_and_unreadable_file_handling() {
+    use sha2::Digest;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("Failed to connect to in-memory test database");
+    setup_reconciliation_schema(&pool).await;
+
+    let temp_root = TempDir::new().unwrap();
+    let music_dir = temp_root.path().join("Music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+
+    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, ?)")
+        .bind(music_dir.to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let track_id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Large Orphan Track') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Create an orphan FLAC larger than 2 * 64 KiB so streaming hashing reads multiple chunks
+    let large_orphan = music_dir.join("01 - Large Orphan.flac");
+    write_minimal_flac_with_payload(&large_orphan, 150 * 1024);
+
+    // Embed explicit SYNCIFY_TRACK_ID Vorbis comment so reconciliation relinks it
+    let mut tag = metaflac::Tag::read_from_path(&large_orphan).expect("Read minimal FLAC tag");
+    tag.vorbis_comments_mut()
+        .set("SYNCIFY_TRACK_ID", vec![track_id.to_string()]);
+    tag.vorbis_comments_mut()
+        .set("SYNCIFY_AUDIO_SOURCE", vec!["Qobuz".to_string()]);
+    tag.save().expect("Save SYNCIFY_TRACK_ID tag to FLAC");
+
+    let expected_bytes = std::fs::read(&large_orphan).unwrap();
+    assert!(
+        expected_bytes.len() > 128 * 1024,
+        "Fixture must span multiple 64 KiB streaming chunks"
+    );
+    let expected_size = expected_bytes.len() as i64;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(&expected_bytes);
+    let expected_hash = format!("{:x}", hasher.finalize());
+
+    let report = perform_reconcile_library_physical_state(
+        &pool,
+        Some(ReconciliationOptions {
+            dry_run: false,
+            scope: ReconciliationScope::All,
+            missing_file_policy: MissingFilePolicy::ReportOnly,
+            orphan_policy: OrphanPolicy::RelinkIfExactIdentity,
+            staging_policy: StagingPolicy::ReportOnly,
+            confirm_delete: Some(false),
+            base_folder_override: Some(music_dir.to_str().unwrap().to_string()),
+        }),
+    )
+    .await
+    .expect("Reconciliation with exact SYNCIFY_TRACK_ID must succeed");
+
+    assert_eq!(report.relinked_orphans, 1);
+    assert!(report.failures.is_empty());
+
+    let (stored_hash, stored_size): (String, i64) =
+        sqlx::query_as("SELECT file_hash, file_size_bytes FROM downloads WHERE track_id = ?")
+            .bind(track_id)
+            .fetch_one(&pool)
+            .await
+            .expect("Relinked download row must exist");
+
+    assert_eq!(
+        stored_hash, expected_hash,
+        "Streaming SHA-256 must match full-file SHA-256"
+    );
+    assert_eq!(
+        stored_size, expected_size,
+        "Streaming byte count must match physical file size"
+    );
+
+    // Verify unreadable orphan files record a failure and do not abort scanning other orphans
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unreadable_orphan = music_dir.join("02 - Unreadable.flac");
+        let readable_orphan = music_dir.join("03 - Readable.flac");
+        write_minimal_flac_with_payload(&unreadable_orphan, 1024);
+        write_minimal_flac_with_payload(&readable_orphan, 1024);
+
+        std::fs::set_permissions(&unreadable_orphan, std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+
+        // Under Linux `unshare -rn` (used by CI for network-isolated tests), the process
+        // maps to UID 0 with CAP_DAC_OVERRIDE, so mode 0o000 does not block File::open.
+        let unreadable_enforced = std::fs::File::open(&unreadable_orphan).is_err();
+
+        let dry_report = perform_reconcile_library_physical_state(
+            &pool,
+            Some(ReconciliationOptions {
+                dry_run: true,
+                scope: ReconciliationScope::All,
+                missing_file_policy: MissingFilePolicy::ReportOnly,
+                orphan_policy: OrphanPolicy::ReportOnly,
+                staging_policy: StagingPolicy::ReportOnly,
+                confirm_delete: None,
+                base_folder_override: Some(music_dir.to_str().unwrap().to_string()),
+            }),
+        )
+        .await
+        .expect("Dry-run scan must complete despite unreadable orphan");
+
+        // Restore permissions so TempDir cleanup succeeds
+        std::fs::set_permissions(&unreadable_orphan, std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+
+        assert!(
+            dry_report
+                .ambiguous_orphans
+                .contains(&readable_orphan.to_str().unwrap().to_string()),
+            "Scan must continue processing readable orphans after an unreadable file"
+        );
+
+        if unreadable_enforced {
+            assert_eq!(
+                dry_report.failures.len(),
+                1,
+                "Unreadable orphan must append one failure"
+            );
+            assert!(
+                dry_report.failures[0].contains("Failed to read file"),
+                "Failure message must preserve 'Failed to read file' prefix: {}",
+                dry_report.failures[0]
+            );
+            assert!(
+                !dry_report
+                    .ambiguous_orphans
+                    .contains(&unreadable_orphan.to_str().unwrap().to_string()),
+                "Unreadable orphan must skip relink/ambiguous planning"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_reconcile_synthetic_multi_thousand_file_library() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("Failed to connect to in-memory test database");
+    setup_reconciliation_schema(&pool).await;
+
+    let temp_root = TempDir::new().unwrap();
+    let music_dir = temp_root.path().join("Music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+
+    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, ?)")
+        .bind(music_dir.to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    const TRACKED_COUNT: usize = 2_000;
+    let mut tx = pool.begin().await.unwrap();
+    for i in 0..TRACKED_COUNT {
+        let dir = music_dir.join(format!("Artist_{:02}", i % 40));
+        if i < 40 {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        let file_path = dir.join(format!("track_{:04}.flac", i));
+        std::fs::write(&file_path, b"fLaC").unwrap();
+
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Track {}", i))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format, file_size_bytes) VALUES (?, 2, ?, 'FLAC', 4)",
+        )
+        .bind(track_id)
+        .bind(file_path.to_str().unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    // Add 1 true orphan
+    let orphan_path = music_dir.join("orphan_track.flac");
+    write_minimal_flac_with_payload(&orphan_path, 512);
+
+    let start = std::time::Instant::now();
+    let report = perform_reconcile_library_physical_state(
+        &pool,
+        Some(ReconciliationOptions {
+            dry_run: true,
+            scope: ReconciliationScope::All,
+            missing_file_policy: MissingFilePolicy::ReportOnly,
+            orphan_policy: OrphanPolicy::ReportOnly,
+            staging_policy: StagingPolicy::ReportOnly,
+            confirm_delete: None,
+            base_folder_override: Some(music_dir.to_str().unwrap().to_string()),
+        }),
+    )
+    .await
+    .expect("Synthetic 2,000-file reconciliation must succeed");
+    let elapsed = start.elapsed();
+
+    eprintln!(
+        "[reconcile benchmark] files={} elapsed={:?}",
+        report.before_stats.physical_audio_files, elapsed
+    );
+
+    assert_eq!(
+        report.before_stats.physical_audio_files,
+        (TRACKED_COUNT + 1) as u64
+    );
+    assert_eq!(
+        report.orphan_files,
+        vec![orphan_path.to_str().unwrap().to_string()]
+    );
+    assert!(report.missing_files.is_empty());
+}

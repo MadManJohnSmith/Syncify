@@ -25,6 +25,7 @@ import type {
     TrackMerge,
     TrackMergeItem,
     TrackMergeItemAction,
+    TrackMergeSide,
     TrackMergeStatus,
 } from './types';
 
@@ -88,6 +89,7 @@ function normalizeTrack(raw: unknown): DuplicateTrack {
         genre: (rec.genre ?? null) as string | null,
         releaseYear: (rec.releaseYear ?? rec.release_year ?? null) as number | null,
         musicbrainzId: (rec.musicbrainzId ?? rec.musicbrainz_id ?? null) as string | null,
+        explicit: asBoolean(rec.explicit),
         downloadStatus: asString(rec.downloadStatus ?? rec.download_status, 'not_downloaded'),
         downloadQuality: (rec.downloadQuality ?? rec.download_quality ?? null) as string | null,
         sources: pickArray<unknown>(rec, ['sources']).map(normalizeSource),
@@ -142,6 +144,15 @@ function normalizeMergeItem(raw: unknown): TrackMergeItem {
     };
 }
 
+function normalizeMergeSide(raw: unknown): TrackMergeSide {
+    const rec = asRecord(raw) ?? {};
+    return {
+        title: (rec.title ?? null) as string | null,
+        artist: (rec.artist ?? null) as string | null,
+        album: (rec.album ?? null) as string | null,
+    };
+}
+
 function normalizeMerge(raw: unknown): TrackMerge {
     const rec = asRecord(raw) ?? {};
     return {
@@ -153,6 +164,8 @@ function normalizeMerge(raw: unknown): TrackMerge {
         status: normalizeMergeStatus(rec.status),
         createdAt: asString(rec.createdAt ?? rec.created_at),
         undoneAt: (rec.undoneAt ?? rec.undone_at ?? null) as string | null,
+        source: normalizeMergeSide(rec.source),
+        target: normalizeMergeSide(rec.target),
         items: pickArray<unknown>(rec, ['items']).map(normalizeMergeItem),
     };
 }
@@ -179,6 +192,7 @@ export async function getTrackMergeProposals(): Promise<MergeProposal[]> {
 /** Aplica los grupos confirmados, todos o ninguno; devuelve las filas plegadas. */
 export async function applyTrackMergeProposals(groups: MergeGroup[]): Promise<number> {
     const raw = await invokeCommand<unknown>('apply_track_merge_proposals', { groups });
+    invalidateLibraryPages('library-action');
     return asNumber(raw);
 }
 
@@ -203,6 +217,7 @@ export async function mergeTrackDuplicates(
         sourceTrackId,
         targetTrackId,
     });
+    invalidateLibraryPages('library-action');
     return normalizeMerge(raw);
 }
 
@@ -215,6 +230,7 @@ export async function getTrackMergeUndoBlockers(mergeId: number): Promise<string
 /** Deshace una fusión vigente (todo o nada). */
 export async function undoTrackMerge(mergeId: number): Promise<TrackMerge> {
     const raw = await invokeCommand<unknown>('undo_track_merge', { mergeId });
+    invalidateLibraryPages('library-action');
     return normalizeMerge(raw);
 }
 

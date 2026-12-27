@@ -22,6 +22,8 @@ pub struct MusicBrainzRecording {
     pub releases: Option<Vec<Release>>,
     pub genres: Option<Vec<MusicBrainzGenre>>,
     pub tags: Option<Vec<MusicBrainzGenre>>,
+    #[serde(default)]
+    pub isrcs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -229,10 +231,17 @@ use std::sync::RwLock;
 static MB_QUERY_CACHE: RwLock<Option<HashMap<String, Option<MusicBrainzRecording>>>> =
     RwLock::new(None);
 
+/// In-memory L1 cache for MusicBrainz recording detail lookups (`get_recording_details`)
+static MB_RECORDING_DETAIL_CACHE: RwLock<Option<HashMap<String, MusicBrainzRecordingDetail>>> =
+    RwLock::new(None);
+
 /// Clear MusicBrainz in-memory cache
 #[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`.
 pub fn clear_musicbrainz_cache() {
     if let Ok(mut guard) = MB_QUERY_CACHE.write() {
+        *guard = Some(HashMap::new());
+    }
+    if let Ok(mut guard) = MB_RECORDING_DETAIL_CACHE.write() {
         *guard = Some(HashMap::new());
     }
 }
@@ -313,6 +322,18 @@ fn mb_gate() -> std::sync::MutexGuard<'static, MbGate> {
 }
 
 /// Abre el enfriamiento de la puerta como lo haría un 503/429 real.
+/// Decisión de corazón de una fila que se va a borrar, llevada a la que queda.
+async fn adopt_merged_favorite(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    entity_type: &str,
+    source: i64,
+    target: i64,
+) -> Result<(), sqlx::Error> {
+    let mut conn = db.acquire().await?;
+    crate::services::library_dedup::adopt_favorite_choice(&mut conn, entity_type, source, target)
+        .await
+}
+
 #[cfg(test)]
 pub(crate) fn force_busy_cooldown_for_tests() {
     mb_gate().observe(true, std::time::Instant::now());
@@ -329,11 +350,20 @@ fn observe_mb_response(response: reqwest::Response) -> reqwest::Response {
     response
 }
 
+/// Outcome of a batch ISRC lookup, including whether MusicBrainz hit the
+/// 100-recording response limit and may have omitted valid matches.
+#[derive(Debug, Clone)]
+pub struct BatchIsrcLookupOutcome {
+    pub recordings: HashMap<String, MusicBrainzRecording>,
+    pub truncated: bool,
+}
+
 /// MusicBrainz API client with rate limiting and in-memory response caching
 pub struct MusicBrainzClient {
     client: Client,
     last_request: std::sync::Mutex<std::time::Instant>,
     db: Option<crate::db::DbPool>,
+    api_base: String,
 }
 
 impl MusicBrainzClient {
@@ -342,6 +372,7 @@ impl MusicBrainzClient {
             client: crate::download::http_client::create_http_client(),
             last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
             db: None,
+            api_base: MUSICBRAINZ_API_BASE.to_string(),
         }
     }
 
@@ -351,7 +382,23 @@ impl MusicBrainzClient {
             client: crate::download::http_client::create_http_client(),
             last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
             db: Some(db),
+            api_base: MUSICBRAINZ_API_BASE.to_string(),
         }
+    }
+
+    /// Create a client with persistent cache access and a custom API base URL (used in offline tests).
+    pub fn with_db_and_base_url(db: crate::db::DbPool, api_base: impl Into<String>) -> Self {
+        Self {
+            client: crate::download::http_client::create_http_client(),
+            last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
+            db: Some(db),
+            api_base: api_base.into().trim_end_matches('/').to_string(),
+        }
+    }
+
+    /// Cache key for a recording detail lookup (`get_recording_details`).
+    pub fn recording_detail_cache_key(mbid: &str) -> String {
+        format!("recording_detail:{}", mbid.trim())
     }
 
     /// Cache key for a recording lookup by ISRC (ISRC already trimmed by the caller).
@@ -468,6 +515,62 @@ impl MusicBrainzClient {
         }
     }
 
+    /// Read L2 recording detail cache after an L1 miss.
+    async fn read_persistent_detail_cache(&self, key: &str) -> Option<MusicBrainzRecordingDetail> {
+        let db = self.db.as_ref()?;
+        let row: Option<(Option<String>,)> = match sqlx::query_as(
+            "SELECT payload FROM mb_query_cache WHERE cache_key = ? AND kind = 'recording_detail'",
+        )
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::warn!(%error, "[MusicBrainz] Could not read persistent detail cache");
+                return None;
+            }
+        };
+        let payload = row?.0?;
+        match serde_json::from_str::<MusicBrainzRecordingDetail>(&payload) {
+            Ok(detail) => {
+                if let Ok(mut guard) = MB_RECORDING_DETAIL_CACHE.write() {
+                    let cache = guard.get_or_insert_with(HashMap::new);
+                    cache.insert(key.to_string(), detail.clone());
+                }
+                Some(detail)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "[MusicBrainz] Invalid persistent detail cache payload");
+                None
+            }
+        }
+    }
+
+    /// Persist a successful recording detail lookup into L2 (`kind = "recording_detail"`).
+    async fn write_persistent_detail_cache(&self, key: &str, detail: &MusicBrainzRecordingDetail) {
+        let Some(db) = self.db.as_ref() else { return };
+        let payload = match serde_json::to_string(detail) {
+            Ok(json) => json,
+            Err(error) => {
+                tracing::warn!(%error, "[MusicBrainz] Could not serialize detail cache payload");
+                return;
+            }
+        };
+        if let Err(error) = sqlx::query(
+            "INSERT INTO mb_query_cache (cache_key, kind, payload) VALUES (?, 'recording_detail', ?) \
+             ON CONFLICT(cache_key) DO UPDATE SET kind = excluded.kind, \
+             payload = excluded.payload, fetched_at = datetime('now')",
+        )
+        .bind(key)
+        .bind(payload)
+        .execute(db)
+        .await
+        {
+            tracing::warn!(%error, "[MusicBrainz] Could not write persistent detail cache");
+        }
+    }
+
     /// SQLite date modifier for the freshness window of the library-scoped
     /// MusicBrainz index (`mb_library_index`, migration 0094). Rows older than
     /// this — or rows whose ISRC is no longer present, after normalization, in
@@ -488,7 +591,7 @@ impl MusicBrainzClient {
               AND i.updated_at <= datetime('now')
               AND EXISTS (
                   SELECT 1 FROM tracks t
-                  WHERE UPPER(REPLACE(REPLACE(TRIM(t.isrc), '-', ''), ' ', '')) = i.isrc
+                  WHERE t.isrc IS NOT NULL AND t.isrc = i.isrc COLLATE NOCASE
               )
             "#,
         )
@@ -539,7 +642,7 @@ impl MusicBrainzClient {
             SELECT ?, ?, ?
             WHERE EXISTS (
                 SELECT 1 FROM tracks t
-                WHERE UPPER(REPLACE(REPLACE(TRIM(t.isrc), '-', ''), ' ', '')) = ?
+                WHERE t.isrc IS NOT NULL AND t.isrc = ? COLLATE NOCASE
             )
             ON CONFLICT(isrc) DO UPDATE SET
                 mbid = excluded.mbid,
@@ -610,7 +713,7 @@ impl MusicBrainzClient {
         // Use recording query with ISRC instead of /isrc/ endpoint
         let url = format!(
             "{}/recording?query=isrc:{}&fmt=json",
-            MUSICBRAINZ_API_BASE, trimmed_isrc
+            self.api_base, trimmed_isrc
         );
 
         tracing::debug!("MusicBrainz lookup: {}", url);
@@ -666,38 +769,126 @@ impl MusicBrainzClient {
         Ok(result)
     }
 
-    /// Batch lookup recordings by multiple ISRCs in one request
-    /// Returns a map of ISRC -> MusicBrainzRecording
+    /// Batch lookup recordings by multiple ISRCs in one request.
+    /// Returns a map of normalized ISRC -> MusicBrainzRecording.
     pub async fn batch_lookup_by_isrc(
         &self,
         isrcs: &[String],
     ) -> Result<std::collections::HashMap<String, MusicBrainzRecording>, String> {
-        use std::collections::HashMap;
+        self.batch_lookup_by_isrc_with_status(isrcs)
+            .await
+            .map(|outcome| outcome.recordings)
+    }
+
+    /// Batch lookup recordings by multiple ISRCs with L1, L2, and L3 caching.
+    /// Keys the returned map by normalized ISRC and reports whether the HTTP
+    /// response hit the 100-recording limit (`truncated = true`).
+    pub async fn batch_lookup_by_isrc_with_status(
+        &self,
+        isrcs: &[String],
+    ) -> Result<BatchIsrcLookupOutcome, String> {
+        use std::collections::HashSet;
 
         if isrcs.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(BatchIsrcLookupOutcome {
+                recordings: HashMap::new(),
+                truncated: false,
+            });
+        }
+
+        let mut result: HashMap<String, MusicBrainzRecording> = HashMap::new();
+        let mut uncached: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for raw_isrc in isrcs {
+            let trimmed = raw_isrc.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized = Self::normalize_isrc(trimmed);
+            if normalized.is_empty() || !seen.insert(normalized.clone()) {
+                continue;
+            }
+
+            let norm_key = Self::isrc_cache_key(&normalized);
+            let raw_key = if trimmed != normalized {
+                Some(Self::isrc_cache_key(trimmed))
+            } else {
+                None
+            };
+
+            // L1 check
+            let l1_hit: Option<Option<MusicBrainzRecording>> =
+                if let Ok(guard) = MB_QUERY_CACHE.read() {
+                    guard.as_ref().and_then(|c| {
+                        c.get(&norm_key)
+                            .cloned()
+                            .or_else(|| raw_key.as_ref().and_then(|rk| c.get(rk).cloned()))
+                    })
+                } else {
+                    None
+                };
+
+            if let Some(cached) = l1_hit {
+                if let Some(rec) = cached {
+                    result.insert(normalized, rec);
+                }
+                continue;
+            }
+
+            // L2 check
+            let l2_hit = match self.read_persistent_cache(&norm_key, "isrc").await {
+                Some(hit) => Some(hit),
+                None => match raw_key.as_deref() {
+                    Some(rk) => self.read_persistent_cache(rk, "isrc").await,
+                    None => None,
+                },
+            };
+
+            if let Some(cached) = l2_hit {
+                if let Some(rec) = cached {
+                    result.insert(normalized, rec);
+                }
+                continue;
+            }
+
+            // L3 check (library-scoped index; deliberately not promoted to L1/L2)
+            if let Some(indexed) = self.read_library_index(&normalized).await {
+                result.insert(normalized, indexed);
+                continue;
+            }
+
+            uncached.push(normalized);
+        }
+
+        if uncached.is_empty() {
+            return Ok(BatchIsrcLookupOutcome {
+                recordings: result,
+                truncated: false,
+            });
         }
 
         self.rate_limit().await?;
 
         // Build OR query: isrc:(ISRC1 OR ISRC2 OR ISRC3 ...)
-        let isrc_query = isrcs
-            .iter()
-            .map(|i| i.as_str())
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let isrc_query = uncached.join(" OR ");
 
         let url = format!(
             "{}/recording?query=isrc:({})&fmt=json&limit=100",
-            MUSICBRAINZ_API_BASE,
+            self.api_base,
             urlencoding::encode(&isrc_query)
         );
 
-        tracing::debug!("MusicBrainz batch lookup: {} ISRCs", isrcs.len());
+        tracing::debug!(
+            "MusicBrainz batch lookup: {} uncached ISRCs ({} requested)",
+            uncached.len(),
+            isrcs.len()
+        );
 
         let response = self
             .client
             .get(&url)
+            .header("User-Agent", USER_AGENT)
             .send()
             .await
             .map(observe_mb_response)
@@ -715,18 +906,46 @@ impl MusicBrainzClient {
             .await
             .map_err(|e| format!("Failed to parse MusicBrainz response: {}", e))?;
 
-        // Build map of ISRC -> Recording
-        // Note: MusicBrainz doesn't return ISRC in the response, so we need to match by querying
-        // For now, we'll return all recordings and let caller match them
-        let mut result = HashMap::new();
-        if let Some(recordings) = data.recordings {
-            for recording in recordings {
-                // Store by recording ID for now - caller will need to match ISRCs
-                result.insert(recording.id.clone(), recording);
+        let recordings = data.recordings.unwrap_or_default();
+        let truncated = recordings.len() >= 100;
+        let uncached_set: HashSet<&str> = uncached.iter().map(|s| s.as_str()).collect();
+        let mut matched_in_batch: HashMap<String, MusicBrainzRecording> = HashMap::new();
+
+        for recording in recordings {
+            if let Some(rec_isrcs) = &recording.isrcs {
+                for rec_isrc in rec_isrcs {
+                    let norm = Self::normalize_isrc(rec_isrc);
+                    if uncached_set.contains(norm.as_str()) && !matched_in_batch.contains_key(&norm)
+                    {
+                        matched_in_batch.insert(norm, recording.clone());
+                    }
+                }
             }
         }
 
-        Ok(result)
+        for (norm, recording) in matched_in_batch {
+            let cache_key = Self::isrc_cache_key(&norm);
+            set_cached_musicbrainz_recording(&cache_key, Some(recording.clone()));
+            self.write_persistent_cache(&cache_key, "isrc", &Some(recording.clone()))
+                .await;
+            self.index_library_recording(&norm, &recording).await;
+            result.insert(norm, recording);
+        }
+
+        if !truncated {
+            for norm in &uncached {
+                if !result.contains_key(norm) {
+                    let cache_key = Self::isrc_cache_key(norm);
+                    set_cached_musicbrainz_recording(&cache_key, None);
+                    self.write_persistent_cache(&cache_key, "isrc", &None).await;
+                }
+            }
+        }
+
+        Ok(BatchIsrcLookupOutcome {
+            recordings: result,
+            truncated,
+        })
     }
 
     /// Search for recordings by title and artist with L1 and optional L2 caching
@@ -824,18 +1043,44 @@ impl MusicBrainzClient {
         Ok(list)
     }
 
-    /// Get detailed recording info including genres, length and ISRCs
+    /// Get detailed recording info including genres, length and ISRCs (with L1 and L2 caching)
     pub async fn get_recording_details(
         &self,
         mbid: &str,
     ) -> Result<MusicBrainzRecordingDetail, String> {
-        if mbid.is_empty() {
+        let trimmed_mbid = mbid.trim();
+        if trimmed_mbid.is_empty() {
             return Err("Empty MBID".to_string());
+        }
+
+        let cache_key = Self::recording_detail_cache_key(trimmed_mbid);
+
+        // L1 check
+        let cached_l1 = if let Ok(guard) = MB_RECORDING_DETAIL_CACHE.read() {
+            guard.as_ref().and_then(|c| c.get(&cache_key).cloned())
+        } else {
+            None
+        };
+        if let Some(detail) = cached_l1 {
+            tracing::debug!(
+                "[MusicBrainz] Reusing cached recording detail for MBID {}",
+                trimmed_mbid
+            );
+            return Ok(detail);
+        }
+
+        // L2 check
+        if let Some(detail) = self.read_persistent_detail_cache(&cache_key).await {
+            tracing::debug!(
+                "[MusicBrainz] Reusing persistent recording detail for MBID {}",
+                trimmed_mbid
+            );
+            return Ok(detail);
         }
 
         let url = format!(
             "{}/recording/{}?inc=genres+isrcs&fmt=json",
-            MUSICBRAINZ_API_BASE, mbid
+            self.api_base, trimmed_mbid
         );
 
         let mut last_err = String::new();
@@ -843,12 +1088,27 @@ impl MusicBrainzClient {
             self.rate_limit().await?;
             tracing::debug!("MusicBrainz detail lookup (attempt {}): {}", attempt, url);
 
-            match self.client.get(&url).send().await.map(observe_mb_response) {
+            match self
+                .client
+                .get(&url)
+                .header("User-Agent", USER_AGENT)
+                .send()
+                .await
+                .map(observe_mb_response)
+            {
                 Ok(response) if response.status().is_success() => {
-                    return response
+                    let detail = response
                         .json::<MusicBrainzRecordingDetail>()
                         .await
-                        .map_err(|e| format!("Failed to parse MusicBrainz response: {}", e));
+                        .map_err(|e| format!("Failed to parse MusicBrainz response: {}", e))?;
+
+                    if let Ok(mut guard) = MB_RECORDING_DETAIL_CACHE.write() {
+                        let cache = guard.get_or_insert_with(HashMap::new);
+                        cache.insert(cache_key.clone(), detail.clone());
+                    }
+                    self.write_persistent_detail_cache(&cache_key, &detail)
+                        .await;
+                    return Ok(detail);
                 }
                 Ok(response) => {
                     let status = response.status();
@@ -1167,6 +1427,10 @@ impl MusicBrainzClient {
                 )
                 .await;
 
+                if let Err(error) = adopt_merged_favorite(db, "artist", ghost_id, target_id).await {
+                    tracing::warn!("resolve_ghost_artists: favorite choice lost: {}", error);
+                }
+
                 let _ = crate::db::write_or_log(
                     "resolve_ghost_artists",
                     sqlx::query("DELETE FROM artists WHERE id = ?")
@@ -1267,11 +1531,13 @@ impl MusicBrainzClient {
         db: &sqlx::SqlitePool,
         only: Option<i64>,
     ) -> Result<StubAlbumHydrationReport, String> {
+        use crate::services::library_dedup;
+
         let mut report = StubAlbumHydrationReport::default();
 
-        let stub_albums: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        let stub_albums: Vec<StubAlbumRow> = sqlx::query_as(
             r#"
-            SELECT a.id, a.title, a.release_date, a.cover_art_url, a.spotify_id, a.qobuz_id, a.tidal_id, a.upc
+            SELECT a.id, a.title, a.release_date, a.upc, a.musicbrainz_id
             FROM albums a
             WHERE (a.is_favorite = 1 OR ?1 IS NOT NULL)
               AND a.id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
@@ -1281,7 +1547,7 @@ impl MusicBrainzClient {
               AND a.id NOT IN (SELECT album_id FROM track_album_links)
               AND (?1 IS NULL OR a.id = ?1)
             ORDER BY a.id
-            "#
+            "#,
         )
         .bind(only)
         .fetch_all(db)
@@ -1293,8 +1559,7 @@ impl MusicBrainzClient {
         // Copia verificada, una por pasada y solo si hay algo que ligar.
         let mut backed_up: Option<bool> = None;
 
-        for (stub_id, stub_title, rel_date, cover_url, spot_id, qob_id, tid_id, upc) in stub_albums
-        {
+        for (stub_id, stub_title, rel_date, upc, stored_mbid) in stub_albums {
             let clean_upc = upc
                 .as_deref()
                 .map(|u| u.trim_start_matches('0'))
@@ -1326,56 +1591,15 @@ impl MusicBrainzClient {
             if let (Some((target_id,)), Some(_)) = (target_populated, only) {
                 report.same_album_id = Some(target_id);
             } else if let Some((target_id,)) = target_populated {
-                let _ = crate::db::write_or_log(
-                    "hydrate_stub_albums",
-                    sqlx::query(
-                        r#"
-                    UPDATE albums
-                    SET is_favorite = 1,
-                        favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP),
-                        spotify_id = COALESCE(spotify_id, ?),
-                        qobuz_id = COALESCE(qobuz_id, ?),
-                        tidal_id = COALESCE(tidal_id, ?),
-                        upc = COALESCE(upc, ?),
-                        cover_art_url = COALESCE(cover_art_url, ?)
-                    WHERE id = ?
-                    "#,
-                    )
-                    .bind(spot_id)
-                    .bind(qob_id)
-                    .bind(tid_id)
-                    .bind(upc)
-                    .bind(cover_url)
-                    .bind(target_id)
-                    .execute(db),
-                )
-                .await;
-
-                let _ = crate::db::write_or_log("hydrate_stub_albums", sqlx::query(
-                    "INSERT OR IGNORE INTO album_artists (album_id, artist_id) SELECT ?, artist_id FROM album_artists WHERE album_id = ?"
-                )
-                .bind(target_id)
-                .bind(stub_id)
-                .execute(db)
-                )
-                .await;
-
-                let _ = crate::db::write_or_log(
-                    "hydrate_stub_albums",
-                    sqlx::query("DELETE FROM album_artists WHERE album_id = ?")
-                        .bind(stub_id)
-                        .execute(db),
-                )
-                .await;
-                let _ = crate::db::write_or_log(
-                    "hydrate_stub_albums",
-                    sqlx::query("DELETE FROM albums WHERE id = ?")
-                        .bind(stub_id)
-                        .execute(db),
-                )
-                .await;
-
-                report.duplicate_stubs_merged += 1;
+                // Nada se borra sin copia verificada de la base.
+                if !ensure_stub_backup(db, &mut backed_up).await {
+                    continue;
+                }
+                match library_dedup::link_empty_album(db, stub_id, target_id).await {
+                    Ok(()) => report.duplicate_stubs_merged += 1,
+                    Err(library_dedup::DedupError::Stale) => {}
+                    Err(error) => return Err(error.to_string()),
+                }
             } else {
                 let artist_name_row: Option<(String,)> = sqlx::query_as(
                     r#"
@@ -1392,26 +1616,37 @@ impl MusicBrainzClient {
 
                 let artist_name = artist_name_row.map(|r| r.0).unwrap_or_default();
 
-                let searched = if let Some(u) = clean_upc {
-                    self.search_release_by_barcode(u).await
-                } else {
-                    self.search_release_by_title_and_artist(&stub_title, &artist_name)
-                        .await
-                };
-                // Con un solo álbum, un fallo de red no se disfraza de «no hay
-                // lanzamiento»; la pasada de todos sigue con el siguiente.
-                let mb_release = match searched {
-                    Ok(found) => found,
-                    Err(e) if only.is_some() => return Err(e),
-                    Err(_) => None,
+                // Un álbum sin UPC que ya sabe su lanzamiento de MusicBrainz
+                // se rellena con ese, sin volver a adivinar por el título.
+                let stored = stored_mbid
+                    .filter(|id| !has_upc && FieldValidator::is_valid_musicbrainz_id(id));
+                let found = match stored {
+                    Some(id) => Some((id, None, None)),
+                    None => {
+                        let searched = if let Some(u) = clean_upc {
+                            self.search_release_by_barcode(u).await
+                        } else {
+                            self.search_release_by_title_and_artist(&stub_title, &artist_name)
+                                .await
+                        };
+                        // Con un solo álbum, un fallo de red no se disfraza de
+                        // «no hay lanzamiento»; la pasada de todos sigue.
+                        match searched {
+                            Ok(found) => found.map(|r| (r.id, r.date, r.release_group)),
+                            Err(e) if only.is_some() => return Err(e),
+                            Err(_) => None,
+                        }
+                    }
                 };
 
-                if let Some(rel) = mb_release {
-                    let detail = match self.get_release_with_tracks(&rel.id).await {
+                if let Some((release_id, search_date, search_group)) = found {
+                    let detail = match self.get_release_with_tracks(&release_id).await {
                         Err(e) if only.is_some() => return Err(e),
                         other => other,
                     };
                     if let Ok(Some(full_rel)) = detail {
+                        let release_group = search_group.or(full_rel.release_group);
+                        let release_date = search_date.or(full_rel.date);
                         let mut inserted_for_album = 0;
                         if let Some(media_list) = full_rel.media {
                             for medium in media_list {
@@ -1490,13 +1725,12 @@ impl MusicBrainzClient {
                                             .await;
                                         }
 
-                                        let mb_track_genre = rel
-                                            .release_group
+                                        let mb_track_genre = release_group
                                             .as_ref()
                                             .and_then(|rg| rg.genres.as_ref())
                                             .and_then(|g| g.first().map(|g| g.name.as_str()))
                                             .or_else(|| {
-                                                rel.release_group
+                                                release_group
                                                     .as_ref()
                                                     .and_then(|rg| rg.tags.as_ref())
                                                     .and_then(|t| {
@@ -1508,7 +1742,7 @@ impl MusicBrainzClient {
                                             );
 
                                         let effective_rel_date =
-                                            rel_date.as_deref().or(rel.date.as_deref());
+                                            rel_date.as_deref().or(release_date.as_deref());
                                         let effective_track_year =
                                             effective_rel_date.and_then(|d| {
                                                 d.get(..4).and_then(|y| y.parse::<i32>().ok())
@@ -1551,13 +1785,14 @@ impl MusicBrainzClient {
                         }
 
                         if inserted_for_album > 0 {
-                            let rel_mbid = if FieldValidator::is_valid_musicbrainz_id(&rel.id) {
-                                Some(rel.id.as_str())
+                            let rel_mbid = if FieldValidator::is_valid_musicbrainz_id(&release_id) {
+                                Some(release_id.as_str())
                             } else {
                                 None
                             };
 
-                            let effective_rel_date = rel_date.as_deref().or(rel.date.as_deref());
+                            let effective_rel_date =
+                                rel_date.as_deref().or(release_date.as_deref());
                             let _ = crate::db::write_or_log("hydrate_stub_albums", sqlx::query("UPDATE albums SET musicbrainz_id = COALESCE(?, musicbrainz_id), release_date = COALESCE(release_date, ?), total_tracks = ? WHERE id = ?")
                                 .bind(rel_mbid)
                                 .bind(effective_rel_date)
@@ -1891,6 +2126,26 @@ mod mb_gate_tests {
     }
 }
 
+type StubAlbumRow = (i64, String, Option<String>, Option<String>, Option<String>);
+
+/// Copia verificada de la base, una por pasada. `false` si no se pudo.
+async fn ensure_stub_backup(db: &sqlx::SqlitePool, backed_up: &mut Option<bool>) -> bool {
+    use crate::services::orphan_albums::{backup_and_verify, backup_path_beside};
+
+    if let Some(done) = *backed_up {
+        return done;
+    }
+    let copied = match backup_path_beside(db, "stub_album_link").await {
+        Some(target) => backup_and_verify(db, &target).await,
+        None => Err("no database file to back up".to_string()),
+    };
+    if let Err(error) = &copied {
+        tracing::warn!(%error, "stub albums left unlinked: no verified backup");
+    }
+    *backed_up = Some(copied.is_ok());
+    copied.is_ok()
+}
+
 /// Qué pasó con un stub con UPC en la pasada de todos.
 #[derive(Debug, PartialEq, Eq)]
 enum UpcStub {
@@ -1907,7 +2162,6 @@ async fn link_stub_by_upc(
     backed_up: &mut Option<bool>,
 ) -> Result<UpcStub, String> {
     use crate::services::library_dedup::{self, DedupError, UpcTwinClass};
-    use crate::services::orphan_albums::{backup_and_verify, backup_path_beside};
 
     let candidate = {
         let mut conn = db
@@ -1927,21 +2181,7 @@ async fn link_stub_by_upc(
         (UpcTwinClass::Linkable, Some(twin)) => twin.id,
         _ => return Ok(UpcStub::LeftForReview),
     };
-    let safe = match *backed_up {
-        Some(done) => done,
-        None => {
-            let copied = match backup_path_beside(db, "stub_album_link").await {
-                Some(target) => backup_and_verify(db, &target).await,
-                None => Err("no database file to back up".to_string()),
-            };
-            if let Err(error) = &copied {
-                tracing::warn!(%error, "stub albums left unlinked: no verified backup");
-            }
-            *backed_up = Some(copied.is_ok());
-            copied.is_ok()
-        }
-    };
-    if !safe {
+    if !ensure_stub_backup(db, backed_up).await {
         return Ok(UpcStub::LeftForReview);
     }
     match library_dedup::link_empty_upc_album(db, stub_id, twin).await {
@@ -1951,7 +2191,7 @@ async fn link_stub_by_upc(
     }
 }
 
-/// El álbum con pistas al que se une un stub: por UPC, o por título igual
+/// El álbum con pistas al que se une un stub: por UPC, o por título y artista
 /// cuando `upc_only` es falso (la pasada de todos los stubs). L-75.
 async fn stub_merge_target(
     db: &sqlx::SqlitePool,
@@ -1985,11 +2225,13 @@ async fn stub_merge_target(
     } else if upc_only {
         None
     } else {
-        sqlx::query_as(
+        // Sin UPC, el título solo no identifica: además comparte artista, no
+        // tiene ids de proveedor distintos y es el único así.
+        let twins: Vec<(i64,)> = sqlx::query_as(
             r#"
-            SELECT a.id FROM albums a
-            WHERE a.id != ?
-              AND LOWER(a.title) = LOWER(?)
+            SELECT a.id FROM albums a JOIN albums s ON s.id = ?1
+            WHERE a.id != s.id
+              AND LOWER(a.title) = LOWER(?2)
               AND a.id IN (
                   SELECT DISTINCT t.album_id FROM tracks t
                   WHERE t.album_id IS NOT NULL
@@ -1998,14 +2240,33 @@ async fn stub_merge_target(
                         WHERE tm.source_track_id = t.id AND tm.status = 'applied'
                     )
               )
-            LIMIT 1
+              AND EXISTS (
+                  SELECT 1 FROM album_artists mine
+                  JOIN album_artists theirs ON theirs.artist_id = mine.artist_id
+                  JOIN artists ar ON ar.id = mine.artist_id
+                  WHERE mine.album_id = s.id AND theirs.album_id = a.id
+                    AND LOWER(TRIM(ar.name)) <> 'various artists'
+              )
+              AND (NULLIF(s.spotify_id, '') IS NULL OR NULLIF(a.spotify_id, '') IS NULL
+                   OR s.spotify_id = a.spotify_id)
+              AND (NULLIF(s.tidal_id, '') IS NULL OR NULLIF(a.tidal_id, '') IS NULL
+                   OR s.tidal_id = a.tidal_id)
+              AND (NULLIF(s.qobuz_id, '') IS NULL OR NULLIF(a.qobuz_id, '') IS NULL
+                   OR s.qobuz_id = a.qobuz_id)
+              AND (NULLIF(s.musicbrainz_id, '') IS NULL OR NULLIF(a.musicbrainz_id, '') IS NULL
+                   OR s.musicbrainz_id = a.musicbrainz_id)
+            LIMIT 2
             "#,
         )
         .bind(stub_id)
         .bind(stub_title)
-        .fetch_optional(db)
+        .fetch_all(db)
         .await
-        .unwrap_or(None)
+        .unwrap_or_default();
+        match twins.as_slice() {
+            [twin] => Some(*twin),
+            _ => None,
+        }
     }
 }
 
@@ -2098,7 +2359,17 @@ mod stub_album_link_tests {
             super::stub_merge_target(&db, same_title, "Greatest Hits", None, true).await,
             None
         );
-        // La pasada de todos los stubs sí une por título (comportamiento previo).
+        // Sin artista en común, la pasada de todos tampoco une por título.
+        assert_eq!(
+            super::stub_merge_target(&db, same_title, "Greatest Hits", None, false).await,
+            None
+        );
+        for sql in [
+            "INSERT INTO artists (id, name) VALUES (1, 'Band')",
+            "INSERT INTO album_artists (album_id, artist_id) SELECT id, 1 FROM albums",
+        ] {
+            sqlx::query(sql).execute(&db).await.expect(sql);
+        }
         assert_eq!(
             super::stub_merge_target(&db, same_title, "Greatest Hits", None, false).await,
             Some((populated,))
@@ -2258,6 +2529,71 @@ mod stub_album_link_tests {
 
         assert_eq!(report.duplicate_stubs_merged, 0);
         assert_eq!(album_ids(&db).await, [1, 2, 3]);
+    }
+
+    /// Un favorito vacío sin UPC (2) y un álbum con pistas del mismo título (1).
+    async fn title_pair(db: &sqlx::SqlitePool, second_artist: &str) {
+        for sql in [
+            "INSERT INTO artists (id, name) VALUES (1, 'Band'), (2, 'Other')",
+            "INSERT INTO albums (id, title) VALUES (1, 'Hits')",
+            "INSERT INTO tracks (title, album_id) VALUES ('t', 1)",
+            "INSERT INTO albums (id, title, is_favorite, qobuz_id) VALUES (2, 'Hits', 1, 'q2')",
+            "INSERT INTO album_artists (album_id, artist_id) VALUES (1, 1)",
+        ] {
+            run(db, sql).await;
+        }
+        run(
+            db,
+            &format!("INSERT INTO album_artists (album_id, artist_id) VALUES (2, {second_artist})"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn la_pasada_une_por_titulo_solo_el_mismo_artista_y_con_copia() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(dir.path()).await;
+        title_pair(&db, "1").await;
+
+        let report = MusicBrainzClient::new()
+            .hydrate_stub_albums(&db)
+            .await
+            .unwrap();
+
+        assert_eq!(report.duplicate_stubs_merged, 1);
+        assert_eq!(album_ids(&db).await, [1]);
+        let kept: (bool, Option<String>) =
+            sqlx::query_as("SELECT is_favorite, qobuz_id FROM albums WHERE id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(kept, (true, Some("q2".to_string())));
+        let copies = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".db.bak"))
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[tokio::test]
+    async fn la_pasada_no_une_por_titulo_otro_artista_ni_sin_copia() {
+        let dir = tempfile::tempdir().unwrap();
+        let other_artist = file_db(dir.path()).await;
+        title_pair(&other_artist, "2").await;
+        let no_file = crate::db::test_migrated_memory_pool().await;
+        title_pair(&no_file, "1").await;
+        // Sin red: MusicBrainz responde «ocupado» al momento.
+        super::force_busy_cooldown_for_tests();
+
+        for db in [&other_artist, &no_file] {
+            let report = MusicBrainzClient::new()
+                .hydrate_stub_albums(db)
+                .await
+                .unwrap();
+            assert_eq!(report.duplicate_stubs_merged, 0);
+            assert_eq!(album_ids(db).await, [1, 2]);
+        }
     }
 
     /// L-75: un álbum cuyas pistas están todas plegadas en otras (fusión

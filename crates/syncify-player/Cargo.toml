@@ -3,6 +3,12 @@ name = "syncify-player"
 version = "0.1.0"
 edition = "2021"
 description = "Motor de reproducción local nativo de Syncify (rodio + symphonia). Sin GStreamer ni WebKit en el camino de audio."
+# Las pruebas de `tests/` se agrupan en una suite (`tests/suites/player.rs`).
+autotests = false
+
+[[test]]
+name = "player"
+path = "tests/suites/player.rs"
 
 [dependencies]
 rodio = { version = "0.23.0", features = [
