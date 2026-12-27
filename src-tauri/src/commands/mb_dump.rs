@@ -57,6 +57,21 @@ pub fn validate_safe_mb_dump_path_with_bases(
     target_path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
+    let raw_target = target_path.to_string_lossy();
+    if raw_target.starts_with("\\\\") || raw_target.starts_with("//") {
+        let is_verbatim_disk = raw_target.len() >= 7
+            && raw_target.starts_with("\\\\?\\")
+            && raw_target.as_bytes()[4].is_ascii_alphabetic()
+            && raw_target.as_bytes()[5] == b':'
+            && (raw_target.as_bytes()[6] == b'\\' || raw_target.as_bytes()[6] == b'/');
+        if !is_verbatim_disk {
+            return Err(
+                "Access denied: MusicBrainz dump path cannot be a network or device path"
+                    .to_string(),
+            );
+        }
+    }
+
     if !target_path.is_absolute()
         || target_path
             .components()
@@ -70,6 +85,22 @@ pub fn validate_safe_mb_dump_path_with_bases(
 
     if crate::commands::tools::is_protected_system_path(target_path) {
         return Err("Access denied: this is a protected system folder".to_string());
+    }
+
+    if allowed_bases.is_empty() {
+        return Err("Access denied: no allowed folders are set".to_string());
+    }
+
+    let lexical_allowed = allowed_bases.iter().any(|base| {
+        target_path.starts_with(base)
+            || std::fs::canonicalize(base)
+                .map(|canon_base| target_path.starts_with(canon_base))
+                .unwrap_or(false)
+    });
+    if !lexical_allowed {
+        return Err(
+            "Access denied: MusicBrainz dump is outside allowed user directories".to_string(),
+        );
     }
 
     let file_name = target_path

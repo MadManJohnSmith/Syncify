@@ -89,6 +89,13 @@ impl Resolve for SsrfSafeDnsResolver {
     }
 }
 
+/// Attach the shared strict SSRF redirect policy and DNS rebinding resolver.
+pub(crate) fn apply_ssrf_guards(builder: ClientBuilder) -> ClientBuilder {
+    builder
+        .redirect(ssrf_safe_redirect_policy(OutboundUrlPolicy::strict()))
+        .dns_resolver(Arc::new(SsrfSafeDnsResolver::strict()))
+}
+
 /// Custom redirect policy that validates every redirect target against the
 /// shared SSRF URL guard and caps total redirect hops.
 fn ssrf_safe_redirect_policy(policy: OutboundUrlPolicy) -> reqwest::redirect::Policy {

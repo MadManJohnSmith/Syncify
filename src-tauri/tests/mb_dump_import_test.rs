@@ -391,4 +391,17 @@ fn validate_safe_mb_dump_path_enforces_confinement_and_archive_policy() {
             "unexpected error: {protected_err}"
         );
     }
+
+    for unc in [
+        r"\\attacker\share\mbdump.tar.bz2",
+        "//attacker/share/mbdump.tar.bz2",
+    ] {
+        let unc_err =
+            validate_safe_mb_dump_path_with_bases(std::path::Path::new(unc), &allowed_bases)
+                .expect_err("network/UNC path must be rejected before filesystem metadata");
+        assert!(
+            unc_err.contains("network or device path"),
+            "unexpected error for {unc}: {unc_err}"
+        );
+    }
 }
