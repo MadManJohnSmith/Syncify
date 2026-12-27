@@ -1738,6 +1738,7 @@ fn main() {
             commands::plan_disambiguation_repair,
             commands::cancel_disambiguation_plan,
             commands::execute_disambiguation_repair,
+            commands::cancel_disambiguation_repair,
             commands::plan_uuid_rename_revert,
             commands::execute_uuid_rename_revert,
             commands::get_recovery_audit_summary,

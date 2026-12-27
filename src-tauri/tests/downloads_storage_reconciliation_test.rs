@@ -514,3 +514,104 @@ async fn test_integrity_audit_detects_orphans_and_resolves() {
         "Second run must purge 0 files"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_reconcile_downloads_from_storage_spawn_blocking_and_streaming_hash() {
+    use sha2::Digest;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    setup_test_schema(&pool).await;
+
+    let temp_root = TempDir::new().unwrap();
+    let music_dir = temp_root.path().join("Music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+    let music_dir_str = music_dir.to_str().unwrap().to_string();
+
+    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, ?)")
+        .bind(&music_dir_str)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Seed two tracks: one already tracked, one exact-identity orphan (> 64 KiB)
+    let tracked_id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Tracked Song') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let orphan_id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Orphan Song') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let tracked_path = music_dir.join("01 - Tracked Song.flac");
+    create_test_flac(&tracked_path, None, "Tracked Song", "Artist");
+    sqlx::query(
+        "INSERT INTO downloads (track_id, source_service_id, file_path, file_format, file_size_bytes) VALUES (?, 2, ?, 'FLAC', 2048)",
+    )
+    .bind(tracked_id)
+    .bind(tracked_path.to_str().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Build an orphan FLAC > 128 KiB with explicit SYNCIFY_TRACK_ID
+    let orphan_path = music_dir.join("02 - Orphan Song.flac");
+    let mut data = Vec::with_capacity(46 + 140 * 1024);
+    data.extend_from_slice(b"fLaC");
+    data.extend_from_slice(&[0x00, 0x00, 0x00, 0x22]);
+    data.extend_from_slice(&[0u8; 34]);
+    data.extend_from_slice(&[0x81, 0x00, 0x00, 0x00]);
+    for i in 0..(140 * 1024) {
+        data.push(((i * 13 + 7) & 0xFF) as u8);
+    }
+    std::fs::write(&orphan_path, &data).unwrap();
+
+    let mut tag = metaflac::Tag::read_from_path(&orphan_path).expect("Read orphan FLAC");
+    tag.vorbis_comments_mut()
+        .set("SYNCIFY_TRACK_ID", vec![orphan_id.to_string()]);
+    tag.vorbis_comments_mut()
+        .set("SYNCIFY_AUDIO_SOURCE", vec!["Qobuz".to_string()]);
+    tag.save().expect("Save SYNCIFY_TRACK_ID tag");
+
+    let expected_bytes = std::fs::read(&orphan_path).unwrap();
+    let expected_size = expected_bytes.len() as i64;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(&expected_bytes);
+    let expected_hash = format!("{:x}", hasher.finalize());
+
+    // Mirror reconcile_downloads_from_storage's spawn_blocking + Handle::current().block_on offload
+    let db_clone = pool.clone();
+    let dir_clone = music_dir_str.clone();
+    let runtime = tokio::runtime::Handle::current();
+    let res = tokio::task::spawn_blocking(move || {
+        runtime.block_on(perform_reconcile_downloads_from_storage(
+            &db_clone,
+            Some(dir_clone),
+        ))
+    })
+    .await
+    .expect("spawn_blocking task must not panic")
+    .expect("Offloaded storage reconciliation must succeed");
+
+    assert_eq!(res.scanned_audio_files, 2);
+    assert_eq!(res.relinked_downloads, 1);
+    assert!(
+        res.ambiguous_files.is_empty(),
+        "Tracked file must not be flagged as orphan/ambiguous"
+    );
+
+    let (stored_hash, stored_size): (String, i64) =
+        sqlx::query_as("SELECT file_hash, file_size_bytes FROM downloads WHERE track_id = ?")
+            .bind(orphan_id)
+            .fetch_one(&pool)
+            .await
+            .expect("Relinked orphan download row must exist");
+    assert_eq!(stored_hash, expected_hash);
+    assert_eq!(stored_size, expected_size);
+}
