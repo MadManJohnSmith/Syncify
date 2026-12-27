@@ -191,26 +191,7 @@ impl SoundCloudLikesPlan {
 /// `401/403` y `RequiresAuth` → `AuthExpired`; `400/404/422` → `Permanent`;
 /// 429 ya reintentado, cuota agotada, `5xx` y transporte → `Retryable`.
 pub fn classify_soundcloud_error(message: &str) -> SourceErrorKind {
-    if message.contains("RequiresAuth") {
-        return SourceErrorKind::AuthExpired;
-    }
-    match soundcloud_error_status(message) {
-        Some(401 | 403) => SourceErrorKind::AuthExpired,
-        Some(400 | 404 | 422) => SourceErrorKind::Permanent,
-        _ => SourceErrorKind::Retryable,
-    }
-}
-
-/// Estado HTTP embebido en los errores del cliente
-/// (`SoundCloud API error 429 Too Many Requests: …`).
-fn soundcloud_error_status(message: &str) -> Option<u16> {
-    let rest = message.strip_prefix("SoundCloud API error ")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.len() == 3 {
-        digits.parse().ok()
-    } else {
-        None
-    }
+    crate::sync::source::classify_provider_error(message, "SoundCloud API error ", &[])
 }
 
 /// Environment variable that redirects every [`SoundCloudClient`] at a local
