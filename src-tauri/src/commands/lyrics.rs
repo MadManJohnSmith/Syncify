@@ -1501,32 +1501,43 @@ pub fn validate_safe_lyrics_read_path_with_bases(
     path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     // 1. Must be an absolute path
     if !path.is_absolute() {
-        return Err("Access denied: the path must be absolute".to_string());
+        return Err(IpcError::new(IpcErrorCode::LyricsPathNotAbsolute)
+            .with_detail(format!("non-absolute path: {}", path.display()))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     // 2. Reject path traversal sequences (.. or ParentDir)
     for component in path.components() {
         if matches!(component, std::path::Component::ParentDir) {
-            return Err("Access denied: the path can't contain '..'".to_string());
+            return Err(IpcError::new(IpcErrorCode::LyricsPathTraversal)
+                .with_detail(format!("path traversal rejected: {}", path.display()))
+                .into_ipc_json("validate_safe_lyrics_read_path"));
         }
     }
 
     // Carpetas de sistema y de credenciales: nunca, aunque las elija el
     // diálogo (la carpeta elegida es la base desde el 22 dic).
     if crate::commands::tools::is_protected_system_path(path) {
-        return Err("Access denied: this is a protected system folder".to_string());
+        return Err(IpcError::new(IpcErrorCode::LyricsPathProtected)
+            .with_detail(format!("protected system folder: {}", path.display()))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     // 3. Reject hidden files
-    let file_name = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
+    let file_name = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| {
+        IpcError::new(IpcErrorCode::LyricsFileNameInvalid)
+            .with_detail(format!("invalid file name: {}", path.display()))
+            .into_ipc_json("validate_safe_lyrics_read_path")
+    })?;
 
     if file_name.starts_with('.') {
-        return Err("Access denied: hidden or configuration files can't be read".to_string());
+        return Err(IpcError::new(IpcErrorCode::LyricsHiddenFile)
+            .with_detail(format!("hidden file rejected: {}", path.display()))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     // 4. Strict extension check: .lrc or .txt (case-insensitive)
@@ -1538,67 +1549,102 @@ pub fn validate_safe_lyrics_read_path_with_bases(
     let ext_str = match &ext {
         Some(e) => e.as_str(),
         None => {
-            return Err("Access denied: the file must be .lrc or .txt".to_string());
+            return Err(IpcError::new(IpcErrorCode::LyricsExtensionMissing)
+                .with_detail(format!("missing extension: {}", path.display()))
+                .into_ipc_json("validate_safe_lyrics_read_path"));
         }
     };
 
     if !ALLOWED_LYRICS_EXTENSIONS.contains(&ext_str) {
-        return Err(format!(
-            "Access denied: '.{}' files can't be imported as lyrics. Use .lrc or .txt",
-            ext_str
-        ));
+        return Err(IpcError::new(IpcErrorCode::LyricsExtensionUnsupported)
+            .with_param("ext", ext_str)
+            .with_detail(format!(
+                "unsupported extension '.{}': {}",
+                ext_str,
+                path.display()
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     // 5. Check existence
     if !path.exists() {
-        return Err(format!("The lyrics file doesn't exist: {}", path.display()));
+        return Err(IpcError::new(IpcErrorCode::LyricsFileNotFound)
+            .with_detail(format!("file does not exist: {}", path.display()))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     // 6. Check size limit before full canonicalization/reading (1 MB limit)
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("Couldn't read the file {}: {}", path.display(), e))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| {
+        IpcError::new(IpcErrorCode::LyricsReadFailed)
+            .with_detail(format!(
+                "symlink_metadata failed for {}: {}",
+                path.display(),
+                e
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path")
+    })?;
 
     if meta.len() > MAX_LYRICS_FILE_SIZE_BYTES {
-        return Err(format!(
-            "Access denied: the lyrics file is larger than 1 MB ({} bytes)",
-            meta.len()
-        ));
+        return Err(IpcError::new(IpcErrorCode::LyricsFileTooLarge)
+            .with_param("maxMb", "1")
+            .with_detail(format!(
+                "file exceeds 1 MB ({} bytes): {}",
+                meta.len(),
+                path.display()
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     // 7. Canonicalize path
-    let canonical_path = std::fs::canonicalize(path)
-        .map_err(|e| format!("Error al canonicalizar archivo {}: {}", path.display(), e))?;
+    let canonical_path = std::fs::canonicalize(path).map_err(|e| {
+        IpcError::new(IpcErrorCode::LyricsReadFailed)
+            .with_detail(format!("canonicalize failed for {}: {}", path.display(), e))
+            .into_ipc_json("validate_safe_lyrics_read_path")
+    })?;
 
     // Recheck metadata on canonical target (in case it was a symlink)
     let target_meta = std::fs::metadata(&canonical_path).map_err(|e| {
-        format!(
-            "Error al verificar metadatos de archivo canonicalizado: {}",
-            e
-        )
+        IpcError::new(IpcErrorCode::LyricsReadFailed)
+            .with_detail(format!(
+                "metadata failed for canonical path {}: {}",
+                canonical_path.display(),
+                e
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path")
     })?;
 
     if target_meta.len() > MAX_LYRICS_FILE_SIZE_BYTES {
-        return Err(format!(
-            "Access denied: the lyrics file is larger than 1 MB ({} bytes)",
-            target_meta.len()
-        ));
+        return Err(IpcError::new(IpcErrorCode::LyricsFileTooLarge)
+            .with_param("maxMb", "1")
+            .with_detail(format!(
+                "canonical file exceeds 1 MB ({} bytes): {}",
+                target_meta.len(),
+                canonical_path.display()
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     // 8. Defense in depth: reject sensitive system directories after canonicalization
-    if crate::commands::tools::is_protected_system_path(&canonical_path) {
-        return Err("Access denied: this is a protected system folder".to_string());
-    }
-    if let Some(canonical_parent) = canonical_path.parent() {
-        if crate::commands::tools::is_protected_system_path(canonical_parent) {
-            return Err("Access denied: this is a protected system folder".to_string());
-        }
+    if crate::commands::tools::is_protected_system_path(&canonical_path)
+        || canonical_path
+            .parent()
+            .is_some_and(crate::commands::tools::is_protected_system_path)
+    {
+        return Err(IpcError::new(IpcErrorCode::LyricsPathProtected)
+            .with_detail(format!(
+                "protected system directory after canonicalize: {}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     if allowed_bases.is_empty() {
-        return Err(
-            "Acceso denegado: no se definieron directorios base permitidos (sandbox violation)"
-                .to_string(),
-        );
+        return Err(IpcError::new(IpcErrorCode::LyricsPathOutsideAllowed)
+            .with_detail(format!(
+                "no allowed base directories configured for {}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     let mut canonical_allowed_bases = Vec::new();
@@ -1613,7 +1659,12 @@ pub fn validate_safe_lyrics_read_path_with_bases(
         .iter()
         .any(|base| canonical_path.starts_with(base))
     {
-        return Err("Acceso denegado: la ruta del archivo de letras está fuera de los directorios permitidos (sandbox violation)".to_string());
+        return Err(IpcError::new(IpcErrorCode::LyricsPathOutsideAllowed)
+            .with_detail(format!(
+                "path outside allowed directories: {}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
     Ok(canonical_path)
@@ -1641,11 +1692,13 @@ pub async fn import_lyrics_file(
     file_path: String,
     grant_token: Option<String>,
 ) -> Result<Lyrics, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
-        return Err(
-            "Acceso denegado: la ruta no puede estar vacía (sandbox violation)".to_string(),
-        );
+        return Err(IpcError::new(IpcErrorCode::LyricsPathEmpty)
+            .with_detail("empty file_path in import_lyrics_file")
+            .into_ipc_json("import_lyrics_file"));
     }
     tracing::info!("import_lyrics_file: track_id={} path={}", track_id, trimmed);
 
@@ -1658,10 +1711,19 @@ pub async fn import_lyrics_file(
     )?;
     let safe_path = validate_safe_lyrics_read_path_with_bases(picked, &bases)?;
 
-    let content = std::fs::read_to_string(&safe_path)
-        .map_err(|e| format!("No se pudo leer el archivo de letras: {}", e))?;
+    let content = std::fs::read_to_string(&safe_path).map_err(|e| {
+        IpcError::new(IpcErrorCode::LyricsReadFailed)
+            .with_detail(format!(
+                "read_to_string failed for {}: {}",
+                safe_path.display(),
+                e
+            ))
+            .into_ipc_json("import_lyrics_file")
+    })?;
     if content.trim().is_empty() {
-        return Err("El archivo de letras está vacío".to_string());
+        return Err(IpcError::new(IpcErrorCode::LyricsFileEmpty)
+            .with_detail(format!("empty lyrics file: {}", safe_path.display()))
+            .into_ipc_json("import_lyrics_file"));
     }
 
     // LRC detection: any of the first lines starts with `[dd:dd.dd]`-shaped

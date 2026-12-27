@@ -96,6 +96,10 @@ def _load_x11():
     x11.XRaiseWindow.restype = ctypes.c_int
     x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
     x11.XSetInputFocus.restype = ctypes.c_int
+    x11.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
+    x11.XGetInputFocus.restype = ctypes.c_int
+    x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ubyte)]
+    x11.XQueryKeymap.restype = ctypes.c_int
     x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     x11.XKeysymToKeycode.restype = ctypes.c_ubyte
     x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -176,6 +180,29 @@ def wait_dialog_window(display_name: str, title_fragment: str, timeout: float = 
         x11.XCloseDisplay(dpy)
 
 
+def _wait_focus(x11, dpy, window: int, timeout: float = 0.5) -> None:
+    deadline = time.monotonic() + timeout
+    focus_win = ctypes.c_ulong()
+    revert = ctypes.c_int()
+    while time.monotonic() < deadline:
+        x11.XGetInputFocus(dpy, ctypes.byref(focus_win), ctypes.byref(revert))
+        if focus_win.value == window:
+            return
+        time.sleep(0.02)
+
+
+def _wait_key_state(x11, dpy, keycode: int, pressed: bool, timeout: float = 0.2) -> None:
+    deadline = time.monotonic() + timeout
+    keymap = (ctypes.c_ubyte * 32)()
+    byte_idx = keycode // 8
+    bit_mask = 1 << (keycode % 8)
+    while time.monotonic() < deadline:
+        x11.XQueryKeymap(dpy, keymap)
+        if bool(keymap[byte_idx] & bit_mask) == pressed:
+            return
+        time.sleep(0.01)
+
+
 def send_keys_to_window(display_name: str, window: int, keysyms: list[int]) -> None:
     """Enfoca la ventana y pulsa cada keysym con XTest."""
     x11, xtst = _load_x11()
@@ -186,15 +213,15 @@ def send_keys_to_window(display_name: str, window: int, keysyms: list[int]) -> N
         x11.XRaiseWindow(dpy, window)
         x11.XSetInputFocus(dpy, window, _REVERT_TO_PARENT, _CURRENT_TIME)
         x11.XSync(dpy, 0)
-        time.sleep(0.2)
+        _wait_focus(x11, dpy, window)
         for keysym in keysyms:
             keycode = int(x11.XKeysymToKeycode(dpy, keysym))
             assert keycode != 0, f"keysym sin keycode en Xvfb: {hex(keysym)}"
             xtst.XTestFakeKeyEvent(dpy, keycode, 1, 0)
             x11.XSync(dpy, 0)
-            time.sleep(0.05)
+            _wait_key_state(x11, dpy, keycode, pressed=True)
             xtst.XTestFakeKeyEvent(dpy, keycode, 0, 0)
             x11.XSync(dpy, 0)
-            time.sleep(0.15)
+            _wait_key_state(x11, dpy, keycode, pressed=False)
     finally:
         x11.XCloseDisplay(dpy)

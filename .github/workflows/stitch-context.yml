@@ -76,21 +76,26 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
+          cache: npm
+          cache-dependency-path: tools/stitch-cli/package-lock.json
 
       - name: Install @google/stitch CLI and enable Loop
         if: steps.auth_gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          npm install -g @google/stitch
-          stitch enable loop
+          npm --prefix tools/stitch-cli ci --ignore-scripts
+          ./tools/stitch-cli/node_modules/.bin/stitch enable loop
 
       - name: Validate Stitch CLI context schema
         if: steps.auth_gate.outputs.skip != 'true'
+        env:
+          STITCH_BIN: ${{ github.workspace }}/tools/stitch-cli/node_modules/.bin/stitch
         run: python3 tools/stitch-context-sync.py --validate-schema
 
       - name: Sync Stitch context streams
         if: steps.auth_gate.outputs.skip != 'true'
         env:
+          STITCH_BIN: ${{ github.workspace }}/tools/stitch-cli/node_modules/.bin/stitch
           STITCH_API_KEY: ${{ secrets.STITCH_API_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_STREAMS: ${{ inputs.streams }}

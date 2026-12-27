@@ -132,13 +132,14 @@ class AcoustIDMatcher:
         Returns:
             (duration, fingerprint) or None on error
         """
-        if not audio_path.exists():
+        resolved = Path(audio_path).resolve()
+        if not resolved.exists():
             self._log(f"File not found: {audio_path}")
             return None
         
         try:
             result = subprocess.run(
-                [self.fpcalc_path, str(audio_path)],
+                [self.fpcalc_path, "--", str(resolved)],
                 capture_output=True,
                 text=True,
                 timeout=60

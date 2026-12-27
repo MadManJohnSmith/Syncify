@@ -33,7 +33,7 @@ pub async fn identify_audio(
     file_path: String,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
     tracing::info!("identify_audio: {}", file_path);
-    run_bridge::<serde_json::Value>("fingerprint_bridge.py", &["identify", &file_path]).await
+    run_bridge::<serde_json::Value>("fingerprint_bridge.py", &["identify", "--", &file_path]).await
 }
 
 #[tauri::command]
@@ -42,7 +42,7 @@ pub async fn find_audio_duplicates(
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
     tracing::info!("find_audio_duplicates: {:?}", paths);
 
-    let mut args = vec!["duplicates"];
+    let mut args = vec!["duplicates", "--"];
     for path in &paths {
         args.push(path);
     }
@@ -72,7 +72,7 @@ pub async fn scan_local_library(
     recursive: Option<bool>,
     limit: Option<i32>,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    let mut args = vec!["scan", &directory];
+    let mut args = vec!["scan"];
 
     if recursive == Some(false) {
         args.push("--no-recursive");
@@ -84,6 +84,9 @@ pub async fn scan_local_library(
         args.push(l);
     }
 
+    args.push("--");
+    args.push(&directory);
+
     run_bridge::<serde_json::Value>("scanner_bridge.py", &args).await
 }
 
@@ -92,7 +95,7 @@ pub async fn scan_local_library(
 pub async fn get_local_track_metadata(
     file_path: String,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    run_bridge::<serde_json::Value>("scanner_bridge.py", &["metadata", &file_path]).await
+    run_bridge::<serde_json::Value>("scanner_bridge.py", &["metadata", "--", &file_path]).await
 }
 
 // ==============================================
@@ -462,7 +465,7 @@ fn spawn_library_watcher(
 
             // El árbol cambió: re-scan real con los mismos filtros del scan original.
             let min_size_str = min_size_bytes.map(|v| v.to_string());
-            let mut args = vec!["scan", directory.as_str()];
+            let mut args = vec!["scan"];
             if !recursive {
                 args.push("--no-recursive");
             }
@@ -470,6 +473,8 @@ fn spawn_library_watcher(
                 args.push("--min-size-bytes");
                 args.push(m);
             }
+            args.push("--");
+            args.push(directory.as_str());
 
             let scan_id = uuid::Uuid::new_v4().to_string();
             emit_progress(&app_handle, ProgressEvent::new("scan", &scan_id));
@@ -542,7 +547,7 @@ pub async fn scan_local_library_with_progress(
     emit_progress(&app_handle, ProgressEvent::new("scan", &scan_id));
 
     // Run the actual scan
-    let mut args = vec!["scan", &directory];
+    let mut args = vec!["scan"];
     if recursive == Some(false) {
         args.push("--no-recursive");
     }
@@ -557,6 +562,9 @@ pub async fn scan_local_library_with_progress(
         args.push("--min-size-bytes");
         args.push(mb.as_str());
     }
+
+    args.push("--");
+    args.push(&directory);
 
     let result = run_bridge::<serde_json::Value>("scanner_bridge.py", &args).await;
 
@@ -750,26 +758,362 @@ pub async fn batch_enrich_metadata(
 // PLAYLIST COMMANDS
 // ==============================================
 
+/// Permitted file extensions for reading local playlists via playlist_bridge.py.
+pub const ALLOWED_PLAYLIST_READ_EXTENSIONS: &[&str] = &["json", "m3u", "m3u8"];
+
+/// Maximum allowed file size for local playlist reads (10 MB).
+pub const MAX_PLAYLIST_FILE_SIZE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Returns the default set of allowed base directories for reading local playlist files.
+/// Confined to the user's Music/Audio, Downloads, Documents, and app data directories.
+pub fn get_allowed_playlist_read_directories() -> Vec<std::path::PathBuf> {
+    let mut bases = Vec::new();
+
+    if let Some(audio) = dirs::audio_dir() {
+        if let Ok(canon) = std::fs::canonicalize(&audio) {
+            bases.push(canon);
+        }
+        bases.push(audio);
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        let music = home.join("Music");
+        if let Ok(canon) = std::fs::canonicalize(&music) {
+            bases.push(canon);
+        }
+        bases.push(music);
+    }
+
+    if let Some(download) = dirs::download_dir() {
+        if let Ok(canon) = std::fs::canonicalize(&download) {
+            bases.push(canon);
+        }
+        bases.push(download);
+    }
+
+    if let Some(doc) = dirs::document_dir() {
+        if let Ok(canon) = std::fs::canonicalize(&doc) {
+            bases.push(canon);
+        }
+        bases.push(doc);
+    }
+
+    if let Some(data_local) = dirs::data_local_dir() {
+        let app_dir = data_local.join("com.syncify.app");
+        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
+            bases.push(canon);
+        }
+        bases.push(app_dir);
+    }
+
+    if let Some(data) = dirs::data_dir() {
+        let app_dir = data.join("com.syncify.app");
+        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
+            bases.push(canon);
+        }
+        bases.push(app_dir);
+    }
+
+    bases.sort();
+    bases.dedup();
+    bases
+}
+
+/// Returns allowed playlist read directories including configured library roots from the database.
+async fn get_allowed_playlist_read_directories_with_db(
+    db: &sqlx::SqlitePool,
+) -> Vec<std::path::PathBuf> {
+    let mut bases = get_allowed_playlist_read_directories();
+
+    if let Ok(effective) = crate::commands::settings::resolve_effective_download_paths(db).await {
+        let root = std::path::PathBuf::from(effective.library_root.trim());
+        if root.is_absolute() && !is_protected_system_path(&root) {
+            if let Ok(canon) = std::fs::canonicalize(&root) {
+                bases.push(canon);
+            }
+            bases.push(root);
+        }
+    }
+
+    if let Ok(roots) = crate::commands::library_roots::perform_list_library_roots(db, None).await {
+        for entry in roots {
+            let root = std::path::PathBuf::from(entry.path.trim());
+            if root.is_absolute() && !is_protected_system_path(&root) {
+                if let Ok(canon) = std::fs::canonicalize(&root) {
+                    bases.push(canon);
+                }
+                bases.push(root);
+            }
+        }
+    }
+
+    bases.sort();
+    bases.dedup();
+    bases
+}
+
+/// Validates that a playlist file path conforms to sandbox confinement, path traversal
+/// restrictions, hidden-file rejection, file extension whitelisting (.json/.m3u/.m3u8),
+/// symlink canonicalization, existence, and size bounds (max 10 MB).
+pub fn validate_safe_playlist_read_path_with_bases(
+    path: &std::path::Path,
+    allowed_bases: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    // 1. Must be an absolute path
+    if !path.is_absolute() {
+        return Err("Access denied: the playlist path must be absolute".to_string());
+    }
+
+    // 2. Reject path traversal sequences (.. or ParentDir) with either separator
+    for component in path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err("Access denied: the playlist path can't contain '..'".to_string());
+        }
+    }
+    if path
+        .to_string_lossy()
+        .split(['/', '\\'])
+        .any(|segment| segment == "..")
+    {
+        return Err("Access denied: the playlist path can't contain '..'".to_string());
+    }
+
+    // 3. Reject protected system and credential folders
+    if is_protected_system_path(path) {
+        return Err("Access denied: this is a protected system folder".to_string());
+    }
+
+    // 4. Reject hidden files
+    let file_name = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| "Access denied: invalid playlist file name".to_string())?;
+
+    if file_name.starts_with('.') {
+        return Err("Access denied: hidden or configuration files can't be read".to_string());
+    }
+
+    // 5. Strict extension check: .json, .m3u, or .m3u8 (case-insensitive)
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase());
+
+    let ext_str = match &ext {
+        Some(e) => e.as_str(),
+        None => {
+            return Err(
+                "Access denied: the playlist file must be .json, .m3u, or .m3u8".to_string(),
+            );
+        }
+    };
+
+    if !ALLOWED_PLAYLIST_READ_EXTENSIONS.contains(&ext_str) {
+        return Err(format!(
+            "Access denied: '.{}' files can't be read as playlists. Allowed: {}",
+            ext_str,
+            ALLOWED_PLAYLIST_READ_EXTENSIONS.join(", ")
+        ));
+    }
+
+    // 6. Check existence
+    if !path.exists() {
+        return Err(format!(
+            "The playlist file doesn't exist: {}",
+            path.display()
+        ));
+    }
+
+    // 7. Check size limit before canonicalization/reading (10 MB limit)
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Couldn't read the file {}: {}", path.display(), e))?;
+
+    if meta.len() > MAX_PLAYLIST_FILE_SIZE_BYTES {
+        return Err(format!(
+            "Access denied: the playlist file exceeds the 10 MB limit ({} bytes)",
+            meta.len()
+        ));
+    }
+
+    // 8. Canonicalize symlinks and recheck target metadata, hidden name, extension, and system paths
+    let canonical_path = std::fs::canonicalize(path).map_err(|e| {
+        format!(
+            "Could not resolve the playlist file {}: {}",
+            path.display(),
+            e
+        )
+    })?;
+
+    let target_meta = std::fs::metadata(&canonical_path).map_err(|e| {
+        format!(
+            "Could not inspect resolved playlist file {}: {}",
+            canonical_path.display(),
+            e
+        )
+    })?;
+
+    if !target_meta.is_file() {
+        return Err("Access denied: the playlist path must point to a regular file".to_string());
+    }
+
+    if target_meta.len() > MAX_PLAYLIST_FILE_SIZE_BYTES {
+        return Err(format!(
+            "Access denied: the playlist file exceeds the 10 MB limit ({} bytes)",
+            target_meta.len()
+        ));
+    }
+
+    let canonical_name = canonical_path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| "Access denied: invalid resolved playlist file name".to_string())?;
+    if canonical_name.starts_with('.') {
+        return Err("Access denied: hidden or configuration files can't be read".to_string());
+    }
+
+    let canonical_ext = canonical_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase());
+    match canonical_ext.as_deref() {
+        Some(e) if ALLOWED_PLAYLIST_READ_EXTENSIONS.contains(&e) => {}
+        _ => {
+            return Err(
+                "Access denied: resolved playlist file must be .json, .m3u, or .m3u8".to_string(),
+            );
+        }
+    }
+
+    if is_protected_system_path(&canonical_path) {
+        return Err("Access denied: this is a protected system folder".to_string());
+    }
+
+    // 9. Verify containment within allowed base directories
+    if allowed_bases.is_empty() {
+        return Err("Access denied: no allowed playlist directories are defined".to_string());
+    }
+
+    let mut canonical_allowed_bases = Vec::new();
+    for b in allowed_bases {
+        if is_protected_system_path(b) {
+            continue;
+        }
+        if let Ok(c) = std::fs::canonicalize(b) {
+            if !is_protected_system_path(&c) {
+                canonical_allowed_bases.push(c);
+            }
+        }
+        canonical_allowed_bases.push(b.clone());
+    }
+
+    if !canonical_allowed_bases
+        .iter()
+        .any(|base| canonical_path.starts_with(base))
+    {
+        return Err(
+            "Access denied: the playlist file is outside the allowed directories".to_string(),
+        );
+    }
+
+    Ok(canonical_path)
+}
+
+/// Helper to validate a playlist read path against default allowed directories.
+pub fn validate_safe_playlist_read_path(
+    path: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let allowed_bases = get_allowed_playlist_read_directories();
+    validate_safe_playlist_read_path_with_bases(path, &allowed_bases)
+}
+
+/// Returns true when a local `playlist_id` looks like a filesystem path rather than a
+/// SQLite playlist ID or name (contains path separators or ends in a playlist extension).
+fn looks_like_playlist_file_path(value: &str) -> bool {
+    if value.contains('/') || value.contains('\\') {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    ALLOWED_PLAYLIST_READ_EXTENSIONS
+        .iter()
+        .any(|ext| lower.ends_with(&format!(".{ext}")))
+}
+
+/// Rejects empty or leading-dash positional arguments to prevent CLI flag injection.
+fn validate_bridge_positional_arg<'a>(arg: &'a str, label: &str) -> Result<&'a str, String> {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        return Err(format!("Access denied: {label} cannot be empty"));
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("Access denied: {label} cannot start with '-'"));
+    }
+    Ok(trimmed)
+}
+
+/// Validates and (when targeting a local file path) canonicalizes the `playlist_id` argument
+/// before passing it to `playlist_bridge.py`.
+pub fn resolve_playlist_bridge_id_with_bases(
+    service: &str,
+    playlist_id: &str,
+    allowed_bases: &[std::path::PathBuf],
+) -> Result<(String, String), String> {
+    let clean_service = validate_bridge_positional_arg(service, "service")?;
+    let clean_id = validate_bridge_positional_arg(playlist_id, "playlist_id")?;
+
+    let is_local_service = matches!(
+        clean_service.to_ascii_lowercase().as_str(),
+        "local" | "file" | "library"
+    );
+
+    if is_local_service && looks_like_playlist_file_path(clean_id) {
+        let canonical = validate_safe_playlist_read_path_with_bases(
+            std::path::Path::new(clean_id),
+            allowed_bases,
+        )?;
+        Ok((
+            clean_service.to_string(),
+            canonical.to_string_lossy().into_owned(),
+        ))
+    } else {
+        Ok((clean_service.to_string(), clean_id.to_string()))
+    }
+}
+
 /// Get tracks from a remote playlist via bridge
 #[tauri::command]
 pub async fn fetch_remote_playlist_tracks(
+    state: State<'_, AppState>,
     service: String,
     playlist_id: String,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    run_bridge::<serde_json::Value>("playlist_bridge.py", &["get", &service, &playlist_id]).await
+    let allowed_bases = get_allowed_playlist_read_directories_with_db(&state.db).await;
+    let (clean_service, resolved_id) =
+        resolve_playlist_bridge_id_with_bases(&service, &playlist_id, &allowed_bases)?;
+    run_bridge::<serde_json::Value>("playlist_bridge.py", &["get", &clean_service, &resolved_id])
+        .await
 }
 
 /// Export playlist to JSON or M3U format
 #[tauri::command]
 pub async fn export_playlist(
+    state: State<'_, AppState>,
     service: String,
     playlist_id: String,
     format: Option<String>,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    let format_arg = format.as_deref().unwrap_or("json");
+    let allowed_bases = get_allowed_playlist_read_directories_with_db(&state.db).await;
+    let (clean_service, resolved_id) =
+        resolve_playlist_bridge_id_with_bases(&service, &playlist_id, &allowed_bases)?;
+    let format_arg = validate_bridge_positional_arg(format.as_deref().unwrap_or("json"), "format")?;
     run_bridge::<serde_json::Value>(
         "playlist_bridge.py",
-        &["export", &service, &playlist_id, "--format", format_arg],
+        &[
+            "export",
+            &clean_service,
+            &resolved_id,
+            "--format",
+            format_arg,
+        ],
     )
     .await
 }
@@ -781,12 +1125,21 @@ pub async fn export_playlist(
 /// `commands::playlists::match_entry_to_track`.
 #[tauri::command]
 pub async fn match_playlist_to_service(
+    state: State<'_, AppState>,
     playlist_file: String,
     target_service: String,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
+    let clean_file = validate_bridge_positional_arg(&playlist_file, "playlist_file")?;
+    let clean_target = validate_bridge_positional_arg(&target_service, "target_service")?;
+    let allowed_bases = get_allowed_playlist_read_directories_with_db(&state.db).await;
+    let canonical = validate_safe_playlist_read_path_with_bases(
+        std::path::Path::new(clean_file),
+        &allowed_bases,
+    )?;
+    let canonical_str = canonical.to_string_lossy().into_owned();
     run_bridge::<serde_json::Value>(
         "playlist_bridge.py",
-        &["match", &playlist_file, &target_service],
+        &["match", &canonical_str, clean_target],
     )
     .await
 }
@@ -1184,5 +1537,238 @@ mod library_watch_tests {
         assert_ne!(audio_tree_signature(&dir, true), renamed);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod playlist_read_path_tests {
+    use super::*;
+
+    fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "syncify_{}_{}_{}",
+            prefix,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn accepts_valid_playlist_extensions_inside_allowed_base() {
+        let base = unique_test_dir("pl_valid");
+        let sub = base.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        for name in [
+            "list.json",
+            "list.m3u",
+            "list.m3u8",
+            "UPPER.JSON",
+            "UPPER.M3U",
+            "UPPER.M3U8",
+        ] {
+            let file = sub.join(name);
+            std::fs::write(&file, b"#EXTM3U\n").unwrap();
+            let resolved =
+                validate_safe_playlist_read_path_with_bases(&file, std::slice::from_ref(&base))
+                    .unwrap_or_else(|e| panic!("expected {name} to succeed, got: {e}"));
+            assert_eq!(resolved, std::fs::canonicalize(&file).unwrap());
+        }
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn rejects_outside_root_path() {
+        let allowed = unique_test_dir("pl_allowed");
+        let outside = unique_test_dir("pl_outside");
+        let secret = outside.join("secret.m3u");
+        std::fs::write(&secret, b"#EXTM3U\n").unwrap();
+
+        let err =
+            validate_safe_playlist_read_path_with_bases(&secret, std::slice::from_ref(&allowed))
+                .unwrap_err();
+        assert!(err.contains("Access denied"), "unexpected error: {err}");
+
+        std::fs::remove_dir_all(&allowed).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn rejects_relative_and_parent_traversal_paths() {
+        let allowed = unique_test_dir("pl_trav");
+        let file = allowed.join("ok.m3u");
+        std::fs::write(&file, b"#EXTM3U\n").unwrap();
+
+        let rel_err = validate_safe_playlist_read_path_with_bases(
+            std::path::Path::new("ok.m3u"),
+            std::slice::from_ref(&allowed),
+        )
+        .unwrap_err();
+        assert!(rel_err.contains("absolute"), "unexpected error: {rel_err}");
+
+        let trav = allowed.join("sub").join("..").join("ok.m3u");
+        let trav_err =
+            validate_safe_playlist_read_path_with_bases(&trav, std::slice::from_ref(&allowed))
+                .unwrap_err();
+        assert!(trav_err.contains(".."), "unexpected error: {trav_err}");
+
+        std::fs::remove_dir_all(&allowed).unwrap();
+    }
+
+    #[test]
+    fn rejects_hidden_files_and_disallowed_extensions() {
+        let allowed = unique_test_dir("pl_hidden_ext");
+
+        let hidden = allowed.join(".hidden_canary.m3u");
+        std::fs::write(&hidden, b"#EXTM3U\n").unwrap();
+        let hidden_err =
+            validate_safe_playlist_read_path_with_bases(&hidden, std::slice::from_ref(&allowed))
+                .unwrap_err();
+        assert!(
+            hidden_err.contains("hidden"),
+            "unexpected error: {hidden_err}"
+        );
+
+        let bad_ext = allowed.join("config.conf");
+        std::fs::write(&bad_ext, b"{}").unwrap();
+        let ext_err =
+            validate_safe_playlist_read_path_with_bases(&bad_ext, std::slice::from_ref(&allowed))
+                .unwrap_err();
+        assert!(
+            ext_err.contains("Access denied"),
+            "unexpected error: {ext_err}"
+        );
+
+        let no_ext = allowed.join("README");
+        std::fs::write(&no_ext, b"hello").unwrap();
+        let no_ext_err =
+            validate_safe_playlist_read_path_with_bases(&no_ext, std::slice::from_ref(&allowed))
+                .unwrap_err();
+        assert!(
+            no_ext_err.contains("Access denied"),
+            "unexpected error: {no_ext_err}"
+        );
+
+        std::fs::remove_dir_all(&allowed).unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_playlist_file() {
+        let allowed = unique_test_dir("pl_oversize");
+        let big = allowed.join("huge.json");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_PLAYLIST_FILE_SIZE_BYTES + 1).unwrap();
+        drop(f);
+
+        let err = validate_safe_playlist_read_path_with_bases(&big, std::slice::from_ref(&allowed))
+            .unwrap_err();
+        assert!(err.contains("10 MB"), "unexpected error: {err}");
+
+        std::fs::remove_dir_all(&allowed).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escaping_allowed_base_or_pointing_to_hidden_file() {
+        use std::os::unix::fs::symlink;
+
+        let allowed = unique_test_dir("pl_sym_allowed");
+        let outside = unique_test_dir("pl_sym_outside");
+        let outside_file = outside.join("outside.m3u");
+        std::fs::write(&outside_file, b"#EXTM3U\n").unwrap();
+
+        let escape_link = allowed.join("escape.m3u");
+        symlink(&outside_file, &escape_link).unwrap();
+        let err = validate_safe_playlist_read_path_with_bases(
+            &escape_link,
+            std::slice::from_ref(&allowed),
+        )
+        .unwrap_err();
+        assert!(err.contains("Access denied"), "unexpected error: {err}");
+
+        let hidden_inside = allowed.join(".secret.m3u");
+        std::fs::write(&hidden_inside, b"#EXTM3U\n").unwrap();
+        let hidden_link = allowed.join("alias.m3u");
+        symlink(&hidden_inside, &hidden_link).unwrap();
+        let hidden_err = validate_safe_playlist_read_path_with_bases(
+            &hidden_link,
+            std::slice::from_ref(&allowed),
+        )
+        .unwrap_err();
+        assert!(
+            hidden_err.contains("hidden"),
+            "unexpected error: {hidden_err}"
+        );
+
+        std::fs::remove_dir_all(&allowed).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn resolve_playlist_bridge_id_preserves_remote_and_sqlite_ids_and_rejects_flags() {
+        let allowed = unique_test_dir("pl_dispatch");
+        let valid_file = allowed.join("mix.m3u");
+        std::fs::write(&valid_file, b"#EXTM3U\n").unwrap();
+
+        // Remote service playlist ID passes through unchanged
+        let (svc, id) = resolve_playlist_bridge_id_with_bases(
+            "spotify",
+            "37i9dQZF1DXcBWIGoYBM5M",
+            std::slice::from_ref(&allowed),
+        )
+        .unwrap();
+        assert_eq!(svc, "spotify");
+        assert_eq!(id, "37i9dQZF1DXcBWIGoYBM5M");
+
+        // Local SQLite numeric ID and playlist name pass through unchanged
+        let (_, num_id) =
+            resolve_playlist_bridge_id_with_bases("local", "42", std::slice::from_ref(&allowed))
+                .unwrap();
+        assert_eq!(num_id, "42");
+
+        let (_, name_id) = resolve_playlist_bridge_id_with_bases(
+            "local",
+            "Favorites",
+            std::slice::from_ref(&allowed),
+        )
+        .unwrap();
+        assert_eq!(name_id, "Favorites");
+
+        // Valid local file path is canonicalized
+        let (_, resolved_path) = resolve_playlist_bridge_id_with_bases(
+            "local",
+            &valid_file.to_string_lossy(),
+            std::slice::from_ref(&allowed),
+        )
+        .unwrap();
+        assert_eq!(
+            std::path::PathBuf::from(resolved_path),
+            std::fs::canonicalize(&valid_file).unwrap()
+        );
+
+        // Leading '-' flag injection is rejected
+        let flag_err = resolve_playlist_bridge_id_with_bases(
+            "local",
+            "--format",
+            std::slice::from_ref(&allowed),
+        )
+        .unwrap_err();
+        assert!(flag_err.contains("'-'"), "unexpected error: {flag_err}");
+
+        let svc_flag_err =
+            resolve_playlist_bridge_id_with_bases("-local", "42", std::slice::from_ref(&allowed))
+                .unwrap_err();
+        assert!(
+            svc_flag_err.contains("'-'"),
+            "unexpected error: {svc_flag_err}"
+        );
+
+        std::fs::remove_dir_all(&allowed).unwrap();
     }
 }

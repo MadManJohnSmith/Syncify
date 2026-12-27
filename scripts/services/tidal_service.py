@@ -3,9 +3,9 @@ Tidal music streaming service integration.
 
 This module provides access to Tidal's high-fidelity music catalog via OAuth 2.0 and PKCE authentication.
 
-Conserva auth, búsqueda y metadatos. Los caminos de descarga (`streamUrl`, el
-manifiesto BTS y el volcado a disco) se retiraron en D14 (#126): la descarga de
-Tidal es nativa en Rust (`src-tauri/src/download/tidal.rs`).
+Conserva auth y playlists para el puente Python. Los caminos de descarga
+(`streamUrl`, el manifiesto BTS y el volcado a disco) se retiraron en D14
+(#126): la descarga de Tidal es nativa en Rust (`src-tauri/src/download/tidal.rs`).
 """
 
 import asyncio
@@ -24,10 +24,6 @@ from services.service_base import (
     ServiceCredentials,
     ServiceType,
     TrackMetadata,
-    SearchResult,
-    AlbumMetadata,
-    PlaylistMetadata,
-    DownloadQuality
 )
 from services.tidal_auth import (
     resolve_tidal_client_id,
@@ -439,215 +435,6 @@ class TidalService(MusicService):
             self.logger.debug(f"Session validation failed: {e}")
             return False
     
-    async def search(self, query: str, result_type: str = "track", limit: int = 50) -> list[SearchResult]:
-        """
-        Search Tidal catalog.
-        
-        Args:
-            query: Search term
-            result_type: "track", "album", or "all"
-            limit: Maximum results to return (default 50, max 300)
-        
-        Returns:
-            List of SearchResult objects
-        """
-        if not self.is_authenticated():
-            self.logger.error("Not authenticated. Call authenticate() first.")
-            return []
-        
-        # Map result_type to Tidal API types
-        type_map = {
-            "track": "TRACKS",
-            "album": "ALBUMS",
-            "all": ""
-        }
-        tidal_type = type_map.get(result_type.lower(), "TRACKS")
-        
-        search_url = f"{self.API_BASE}/search"
-        params = {
-            "query": query,
-            "type": tidal_type,
-            "limit": min(limit, 300),
-            "offset": 0,
-            "countryCode": self.country_code
-        }
-        headers = {"Authorization": f"{self.token_type} {self.access_token}"}
-        
-        try:
-            async with self.session.get(search_url, params=params, headers=headers) as response:
-                if not response.ok:
-                    error_text = await response.text()
-                    self.logger.error(f"Search failed: {error_text}")
-                    return []
-                
-                data = await response.json()
-            
-            results = []
-            
-            # Process track results
-            if "tracks" in data and data["tracks"].get("items"):
-                for track in data["tracks"]["items"]:
-                    results.append(SearchResult(
-                        service="tidal",
-                        id=str(track["id"]),
-                        title=track["title"],
-                        artist=track["artist"]["name"],
-                        album=track["album"]["title"],
-                        duration_seconds=track["duration"],
-                        quality=track.get("audioQuality", "UNKNOWN"),
-                        result_type="track"
-                    ))
-            
-            # Process album results
-            if "albums" in data and data["albums"].get("items"):
-                for album in data["albums"]["items"]:
-                    # Get primary artist name
-                    artist_name = album["artist"]["name"] if "artist" in album else "Unknown Artist"
-                    
-                    results.append(SearchResult(
-                        service="tidal",
-                        id=str(album["id"]),
-                        title=album["title"],
-                        artist=artist_name,
-                        album=album["title"],
-                        duration_seconds=album.get("duration", 0),
-                        quality=album.get("audioQuality", "UNKNOWN"),
-                        result_type="album"
-                    ))
-            
-            self.logger.info(f"Found {len(results)} results for '{query}'")
-            return results
-        
-        except Exception as e:
-            self.logger.error(f"Search error: {e}")
-            return []
-    
-    async def get_track_metadata(self, track_id: str) -> TrackMetadata | None:
-        """
-        Retrieve detailed metadata for a track.
-        
-        Args:
-            track_id: Tidal track ID
-        
-        Returns:
-            TrackMetadata object or None if not found
-        """
-        if not self.is_authenticated():
-            self.logger.error("Not authenticated. Call authenticate() first.")
-            return None
-        
-        metadata_url = f"{self.API_BASE}/tracks/{track_id}"
-        params = {"countryCode": self.country_code}
-        headers = {"Authorization": f"{self.token_type} {self.access_token}"}
-        
-        try:
-            async with self.session.get(metadata_url, params=params, headers=headers) as response:
-                if not response.ok:
-                    error_text = await response.text()
-                    self.logger.error(f"Failed to get metadata: {error_text}")
-                    return None
-                
-                track = await response.json()
-            
-            # Extract artist names
-            artist_names = [artist["name"] for artist in track.get("artists", [])]
-            if not artist_names and "artist" in track:
-                artist_names = [track["artist"]["name"]]
-            
-            # Build metadata object
-            metadata = TrackMetadata(
-                service_id=str(track["id"]),
-                service_type=ServiceType.TIDAL,
-                title=track["title"],
-                artists=artist_names,
-                album=track["album"]["title"],
-                album_artist=track["artist"]["name"] if "artist" in track else artist_names[0] if artist_names else "Unknown",
-                track_number=track.get("trackNumber", 0),
-                disc_number=track.get("volumeNumber", 1),
-                duration_ms=track["duration"] * 1000,  # Convert seconds to milliseconds
-                isrc=track.get("isrc"),
-                upc=track["album"].get("upc"),
-                release_date=track["album"].get("releaseDate"),
-                genres=[],  # Tidal doesn't provide genres in track metadata
-                sample_rate=None,  # Requires stream URL to determine
-                bit_depth=None,
-                quality=None,  # Quality enum, not string
-                custom_tags={
-                    "tidal_id": str(track["id"]),
-                    "audio_quality": track.get("audioQuality", ""),
-                    "audio_modes": ",".join(track.get("audioModes", [])),
-                    "explicit": str(track.get("explicit", False)),
-                    "copyright": track.get("copyright", ""),
-                }
-            )
-            
-            self.logger.info(f"✓ Retrieved metadata for '{metadata.title}' by {metadata.artists[0]}")
-            if metadata.isrc:
-                self.logger.info(f"  ISRC: {metadata.isrc}")
-            
-            return metadata
-        
-        except Exception as e:
-            self.logger.error(f"Metadata retrieval error: {e}")
-            return None
-    
-    async def _get_api_json(self, path: str, params: dict | None = None) -> dict | None:
-        """Fetch one authenticated Tidal API payload."""
-        if not self.is_authenticated() or self.session is None:
-            self.logger.error("Not authenticated")
-            return None
-        request_params = {"countryCode": self.country_code}
-        if params:
-            request_params.update(params)
-        headers = {"Authorization": f"{self.token_type} {self.access_token}"}
-        try:
-            async with self.session.get(
-                f"{self.API_BASE}/{path.lstrip('/')}", params=request_params, headers=headers
-            ) as response:
-                if not response.ok:
-                    self.logger.error("Tidal API request failed: %s", await response.text())
-                    return None
-                return await response.json()
-        except Exception as exc:
-            self.logger.error("Tidal API request failed: %s", exc)
-            return None
-
-    async def get_album_metadata(self, album_id: str) -> AlbumMetadata | None:
-        """Retrieve and normalize Tidal album metadata."""
-        album = await self._get_api_json(f"albums/{album_id}")
-        if not album:
-            return None
-        artists = [item.get("name") for item in album.get("artists", []) if item.get("name")]
-        primary_artist = album.get("artist", {}).get("name") or (artists[0] if artists else "Unknown")
-        if not artists:
-            artists = [primary_artist]
-        release_date = album.get("releaseDate")
-        year = int(release_date[:4]) if release_date and release_date[:4].isdigit() else None
-        cover = album.get("cover")
-        artwork_url = (
-            f"https://resources.tidal.com/images/{cover.replace('-', '/')}/1280x1280.jpg"
-            if cover else None
-        )
-        return AlbumMetadata(
-            service_id=str(album.get("id", album_id)), service_type=ServiceType.TIDAL,
-            title=album.get("title", "Unknown"), artist=primary_artist, artists=artists,
-            release_date=release_date, year=year, track_count=album.get("numberOfTracks"),
-            artwork_url=artwork_url, upc=album.get("upc"),
-        )
-
-    async def get_album_tracks(self, album_id: str) -> list[TrackMetadata]:
-        """Retrieve all Tidal album tracks through the canonical normalizer."""
-        payload = await self._get_api_json(f"albums/{album_id}/tracks", {"limit": 100})
-        tracks = []
-        for item in (payload or {}).get("items", []):
-            track_id = item.get("id")
-            if track_id is None:
-                continue
-            track = await self.get_track_metadata(str(track_id))
-            if track is not None:
-                tracks.append(track)
-        return tracks
-    
     async def get_user_playlists(self) -> list[dict]:
         """
         Get all playlists for the authenticated user.
@@ -695,48 +482,6 @@ class TidalService(MusicService):
         except Exception as e:
             self.logger.error(f"Failed to get playlists: {e}")
             return []
-    
-    async def get_playlist_metadata(self, playlist_id: str) -> PlaylistMetadata | None:
-        """
-        Retrieve playlist metadata.
-        
-        Args:
-            playlist_id: Tidal playlist UUID
-        
-        Returns:
-            PlaylistMetadata object or None if not found
-        """
-        if not self.is_authenticated():
-            self.logger.error("Not authenticated")
-            return None
-        
-        try:
-            url = f"{self.API_BASE}/playlists/{playlist_id}"
-            params = {"countryCode": self.country_code}
-            headers = {"Authorization": f"{self.token_type} {self.access_token}"}
-            
-            async with self.session.get(url, params=params, headers=headers) as response:
-                if not response.ok:
-                    error_text = await response.text()
-                    self.logger.error(f"Failed to get playlist: {error_text}")
-                    return None
-                
-                data = await response.json()
-            
-            return PlaylistMetadata(
-                service_id=data.get("uuid", playlist_id),
-                service_type=ServiceType.TIDAL,
-                name=data.get("title", "Unknown"),
-                description=data.get("description", ""),
-                owner=data.get("creator", {}).get("name", ""),
-                track_count=data.get("numberOfTracks", 0),
-                duration_ms=data.get("duration", 0) * 1000,
-                is_public=data.get("publicPlaylist", False),
-            )
-            
-        except Exception as e:
-            self.logger.error(f"Failed to get playlist metadata: {e}")
-            return None
     
     async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """
@@ -808,16 +553,6 @@ class TidalService(MusicService):
         except Exception as e:
             self.logger.error(f"Failed to get playlist tracks: {e}")
             return []
-    
-    async def get_available_qualities(self, track_id: str) -> list[DownloadQuality]:
-        """Get available quality options for a track."""
-        # Tidal supports these quality levels depending on subscription
-        return [
-            DownloadQuality.LOSSY_LOW,
-            DownloadQuality.LOSSY_STANDARD,
-            DownloadQuality.LOSSLESS_CD,
-            DownloadQuality.LOSSLESS_HIRES
-        ]
     
     async def close(self):
         """Close the aiohttp session."""

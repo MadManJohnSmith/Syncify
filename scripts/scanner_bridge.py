@@ -105,13 +105,15 @@ def resolve_ffprobe_path() -> str:
 def extract_metadata_ffprobe(file_path: Path) -> TrackInfo | None:
     """Extract metadata using ffprobe if mutagen is missing or fails."""
     try:
+        resolved_path = Path(file_path).resolve()
         cmd = [
             resolve_ffprobe_path(),
             "-v", "quiet",
             "-print_format", "json",
             "-show_format",
             "-show_streams",
-            str(file_path),
+            "-i",
+            str(resolved_path),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if res.returncode != 0:
@@ -337,7 +339,7 @@ def extract_metadata(file_path: Path) -> TrackInfo | None:
 def scan_directory(directory: str, recursive: bool = True, limit: int | None = None,
                    min_size_bytes: int = 0):
     """Scan a directory for audio files."""
-    dir_path = Path(directory)
+    dir_path = Path(directory).resolve()
     if not dir_path.exists():
         raise BridgeFailure(f"Directory not found: {directory}")
 
@@ -395,7 +397,7 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
 
 def get_file_metadata(audio_path: str):
     """Get metadata for a single audio file."""
-    path = Path(audio_path)
+    path = Path(audio_path).resolve()
     if not path.exists():
         raise BridgeFailure(f"File not found: {audio_path}")
     

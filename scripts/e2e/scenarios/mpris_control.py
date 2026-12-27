@@ -46,23 +46,26 @@ def run(session, app):
         stack.start_recording(app.artifacts / "capture.wav")
         app.click(text="Play Album", selector="button")
         wait(mpris.present, "org.mpris.MediaPlayer2.syncify en el bus")
-        wait(lambda: mpris.status() == "Playing", "PlaybackStatus = Playing")
+        wait(
+            lambda: mpris.status() == "Playing" and mpris.title() == "Tone A",
+            "PlaybackStatus = Playing y Metadata xesam:title = Tone A",
+        )
         assert mpris.title() == "Tone A", f"Metadata xesam:title = {mpris.title()!r}"
-        time.sleep(1.5)
+        stack.wait_for_tone(TONES, "A", min_duration=0.3, timeout=5.0)
 
         marks = {"pause": stack.now()}
         mpris.command("Pause")
         wait(lambda: mpris.status() == "Paused", "PlaybackStatus = Paused tras Pause")
         app.wait_for("return !!__e2e.find({text: 'play_arrow', selector: 'button'})", what="la UI muestra «play» tras la pausa externa")
-        time.sleep(1.0)
+        stack.wait_for_tone(TONES, "silence", after=marks["pause"], min_duration=0.25, timeout=5.0)
         marks["play"] = stack.now()
         mpris.command("Play")
         wait(lambda: mpris.status() == "Playing", "PlaybackStatus = Playing tras Play")
-        time.sleep(1.0)
+        stack.wait_for_tone(TONES, "A", after=marks["play"], min_duration=0.3, timeout=5.0)
         marks["next"] = stack.now()
         mpris.command("Next")
         wait(lambda: mpris.title() == "Tone B", "Metadata xesam:title = Tone B tras Next")
-        time.sleep(1.5)
+        stack.wait_for_tone(TONES, "B", after=marks["next"], min_duration=0.3, timeout=5.0)
         app.screenshot("after-mpris")
         stack.stop_recording()
         audio_mpris = audio.merge_short(audio.analyze(app.artifacts / "capture.wav", TONES))

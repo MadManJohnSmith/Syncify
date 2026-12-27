@@ -55,17 +55,33 @@ def run(session, app):
     # #764: el eco se escribe en `document.title` (lo que hace el sondeo) y el
     # título nativo, visible en la barra de tareas, no puede cambiar.
     target = App(app.bridge, app.artifacts, window=label)
-    written = target.eval(_echo(SHORT_TOKEN) + "; return document.title")
+    target.wait_for(
+        "return document.readyState === 'complete'",
+        timeout=10.0,
+        what="carga de la ventana de login",
+    )
+    written = target.wait_for(
+        _echo(SHORT_TOKEN) + "; return document.title.startsWith('SYNCIFY_ARTIFACT::') && document.title",
+        timeout=10.0,
+        what="eco del token corto en document.title",
+    )
     assert written.startswith("SYNCIFY_ARTIFACT::"), written
-    time.sleep(1.5)
+    app.settle(0.3)
+    alive_after_short = app.eval(
+        "return await window.__TAURI_INTERNALS__.invoke('account_login_active', "
+        f"{{ profileKey: '{started['profile_key']}' }})"
+    )
+    assert alive_after_short, "un token corto no debería completar el login"
     after = _wait_for(app, lambda w: w["label"] == label, "la ventana sigue abierta")
     assert "SYNCIFY_ARTIFACT" not in (after["title"] or ""), after
     assert after["title"] == "Connect Qobuz", after
 
     # #599: el eco sí llega a la captura. Con un token viable el intento
     # termina solo; sin el manejador de título seguiría vivo hasta el plazo.
-    target.eval(
-        f"setTimeout(() => {{ {_echo(VIABLE_TOKEN)} }}, 500); return true"
+    target.wait_for(
+        f"requestAnimationFrame(() => {{ {_echo(VIABLE_TOKEN)} }}); return true",
+        timeout=10.0,
+        what="eco del token viable en document.title",
     )
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:

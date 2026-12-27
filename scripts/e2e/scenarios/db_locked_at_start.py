@@ -13,18 +13,20 @@ def seed(session):
     from e2e import fixtures
     fixtures.build_db(session.db_path)
     session.lock_released = threading.Event()
+    lock_acquired = threading.Event()
 
     def hold():
         conn = sqlite3.connect(session.db_path, isolation_level=None, check_same_thread=False)
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("BEGIN EXCLUSIVE")
+        lock_acquired.set()
         time.sleep(HOLD_S)
         conn.execute("ROLLBACK")
         conn.close()
         session.lock_released.set()
 
     threading.Thread(target=hold, daemon=True).start()
-    time.sleep(0.3)
+    assert lock_acquired.wait(10.0), "el hilo de bloqueo no adquirió BEGIN EXCLUSIVE"
 
 
 def run(session, app):

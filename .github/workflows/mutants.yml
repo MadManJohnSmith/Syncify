@@ -15,9 +15,18 @@ permissions:
   contents: read
 jobs:
   mutants:
-    name: Mutation testing (crates de dominio)
+    name: Mutation testing (${{ matrix.crate }})
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+        - syncify-core-domain
+        - syncify-lyrics-domain
+        - syncify-metadata-domain
+        - syncify-fmp4-flac
+        - syncify-flac-writer
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     - name: Instalar toolchain Rust fijado 1.98.1
@@ -30,23 +39,108 @@ jobs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         workspaces: ". -> target"
-        shared-key: mutants
+        shared-key: mutants-${{ matrix.crate }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
     # La línea base de syncify-flac-writer ejecuta ffmpeg, ffprobe y flac; sin
     # ellos cargo-mutants sale 4 (tests de línea base rojos) y la puerta nunca
-    # llega a comparar los suelos. Misma fuente de paquetes nativos que la pata
-    # Linux de ci.yml.
+    # llega a comparar los suelos. Misma fuente de paquetes nativos y caché apt
+    # que la pata Linux de ci.yml, acotados solo a syncify-flac-writer.
+    - name: Preparar permisos de la caché apt (restore)
+      if: matrix.crate == 'syncify-flac-writer'
+      run: |
+        set -euo pipefail
+        sudo mkdir -p /var/cache/apt/archives
+        sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+    - name: Cache de paquetes apt descargados
+      if: matrix.crate == 'syncify-flac-writer'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: /var/cache/apt/archives
+        key: apt-v1-mutants-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
     - name: Instalar herramientas nativas de los tests (ffmpeg, flac)
+      if: matrix.crate == 'syncify-flac-writer'
       run: bash scripts/install_native_deps.sh
-    - name: cargo mutants por crate
+    - name: cargo mutants (${{ matrix.crate }})
       env:
         MUTANTS_OUT: ${{ github.workspace }}/mutants-out
         MUTANTS_JOBS: '4'
-      run: tools/mutants.sh
+      run: tools/mutants.sh --no-gate "${{ matrix.crate }}"
+    - name: Subir salidas del crate
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: mutants-${{ matrix.crate }}
+        path: |
+          mutants-out/${{ matrix.crate }}/mutants.out/outcomes.json
+          mutants-out/${{ matrix.crate }}/mutants.out/missed.txt
+          mutants-out/${{ matrix.crate }}/mutants.log
+        retention-days: 30
+        if-no-files-found: ignore
+    - name: Preparar permisos de la caché apt (post-save)
+      if: matrix.crate == 'syncify-flac-writer'
+      run: |
+        set -euo pipefail
+        sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+
+  mutants-gate:
+    name: Puerta de mutation testing (5 crates)
+    needs: mutants
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - name: Descargar salidas de los crates
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      with:
+        pattern: mutants-*
+        path: mutants-out
+    - name: Evaluar suelos y generar MUTANTS.md
+      run: |
+        set -euo pipefail
+        mkdir -p mutants-out
+        crates=(
+          syncify-core-domain
+          syncify-lyrics-domain
+          syncify-metadata-domain
+          syncify-fmp4-flac
+          syncify-flac-writer
+        )
+        missing=()
+        dirs=()
+        for crate in "${crates[@]}"; do
+          src="mutants-out/mutants-$crate"
+          dst="mutants-out/$crate"
+          if [ -d "$src" ]; then
+            mv "$src" "$dst"
+          fi
+          if [ ! -f "$dst/mutants.out/outcomes.json" ] && [ ! -f "$dst/outcomes.json" ]; then
+            missing+=("$crate")
+          else
+            dirs+=("$dst")
+          fi
+        done
+        status=0
+        if [ ${#dirs[@]} -gt 0 ]; then
+          python3 scripts/ci/mutants_gate.py "${dirs[@]}" --report mutants-out/MUTANTS.md || status=$?
+        fi
+        if [ ${#missing[@]} -gt 0 ]; then
+          {
+            echo ""
+            echo "## Crates sin salida"
+            echo ""
+            for crate in "${missing[@]}"; do
+              echo "- \`$crate\`: sin \`outcomes.json\` (revisa el log del job de matriz)"
+            done
+          } >> mutants-out/MUTANTS.md
+          echo "::error::Faltan salidas de cargo-mutants para: ${missing[*]}"
+          exit 1
+        fi
+        exit "$status"
     - name: Informe en el resumen del job
       if: always()
       run: cat mutants-out/MUTANTS.md >> "$GITHUB_STEP_SUMMARY" || true
-    - name: Subir informe y salidas
+    - name: Subir informe y salidas combinadas
       if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
@@ -55,5 +149,6 @@ jobs:
           mutants-out/MUTANTS.md
           mutants-out/*/mutants.out/outcomes.json
           mutants-out/*/mutants.out/missed.txt
+          mutants-out/*/mutants.log
         retention-days: 30
         if-no-files-found: ignore
