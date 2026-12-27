@@ -2,7 +2,7 @@
 # prepush-check.sh — puerta previa al push por área afectada: las banderas de CI, en caliente.
 #
 #   tools/prepush-check.sh               puerta rápida según las áreas del diff
-#   tools/prepush-check.sh --with-tests  añade nextest+doctests (rust) y vitest (frontend)
+#   tools/prepush-check.sh --with-tests  añade nextest+doctests (rust), vitest (frontend) e identity_audio_bench (python)
 #   tools/prepush-check.sh --force       fuerza la puerta Rust completa aunque el diff no toque Rust
 #   tools/prepush-check.sh --dry-run     imprime áreas detectadas y comandos sin ejecutarlos
 #
@@ -10,21 +10,23 @@
 # tiene upstream) en rust, frontend, python y docs:
 #   - solo docs:      puertas de docs (sin cargo ni frontend)
 #   - frontend:       eslint + vue-tsc (+ vitest con --with-tests), sin clippy
-#   - python:         ruff + unittest scripts/tests, sin clippy
+#   - python:         ruff (scripts y tools) + unittest scripts/tests (+ identity_audio_bench con --with-tests), sin clippy
 #   - rust / --force: fmt + clippy (+ nextest y doctests con --with-tests) + resto de áreas tocadas
 #
-# Sale 1 al primer fallo. Un push que pasa aquí no gasta un ciclo de CI de
-# 33 min por un warning; las banderas son exactamente las de CI, así que no
-# sustituye nada: adelanta el mismo veredicto a la máquina local.
+# Si no se puede resolver la base o el diff no cae en ninguna superficie, corre
+# todas (fail-safe). --force anula el salto por superficie.
+#
+# Sale 1 al primer fallo. Un push que pasa aquí no gasta un ciclo de CI por un
+# error de formato, lint o tipos; las banderas son exactamente las de CI, así
+# que no sustituye nada: adelanta el mismo veredicto a la máquina local.
 #
 # Variables que respeta del entorno: CARGO_TARGET_DIR (por defecto un target
 # por checkout bajo ~/.cache, fuera de tmpfs; ver AGENTS.md) y cualquier
 # export específico de la máquina (p. ej. PKG_CONFIG_PATH para OpenSSL): ese
-# pegamento va en el entorno o en el hook, nunca en este script.
+# pegamento va en el entorno, nunca en este script ni en los hooks versionados.
 #
-# Hook local opcional (un fichero por clon, no versionado):
-#   printf '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/tools/prepush-check.sh"\n' \
-#     > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+# Activación de los hooks versionados (una vez por clon):
+#   git config core.hooksPath .githooks
 set -euo pipefail
 
 repo="${PREPUSH_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -41,7 +43,7 @@ for arg in "$@"; do
         --force) force=1 ;;
         --dry-run) dry_run=1 ;;
         -h|--help)
-            sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -64,6 +66,23 @@ resolve_python() {
     else
         echo "AVISO: falta .venv/bin/python; las puertas corren con python3 y pueden perder imports." >&2
         printf '%s' "python3"
+    fi
+}
+
+run_ruff() {
+    if [ "$dry_run" -eq 1 ] || [ -x "$repo/.venv/bin/ruff" ]; then
+        run_cmd .venv/bin/ruff "$@"
+    elif [ -x "$repo/.venv/bin/python" ] && "$repo/.venv/bin/python" -m ruff --version >/dev/null 2>&1; then
+        run_cmd .venv/bin/python -m ruff "$@"
+    elif command -v ruff >/dev/null 2>&1; then
+        echo "AVISO: falta .venv/bin/ruff; se usa ruff del PATH." >&2
+        run_cmd ruff "$@"
+    elif command -v python3 >/dev/null 2>&1 && python3 -m ruff --version >/dev/null 2>&1; then
+        echo "AVISO: falta .venv/bin/ruff; se usa python3 -m ruff." >&2
+        run_cmd python3 -m ruff "$@"
+    else
+        echo "ERROR: ruff no está disponible (.venv/bin/ruff, ruff en PATH o python3 -m ruff)." >&2
+        return 1
     fi
 }
 
@@ -92,6 +111,7 @@ if [ -n "$base" ]; then
     changed="$(git diff --name-only "$base...HEAD" 2>/dev/null || true)"
     if [ -n "$changed" ]; then
         while IFS= read -r path; do
+            [ -z "$path" ] && continue
             matched=0
             case "$path" in
                 src-tauri/*|crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/*|scripts/install_native_deps.sh|.github/workflows/ci.yml)
@@ -153,16 +173,12 @@ if [ "$has_rust" -eq 1 ]; then
 fi
 
 if [ "$has_python" -eq 1 ]; then
-    if [ "$dry_run" -eq 1 ] || [ -x "$repo/.venv/bin/ruff" ]; then
-        run_cmd .venv/bin/ruff check scripts
-    elif command -v ruff >/dev/null 2>&1; then
-        echo "AVISO: falta .venv/bin/ruff; se usa ruff del PATH." >&2
-        run_cmd ruff check scripts
-    else
-        run_cmd .venv/bin/ruff check scripts
-    fi
+    run_ruff check scripts tools
     python_bin="$(resolve_python)"
     run_cmd "$python_bin" -m unittest discover -s scripts/tests
+    if [ "$run_tests" -eq 1 ]; then
+        run_cmd "$python_bin" -m unittest discover -s tools/identity_audio_bench/tests
+    fi
 fi
 
 if [ "$has_frontend" -eq 1 ]; then
