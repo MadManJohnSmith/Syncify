@@ -3,10 +3,17 @@
 
 use anyhow::{anyhow, Result};
 use rand::Rng;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{header, Client, ClientBuilder, Response, StatusCode};
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use syncify_core_domain::url_guard::{
+    check_ip_allowed, redact_url_queries, validate_resolved_ips, validate_url_syntax,
+    OutboundUrlPolicy, UrlValidationError, ValidatedUrl, MAX_REDIRECT_HOPS,
+};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::time::sleep;
@@ -49,8 +56,86 @@ lazy_static::lazy_static! {
     pub static ref SHARED_HTTP_CLIENT: Client = build_central_http_client(DEFAULT_TIMEOUT);
 }
 
+/// DNS resolver that rejects any host resolving to loopback, link-local,
+/// RFC 1918 private, CGNAT, IPv6 ULA, or other non-global addresses at connect
+/// time, mitigating DNS rebinding between URL validation and TCP connect.
+struct SsrfSafeDnsResolver {
+    policy: OutboundUrlPolicy,
+}
+
+impl SsrfSafeDnsResolver {
+    fn strict() -> Self {
+        Self {
+            policy: OutboundUrlPolicy::strict(),
+        }
+    }
+}
+
+impl Resolve for SsrfSafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let policy = self.policy;
+        Box::pin(async move {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?
+                .collect();
+            let ips: Vec<IpAddr> = resolved.iter().map(SocketAddr::ip).collect();
+            validate_resolved_ips(&host, &ips, policy)
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
+            let addrs: Addrs = Box::new(resolved.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+/// Custom redirect policy that validates every redirect target against the
+/// shared SSRF URL guard and caps total redirect hops.
+fn ssrf_safe_redirect_policy(policy: OutboundUrlPolicy) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
+            return attempt.error(format!("too many redirects (max {})", MAX_REDIRECT_HOPS));
+        }
+        let target = attempt.url().as_str();
+        if let Err(err) = validate_url_syntax(target, policy) {
+            tracing::warn!(
+                redirect_target = %redact_url_queries(target),
+                error = %err,
+                "[HTTP SSRF] Blocked redirect to disallowed target"
+            );
+            return attempt.error(err);
+        }
+        attempt.follow()
+    })
+}
+
+/// Validate an outbound URL (syntax, scheme, credentials, IP literal, and DNS
+/// resolution) against the shared SSRF guard before issuing a request.
+pub async fn validate_outbound_url(
+    raw_url: &str,
+    policy: OutboundUrlPolicy,
+) -> std::result::Result<ValidatedUrl, UrlValidationError> {
+    let validated = validate_url_syntax(raw_url, policy)?;
+    if validated.is_ip_literal() {
+        return Ok(validated);
+    }
+
+    let addrs = tokio::net::lookup_host((validated.host(), validated.port()))
+        .await
+        .map_err(|e| UrlValidationError::DnsResolutionFailed {
+            host: validated.host().to_string(),
+            reason: e.to_string(),
+        })?;
+    let ips: Vec<IpAddr> = addrs.map(|addr| addr.ip()).collect();
+    for &ip in &ips {
+        check_ip_allowed(ip, policy)?;
+    }
+    validate_resolved_ips(validated.host(), &ips, policy)?;
+    Ok(validated)
+}
+
 /// Helper to build a centralized `reqwest::Client` with HTTP/2 keep-alive, TCP keepalive (30s),
-/// and optimized per-host connection pooling.
+/// SSRF-safe redirect and DNS policies, and optimized per-host connection pooling.
 pub fn build_central_http_client(timeout: Duration) -> Client {
     let mut headers = header::HeaderMap::new();
     headers.insert(
@@ -68,6 +153,8 @@ pub fn build_central_http_client(timeout: Duration) -> Client {
         .http2_adaptive_window(true)
         .pool_max_idle_per_host(25)
         .pool_idle_timeout(Some(Duration::from_secs(90)))
+        .redirect(ssrf_safe_redirect_policy(OutboundUrlPolicy::strict()))
+        .dns_resolver(Arc::new(SsrfSafeDnsResolver::strict()))
         .default_headers(headers);
 
     match primary_builder.build() {
@@ -77,16 +164,12 @@ pub fn build_central_http_client(timeout: Duration) -> Client {
                 "Failed to initialize optimized central HTTP client: {}. Attempting fallback builder without advanced connection pooling.",
                 err
             );
-            match Client::builder().timeout(timeout).build() {
-                Ok(fallback_client) => fallback_client,
-                Err(fallback_err) => {
-                    tracing::error!(
-                        "CRITICAL: Failed to initialize fallback HTTP client: {}. Falling back to default unconfigured Client::new().",
-                        fallback_err
-                    );
-                    Client::new()
-                }
-            }
+            Client::builder()
+                .timeout(timeout)
+                .redirect(ssrf_safe_redirect_policy(OutboundUrlPolicy::strict()))
+                .dns_resolver(Arc::new(SsrfSafeDnsResolver::strict()))
+                .build()
+                .expect("failed to initialize fallback SSRF-safe HTTP client")
         }
     }
 }
