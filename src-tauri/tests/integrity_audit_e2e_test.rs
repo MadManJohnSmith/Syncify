@@ -214,3 +214,247 @@ async fn test_integrity_audit_stuck_downloading_repaired() {
         "Stuck download must be reset to 'queued' by repair"
     );
 }
+
+#[tokio::test]
+async fn test_integrity_audit_magic_headers_and_edge_sizes() {
+    let db = create_test_db().await;
+    let temp_dir = create_temp_test_dir("syncify_audit_headers");
+
+    let valid_cases: [(&str, &str, &[u8]); 5] = [
+        (
+            "valid_flac.flac",
+            "FLAC",
+            b"fLaC\x80\x00\x00\x22\x00\x00\x00\x00",
+        ),
+        (
+            "valid_m4a_offset4.m4a",
+            "AAC",
+            b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00",
+        ),
+        ("valid_m4a_offset0.m4a", "ALAC", b"ftypM4A \x00\x00\x00\x00"),
+        (
+            "valid_mp3_id3.mp3",
+            "MP3",
+            b"ID3\x03\x00\x00\x00\x00\x00\x00",
+        ),
+        (
+            "valid_mp3_sync.mp3",
+            "MP3",
+            &[0xFF, 0xFB, 0x90, 0x64, 0x00, 0x00],
+        ),
+    ];
+
+    for (filename, fmt, bytes) in valid_cases {
+        let path = temp_dir.join(filename);
+        fs::write(&path, bytes).unwrap();
+        let tid: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+            .bind(filename)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, ?)",
+        )
+        .bind(tid)
+        .bind(path.to_string_lossy().to_string())
+        .bind(fmt)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+
+    // 1-to-3 byte files are neither zero-byte nor header-checked (existing contract)
+    for (filename, bytes) in [
+        ("tiny_1_byte.flac", &[0x42u8][..]),
+        ("tiny_3_bytes.flac", b"abc"),
+    ] {
+        let path = temp_dir.join(filename);
+        fs::write(&path, bytes).unwrap();
+        let tid: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+            .bind(filename)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')",
+        )
+        .bind(tid)
+        .bind(path.to_string_lossy().to_string())
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+
+    let report = perform_run_integrity_audit(&db, Some(temp_dir.to_string_lossy().to_string()))
+        .await
+        .expect("perform_run_integrity_audit must succeed");
+
+    assert!(
+        report.is_healthy,
+        "Valid headers and 1-3 byte edge files must keep audit healthy: {:?}",
+        report
+    );
+    assert_eq!(report.total_tracks_scanned, 7);
+    assert_eq!(report.verified_files, 5);
+    assert!(report.corrupt_or_zero_byte_files.is_empty());
+    assert!(report.missing_files.is_empty());
+    assert!(report.orphan_files.is_empty());
+
+    // Now add zero-byte, corrupt, and (on Unix when non-root) unreadable files
+    let zero_path = temp_dir.join("zero.flac");
+    fs::write(&zero_path, b"").unwrap();
+    let corrupt_path = temp_dir.join("corrupt.flac");
+    fs::write(&corrupt_path, b"NOT_VALID_AUDIO_MAGIC").unwrap();
+
+    for (title, path) in [("zero", &zero_path), ("corrupt", &corrupt_path)] {
+        let tid: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+            .bind(title)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')",
+        )
+        .bind(tid)
+        .bind(path.to_string_lossy().to_string())
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    let unreadable_path = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_dir.join("unreadable.flac");
+        fs::write(&path, b"fLaC\x80\x00\x00\x22\x00\x00\x00\x00").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        // Only register if the current user cannot open a 0o000 file (i.e. non-root)
+        if fs::File::open(&path).is_err() {
+            let tid: i64 =
+                sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('unreadable') RETURNING id")
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            sqlx::query(
+                "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')",
+            )
+            .bind(tid)
+            .bind(path.to_string_lossy().to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+            Some(path)
+        } else {
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
+            let _ = fs::remove_file(&path);
+            None
+        }
+    };
+
+    let report2 = perform_run_integrity_audit(&db, Some(temp_dir.to_string_lossy().to_string()))
+        .await
+        .expect("perform_run_integrity_audit must succeed");
+
+    assert!(!report2.is_healthy);
+    assert!(report2
+        .corrupt_or_zero_byte_files
+        .iter()
+        .any(|s| s.starts_with("Zero-byte file detected:") && s.contains("zero.flac")));
+    assert!(report2.corrupt_or_zero_byte_files.iter().any(|s| {
+        s.starts_with("Invalid audio container magic header:") && s.contains("corrupt.flac")
+    }));
+
+    #[cfg(unix)]
+    if let Some(ref path) = unreadable_path {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(
+            report2
+                .corrupt_or_zero_byte_files
+                .iter()
+                .any(|s| s.starts_with("Unreadable file:") && s.contains("unreadable.flac")),
+            "Unreadable file must be reported with 'Unreadable file:' prefix: {:?}",
+            report2.corrupt_or_zero_byte_files
+        );
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
+    }
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_integrity_audit_large_flac_bounded_header_and_concurrent_responsiveness() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let db = create_test_db().await;
+    let temp_dir = create_temp_test_dir("syncify_audit_large_flac");
+
+    const TRACK_COUNT: usize = 8;
+    const FILE_SIZE_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB per FLAC (128 MiB total)
+
+    for i in 0..TRACK_COUNT {
+        let flac_path = temp_dir.join(format!("large_track_{i}.flac"));
+        let mut file = fs::File::create(&flac_path).unwrap();
+        file.write_all(b"fLaC\x80\x00\x00\x22").unwrap();
+        file.set_len(FILE_SIZE_BYTES).unwrap();
+
+        let tid: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+            .bind(format!("Large FLAC {i}"))
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')",
+        )
+        .bind(tid)
+        .bind(flac_path.to_string_lossy().to_string())
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ticks_bg = Arc::clone(&ticks);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+
+    let heartbeat = tokio::spawn(async move {
+        while !stop_bg.load(Ordering::Relaxed) {
+            ticks_bg.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+        }
+    });
+
+    let started = Instant::now();
+    let report = perform_run_integrity_audit(&db, Some(temp_dir.to_string_lossy().to_string()))
+        .await
+        .expect("perform_run_integrity_audit must succeed");
+    let elapsed = started.elapsed();
+
+    stop.store(true, Ordering::Relaxed);
+    heartbeat.await.unwrap();
+    let observed_ticks = ticks.load(Ordering::Relaxed);
+
+    eprintln!(
+        "[integrity_audit_bench] tracks={} total_mb={} elapsed_ms={:.3} heartbeat_ticks={}",
+        TRACK_COUNT,
+        (TRACK_COUNT as u64 * FILE_SIZE_BYTES) / (1024 * 1024),
+        elapsed.as_secs_f64() * 1000.0,
+        observed_ticks
+    );
+
+    assert!(report.is_healthy, "Large FLAC audit must be healthy");
+    assert_eq!(report.total_tracks_scanned, TRACK_COUNT as i64);
+    assert_eq!(report.verified_files, TRACK_COUNT as i64);
+    assert!(report.corrupt_or_zero_byte_files.is_empty());
+    assert!(report.missing_files.is_empty());
+    assert!(report.orphan_files.is_empty());
+    assert!(
+        observed_ticks > 0,
+        "Concurrent Tokio task must make progress while integrity audit runs off-thread"
+    );
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

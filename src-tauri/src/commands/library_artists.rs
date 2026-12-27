@@ -166,6 +166,9 @@ pub struct ArtistTrackRow {
     pub album: Option<String>,
     pub album_id: Option<i64>,
     pub duration_ms: Option<i64>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
     pub collaborators: Vec<String>,
     pub sources: Vec<ArtistTrackSource>,
 }
@@ -282,20 +285,15 @@ struct ArtistRowBase {
     album_count: i64,
     collaboration_count: i64,
     date_added: Option<String>,
+    total_rows: i64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct ArtistAccountBadgeRow {
+struct ArtistBadgeRow {
+    kind: String,
     artist_id: i64,
-    account_id: i64,
+    item_id: i64,
     display_name: Option<String>,
-    service_name: String,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct ArtistServiceBadgeRow {
-    artist_id: i64,
-    service_id: i64,
     service_name: String,
 }
 
@@ -316,21 +314,10 @@ pub async fn query_library_artists_inner(
     let cte = artist_rows_cte(&track_where);
     let order = order_clause(&query);
 
-    // Total exacto del filtro: artistas DISTINTOS con al menos una pista viva.
-    let total_sql = format!("{cte} SELECT COUNT(*) FROM artist_rows");
-    let mut total_query = sqlx::query_as::<_, (i64,)>(&total_sql);
-    for bind in &binds {
-        total_query = total_query.bind(bind);
-    }
-    let (total,): (i64,) = total_query
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("query_library_artists: error contando: {e}"))?;
-
-    // Página agregada y ordenada en servidor.
+    // Página agregada y ordenada en servidor, con total exacto en la misma pasada.
     let page_sql = format!(
         "{cte} SELECT artist_id, name, image_url, track_count, album_count, \
-         collaboration_count, date_added \
+         collaboration_count, date_added, COUNT(*) OVER() AS total_rows \
          FROM artist_rows ORDER BY {order} LIMIT {limit} OFFSET {offset}"
     );
     let mut page_query = sqlx::query_as::<_, ArtistRowBase>(&page_sql);
@@ -341,6 +328,25 @@ pub async fn query_library_artists_inner(
         .fetch_all(db)
         .await
         .map_err(|e| format!("query_library_artists: error paginando: {e}"))?;
+
+    // Con offset fuera de rango sobre un filtro no vacío, la página viene vacía
+    // y COUNT(*) OVER() no devuelve filas: solo entonces se cuenta aparte.
+    let total = if let Some(first) = rows.first() {
+        first.total_rows
+    } else if offset == 0 {
+        0
+    } else {
+        let total_sql = format!("{cte} SELECT COUNT(*) FROM artist_rows");
+        let mut total_query = sqlx::query_as::<_, (i64,)>(&total_sql);
+        for bind in &binds {
+            total_query = total_query.bind(bind);
+        }
+        let (total,): (i64,) = total_query
+            .fetch_one(db)
+            .await
+            .map_err(|e| format!("query_library_artists: error contando: {e}"))?;
+        total
+    };
 
     let mut artists: Vec<LibraryArtistRow> = rows
         .into_iter()
@@ -365,86 +371,75 @@ pub async fn query_library_artists_inner(
             .map(|artist| artist.artist_id.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        // #656: los badges solo leen las pistas de los artists de la página. Con
-        // el CTE completo, cada consulta de badges volvía a evaluar el filtro
-        // de pertenencia viva sobre toda la tabla.
-        let cte = artist_rows_cte(&format!(
-            "({track_where}) AND EXISTS (SELECT 1 FROM track_artists ta_page \
-             WHERE ta_page.track_id = t.id AND ta_page.artist_id IN ({page_ids}))"
-        ));
-
-        let service_sql = format!(
-            "{cte} SELECT ta.artist_id AS artist_id, s.id AS service_id, \
-                 s.name AS service_name \
-             FROM matched m \
-             JOIN track_artists ta ON ta.track_id = m.track_id \
-             JOIN track_sources ts ON ts.track_id = m.track_id \
+        // #656: una sola materialización de pistas de los artistas de la página
+        // compartida entre badges de servicio y de cuenta, sondeando índices de
+        // pertenencia por pista sin escanear las tablas completas.
+        let badge_sql = format!(
+            "WITH page_artist_tracks AS MATERIALIZED ( \
+                 SELECT DISTINCT ta.artist_id AS artist_id, t.id AS track_id \
+                 FROM track_artists ta \
+                 JOIN tracks t ON t.id = ta.track_id \
+                 WHERE ta.artist_id IN ({page_ids}) AND ({track_where}) \
+             ) \
+             SELECT 'service' AS kind, pat.artist_id AS artist_id, s.id AS item_id, \
+                    CAST(NULL AS TEXT) AS display_name, s.name AS service_name \
+             FROM page_artist_tracks pat \
+             JOIN track_sources ts ON ts.track_id = pat.track_id \
              JOIN services s ON s.id = ts.service_id \
-             WHERE ta.artist_id IN ({page_ids}) \
-             GROUP BY ta.artist_id, s.id, s.name \
-             ORDER BY ta.artist_id, s.name COLLATE NOCASE"
+             GROUP BY pat.artist_id, s.id, s.name \
+             UNION ALL \
+             SELECT 'account' AS kind, pa.artist_id AS artist_id, a.id AS item_id, \
+                    a.display_name AS display_name, sv.name AS service_name \
+             FROM ( \
+                 SELECT pat.artist_id, le.account_id \
+                 FROM page_artist_tracks pat \
+                 JOIN library_entries le ON le.track_id = pat.track_id \
+                 UNION ALL \
+                 SELECT pat.artist_id, pl.account_id \
+                 FROM page_artist_tracks pat \
+                 JOIN playlist_tracks pt ON pt.track_id = pat.track_id \
+                 JOIN playlists pl ON pl.id = pt.playlist_id \
+                 UNION ALL \
+                 SELECT pat.artist_id, lm.account_id \
+                 FROM page_artist_tracks pat \
+                 JOIN library_memberships lm ON lm.track_id = pat.track_id \
+             ) pa \
+             JOIN accounts a ON a.id = pa.account_id \
+             JOIN services sv ON sv.id = a.service_id \
+             GROUP BY pa.artist_id, a.id, a.display_name, sv.name \
+             ORDER BY kind, artist_id, service_name COLLATE NOCASE, item_id"
         );
-        let mut service_query = sqlx::query_as::<_, ArtistServiceBadgeRow>(&service_sql);
+        let mut badge_query = sqlx::query_as::<_, ArtistBadgeRow>(&badge_sql);
         for bind in &binds {
-            service_query = service_query.bind(bind);
+            badge_query = badge_query.bind(bind);
         }
-        let service_rows = service_query
+        let badge_rows = badge_query
             .fetch_all(db)
             .await
-            .map_err(|e| format!("query_library_artists: error leyendo servicios: {e}"))?;
+            .map_err(|e| format!("query_library_artists: error leyendo badges: {e}"))?;
         let mut services_by_artist: std::collections::HashMap<i64, Vec<ArtistServiceBadge>> =
             std::collections::HashMap::new();
-        for row in service_rows {
-            services_by_artist
-                .entry(row.artist_id)
-                .or_default()
-                .push(ArtistServiceBadge {
-                    service_id: row.service_id,
-                    service_name: row.service_name,
-                });
-        }
-
-        let account_sql = format!(
-            "{cte} SELECT ta.artist_id AS artist_id, a.id AS account_id, \
-                 a.display_name, sv.name AS service_name \
-             FROM matched m \
-             JOIN track_artists ta ON ta.track_id = m.track_id \
-             JOIN ( \
-                 SELECT le.account_id AS account_id, le.track_id AS track_id \
-                 FROM library_entries le \
-                 UNION \
-                 SELECT pl.account_id, pt.track_id \
-                 FROM playlist_tracks pt \
-                 JOIN playlists pl ON pl.id = pt.playlist_id \
-                 UNION \
-                 SELECT lm.account_id, lm.track_id \
-                 FROM library_memberships lm \
-             ) membership ON membership.track_id = m.track_id \
-             JOIN accounts a ON a.id = membership.account_id \
-             JOIN services sv ON sv.id = a.service_id \
-             WHERE ta.artist_id IN ({page_ids}) \
-             GROUP BY ta.artist_id, a.id, a.display_name, sv.name \
-             ORDER BY ta.artist_id, sv.name COLLATE NOCASE, a.id"
-        );
-        let mut account_query = sqlx::query_as::<_, ArtistAccountBadgeRow>(&account_sql);
-        for bind in &binds {
-            account_query = account_query.bind(bind);
-        }
-        let account_rows = account_query
-            .fetch_all(db)
-            .await
-            .map_err(|e| format!("query_library_artists: error leyendo cuentas: {e}"))?;
         let mut accounts_by_artist: std::collections::HashMap<i64, Vec<ArtistAccountBadge>> =
             std::collections::HashMap::new();
-        for row in account_rows {
-            accounts_by_artist
-                .entry(row.artist_id)
-                .or_default()
-                .push(ArtistAccountBadge {
-                    account_id: row.account_id,
-                    display_name: row.display_name,
-                    service_name: row.service_name,
-                });
+        for row in badge_rows {
+            if row.kind == "service" {
+                services_by_artist
+                    .entry(row.artist_id)
+                    .or_default()
+                    .push(ArtistServiceBadge {
+                        service_id: row.item_id,
+                        service_name: row.service_name,
+                    });
+            } else {
+                accounts_by_artist
+                    .entry(row.artist_id)
+                    .or_default()
+                    .push(ArtistAccountBadge {
+                        account_id: row.item_id,
+                        display_name: row.display_name,
+                        service_name: row.service_name,
+                    });
+            }
         }
 
         for artist in &mut artists {
@@ -480,6 +475,7 @@ struct ArtistTrackBase {
     album: Option<String>,
     album_id: Option<i64>,
     duration_ms: Option<i64>,
+    explicit: bool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -532,7 +528,8 @@ pub async fn query_library_artist_tracks_inner(
         .map_err(|e| format!("query_library_artist_tracks: error contando: {e}"))?;
 
     let page_sql = format!(
-        "SELECT t.id, t.title, al.title AS album, al.id AS album_id, t.duration_ms \
+        "SELECT t.id, t.title, al.title AS album, al.id AS album_id, t.duration_ms, \
+         COALESCE(t.explicit, 0) <> 0 AS explicit \
          FROM tracks t \
          LEFT JOIN albums al ON al.id = t.album_id \
          WHERE ({live_where}) AND {artist_track} \
@@ -556,6 +553,7 @@ pub async fn query_library_artist_tracks_inner(
             album: row.album,
             album_id: row.album_id,
             duration_ms: row.duration_ms,
+            explicit: row.explicit,
             collaborators: Vec::new(),
             sources: Vec::new(),
         })

@@ -1,4 +1,4 @@
-import { onBeforeUnmount, watch } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, watch } from 'vue'
 
 /**
  * One Escape closes one panel: the most recently opened one owns the key.
@@ -27,12 +27,26 @@ export function useEscapeLayer(isOpen: () => boolean, close: () => void) {
     if (!layers.length) document.removeEventListener('keydown', onKeydown)
   }
 
-  watch(isOpen, (open) => {
+  // Una vista en KeepAlive sigue viva sin verse: no puede quedarse con la tecla.
+  let active = true
+
+  function claim() {
     release()
-    if (!open) return
+    if (!active || !isOpen()) return
     if (!layers.length) document.addEventListener('keydown', onKeydown)
     layers.push(layer)
-  }, { immediate: true })
+  }
 
+  watch(isOpen, claim, { immediate: true })
+
+  onDeactivated(() => {
+    active = false
+    release()
+  })
+  onActivated(() => {
+    if (active) return
+    active = true
+    claim()
+  })
   onBeforeUnmount(release)
 }

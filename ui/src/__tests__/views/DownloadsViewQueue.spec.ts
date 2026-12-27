@@ -181,9 +181,9 @@ describe('DownloadsView — historial en ventana (#601)', () => {
 
         const reads = calls.filter((a) => a.statusFilter !== undefined);
         expect(reads.map((a) => a.statusFilter)).toEqual(['downloading', 'queued', 'retry_scheduled', 'failed', 'complete', 'cancelled']);
-        // El conjunto de trabajo va completo; el historial, en ventana.
+        // Activos y reintentos programados van completos; cola e historial, en ventana.
         expect(reads[0]?.limit).toBeUndefined();
-        expect(reads[1]?.limit).toBeUndefined();
+        expect(reads[1]?.limit).toBe(250);
         expect(reads[2]?.limit).toBeUndefined();
         expect(reads.slice(3).map((a) => a.limit)).toEqual([250, 250, 250]);
         // El contador visible de Completed es el real (stats), no lo cargado.

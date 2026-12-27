@@ -1,6 +1,6 @@
 // Marco Tinta (Stitch «Estructura Base»): navegación agrupada, miga de pan y
 // cabecera. Comprueba lo que el usuario ve y usa, no el marcado exacto.
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import App from '@/App.vue'
@@ -155,6 +155,40 @@ describe('App global contextmenu policy', () => {
     input.remove()
     textarea.remove()
     wrapper.unmount()
+  })
+})
+
+describe('App Escape on a narrow window', () => {
+  it('closing the drawer consumes the key, so no other panel closes with it', async () => {
+    resetMocks()
+    // jsdom has no matchMedia: the app treats that as a wide desktop.
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    const router = makeRouter()
+    await router.push('/dashboard')
+    await router.isReady()
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: {
+          SplashScreen: true, StatusBar: true, AppHeader: true, AppSidebar: true,
+          ToastNotifications: true, CommandPalette: true, KeyboardShortcuts: true,
+          SearchView: true, OnboardingWizard: true,
+        },
+      },
+    })
+    await flushPromises()
+    const view = wrapper.vm as unknown as { sidebarOpenOnMobile: boolean }
+    view.sidebarOpenOnMobile = true
+    await flushPromises()
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true })
+    document.dispatchEvent(escape)
+
+    expect(escape.defaultPrevented).toBe(true)
+    expect(view.sidebarOpenOnMobile).toBe(false)
+    wrapper.unmount()
+    vi.unstubAllGlobals()
   })
 })
 
