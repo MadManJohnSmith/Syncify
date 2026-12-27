@@ -67,8 +67,9 @@
         title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
-        Sidecars .lrc
+        {{ isMaterializingSidecars ? `Sidecars ${sweepLabel('lrc_sidecars')}` : 'Sidecars .lrc' }}
       </button>
+      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
       <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
       <button
         @click="materializeCoverSidecars"
@@ -1312,7 +1313,6 @@ import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '../api/library'
 import { lyricsApi, type KaraokeRefetchResult } from '../api/lyrics'
 import { parseTokenDocument, validateTokenDocument, serializeTokenDocument, tokenDocumentChanged, type TokenDocument } from '../api/lyricTokens'
@@ -1330,6 +1330,7 @@ import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDire
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
+import { reportActionError } from '@/composables/useActionError'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -2009,14 +2010,16 @@ function showSavedLyrics(trackId: number, lyrics: Lyrics | null): boolean {
 }
 
 /** S200: sweep the disk for lyrics this app never saw (sidecars + embedded). */
-type SweepKind = 'lyrics' | 'covers'
+type SweepKind = 'lyrics' | 'covers' | 'lrc_sidecars'
 const SWEEP_TASK: Record<SweepKind, { id: string; name: string }> = {
   lyrics: { id: 'library-sweep-lyrics', name: 'Scan disk for lyrics' },
   covers: { id: 'library-sweep-covers', name: 'Write cover sidecars' },
+  lrc_sidecars: { id: 'library-sweep-lrc-sidecars', name: 'Write .lrc sidecars' },
 }
 const sweepProgress = ref<Record<SweepKind, { current: number; total: number }>>({
   lyrics: { current: 0, total: 0 },
   covers: { current: 0, total: 0 },
+  lrc_sidecars: { current: 0, total: 0 },
 })
 
 function sweepLabel(kind: SweepKind): string {
@@ -2096,9 +2099,11 @@ async function materializeLrcSidecars() {
   if (isMaterializingSidecars.value) return
   isMaterializingSidecars.value = true
   try {
-    const r = await lyricsApi.materializeMissingLrcSidecars()
+    const r = await runLibrarySweep('lrc_sidecars', () => lyricsApi.materializeMissingLrcSidecars())
     notify(
-      r.materialized > 0
+      r.cancelled
+        ? `.lrc sidecars stopped: ${r.materialized} written before Cancel (${r.scanned} checked)`
+        : r.materialized > 0
         ? `.lrc sidecars: ${r.materialized} written, ${r.already_present} already present, ${r.failed} failed`
         : `.lrc sidecars: nothing to write (${r.scanned} tracks checked, ${r.failed} failed)`,
       r.materialized > 0 ? 'success' : 'info'
@@ -2225,7 +2230,12 @@ async function cancelKaraokeRefetchAction(): Promise<void> {
     await lyricsApi.cancelKaraokeRefetch()
     notify('Cancelling after the current track…', 'info')
   } catch (err) {
-    console.error('Cancel failed:', err)
+    reportActionError({
+      title: 'Could not cancel karaoke refetch',
+      error: err,
+      context: 'Cancel failed:',
+      retry: () => cancelKaraokeRefetchAction(),
+    })
   }
 }
 
@@ -2261,14 +2271,12 @@ async function associateLyricsFile() {
   const trackId = selectedTrackId.value
   if (!trackId || isImportingLyricsFile.value) return
   try {
-    const selection = await openDialog({
-      multiple: false,
-      directory: false,
+    const selection = await toolsApi.pickOpenFilePath({
       filters: [{ name: 'Lyrics', extensions: ['lrc', 'txt'] }]
     })
-    if (!selection || Array.isArray(selection)) return
+    if (!selection) return
     isImportingLyricsFile.value = true
-    const result = await lyricsApi.importLyricsFile(trackId, selection)
+    const result = await lyricsApi.importLyricsFile(trackId, selection.path, selection.grantToken)
     if (showSavedLyrics(trackId, result)) isEditing.value = false
     await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics file associated successfully', 'success')
@@ -2968,22 +2976,24 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
 
   try {
     if (built.length === 1) {
-      const target = await saveDialog({
+      const target = await toolsApi.pickSaveFilePath({
         defaultPath: built[0].name,
         filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
       })
       if (!target) return
-      await toolsApi.writeTextFile(target, built[0].content)
-      notify(`Exportado: ${target}`, 'success')
+      await toolsApi.writeTextFile(target.path, built[0].content, target.grantToken)
+      notify(`Exportado: ${target.path}`, 'success')
     } else {
-      const dir = await openDialog({ directory: true, multiple: false })
-      if (!dir || Array.isArray(dir)) return
+      const dir = await toolsApi.pickExportDirectoryPath()
+      if (!dir) return
+      const sep = dir.path.includes('\\') && !dir.path.includes('/') ? '\\' : '/'
+      const baseDir = dir.path.replace(new RegExp(`${sep === '\\' ? '\\\\' : '/'}+$`), '')
       let written = 0
       for (const f of built) {
-        await toolsApi.writeTextFile(`${dir}/${f.name}`, f.content)
+        await toolsApi.writeTextFile(`${baseDir}${sep}${f.name}`, f.content, dir.grantToken)
         written++
       }
-      notify(`${written} files exported to ${dir}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
+      notify(`${written} files exported to ${dir.path}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
     }
   } catch (err) {
     console.error('Lyrics export failed:', err)

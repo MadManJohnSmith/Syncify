@@ -1651,20 +1651,41 @@ pub async fn enrich_metadata_musicbrainz(
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<crate::services::musicbrainz::EnrichmentResult, String> {
-    use crate::events::{emit_enrichment, EnrichmentEvent, MusicBrainzProgress, MusicBrainzStatus};
+    use crate::events::{emit_enrichment, EnrichmentEvent};
+    use crate::services::MusicBrainzClient;
+
+    let client = MusicBrainzClient::with_db(state.db.clone());
+    enrich_metadata_musicbrainz_with_client(&state.db, &client, limit, |progress| {
+        emit_enrichment(&app, &EnrichmentEvent::MusicBrainz(progress));
+    })
+    .await
+}
+
+/// Core batch MusicBrainz enrichment implementation, decoupled from Tauri's `AppHandle`
+/// so offline integration tests can exercise the exact query, batching, caching, and
+/// validation logic against a local mock server.
+pub async fn enrich_metadata_musicbrainz_with_client<F>(
+    db: &crate::db::DbPool,
+    client: &crate::services::MusicBrainzClient,
+    limit: Option<i64>,
+    mut on_progress: F,
+) -> Result<crate::services::musicbrainz::EnrichmentResult, String>
+where
+    F: FnMut(crate::events::MusicBrainzProgress),
+{
+    use crate::events::{MusicBrainzProgress, MusicBrainzStatus};
     use crate::services::MusicBrainzClient;
 
     const BATCH_SIZE: usize = 20; // Process 20 tracks per batch
 
     tracing::info!("enrich_metadata_musicbrainz called with limit={:?}", limit);
 
-    let client = MusicBrainzClient::with_db(state.db.clone());
     let limit = limit.unwrap_or(100000); // Process all tracks
 
-    // Find tracks with ISRC but no MusicBrainz ID, and fetch their artist name for validation
-    let tracks: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+    // Find tracks with ISRC but no MusicBrainz ID, and fetch their artist name and genre
+    let tracks: Vec<(i64, String, String, Option<String>, Option<String>)> = sqlx::query_as(
         r#"
-        SELECT t.id, t.isrc, t.title, a.name as artist_name
+        SELECT t.id, t.isrc, t.title, a.name as artist_name, t.genre
         FROM tracks t
         LEFT JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
         LEFT JOIN artists a ON a.id = ta.artist_id
@@ -1673,7 +1694,7 @@ pub async fn enrich_metadata_musicbrainz(
         "#,
     )
     .bind(limit)
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
     .map_err(|e| format!("DB error: {}", e))?;
 
@@ -1684,155 +1705,170 @@ pub async fn enrich_metadata_musicbrainz(
     let num_batches = total.div_ceil(BATCH_SIZE);
 
     // Emit initial event
-    emit_enrichment(
-        &app,
-        &EnrichmentEvent::MusicBrainz(MusicBrainzProgress {
-            status: MusicBrainzStatus::Started,
-            total,
-            current: 0,
-            enriched: 0,
-            failed: 0,
-            current_track: Some(format!(
-                "Processing {} tracks in {} batches",
-                total, num_batches
-            )),
-        }),
-    );
+    on_progress(MusicBrainzProgress {
+        status: MusicBrainzStatus::Started,
+        total,
+        current: 0,
+        enriched: 0,
+        failed: 0,
+        current_track: Some(format!(
+            "Processing {} tracks in {} batches",
+            total, num_batches
+        )),
+    });
 
     // Process in batches
     for (batch_idx, batch) in tracks.chunks(BATCH_SIZE).enumerate() {
         let batch_start = batch_idx * BATCH_SIZE;
 
         // Emit batch progress
-        emit_enrichment(
-            &app,
-            &EnrichmentEvent::MusicBrainz(MusicBrainzProgress {
-                status: MusicBrainzStatus::Processing,
-                total,
-                current: batch_start + batch.len(),
-                enriched,
-                failed,
-                current_track: Some(format!("Batch {}/{}", batch_idx + 1, num_batches)),
-            }),
-        );
-
-        // Rate limit between batches
-        if batch_idx > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-        }
+        on_progress(MusicBrainzProgress {
+            status: MusicBrainzStatus::Processing,
+            total,
+            current: batch_start + batch.len(),
+            enriched,
+            failed,
+            current_track: Some(format!("Batch {}/{}", batch_idx + 1, num_batches)),
+        });
 
         // Collect ISRCs for this batch
-        let isrcs: Vec<String> = batch.iter().map(|(_, isrc, _, _)| isrc.clone()).collect();
+        let isrcs: Vec<String> = batch
+            .iter()
+            .map(|(_, isrc, _, _, _)| isrc.clone())
+            .collect();
 
-        // Query MusicBrainz for all ISRCs
-        match client.batch_lookup_by_isrc(&isrcs).await {
-            Ok(results) => {
+        // Query MusicBrainz for all ISRCs (MbGate enforces the 1100ms interval globally)
+        match client.batch_lookup_by_isrc_with_status(&isrcs).await {
+            Ok(outcome) => {
+                let results = outcome.recordings;
+                let truncated = outcome.truncated;
+
                 tracing::info!(
-                    "Batch {} returned {} results for {} ISRCs",
+                    "Batch {} returned {} results for {} ISRCs (truncated={})",
                     batch_idx + 1,
                     results.len(),
-                    batch.len()
+                    batch.len(),
+                    truncated
                 );
 
-                if results.is_empty() {
-                    // No matches for any ISRC - mark all as NOT_FOUND
-                    for (track_id, _, _, _) in batch {
-                        let _ = crate::db::write_or_log(
-                            "enrich_metadata_musicbrainz",
-                            sqlx::query(
-                                "UPDATE tracks SET musicbrainz_id = 'NOT_FOUND' WHERE id = ?",
-                            )
-                            .bind(track_id)
-                            .execute(&state.db),
-                        )
-                        .await;
-                        not_found += 1;
-                    }
-                } else {
-                    // Individual lookups for precise matching + validation
-                    for (track_id, isrc, title, db_artist) in batch {
-                        match client.lookup_by_isrc(isrc).await {
-                            Ok(Some(recording)) => {
-                                // Validate Artist Match
-                                let mut is_match = true;
-                                if let Some(ref db_artist_name) = db_artist {
-                                    // If we have a local artist, verify it matches the MB result
-                                    if let Some(credits) = &recording.artist_credit {
-                                        let mb_artists: String = credits
-                                            .iter()
-                                            .map(|c| c.name.to_lowercase())
-                                            .collect::<Vec<_>>()
-                                            .join(" ");
+                for (track_id, isrc, title, db_artist, existing_genre) in batch {
+                    let norm_isrc = MusicBrainzClient::normalize_isrc(isrc);
+                    let lookup_result = match results.get(&norm_isrc).cloned() {
+                        Some(recording) => Ok(Some(recording)),
+                        None if truncated => client.lookup_by_isrc(isrc).await,
+                        None => Ok(None),
+                    };
 
-                                        let local_artist = db_artist_name.to_lowercase();
+                    match lookup_result {
+                        Ok(Some(recording)) => {
+                            // Validate Artist Match
+                            let mut is_match = true;
+                            if let Some(ref db_artist_name) = db_artist {
+                                // If we have a local artist, verify it matches the MB result
+                                if let Some(credits) = &recording.artist_credit {
+                                    let mb_artists: String = credits
+                                        .iter()
+                                        .map(|c| c.name.to_lowercase())
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
 
-                                        // Simple validation: check if one contains the other
-                                        // "The Beatles" vs "Beatles" -> Match
-                                        // "Queen" vs "Queen & David Bowie" -> Match
-                                        // "Tori Amos" vs "Sam Cooke" -> No Match
-                                        // Fallback: if local artist is "Unknown Artist" or similar, skip validation
-                                        if !local_artist.contains("unknown")
-                                            && !mb_artists.contains(&local_artist)
-                                            && !local_artist.contains(&mb_artists)
-                                        {
-                                            tracing::warn!(
-                                                "Metadata Mismatch for track '{}': Local Artist '{}' != MB Artist '{}'. ISRC: {}",
-                                                title, db_artist_name, mb_artists, isrc
-                                            );
-                                            is_match = false;
-                                        }
-                                    }
-                                }
+                                    let local_artist = db_artist_name.to_lowercase();
 
-                                if is_match {
-                                    // Fetch details (genres, isrcs)
-                                    let mut genre = None;
-                                    if let Ok(detail) =
-                                        client.get_recording_details(&recording.id).await
+                                    // Simple validation: check if one contains the other
+                                    // "The Beatles" vs "Beatles" -> Match
+                                    // "Queen" vs "Queen & David Bowie" -> Match
+                                    // "Tori Amos" vs "Sam Cooke" -> No Match
+                                    // Fallback: if local artist is "Unknown Artist" or similar, skip validation
+                                    if !local_artist.contains("unknown")
+                                        && !mb_artists.contains(&local_artist)
+                                        && !local_artist.contains(&mb_artists)
                                     {
-                                        if let Some(genres) = detail.genres {
-                                            if !genres.is_empty() {
-                                                genre = Some(genres[0].name.clone());
-                                            }
-                                        }
+                                        tracing::warn!(
+                                            "Metadata Mismatch for track '{}': Local Artist '{}' != MB Artist '{}'. ISRC: {}",
+                                            title, db_artist_name, mb_artists, isrc
+                                        );
+                                        is_match = false;
                                     }
-
-                                    let result = sqlx::query(
-                                        "UPDATE tracks SET
-                                            musicbrainz_id = ?,
-                                            genre = COALESCE(genre, ?)
-                                         WHERE id = ?",
-                                    )
-                                    .bind(&recording.id)
-                                    .bind(&genre)
-                                    .bind(track_id)
-                                    .execute(&state.db)
-                                    .await;
-
-                                    if result.is_ok() {
-                                        enriched += 1;
-                                    }
-                                } else {
-                                    // Mismatch - treat as not found to avoid bad data
-                                    let _ = crate::db::write_or_log("enrich_metadata_musicbrainz", sqlx::query("UPDATE tracks SET musicbrainz_id = 'MISMATCH' WHERE id = ?")
-                                        .bind(track_id)
-                                        .execute(&state.db)).await;
-                                    failed += 1;
                                 }
                             }
-                            Ok(None) => {
-                                let _ = crate::db::write_or_log("enrich_metadata_musicbrainz", sqlx::query(
-                                    "UPDATE tracks SET musicbrainz_id = 'NOT_FOUND' WHERE id = ?",
+
+                            if is_match {
+                                // Skip get_recording_details when t.genre is already set or batch metadata includes genres/tags
+                                let has_existing_genre = existing_genre
+                                    .as_deref()
+                                    .is_some_and(|g| !g.trim().is_empty());
+
+                                let genre = if has_existing_genre {
+                                    None
+                                } else if let Some(g) = recording
+                                    .genres
+                                    .as_ref()
+                                    .and_then(|genres| genres.first())
+                                    .map(|g| g.name.clone())
+                                {
+                                    Some(g)
+                                } else if let Some(t) = recording
+                                    .tags
+                                    .as_ref()
+                                    .and_then(|tags| tags.first())
+                                    .map(|t| t.name.clone())
+                                {
+                                    Some(t)
+                                } else if let Ok(detail) =
+                                    client.get_recording_details(&recording.id).await
+                                {
+                                    detail
+                                        .genres
+                                        .and_then(|genres| genres.into_iter().next())
+                                        .map(|g| g.name)
+                                } else {
+                                    None
+                                };
+
+                                let result = sqlx::query(
+                                    "UPDATE tracks SET
+                                        musicbrainz_id = ?,
+                                        genre = COALESCE(genre, ?)
+                                     WHERE id = ?",
                                 )
+                                .bind(&recording.id)
+                                .bind(&genre)
                                 .bind(track_id)
-                                .execute(&state.db)).await;
-                                not_found += 1;
-                            }
-                            Err(_) => {
+                                .execute(db)
+                                .await;
+
+                                if result.is_ok() {
+                                    enriched += 1;
+                                }
+                            } else {
+                                // Mismatch - treat as not found to avoid bad data
+                                let _ = crate::db::write_or_log(
+                                    "enrich_metadata_musicbrainz",
+                                    sqlx::query(
+                                        "UPDATE tracks SET musicbrainz_id = 'MISMATCH' WHERE id = ?",
+                                    )
+                                    .bind(track_id)
+                                    .execute(db),
+                                )
+                                .await;
                                 failed += 1;
                             }
                         }
-                        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+                        Ok(None) => {
+                            let _ = crate::db::write_or_log(
+                                "enrich_metadata_musicbrainz",
+                                sqlx::query(
+                                    "UPDATE tracks SET musicbrainz_id = 'NOT_FOUND' WHERE id = ?",
+                                )
+                                .bind(track_id)
+                                .execute(db),
+                            )
+                            .await;
+                            not_found += 1;
+                        }
+                        Err(_) => {
+                            failed += 1;
+                        }
                     }
                 }
             }
@@ -1844,17 +1880,14 @@ pub async fn enrich_metadata_musicbrainz(
     }
 
     // Emit completion event
-    emit_enrichment(
-        &app,
-        &EnrichmentEvent::MusicBrainz(MusicBrainzProgress {
-            status: MusicBrainzStatus::Completed,
-            total,
-            current: total,
-            enriched,
-            failed,
-            current_track: None,
-        }),
-    );
+    on_progress(MusicBrainzProgress {
+        status: MusicBrainzStatus::Completed,
+        total,
+        current: total,
+        enriched,
+        failed,
+        current_track: None,
+    });
 
     tracing::info!(
         "Enriched {}/{} tracks ({} not found, {} failed)",
@@ -5972,16 +6005,30 @@ pub async fn perform_reconcile_library_physical_state(
     }
 
     // 4. Gather download records based on Scope
+    let mut known_file_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     let download_rows: Vec<(i64, Option<i64>, String, Option<i64>, Option<String>)> = match &opts
         .scope
     {
-        ReconciliationScope::All => sqlx::query_as(
-            "SELECT id, track_id, file_path, source_service_id, effective_service FROM downloads",
-        )
-        .fetch_all(db)
-        .await
-        .map_err(|e| format!("Failed to query downloads: {}", e))?,
+        ReconciliationScope::All => {
+            let rows: Vec<(i64, Option<i64>, String, Option<i64>, Option<String>)> = sqlx::query_as(
+                "SELECT id, track_id, file_path, source_service_id, effective_service FROM downloads",
+            )
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Failed to query downloads: {}", e))?;
+            if opts.orphan_policy != OrphanPolicy::Ignore {
+                known_file_paths.extend(rows.iter().map(|r| r.2.clone()));
+            }
+            rows
+        }
         ReconciliationScope::SelectedDownloadIds(ids) => {
+            if opts.orphan_policy != OrphanPolicy::Ignore {
+                let all_paths: Vec<String> = sqlx::query_scalar("SELECT file_path FROM downloads")
+                    .fetch_all(db)
+                    .await
+                    .map_err(|e| format!("Failed to query known download paths: {}", e))?;
+                known_file_paths.extend(all_paths);
+            }
             if ids.is_empty() {
                 Vec::new()
             } else {
@@ -6004,6 +6051,9 @@ pub async fn perform_reconcile_library_physical_state(
             .fetch_all(db)
             .await
             .map_err(|e| format!("Failed to query downloads: {}", e))?;
+            if opts.orphan_policy != OrphanPolicy::Ignore {
+                known_file_paths.extend(all.iter().map(|r| r.2.clone()));
+            }
             let selected_root = std::path::Path::new(root);
             all.into_iter()
                 .filter(|r| std::path::Path::new(&r.2).starts_with(selected_root))
@@ -6107,32 +6157,19 @@ pub async fn perform_reconcile_library_physical_state(
         let file_path_str = file_path_buf.to_string_lossy().to_string();
 
         // Check if already in downloads
-        let existing_dl: Option<(i64, Option<i64>)> =
-            sqlx::query_as("SELECT id, track_id FROM downloads WHERE file_path = ?")
-                .bind(&file_path_str)
-                .fetch_optional(db)
-                .await
-                .unwrap_or(None);
-
-        if existing_dl.is_some() {
+        if known_file_paths.contains(&file_path_str) {
             continue; // Already verified
         }
 
         orphan_files.push(file_path_str.clone());
 
-        let raw_bytes = match std::fs::read(file_path_buf) {
-            Ok(b) => b,
+        let (sha256_hash, file_size_bytes) = match hash_local_audio_file_with_size(file_path_buf) {
+            Ok(result) => result,
             Err(e) => {
                 failures.push(format!("Failed to read file {}: {}", file_path_str, e));
                 continue;
             }
         };
-        let file_size_bytes = raw_bytes.len() as i64;
-
-        use sha2::Digest;
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(&raw_bytes);
-        let sha256_hash = format!("{:x}", hasher.finalize());
 
         let ext_lower = file_path_buf
             .extension()
@@ -7392,8 +7429,9 @@ pub struct LocalSyncReport {
     pub errors: Vec<String>,
 }
 
-/// Hashes an audio file with bounded memory, including files much larger than RAM.
-fn hash_local_audio_file(path: &std::path::Path) -> std::io::Result<String> {
+/// Hashes an audio file with bounded memory (64 KiB streaming reads), returning both
+/// the hex SHA-256 digest and total byte count from a single pass.
+fn hash_local_audio_file_with_size(path: &std::path::Path) -> std::io::Result<(String, i64)> {
     use sha2::Digest;
     use std::io::Read;
 
@@ -7401,14 +7439,27 @@ fn hash_local_audio_file(path: &std::path::Path) -> std::io::Result<String> {
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
     let mut buffer = [0u8; 64 * 1024];
     let mut hasher = sha2::Sha256::new();
+    let mut total_bytes: u64 = 0;
     loop {
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
+        total_bytes += read as u64;
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    let file_size_bytes = i64::try_from(total_bytes).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("File size {} exceeds i64::MAX", total_bytes),
+        )
+    })?;
+    Ok((format!("{:x}", hasher.finalize()), file_size_bytes))
+}
+
+/// Hashes an audio file with bounded memory, including files much larger than RAM.
+fn hash_local_audio_file(path: &std::path::Path) -> std::io::Result<String> {
+    hash_local_audio_file_with_size(path).map(|(hash, _)| hash)
 }
 
 /// Loads the singleton's six persisted scoring weights. Only a missing row uses

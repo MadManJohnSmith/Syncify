@@ -8,9 +8,10 @@ use chrono::Datelike;
 
 use crate::services::track_identity::normalize_isrc;
 
-/// ISRC sin guiones ni espacios y en mayúsculas; `None` si no hay nada.
+/// ISRC sin guiones ni espacios y en mayúsculas; `None` si no hay caracteres alfanuméricos ASCII.
 pub fn canonical_isrc(raw: Option<&str>) -> Option<String> {
-    raw.map(normalize_isrc).filter(|value| !value.is_empty())
+    raw.map(normalize_isrc)
+        .filter(|value| value.chars().any(|c| c.is_ascii_alphanumeric()))
 }
 
 /// Margen para lanzamientos anunciados. Más allá es un centinela (`2500-12-31`).
@@ -67,6 +68,7 @@ mod tests {
             Some("USUM71607007")
         );
         assert_eq!(canonical_isrc(Some(" - ")), None);
+        assert_eq!(canonical_isrc(Some("???")), None);
         assert_eq!(canonical_isrc(None), None);
     }
 

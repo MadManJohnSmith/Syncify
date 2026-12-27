@@ -20,7 +20,6 @@ import logging
 import random
 import re
 from dataclasses import dataclass
-from typing import Optional
 
 import aiohttp
 
@@ -54,8 +53,8 @@ logger = logging.getLogger(__name__)
 class SoundCloudConfig:
     """Configuration for SoundCloud API access."""
     
-    client_id: Optional[str] = None
-    app_version: Optional[str] = None
+    client_id: str | None = None
+    app_version: str | None = None
 
 
 class SoundCloudService(MusicService):
@@ -80,7 +79,7 @@ class SoundCloudService(MusicService):
     BASE_URL = "https://api-v2.soundcloud.com"
     STOCK_URL = "https://soundcloud.com/"
     
-    def __init__(self, credentials: Optional[ServiceCredentials] = None, verbose: bool = False):
+    def __init__(self, credentials: ServiceCredentials | None = None, verbose: bool = False):
         """
         Initialize SoundCloud service.
         
@@ -111,7 +110,7 @@ class SoundCloudService(MusicService):
             str(random.randint(111111, 999999)) for _ in range(4)
         )
         
-        self.session: Optional[aiohttp.ClientSession] = None
+        self.session: aiohttp.ClientSession | None = None
 
     # ==========================================
     # ABSTRACT PROPERTY IMPLEMENTATIONS
@@ -140,7 +139,7 @@ class SoundCloudService(MusicService):
         """Get available quality options for a track."""
         return [DownloadQuality.LOSSY_LOW, DownloadQuality.LOSSY_STANDARD]
 
-    async def get_album_metadata(self, album_id: str) -> Optional[AlbumMetadata]:
+    async def get_album_metadata(self, album_id: str) -> AlbumMetadata | None:
         """SoundCloud does not use traditional albums."""
         return None
 
@@ -148,7 +147,7 @@ class SoundCloudService(MusicService):
         """SoundCloud does not use traditional albums."""
         return []
 
-    async def get_playlist_metadata(self, playlist_id: str) -> Optional[PlaylistMetadata]:
+    async def get_playlist_metadata(self, playlist_id: str) -> PlaylistMetadata | None:
         """Retrieve playlist metadata."""
         try:
             if not self.session:
@@ -218,7 +217,7 @@ class SoundCloudService(MusicService):
         query: str,
         result_type: str = "track",
         limit: int = 50,
-        search_type: Optional[str] = None
+        search_type: str | None = None
     ) -> list[SearchResult]:
         """
         Search for tracks or playlists on SoundCloud.
@@ -336,7 +335,7 @@ class SoundCloudService(MusicService):
         logger.debug(f"Retrieved metadata: {metadata.title} by {metadata.artist}")
         return metadata
     
-    async def get_user_playlists(self, user_id: Optional[str] = None) -> list[dict]:
+    async def get_user_playlists(self, user_id: str | None = None) -> list[dict]:
         """
         Get playlists for a user (defaults to likes if no user_id provided).
         

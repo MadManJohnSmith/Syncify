@@ -432,7 +432,7 @@
               <button
                 v-if="authLoading === service.id && activeLoginProfileKey"
                 type="button"
-                @click="cancelActiveLogin"
+                @click="cancelLogin"
                 :data-testid="`cancel-login-${service.id}`"
                 class="btn btn--ghost btn--compact"
               >
@@ -1609,8 +1609,8 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
+import { useWebviewLoginSession, safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
 import { formatUserError } from '@/api/errorCatalog'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
@@ -2083,26 +2083,6 @@ const spotifyApiCard = ref<InstanceType<typeof SpotifyApiConfigCard> | null>(nul
 // `start_account_login` devuelve en cuanto la ventana de webview está abierta;
 // el desenlace del intento llega por `account-login-*`. La cuenta guardada se
 // anuncia además por `auth-state-updated`, que esta vista ya escucha.
-/**
- * Desenlace del intento. `gone`: terminó antes de que la vista tuviera sus
- * oyentes puestos, así que no se sabe si guardó la cuenta o falló; solo se
- * puede refrescar el estado real, sin toast inventado (#565).
- */
-type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled' | 'gone'
-interface AccountLoginPayload {
-  profile_key?: string
-  account_id?: number
-  /** `reconnected`: the login matched an existing account and refreshed it;
-   *  `added`: a different user of the service, saved as a new account. */
-  account_outcome?: 'reconnected' | 'added'
-  /** Identity that matched an existing account (ADR-0007, decision 13). */
-  matched_by?: 'external_user_id' | 'email' | 'no_identity' | 'selected_account' | null
-  /** `false` when the provider did not say which user signed in. */
-  identified?: boolean
-  display_name?: string
-  error?: string | null
-}
-
 // Reconnect vs new account (issue #94): the completed login says which case
 // happened and the view explains it, with a shortcut to the account's card.
 interface LoginResolution {
@@ -2154,121 +2134,20 @@ function openLoginResolutionAccount() {
   loginResolution.value = null
 }
 
-let loginOutcomeUnlisteners: UnlistenFn[] = []
-/** Intento de login en curso: habilita «Cancel» mientras su ventana sigue abierta (#486). */
-const activeLoginProfileKey = ref<string | null>(null)
-/** Una sola petición de cancelación a la vez: un doble clic no pide dos veces. */
-let loginCancelInFlight = false
-/** Resuelve la espera del desenlace si la vista se desmonta: sin oyentes la
- *  promesa no volvería a asentarse nunca (#661). */
-let pendingLoginWaitCancel: (() => void) | null = null
-/** La vista ya se desmontó: una respuesta tardía de `start_*_login` no debe
- *  registrar oyentes en una vista muerta ni dejar el intento vivo (#661). */
-let viewDisposed = false
-
-function settlePendingLoginWait() {
-  pendingLoginWaitCancel?.()
-  pendingLoginWaitCancel = null
-}
-
-/**
- * Cancela el intento devuelto por `start_*_login` si la vista se desmontó
- * mientras el backend abría la ventana. `true` = no hay que esperar el
- * desenlace (no se registran oyentes).
- */
-async function cancelLoginStartedAfterUnmount(profileKey: string): Promise<boolean> {
-  if (!viewDisposed) return false
-  await accountsApi.cancelAccountLogin(profileKey).catch(() => {})
-  return true
-}
-
-async function cancelActiveLogin() {
-  const profileKey = activeLoginProfileKey.value
-  if (!profileKey || loginCancelInFlight) return
-  loginCancelInFlight = true
-  try {
-    await accountsApi.cancelAccountLogin(profileKey)
-    // Cancelar un intento que ya terminó responde `cancelled: false` y no es un
-    // error (#565). En ambos casos la vista vuelve al estado inicial sin
-    // esperar un `account-login-cancelled` que puede haberse perdido.
-    settlePendingLoginWait()
-  } catch (e) {
-    showToast(`Could not cancel the login: ${safeAuthError(e)}`, 'error')
-  } finally {
-    loginCancelInFlight = false
-  }
-}
-
-function unlistenLoginOutcome() {
-  loginOutcomeUnlisteners.forEach(unlisten => unlisten())
-  loginOutcomeUnlisteners = []
-}
-
-function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginOutcome; payload: AccountLoginPayload }> {
-  activeLoginProfileKey.value = profileKey
-  return new Promise(resolve => {
-    let settled = false
-    const finish = (outcome: AccountLoginOutcome, payload: AccountLoginPayload) => {
-      if (settled) return
-      settled = true
-      pendingLoginWaitCancel = null
-      if (activeLoginProfileKey.value === profileKey) activeLoginProfileKey.value = null
-      unlistenLoginOutcome()
-      resolve({ outcome, payload })
-    }
-    pendingLoginWaitCancel = () => finish('cancelled', { profile_key: profileKey })
-    const settle = (outcome: AccountLoginOutcome) => (event: { payload?: AccountLoginPayload }) => {
-      const payload = event?.payload ?? {}
-      // Un intento vivo a la vez por diseño (backend): el profile_key filtra
-      // cuando el payload lo trae.
-      if (payload.profile_key && payload.profile_key !== profileKey) return
-      finish(outcome, payload)
-    }
-    const register = (outcome: AccountLoginOutcome, event: string) =>
-      listen<AccountLoginPayload>(event, settle(outcome)).then(unlisten => {
-        // El intento pudo terminar mientras `listen` se resolvía: `finish` ya
-        // limpió la lista y este oyente no debe quedar vivo.
-        if (settled) unlisten()
-        else loginOutcomeUnlisteners.push(unlisten)
-      })
-    // #565: el intento puede TERMINAR y emitir su evento antes de que estos
-    // oyentes estén puestos, y ese evento no se repite: la vista se quedaba con
-    // «Cancel» sobre un intento que ya no existía. Con los oyentes ya puestos,
-    // preguntar al backend cierra la ventana; si sigue vivo, cualquier final
-    // posterior llega por evento.
-    void Promise.all([
-      register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
-      register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
-      register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
-    ]).then(async () => {
-      if (settled) return
-      const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
-      if (settled || alive) return
-      // Ya no está vivo y su evento se perdió. #576: el backend guarda el
-      // desenlace (p. ej. un fallo al crear la ventana) para mostrarlo con su
-      // motivo. Si no lo conoce, ni éxito ni error inventados: `gone` refresca
-      // el estado real.
-      const recorded = await accountsApi.getAccountLoginOutcome(profileKey).catch(() => null)
-      const known = recorded && ['completed', 'failed', 'cancelled'].includes(recorded.outcome)
-      if (known) finish(recorded.outcome, recorded.payload as AccountLoginPayload)
-      else finish('gone', { profile_key: profileKey })
-    })
-  })
-}
+const {
+  activeProfileKey: activeLoginProfileKey,
+  startLogin,
+  reauthenticate,
+  cancel: cancelLogin,
+} = useWebviewLoginSession({
+  onCancelError: (_error, safeMessage) => {
+    showToast(`Could not cancel the login: ${safeMessage}`, 'error')
+  },
+})
 
 onBeforeUnmount(() => {
   clearInterval(activityTicker)
-  viewDisposed = true
   window.removeEventListener('keydown', onDetailsKeydown)
-  const profileKey = activeLoginProfileKey.value
-  if (profileKey) {
-    // Salir de Cuentas no deja el intento vivo: sin la vista no hay panel para
-    // verlo ni «Cancel», y el siguiente Connect chocaría con él hasta el
-    // timeout del backend (#661).
-    void accountsApi.cancelAccountLogin(profileKey).catch(() => {})
-  }
-  settlePendingLoginWait()
-  unlistenLoginOutcome()
 })
 
 /**
@@ -2466,9 +2345,7 @@ async function reauthenticateAccount(account: any) {
       }
     }
     if (serviceId) void revealLoginPanel(serviceId)
-    const started = await accountsApi.reauthenticateAccount(accountId)
-    if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
-    const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
+    const { outcome, payload } = await reauthenticate(accountId, serviceId ?? 'reauth')
     if (outcome === 'completed') {
       await fetchData()
       highlightedAccountId.value = typeof payload.account_id === 'number' ? payload.account_id : accountId
@@ -2658,16 +2535,6 @@ function showToast(message: string, type: 'success' | 'error' | 'info' = 'succes
 
 
 
-// Preserve the actual IPC error message, but never render tokens, URLs with query
-// parameters, or credential-bearing provider responses in a toast.
-function safeAuthError(error: unknown): string {
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown authentication error'
-  return message
-    .replace(/https?:\/\/\S+/gi, '[URL hidden]')
-    .replace(/\b(?:Bearer\s+|sp_dc\s*[=:]\s*|sp_key\s*[=:]\s*|access_token\s*[=:]\s*|refresh_token\s*[=:]\s*|client_secret\s*[=:]\s*)\S+/gi, '[credential hidden]')
-    .slice(0, 300)
-}
-
 /**
  * S-37: el panel de Tidal y «Cancel» viven en la tarjeta del servicio; un login
  * pedido desde el modal de ajustes lo cierra y deja la tarjeta a la vista.
@@ -2717,9 +2584,7 @@ async function connectServiceFromCard(serviceId: string) {
       }
     }
     void revealLoginPanel(serviceId)
-    const started = await accountsApi.startAccountLogin(serviceId)
-    if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
-    const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
+    const { outcome, payload } = await startLogin(serviceId)
 
     if (outcome === 'completed') {
       // Refresh in place: the empty state becomes the normal account list

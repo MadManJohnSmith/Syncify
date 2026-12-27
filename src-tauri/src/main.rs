@@ -467,6 +467,8 @@ fn main() {
             app.manage(services::playback_session::PlayerState::default());
             // Fase 2: sesión de streaming progresivo (caché temporal Qobuz/Tidal).
             app.manage(services::stream_cache::StreamCacheState::default());
+            // Backend-issued short-lived path grants for native OS file dialogs.
+            app.manage(services::dialog_grants::DialogGrantState::default());
             // MPRIS (Linux): panel de medios del escritorio para el motor nativo.
             app.manage(services::mpris::MprisService::start(&init_handle));
             commands::player::spawn_player_ticker(&init_handle);
@@ -1583,7 +1585,10 @@ fn main() {
             commands::install_dependency,
             commands::install_all_dependencies,
             commands::ensure_dependency,
-            // File export (dialog-resolved text writes)
+            // File export (backend-issued dialog path grants & text writes)
+            commands::pick_save_file_path,
+            commands::pick_open_file_path,
+            commands::pick_export_directory_path,
             commands::write_text_file,
             // Single-Track Direct Pipeline
 
@@ -1738,6 +1743,7 @@ fn main() {
             commands::plan_disambiguation_repair,
             commands::cancel_disambiguation_plan,
             commands::execute_disambiguation_repair,
+            commands::cancel_disambiguation_repair,
             commands::plan_uuid_rename_revert,
             commands::execute_uuid_rename_revert,
             commands::get_recovery_audit_summary,

@@ -1624,23 +1624,24 @@ pub fn validate_safe_lyrics_read_path_with_bases(
             .into_ipc_json("validate_safe_lyrics_read_path"));
     }
 
-    // 8. Defense in depth: reject sensitive system directories
-    let canonical_str = canonical_path.to_string_lossy();
-    if canonical_str.starts_with("/etc")
-        || canonical_str.starts_with("/proc")
-        || canonical_str.starts_with("/sys")
-        || canonical_str.starts_with("/dev")
-        || canonical_str.starts_with("/var")
-        || canonical_str.contains("/.ssh")
-        || canonical_str.contains("/.gnupg")
-        || canonical_str.contains("/.aws")
-    {
+    // 8. Defense in depth: reject sensitive system directories after canonicalization
+    if crate::commands::tools::is_protected_system_path(&canonical_path) {
         return Err(IpcError::new(IpcErrorCode::LyricsPathProtected)
             .with_detail(format!(
                 "protected system directory after canonicalize: {}",
                 canonical_path.display()
             ))
             .into_ipc_json("validate_safe_lyrics_read_path"));
+    }
+    if let Some(canonical_parent) = canonical_path.parent() {
+        if crate::commands::tools::is_protected_system_path(canonical_parent) {
+            return Err(IpcError::new(IpcErrorCode::LyricsPathProtected)
+                .with_detail(format!(
+                    "protected system parent directory after canonicalize: {}",
+                    canonical_parent.display()
+                ))
+                .into_ipc_json("validate_safe_lyrics_read_path"));
+        }
     }
 
     if allowed_bases.is_empty() {
@@ -1692,8 +1693,10 @@ pub fn validate_safe_lyrics_read_path(
 #[tauri::command]
 pub async fn import_lyrics_file(
     state: State<'_, AppState>,
+    grants: State<'_, crate::services::dialog_grants::DialogGrantState>,
     track_id: i64,
     file_path: String,
+    grant_token: Option<String>,
 ) -> Result<Lyrics, String> {
     use crate::ipc_error::{IpcError, IpcErrorCode};
 
@@ -1705,15 +1708,13 @@ pub async fn import_lyrics_file(
     }
     tracing::info!("import_lyrics_file: track_id={} path={}", track_id, trimmed);
 
-    // Clase 4 (22 dic): el archivo sale del diálogo nativo; su carpeta es la
-    // base permitida. Siguen la ruta absoluta, sin '..', extensión, existencia
-    // y el límite de tamaño.
     let picked = std::path::Path::new(trimmed);
-    let bases = if picked.is_absolute() {
-        crate::commands::playlists::user_picked_bases(picked)
-    } else {
-        Vec::new()
-    };
+    let bases = grants.resolve_allowed_bases(
+        picked,
+        grant_token.as_deref(),
+        crate::services::dialog_grants::DialogGrantOp::Read,
+        get_allowed_lyrics_read_directories,
+    )?;
     let safe_path = validate_safe_lyrics_read_path_with_bases(picked, &bases)?;
 
     let content = std::fs::read_to_string(&safe_path).map_err(|e| {
@@ -3645,11 +3646,14 @@ pub struct LyricsHarvestResult {
 pub enum LibrarySweep {
     Lyrics,
     Covers,
+    LrcSidecars,
 }
 
 static LYRICS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static COVERS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static LRC_SIDECARS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl LibrarySweep {
@@ -3657,6 +3661,7 @@ impl LibrarySweep {
         match self {
             LibrarySweep::Lyrics => &LYRICS_SWEEP_CANCEL,
             LibrarySweep::Covers => &COVERS_SWEEP_CANCEL,
+            LibrarySweep::LrcSidecars => &LRC_SIDECARS_SWEEP_CANCEL,
         }
     }
 
@@ -3664,6 +3669,7 @@ impl LibrarySweep {
         match self {
             LibrarySweep::Lyrics => "lyrics",
             LibrarySweep::Covers => "covers",
+            LibrarySweep::LrcSidecars => "lrc_sidecars",
         }
     }
 
@@ -3704,13 +3710,14 @@ fn emit_sweep_progress(
     }
 }
 
-/// #885: pide parar el barrido `kind` («lyrics» o «covers») tras el elemento
-/// en curso.
+/// #885: pide parar el barrido `kind` («lyrics», «covers» o «lrc_sidecars»)
+/// tras el elemento en curso.
 #[tauri::command]
 pub async fn cancel_library_sweep(kind: String) -> Result<(), String> {
     match kind.as_str() {
         "lyrics" => LibrarySweep::Lyrics.request_cancel(),
         "covers" => LibrarySweep::Covers.request_cancel(),
+        "lrc_sidecars" => LibrarySweep::LrcSidecars.request_cancel(),
         other => return Err(format!("Unknown sweep: {other}")),
     }
     Ok(())
@@ -5247,12 +5254,40 @@ pub struct LrcMaterializationResult {
     pub already_present: i64,
     pub missing_audio_file: i64,
     pub failed: i64,
+    /// #885: el usuario paró el barrido; los .lrc ya escritos quedan guardados.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Helper function to materialize missing .lrc sidecars using a database pool.
 pub async fn materialize_missing_lrc_sidecars_pool(
     db: &sqlx::SqlitePool,
     limit: Option<i64>,
+) -> Result<LrcMaterializationResult, String> {
+    materialize_missing_lrc_sidecars_with_progress(db, limit, None).await
+}
+
+/// [`materialize_missing_lrc_sidecars_pool`] con avisos de progreso y
+/// cancelación (#885).
+pub async fn materialize_missing_lrc_sidecars_with_progress(
+    db: &sqlx::SqlitePool,
+    limit: Option<i64>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<LrcMaterializationResult, String> {
+    LibrarySweep::LrcSidecars.start();
+    materialize_missing_lrc_sidecars_with_cancel(db, limit, app, || {
+        LibrarySweep::LrcSidecars.cancelled()
+    })
+    .await
+}
+
+/// Implementación con predicado de cancelación inyectable para pruebas y
+/// comando Tauri (#885).
+pub async fn materialize_missing_lrc_sidecars_with_cancel(
+    db: &sqlx::SqlitePool,
+    limit: Option<i64>,
+    app: Option<&tauri::AppHandle>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<LrcMaterializationResult, String> {
     let limit = limit.unwrap_or(10_000).clamp(1, 50_000);
     tracing::info!("materialize_missing_lrc_sidecars: limit={}", limit);
@@ -5284,11 +5319,24 @@ pub async fn materialize_missing_lrc_sidecars_pool(
         already_present: 0,
         missing_audio_file: 0,
         failed: 0,
+        cancelled: false,
     };
 
     let mut seen_tracks = std::collections::HashSet::new();
+    let total = rows.len();
+    let mut processed = 0usize;
+    emit_sweep_progress(app, LibrarySweep::LrcSidecars, 0, total, false);
 
-    for (track_id, file_path, _format, content) in rows {
+    for (index, (track_id, file_path, _format, content)) in rows.into_iter().enumerate() {
+        if cancelled() {
+            result.cancelled = true;
+            break;
+        }
+        if index % 25 == 0 {
+            emit_sweep_progress(app, LibrarySweep::LrcSidecars, index, total, false);
+        }
+        processed = index + 1;
+
         if !seen_tracks.insert(track_id) {
             continue;
         }
@@ -5322,16 +5370,18 @@ pub async fn materialize_missing_lrc_sidecars_pool(
         }
     }
 
+    emit_sweep_progress(app, LibrarySweep::LrcSidecars, processed, total, true);
     Ok(result)
 }
 
 /// Command: Materialize missing .lrc sidecars for downloaded tracks that have lyrics in DB
 #[tauri::command]
 pub async fn materialize_missing_lrc_sidecars(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<LrcMaterializationResult, String> {
-    materialize_missing_lrc_sidecars_pool(&state.db, limit).await
+    materialize_missing_lrc_sidecars_with_progress(&state.db, limit, Some(&app)).await
 }
 
 /// Result summary of album cover materialization

@@ -1738,6 +1738,19 @@ fn forget_matches(account_id: Option<i64>) {
     }
 }
 
+/// Plain-language phrase for a destination account in user-facing error messages.
+fn format_destination_account_phrase(service: Option<&str>, account_id: Option<i64>) -> String {
+    let qualifier = if account_id.is_some() {
+        "selected"
+    } else {
+        "default"
+    };
+    match service.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(service) => format!("the {qualifier} {service} account"),
+        None => format!("the {qualifier} destination account"),
+    }
+}
+
 /// Destination clients used by the migration engine to match and transfer
 /// tracks. Every field stays `None` unless the destination service maps to it
 /// and a usable account exists; `for_destination` mirrors exactly what
@@ -2237,12 +2250,10 @@ impl DestinationClients {
                 0.85,
                 "simulated",
                 None,
-                Some(
-                    format!(
-                        "Destination account {:?} client unavailable; the track could not be transferred",
-                        self.account_id
-                    ),
-                ),
+                Some(format!(
+                    "Destination client unavailable for {}; the track could not be transferred",
+                    format_destination_account_phrase(None, self.account_id)
+                )),
             )
         }
     }
@@ -2264,8 +2275,8 @@ impl DestinationClients {
             client.add_to_favorites(dest_track_id).await
         } else {
             Err(format!(
-                "Destination account {:?} client unavailable; the track could not be transferred",
-                self.account_id
+                "Destination client unavailable for {}; the track could not be transferred",
+                format_destination_account_phrase(None, self.account_id)
             ))
         }
     }
@@ -2510,8 +2521,9 @@ impl UndoGateway for DestinationUndoGateway {
                 }
             }
             JournalCollection::Playlists | JournalCollection::PlaylistTracks => Err(format!(
-                "{} does not allow removing {:?} items",
-                self.service, entry.collection
+                "{} does not allow removing {} items",
+                self.service,
+                entry.collection.display_label()
             )),
         }
     }
@@ -3002,8 +3014,8 @@ impl AlbumTransferGateway for DestinationClients {
             client.save_album(dest_album_id).await
         } else {
             Err(format!(
-                "Destination account {:?} client unavailable; the album could not be transferred",
-                self.account_id
+                "Destination client unavailable for {}; the album could not be transferred",
+                format_destination_account_phrase(None, self.account_id)
             ))
         }
     }
@@ -3145,8 +3157,8 @@ impl ArtistTransferGateway for DestinationClients {
             client.follow_artist(dest_artist_id).await
         } else {
             Err(format!(
-                "Destination account {:?} client unavailable; the artist could not be followed",
-                self.account_id
+                "Destination client unavailable for {}; the artist could not be followed",
+                format_destination_account_phrase(None, self.account_id)
             ))
         }
     }
@@ -3751,12 +3763,19 @@ async fn process_track_item<G: TrackTransferGateway>(
     let error_message = if status == "failed" {
         Some(match match_error {
             Some(error) => format!(
-                "Destination {} account {:?}: {}",
-                context.destination_service, context.destination_account_id, error
+                "Transfer failed on {}: {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                ),
+                error
             ),
             None => format!(
-                "No match found on {} account {:?}",
-                context.destination_service, context.destination_account_id
+                "No match found on {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                )
             ),
         })
     } else {
@@ -4085,12 +4104,19 @@ async fn process_album_item<G: AlbumTransferGateway>(
     let error_message = if status == "failed" {
         Some(match match_error {
             Some(error) => format!(
-                "Destination {} album account {:?}: {}",
-                context.destination_service, context.destination_account_id, error
+                "Album transfer failed on {}: {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                ),
+                error
             ),
             None => format!(
-                "No match found on {} album account {:?}",
-                context.destination_service, context.destination_account_id
+                "No album match found on {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                )
             ),
         })
     } else {
@@ -4413,12 +4439,19 @@ async fn process_artist_item<G: ArtistTransferGateway>(
     let error_message = if status == "failed" {
         Some(match match_error {
             Some(error) => format!(
-                "Destination {} artist account {:?}: {}",
-                context.destination_service, context.destination_account_id, error
+                "Artist transfer failed on {}: {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                ),
+                error
             ),
             None => format!(
-                "No match found on {} artist account {:?}",
-                context.destination_service, context.destination_account_id
+                "No artist match found on {}",
+                format_destination_account_phrase(
+                    Some(context.destination_service),
+                    context.destination_account_id
+                )
             ),
         })
     } else {
@@ -5585,9 +5618,11 @@ pub async fn run_playlist_phase<P: PlaylistWriteProvider, R: tauri::Runtime>(
                 (
                     "failed",
                     Some(format!(
-                        "Destination {} account {:?}: playlist mirrored {} of {} tracks: {}",
-                        destination_service,
-                        destination_account_id,
+                        "Playlist mirror failed on {} ({} of {} tracks added): {}",
+                        format_destination_account_phrase(
+                            Some(destination_service),
+                            destination_account_id
+                        ),
                         report.added_tracks,
                         report.requested_tracks,
                         detail
@@ -7958,6 +7993,84 @@ mod migration_tests {
                 vec![JournalState::Active, JournalState::Active],
                 "caso {label}: el undo fallido no escribe el journal"
             );
+        }
+    }
+
+    #[test]
+    fn destination_account_phrase_uses_plain_language_without_debug_syntax() {
+        let selected_tidal = format_destination_account_phrase(Some("tidal"), Some(11));
+        assert_eq!(selected_tidal, "the selected tidal account");
+        assert!(!selected_tidal.contains("Some("));
+        assert!(!selected_tidal.contains("11"));
+
+        let default_tidal = format_destination_account_phrase(Some("tidal"), None);
+        assert_eq!(default_tidal, "the default tidal account");
+        assert!(!default_tidal.contains("None"));
+
+        let selected_generic = format_destination_account_phrase(None, Some(11));
+        assert_eq!(selected_generic, "the selected destination account");
+        assert!(!selected_generic.contains("Some("));
+
+        let default_generic = format_destination_account_phrase(None, None);
+        assert_eq!(default_generic, "the default destination account");
+        assert!(!default_generic.contains("None"));
+    }
+
+    #[test]
+    fn journal_collection_display_labels_avoid_pascal_case_enum_names() {
+        let cases = [
+            (JournalCollection::Tracks, "favorite track"),
+            (JournalCollection::Albums, "favorite album"),
+            (JournalCollection::Artists, "followed artist"),
+            (JournalCollection::Playlists, "playlist"),
+            (JournalCollection::PlaylistTracks, "playlist track"),
+        ];
+
+        for (collection, expected) in cases {
+            let label = collection.display_label();
+            assert_eq!(label, expected);
+            let error = format!("qobuz does not allow removing {} items", label);
+            assert!(!error.contains("Tracks"));
+            assert!(!error.contains("Albums"));
+            assert!(!error.contains("Artists"));
+            assert!(!error.contains("Playlists"));
+            assert!(!error.contains("PlaylistTracks"));
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_destination_client_errors_omit_debug_option_syntax() {
+        let selected_clients = DestinationClients {
+            account_id: Some(11),
+            qobuz: None,
+            tidal: None,
+            spotify: None,
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+        let default_clients = DestinationClients {
+            account_id: None,
+            qobuz: None,
+            tidal: None,
+            spotify: None,
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+
+        for clients in [&selected_clients, &default_clients] {
+            let (_, _, _, match_err) = clients.match_track(None, "Song", "Artist").await;
+            let fav_err = clients.add_favorite("track-1").await.unwrap_err();
+            let album_err = clients.write_album("album-1").await.unwrap_err();
+            let artist_err = clients.write_artist("artist-1").await.unwrap_err();
+
+            for msg in [match_err.unwrap(), fav_err, album_err, artist_err] {
+                assert!(msg.contains("client unavailable"), "unexpected: {msg}");
+                assert!(!msg.contains("Some("), "leaked Some(): {msg}");
+                assert!(!msg.contains("None"), "leaked None: {msg}");
+                assert!(!msg.contains("11"), "leaked numeric id: {msg}");
+            }
         }
     }
 }

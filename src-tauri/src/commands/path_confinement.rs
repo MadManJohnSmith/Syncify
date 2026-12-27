@@ -38,6 +38,7 @@ pub fn is_protected_system_path(target_path: &Path) -> bool {
         ]
         .iter()
         .any(|part| lower.contains(part))
+        || lower.ends_with(":/windows")
 }
 
 /// Walk up from `path` using `symlink_metadata` (so dangling symlinks are not
@@ -265,6 +266,10 @@ pub fn validate_safe_write_path_with_policy(
 
     let safe_target = canonical_parent.join(file_name);
 
+    if policy.check_protected_system_paths && is_protected_system_path(&safe_target) {
+        return Err("Access denied: that is a protected system folder".to_string());
+    }
+
     // 11. Prevent symlink overwriting or escaping via existing symlinks
     if safe_target.is_symlink()
         || std::fs::symlink_metadata(&safe_target)
@@ -277,6 +282,9 @@ pub fn validate_safe_write_path_with_policy(
     if safe_target.exists() {
         let canonical_target = std::fs::canonicalize(&safe_target)
             .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
+        if policy.check_protected_system_paths && is_protected_system_path(&canonical_target) {
+            return Err("Access denied: that is a protected system folder".to_string());
+        }
         if !canonical_allowed_bases
             .iter()
             .any(|base| canonical_target.starts_with(base))
