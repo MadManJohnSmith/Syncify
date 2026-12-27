@@ -5,6 +5,7 @@
  * Used by header progress bar and status dropdown.
  */
 
+import { formatActionError } from './useActionError'
 import { ref, computed, readonly } from 'vue'
 import { useEventBus, TauriEvents } from './useEventBus'
 import { trayApi } from '@/api/tray'
@@ -558,7 +559,7 @@ export function useGlobalTasks() {
     }
 
     function errorText(error: unknown): string {
-        return error instanceof Error ? error.message : String(error)
+        return formatActionError(error)
     }
 
     // Helper to create common task types

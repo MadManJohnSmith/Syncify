@@ -106,6 +106,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'SettingsView' })
@@ -184,7 +185,7 @@ async function handleResetToDefaults() {
     toast.success('Settings Reset', 'All settings are back to their default values.')
   } catch (err) {
     console.error('Failed to reset settings:', err)
-    const errorMsg = err instanceof Error ? err.message : String(err)
+    const errorMsg = formatActionError(err)
     toast.error('Failed to reset settings', errorMsg || 'An error occurred while resetting settings.')
   } finally {
     isLoading.value = false

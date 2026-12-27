@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * LibraryDataRepair.vue — #81/#890: datos guardados por arreglar.
  *
@@ -40,7 +41,7 @@ const rows = computed(() => {
 })
 
 function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
+  return formatActionError(e)
 }
 
 async function check(): Promise<void> {

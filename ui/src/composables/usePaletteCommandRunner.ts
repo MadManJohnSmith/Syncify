@@ -5,6 +5,7 @@
  * work, guards against duplicate active runs, emits immediate toast feedback,
  * and wires cancellation controls for batch favorites and batch lyrics runs.
  */
+import { formatActionError } from './useActionError'
 import { getFavoriteTracks, getLibrary, exportLibrary } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { syncService } from '@/api/accounts'
@@ -32,7 +33,7 @@ export const PALETTE_TASK_IDS = {
 } as const
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+  return formatActionError(err)
 }
 
 export function usePaletteCommandRunner() {

@@ -1,3 +1,4 @@
+import { formatActionError } from './useActionError'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { TauriEvents } from '@/api/tauri'
@@ -39,7 +40,7 @@ export function useIncrementalEnrichment() {
       preview.value = await previewLibraryEnrichment(targetMode, trackIds || null)
     } catch (err: unknown) {
       console.error('Failed to fetch enrichment preview:', err)
-      errorMessage.value = err instanceof Error ? err.message : String(err)
+      errorMessage.value = formatActionError(err)
     } finally {
       isPreviewLoading.value = false
     }
@@ -54,7 +55,7 @@ export function useIncrementalEnrichment() {
       await fetchPreview(targetMode, trackIds)
     } catch (err: unknown) {
       console.error('Failed to run incremental enrichment:', err)
-      errorMessage.value = err instanceof Error ? err.message : String(err)
+      errorMessage.value = formatActionError(err)
     } finally {
       isRunning.value = false
     }

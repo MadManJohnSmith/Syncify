@@ -188,6 +188,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import { toolsApi, type UserReportInput } from '@/api/tools'
 import { useToast } from '@/composables/useToast'
+import { formatActionError } from '@/composables/useActionError'
 import { useTablist } from '@/composables/useTablist'
 
 const props = defineProps<{
@@ -260,12 +261,6 @@ watch(() => props.modelValue, (open) => {
   resetForm()
 }, { immediate: true })
 
-/** Surface the backend error message instead of a generic failure. */
-function describeError(e: unknown): string {
-  const message = e instanceof Error ? e.message : typeof e === 'string' ? e : ''
-  return message || 'Could not save the report. Check the app log directory permissions and try again.'
-}
-
 async function submit() {
   if (submitting.value) return
   error.value = ''
@@ -304,7 +299,10 @@ async function submit() {
     emit('saved', saved.filePath)
     toast.success(mode.value === 'bug' ? 'Bug report saved locally' : 'Feedback saved locally')
   } catch (e) {
-    error.value = describeError(e)
+    error.value = formatActionError(
+      e,
+      'Could not save the report. Check the app log directory permissions and try again.',
+    )
   } finally {
     submitting.value = false
   }

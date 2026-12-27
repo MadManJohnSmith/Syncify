@@ -106,6 +106,23 @@ describe('useActionError helper', () => {
     expect(formatActionError(null, 'Fallback reason')).toBe('Fallback reason')
   })
 
+  it('preserves sentinel error keywords while stripping stack traces and plain-object noise', () => {
+    const authMsg = formatActionError(
+      new Error('RequiresAuth: token expired\nstack backtrace:\n  0: syncify::auth'),
+    )
+    expect(authMsg).toContain('RequiresAuth')
+    expect(authMsg).not.toContain('stack backtrace')
+
+    const sourceMsg = formatActionError({
+      message: 'SourceIdentityMissing: no provider match\n    at playTrack (FavoritesView.vue:365:5)',
+    })
+    expect(sourceMsg).toContain('SourceIdentityMissing')
+    expect(sourceMsg).not.toContain('FavoritesView.vue')
+
+    const sessionMsg = formatActionError(new Error('HTTP 401 Unauthorized: session expired'))
+    expect(/token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(sessionMsg)).toBe(true)
+  })
+
   it('emits a persistent error toast with retry action, logs diagnostics, and supports history retry', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})

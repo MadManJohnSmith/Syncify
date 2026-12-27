@@ -2,6 +2,7 @@
  * El corazón, desde cualquier superficie: cambia al momento, lo lleva a los
  * servicios y cuenta qué pasó (aceptado, fallido o solo local).
  */
+import { formatActionError } from './useActionError'
 import { useToast } from './useToast'
 import { favoriteState, recordFavorite } from './favoriteState'
 import { getFavoriteIds, type FavoriteKind } from '@/api/favorites'
@@ -42,7 +43,7 @@ export function useFavoriteToggle() {
             return result
         } catch (error) {
             recordFavorite(kind, id, previous)
-            toast.error('Could not update the favorite', error instanceof Error ? error.message : String(error))
+            toast.error('Could not update the favorite', formatActionError(error))
             return null
         }
     }
@@ -54,7 +55,7 @@ export function useFavoriteToggle() {
             try {
                 on = (await getFavoriteIds(kind, [id])).includes(id)
             } catch (error) {
-                toast.error('Could not update the favorite', error instanceof Error ? error.message : String(error))
+                toast.error('Could not update the favorite', formatActionError(error))
                 return null
             }
         }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { onViewTabsKeydown } from '@/utils/viewTabsKeyboard'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 /**
@@ -247,7 +248,7 @@ function pagedList<T extends { id: number }>(kind: FavoriteKind, fetch: (offset:
       mayHaveMore.value = full
     } catch (e) {
       if (seq !== requestSeq) return
-      error.value = e instanceof Error ? e.message : String(e)
+      error.value = formatActionError(e)
     } finally {
       if (seq === requestSeq) {
         loading.value = false
@@ -366,7 +367,7 @@ async function playTrack(track: FavoriteTrackItem): Promise<void> {
       Math.max(0, visibleTracks.value.indexOf(track)),
     ))
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
+    const msg = formatActionError(err)
     if (msg.includes('SourceIdentityMissing')) {
       toast.error('Source identity missing', 'This track has no available streaming provider source.')
     } else {
@@ -397,7 +398,7 @@ async function playAllTracks(shuffle: boolean): Promise<void> {
     }
     await player.replaceQueueAndPlay(rows)
   } catch (err) {
-    toast.error(shuffle ? 'Could not shuffle favorites' : 'Could not play favorites', err instanceof Error ? err.message : String(err))
+    toast.error(shuffle ? 'Could not shuffle favorites' : 'Could not play favorites', formatActionError(err))
   } finally {
     playingAllTracks.value = false
   }
@@ -411,7 +412,7 @@ async function queueTrack(track: FavoriteTrackItem): Promise<void> {
       track.title || 'Untitled track',
     )
   } catch (err) {
-    toast.error('Failed to queue track', err instanceof Error ? err.message : String(err))
+    toast.error('Failed to queue track', formatActionError(err))
   }
 }
 
@@ -455,7 +456,7 @@ async function syncAllFavorites(): Promise<void> {
         const res = await syncFavorites(account.service_name, 'all', account.id)
         imported += res.imported ?? 0
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = formatActionError(err)
         // L-70: una cuenta sin credenciales válidas se arregla reconectándola.
         const needsReconnect = /token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(message)
         failed.push(needsReconnect ? `${account.service_name} (reconnect it in Accounts)` : `${account.service_name}: ${message}`)
@@ -468,7 +469,7 @@ async function syncAllFavorites(): Promise<void> {
     }
     reload()
   } catch (err) {
-    toast.error('Could not sync favorites', err instanceof Error ? err.message : String(err))
+    toast.error('Could not sync favorites', formatActionError(err))
   } finally {
     syncingFavorites.value = false
   }
@@ -498,7 +499,7 @@ async function withAlbumTracks(album: FavoriteAlbumItem): Promise<{ id: number; 
     }
     return tracks
   } catch (err) {
-    toast.error('Failed to load album', err instanceof Error ? err.message : String(err))
+    toast.error('Failed to load album', formatActionError(err))
     return null
   }
 }
@@ -511,7 +512,7 @@ async function playAlbum(album: FavoriteAlbumItem): Promise<void> {
     await player.replaceQueueAndPlay(tracks.map((t) => toPlayerTrack(t, album)))
     toast.success('Playing album', `${album.title} · ${tracks.length} tracks queued`)
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
+    const msg = formatActionError(err)
     if (msg.includes('SourceIdentityMissing')) {
       toast.error('Source identity missing', 'One or more tracks have no available streaming provider source.')
     } else {
@@ -536,7 +537,7 @@ async function queueAlbum(album: FavoriteAlbumItem): Promise<void> {
       toast.success('Queued for playback', `${album.title} · ${tracks.length} tracks`)
     }
   } catch (err) {
-    toast.error('Failed to queue tracks', err instanceof Error ? err.message : String(err))
+    toast.error('Failed to queue tracks', formatActionError(err))
   }
 }
 
@@ -585,7 +586,7 @@ async function downloadAlbum(album: FavoriteAlbumItem, quality?: JobQuality): Pr
       toast.info('Already in the queue', `Every track of "${label}" is already queued or downloading.`)
       return
     }
-    const message = error instanceof Error ? error.message : String(error)
+    const message = formatActionError(error)
     downloadError.value = message
     toast.error('Could not create the download job', message)
   } finally {

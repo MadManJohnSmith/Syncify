@@ -1172,6 +1172,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -1935,7 +1936,7 @@ async function triggerSyncPlaylists() {
       if (result.status === 'rejected' || !result.value.success) {
         // P-24: el motivo de cada cuenta, y si es de sesión, que reconecte.
         const reason = result.status === 'rejected'
-          ? (result.reason instanceof Error ? result.reason.message : String(result.reason))
+          ? formatActionError(result.reason)
           : (result.value.errors?.find((e: string) => e.trim().length > 0) || result.value.message || 'unknown error')
         const sessionProblem = /token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(reason)
         needsReconnect ||= sessionProblem
@@ -1958,7 +1959,7 @@ async function triggerSyncPlaylists() {
     await loadPlaylists()
     await loadPendingConflictReviews()
   } catch (e) {
-    toast.error('Could not sync playlists', e instanceof Error ? e.message : String(e))
+    toast.error('Could not sync playlists', formatActionError(e))
   } finally {
     isSyncing.value = false
   }

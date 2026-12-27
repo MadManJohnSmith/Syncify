@@ -112,6 +112,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * Descarga masiva real (decisión del 2026-12-25, docs/features/download-pipeline.md):
  * un mismo flujo para «canciones favoritas» y «biblioteca completa». Sincroniza
@@ -272,7 +273,7 @@ async function prepare(): Promise<void> {
     phase.value = 'ready'
   } catch (e) {
     if (seq !== prepareSeq) return
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
     phase.value = 'idle'
   }
 }
@@ -282,7 +283,7 @@ async function saveAutoDownload(): Promise<void> {
     autoDownload.value = await setAutoDownloadNewFavorites(autoDownload.value)
   } catch (e) {
     autoDownload.value = !autoDownload.value
-    toast.error('Could not save the setting', e instanceof Error ? e.message : String(e))
+    toast.error('Could not save the setting', formatActionError(e))
   }
 }
 
@@ -330,7 +331,7 @@ async function start(): Promise<void> {
     emit('started', jobIds)
     close()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     isStarting.value = false
   }

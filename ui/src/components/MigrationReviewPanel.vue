@@ -183,6 +183,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { computed, ref, watch } from 'vue'
 import {
   decideMigrationReviewItem,
@@ -265,7 +266,7 @@ async function loadPage(offset: number, append: boolean): Promise<void> {
       : page
   } catch (e) {
     if (token !== requestToken) return
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     if (token === requestToken) loading.value = false
   }
@@ -326,7 +327,7 @@ async function decide(
         : `"${item.title}" will migrate to the selected destination.`
     if (action === 'match') searchingFor.value = null
   } catch (e) {
-    decisionErrors.value[item.source_external_id] = e instanceof Error ? e.message : String(e)
+    decisionErrors.value[item.source_external_id] = formatActionError(e)
   } finally {
     busyId.value = null
   }
@@ -366,7 +367,7 @@ async function runSearch(): Promise<void> {
     searched.value = true
   } catch (e) {
     if (token !== searchToken) return
-    searchMessage.value = e instanceof Error ? e.message : String(e)
+    searchMessage.value = formatActionError(e)
   } finally {
     if (token === searchToken) searching.value = false
   }

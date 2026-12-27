@@ -1412,7 +1412,7 @@ import {
   normalizeText,
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard'
-import { reportActionError } from '@/composables/useActionError'
+import { formatActionError, reportActionError } from '@/composables/useActionError'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -1847,7 +1847,7 @@ async function playCurrentTrack(): Promise<void> {
       coverUrl: track.coverUrl,
     })
   } catch (err) {
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -1930,7 +1930,7 @@ async function loadTracks() {
     tracksHasMore.value = result.tracks.length < result.total
   } catch (err) {
     if (seq !== tracksLoadSeq) return
-    loadError.value = err instanceof Error ? err.message : String(err)
+    loadError.value = formatActionError(err)
     console.error('Failed to load tracks:', err)
   } finally {
     if (seq === tracksLoadSeq) isLoading.value = false
@@ -1960,7 +1960,7 @@ async function refreshTracks() {
     loadedQuery.value = searchQuery.value.trim()
   } catch (err) {
     if (seq !== tracksLoadSeq) return
-    loadError.value = err instanceof Error ? err.message : String(err)
+    loadError.value = formatActionError(err)
     console.error('Failed to refresh tracks:', err)
   } finally {
     if (seq === tracksLoadSeq) isLoading.value = false
@@ -2140,7 +2140,7 @@ async function cancelSweep(kind: SweepKind) {
     await lyricsApi.cancelLibrarySweep(kind)
     notify('Stopping after the current item…', 'info')
   } catch (err) {
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -2162,7 +2162,7 @@ async function scanDiskForLyrics() {
     await Promise.all([refreshTracks(), loadLyricsStats()])
   } catch (err) {
     console.error('Harvest failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isHarvestingLyrics.value = false
   }
@@ -2186,7 +2186,7 @@ async function materializeLrcSidecars() {
     await loadLyricsStats()
   } catch (err) {
     console.error('LRC sidecar materialization failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isMaterializingSidecars.value = false
   }
@@ -2210,7 +2210,7 @@ async function materializeCoverSidecars() {
     )
   } catch (err) {
     console.error('Cover sidecar materialization failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isMaterializingCovers.value = false
   }
@@ -2283,7 +2283,7 @@ async function runKaraokeRefetch(): Promise<void> {
     await refreshAfterBatch()
   } catch (err) {
     console.error('Karaoke refetch failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     if (unlisten) {
       activeListeners.delete(unlisten)
@@ -2378,7 +2378,7 @@ async function embedSingleLyrics() {
     notify('Lyrics embedded and verified in the file', 'success')
   } catch (err) {
     console.error('Failed to embed lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isEmbeddingSingle.value = false
   }
@@ -2409,7 +2409,7 @@ async function executeDeleteTrackLyrics() {
     notify('Lyrics deleted (the music file and the track are kept)', 'success')
   } catch (err) {
     console.error('Failed to delete lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -2670,7 +2670,7 @@ async function saveLyricsEdit() {
     notify('Lyrics saved', 'success')
   } catch (err) {
     console.error('Failed to save lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isSavingEdit.value = false
   }
@@ -2743,7 +2743,7 @@ async function runLyricsSearch() {
     if (seq === lyricsSearchSeq) lyricsResults.value = results
   } catch (err) {
     console.error('Lyrics search failed:', err)
-    if (seq === lyricsSearchSeq) searchError.value = err instanceof Error ? err.message : String(err)
+    if (seq === lyricsSearchSeq) searchError.value = formatActionError(err)
   } finally {
     if (seq === lyricsSearchSeq) isSearching.value = false
   }
@@ -2790,7 +2790,7 @@ async function applySearchResult(result: LyricsSearchResult) {
     notify(`Lyrics applied from ${result.source}`, 'success')
   } catch (err) {
     console.error('Failed to apply search result:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isApplyingResult.value = false
   }
@@ -2833,7 +2833,7 @@ async function requestCancelBatchFetch(): Promise<void> {
   } catch (err) {
     console.error('Cancel failed:', err)
     batchProgress.value.cancelling = false
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -2922,7 +2922,7 @@ async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
     await refreshAfterBatch()
   } catch (err) {
     console.error('Batch fetch failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     // Clean up listener
     if (unlisten) {
@@ -2965,7 +2965,7 @@ async function upgradeSelectedToSynced() {
     notify(`Upgrade finished: ${upgraded} synced, ${alreadySynced} already were, ${failed} unchanged`, upgraded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Upgrade failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isUpgrading.value = false
     clearSelection()
@@ -2981,7 +2981,7 @@ async function embedSelectedLyrics() {
     notify(`Embed: ${res.embedded} ok, ${res.failed} failed, ${res.skipped} skipped`, res.embedded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Batch embed failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isEmbeddingBatch.value = false
   }
@@ -3007,7 +3007,7 @@ async function deleteSelectedLyrics() {
       await lyricsApi.deleteLyrics(trackId)
     } catch (err) {
       console.error('Failed to delete lyrics:', trackId, err)
-      failed.push(err instanceof Error ? err.message : String(err))
+      failed.push(formatActionError(err))
     }
   }
   await refreshAfterBatch()
@@ -3101,7 +3101,7 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
     }
   } catch (err) {
     console.error('Lyrics export failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -3199,7 +3199,7 @@ async function runFetchMissing(limit = 100) {
     notify(`Bulk fetch: ${res.fetched} found, ${res.failed} with no result`, res.fetched > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('fetch_missing_lyrics failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3222,7 +3222,7 @@ async function runUpgradeUnsynced(cap = 100) {
     notify(`Upgrade: ${upgraded}/${targets.length} tracks now synced`, upgraded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Upgrade unsynced failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3238,7 +3238,7 @@ async function embedAllEligible(cap = 100) {
     notify(`Embed: ${res.embedded} ok, ${res.failed} failed`, res.embedded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Massive embed failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3256,7 +3256,7 @@ async function autoFixAll() {
     else notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
   } catch (err) {
     console.error('Auto-fix failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3340,7 +3340,7 @@ async function toggleProvider(provider: LyricsProviderSetting) {
   } catch (err) {
     provider.enabled = !next
     console.error('Failed to toggle provider:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -3355,7 +3355,7 @@ async function moveProvider(index: number, dir: -1 | 1) {
     providers.value = await settingsApi.reorderLyricsProviders(ids)
   } catch (err) {
     console.error('Failed to reorder providers:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -3366,7 +3366,7 @@ async function testProvider(provider: LyricsProviderSetting) {
   } catch (err) {
     testResults.value[provider.provider_id] = false
     // La sonda dice qué falta (credencial, red): sin esto solo se vería una cruz.
-    notify(`${provider.provider_name}: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    notify(`${provider.provider_name}: ${formatActionError(err)}`, 'error')
   } finally {
     testingProviderId.value = null
   }
@@ -3381,7 +3381,7 @@ async function saveProviderSettings() {
     showProviderSettings.value = false
   } catch (err) {
     console.error('Failed to save lyrics config:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isSavingProviders.value = false
   }
@@ -3445,7 +3445,7 @@ async function pinVersion(version: LyricsVersion) {
     notify('Version pinned: it is now the active version', 'success')
   } catch (err) {
     console.error('Failed to pin lyrics version:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isPinningVersion.value = false
   }
@@ -3460,7 +3460,7 @@ async function unpinVersion(version: LyricsVersion) {
     notify('Version unpinned: the rule chooses the active version again', 'success')
   } catch (err) {
     console.error('Failed to unpin lyrics version:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isPinningVersion.value = false
   }
@@ -3757,7 +3757,7 @@ async function saveSyncEditor() {
     )
   } catch (err) {
     console.error('Failed to save sync:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isSavingSync.value = false
   }
