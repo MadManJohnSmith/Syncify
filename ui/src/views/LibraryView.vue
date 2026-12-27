@@ -1735,6 +1735,7 @@ import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
 import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
 import { useToast, confirm as askConfirm, prompt } from '@/composables/useToast'
+import { reportActionError } from '@/composables/useActionError'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
@@ -1873,7 +1874,12 @@ async function enrichMetadata() {
       await loadLibrary({ keepSelection: true })
     }
   } catch (error) {
-    console.error('Failed to enrich metadata:', error)
+    reportActionError({
+      title: 'Could not enrich metadata',
+      error,
+      context: 'Failed to enrich metadata:',
+      retry: () => enrichMetadata(),
+    })
   } finally {
     stopEnrichmentProgress()
     isEnriching.value = false
@@ -2966,7 +2972,13 @@ async function setConcurrency(threads: number) {
     workerStatus.value.max_concurrent = threads
     toast.success('Concurrency Updated', `Max concurrent downloads set to ${threads}`)
   } catch (err) {
-    console.warn('Failed to set worker live concurrency:', err)
+    reportActionError({
+      title: 'Could not update download concurrency',
+      error: err,
+      context: 'Failed to set worker live concurrency:',
+      logLevel: 'warn',
+      retry: () => setConcurrency(threads),
+    })
   }
 }
 

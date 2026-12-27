@@ -3582,11 +3582,14 @@ pub struct LyricsHarvestResult {
 pub enum LibrarySweep {
     Lyrics,
     Covers,
+    LrcSidecars,
 }
 
 static LYRICS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static COVERS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static LRC_SIDECARS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl LibrarySweep {
@@ -3594,6 +3597,7 @@ impl LibrarySweep {
         match self {
             LibrarySweep::Lyrics => &LYRICS_SWEEP_CANCEL,
             LibrarySweep::Covers => &COVERS_SWEEP_CANCEL,
+            LibrarySweep::LrcSidecars => &LRC_SIDECARS_SWEEP_CANCEL,
         }
     }
 
@@ -3601,6 +3605,7 @@ impl LibrarySweep {
         match self {
             LibrarySweep::Lyrics => "lyrics",
             LibrarySweep::Covers => "covers",
+            LibrarySweep::LrcSidecars => "lrc_sidecars",
         }
     }
 
@@ -3641,13 +3646,14 @@ fn emit_sweep_progress(
     }
 }
 
-/// #885: pide parar el barrido `kind` («lyrics» o «covers») tras el elemento
-/// en curso.
+/// #885: pide parar el barrido `kind` («lyrics», «covers» o «lrc_sidecars»)
+/// tras el elemento en curso.
 #[tauri::command]
 pub async fn cancel_library_sweep(kind: String) -> Result<(), String> {
     match kind.as_str() {
         "lyrics" => LibrarySweep::Lyrics.request_cancel(),
         "covers" => LibrarySweep::Covers.request_cancel(),
+        "lrc_sidecars" => LibrarySweep::LrcSidecars.request_cancel(),
         other => return Err(format!("Unknown sweep: {other}")),
     }
     Ok(())
@@ -5184,12 +5190,40 @@ pub struct LrcMaterializationResult {
     pub already_present: i64,
     pub missing_audio_file: i64,
     pub failed: i64,
+    /// #885: el usuario paró el barrido; los .lrc ya escritos quedan guardados.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Helper function to materialize missing .lrc sidecars using a database pool.
 pub async fn materialize_missing_lrc_sidecars_pool(
     db: &sqlx::SqlitePool,
     limit: Option<i64>,
+) -> Result<LrcMaterializationResult, String> {
+    materialize_missing_lrc_sidecars_with_progress(db, limit, None).await
+}
+
+/// [`materialize_missing_lrc_sidecars_pool`] con avisos de progreso y
+/// cancelación (#885).
+pub async fn materialize_missing_lrc_sidecars_with_progress(
+    db: &sqlx::SqlitePool,
+    limit: Option<i64>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<LrcMaterializationResult, String> {
+    LibrarySweep::LrcSidecars.start();
+    materialize_missing_lrc_sidecars_with_cancel(db, limit, app, || {
+        LibrarySweep::LrcSidecars.cancelled()
+    })
+    .await
+}
+
+/// Implementación con predicado de cancelación inyectable para pruebas y
+/// comando Tauri (#885).
+pub async fn materialize_missing_lrc_sidecars_with_cancel(
+    db: &sqlx::SqlitePool,
+    limit: Option<i64>,
+    app: Option<&tauri::AppHandle>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<LrcMaterializationResult, String> {
     let limit = limit.unwrap_or(10_000).clamp(1, 50_000);
     tracing::info!("materialize_missing_lrc_sidecars: limit={}", limit);
@@ -5221,11 +5255,24 @@ pub async fn materialize_missing_lrc_sidecars_pool(
         already_present: 0,
         missing_audio_file: 0,
         failed: 0,
+        cancelled: false,
     };
 
     let mut seen_tracks = std::collections::HashSet::new();
+    let total = rows.len();
+    let mut processed = 0usize;
+    emit_sweep_progress(app, LibrarySweep::LrcSidecars, 0, total, false);
 
-    for (track_id, file_path, _format, content) in rows {
+    for (index, (track_id, file_path, _format, content)) in rows.into_iter().enumerate() {
+        if cancelled() {
+            result.cancelled = true;
+            break;
+        }
+        if index % 25 == 0 {
+            emit_sweep_progress(app, LibrarySweep::LrcSidecars, index, total, false);
+        }
+        processed = index + 1;
+
         if !seen_tracks.insert(track_id) {
             continue;
         }
@@ -5259,16 +5306,18 @@ pub async fn materialize_missing_lrc_sidecars_pool(
         }
     }
 
+    emit_sweep_progress(app, LibrarySweep::LrcSidecars, processed, total, true);
     Ok(result)
 }
 
 /// Command: Materialize missing .lrc sidecars for downloaded tracks that have lyrics in DB
 #[tauri::command]
 pub async fn materialize_missing_lrc_sidecars(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<LrcMaterializationResult, String> {
-    materialize_missing_lrc_sidecars_pool(&state.db, limit).await
+    materialize_missing_lrc_sidecars_with_progress(&state.db, limit, Some(&app)).await
 }
 
 /// Result summary of album cover materialization

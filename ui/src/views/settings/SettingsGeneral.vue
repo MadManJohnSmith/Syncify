@@ -90,6 +90,7 @@ import { confirm, alert } from '@/composables/useToast'
 import { useGeneralSettings } from '@/composables/useGeneralSettings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useToast } from '@/composables/useToast'
+import { reportActionError } from '@/composables/useActionError'
 import { trayApi, type TraySettings } from '@/api/tray'
 import { deriveStagingRoot, settingsApi } from '@/api/settings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
@@ -180,7 +181,12 @@ async function handleDownloadDirReset() {
       await handleDownloadDirChange(defaultPath)
     }
   } catch (err) {
-    console.error('Failed to reset download dir:', err)
+    reportActionError({
+      title: 'Could not reset download folder',
+      error: err,
+      context: 'Failed to reset download dir:',
+      retry: () => handleDownloadDirReset(),
+    })
   }
 }
 

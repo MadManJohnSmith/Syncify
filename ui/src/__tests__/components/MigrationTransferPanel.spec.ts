@@ -44,4 +44,25 @@ describe('MigrationTransferPanel', () => {
     await wrapper.find('[data-testid="view-job-details"]').trigger('click')
     expect(wrapper.emitted('view-details')).toEqual([[false]])
   })
+
+  it('shows inline breakdown error banner and emits retry-breakdown when clicked', async () => {
+    const wrapper = mount(MigrationTransferPanel, {
+      props: {
+        started: true,
+        complete: true,
+        starting: false,
+        progress: { ...progress, failed: 0 },
+        activityLog: [],
+        readyDescription: '',
+        breakdown: {},
+        breakdownError: 'Could not read migration items',
+      },
+    })
+    expect(wrapper.find('[data-testid="complete-breakdown"]').exists()).toBe(false)
+    const errorBanner = wrapper.find('[data-testid="complete-breakdown-error"]')
+    expect(errorBanner.exists()).toBe(true)
+    expect(errorBanner.text()).toContain('Could not read migration items')
+    await wrapper.find('[data-testid="retry-transfer-breakdown"]').trigger('click')
+    expect(wrapper.emitted('retry-breakdown')).toHaveLength(1)
+  })
 })
