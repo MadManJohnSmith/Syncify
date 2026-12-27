@@ -27,12 +27,15 @@ export async function reapplyTraySettings(): Promise<void> {
  * base de datos al montarse.
  */
 export async function reloadSettingsAfterRestore(): Promise<void> {
-  await Promise.all([
-    useDownloadSettings().loadSettings(),
-    useMetadataSettings().loadSettings(),
-    useSyncSettings().loadSettings(),
+  // Estos cargadores no lanzan: dejan el fallo en `error` o devuelven false.
+  const stores = [useDownloadSettings(), useMetadataSettings(), useSyncSettings()]
+  const [appearance, density] = await Promise.all([
     useTheme().syncFromBackend(),
     useDensity().syncFromBackend(),
     reapplyTraySettings(),
+    ...stores.map(store => store.loadSettings()),
   ])
+  const failure = stores.map(store => store.error.value).find(Boolean)
+  if (failure) throw new Error(failure)
+  if (appearance === false || density === false) throw new Error('Appearance settings could not be read')
 }
