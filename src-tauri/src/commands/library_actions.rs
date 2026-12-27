@@ -241,7 +241,13 @@ pub struct LibraryActionSummary {
     /// `true` si los totales esperados por la UI no coinciden con los
     /// resueltos al ejecutar (el sync cambió la biblioteca).
     pub recalculated: bool,
+    /// Corazón masivo: lo que llegó a los servicios.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite_sync: Option<super::FavoritePushTally>,
 }
+
+/// Envío que nunca se construye: fija el tipo del «sin servicios».
+type NoFavoritePush = fn(String, String, String, bool) -> std::future::Ready<Result<(), String>>;
 
 /// Avance agregado por bloque.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,13 +330,15 @@ pub async fn run_library_action(
     if matches!(action, LibraryBatchAction::QueueDownload { .. }) {
         return Err("downloads are queued through enqueue_downloads".to_string());
     }
-    run_library_action_inner(
+    let push = super::production_favorite_push(state.db.clone());
+    run_library_action_with_push(
         &state.db,
         selection,
         action,
         expected_total,
         expected_eligible,
         &app,
+        Some(push),
     )
     .await
 }
@@ -436,6 +444,34 @@ pub async fn run_library_action_inner<E: LibraryActionEmitter + ?Sized>(
     expected_eligible: Option<i64>,
     emitter: &E,
 ) -> Result<LibraryActionSummary, String> {
+    run_library_action_with_push(
+        db,
+        selection,
+        action,
+        expected_total,
+        expected_eligible,
+        emitter,
+        None::<NoFavoritePush>,
+    )
+    .await
+}
+
+/// [`run_library_action_inner`] que además lleva un corazón masivo a los
+/// servicios, ya guardado en local.
+pub async fn run_library_action_with_push<E, P, Fut>(
+    db: &SqlitePool,
+    selection: LibrarySelection,
+    action: LibraryBatchAction,
+    expected_total: Option<i64>,
+    expected_eligible: Option<i64>,
+    emitter: &E,
+    favorite_push: Option<P>,
+) -> Result<LibraryActionSummary, String>
+where
+    E: LibraryActionEmitter + ?Sized,
+    P: Fn(String, String, String, bool) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
     validate_action(&action)?;
     if let Some(playlist_id) = action.playlist_id() {
         ensure_playlist(db, playlist_id).await?;
@@ -488,6 +524,7 @@ pub async fn run_library_action_inner<E: LibraryActionEmitter + ?Sized>(
     };
     let mut after_id = 0i64;
     let mut block_index = 0i64;
+    let mut favorite_ids = Vec::new();
 
     loop {
         let ids: Vec<i64> = if let Some(ids) = &explicit_ids {
@@ -522,6 +559,9 @@ pub async fn run_library_action_inner<E: LibraryActionEmitter + ?Sized>(
 
         let outcome = execute_block(db, &action, &ids, block_index).await;
         summary.absorb(&outcome);
+        if matches!(action, LibraryBatchAction::SetFavorite { .. }) {
+            favorite_ids.extend_from_slice(&outcome.applied_ids);
+        }
         block_index += 1;
 
         let progress = LibraryActionProgress {
@@ -553,6 +593,13 @@ pub async fn run_library_action_inner<E: LibraryActionEmitter + ?Sized>(
     let recalculated = expected_total.is_some_and(|expected| expected != summary.total)
         || expected_eligible.is_some_and(|expected| expected != eligible);
 
+    let favorite_sync = match (&action, &favorite_push) {
+        (LibraryBatchAction::SetFavorite { favorite, .. }, Some(push)) => {
+            Some(super::push_bulk_favorites(db, "track", &favorite_ids, *favorite, push).await)
+        }
+        _ => None,
+    };
+
     let finished = LibraryActionSummary {
         action: action_id,
         label: action_label,
@@ -568,6 +615,7 @@ pub async fn run_library_action_inner<E: LibraryActionEmitter + ?Sized>(
         blocks_failed: summary.blocks_failed,
         errors: summary.errors,
         recalculated,
+        favorite_sync,
     };
     emitter.emit_finished(&finished);
     Ok(finished)
@@ -610,6 +658,8 @@ struct BlockOutcome {
     skipped: i64,
     omissions: OmissionCounts,
     error: Option<LibraryActionBlockError>,
+    /// Pistas escritas: vacío si el bloque no confirmó.
+    applied_ids: Vec<i64>,
 }
 
 /// Un bloque = una transacción. Un fallo dentro del bloque se revierte entero
@@ -634,6 +684,7 @@ async fn execute_block(
                     message: format!("no se pudo abrir la transacción del bloque: {error}"),
                     tracks: ids.len() as i64,
                 }),
+                applied_ids: Vec::new(),
             }
         }
     };
@@ -653,6 +704,7 @@ async fn execute_block(
                     message: error,
                     tracks: ids.len() as i64,
                 }),
+                applied_ids: Vec::new(),
             };
         }
     };
@@ -676,6 +728,7 @@ async fn execute_block(
                     message: error,
                     tracks: eligible,
                 }),
+                applied_ids: Vec::new(),
             };
         }
     };
@@ -692,6 +745,7 @@ async fn execute_block(
                 message: format!("no se pudo confirmar la transacción del bloque: {error}"),
                 tracks: eligible,
             }),
+            applied_ids: Vec::new(),
         };
     }
 
@@ -724,6 +778,7 @@ async fn execute_block(
             skipped: skipped + changed,
             omissions,
             error: None,
+            applied_ids: eligible_ids,
         };
     }
 
@@ -734,6 +789,7 @@ async fn execute_block(
         skipped,
         omissions,
         error: None,
+        applied_ids: eligible_ids,
     }
 }
 

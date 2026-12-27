@@ -25,16 +25,18 @@ const track = (id: number) => ({
 let smartTracks: ReturnType<typeof track>[];
 /** Retiene la respuesta con las pistas ya leídas, como un backend lento. */
 let beforePage: (() => Promise<void>) | null;
+/** Retiene la respuesta de update_playlist para probar Back con guardado en vuelo. */
+let beforeUpdatePlaylist: (() => Promise<void>) | null;
 
 async function openPlaylist(name: string) {
     const wrapper = mount(PlaylistView);
     await flushPromises();
     const vm = wrapper.vm as unknown as {
-        playlists: { name: string }[];
+        playlists: { id: number; name: string }[];
         selectPlaylist: (playlist: unknown) => Promise<void>;
         loadMorePlaylistTracks: () => Promise<void>;
         playlistTracks: { title: string }[];
-        selectedPlaylist: { track_count: number };
+        selectedPlaylist: { track_count: number } | null;
     };
     await vm.selectPlaylist(vm.playlists.find((p) => p.name === name));
     await flushPromises();
@@ -46,6 +48,7 @@ describe('PlaylistView: smart playlists al día tras un sync', () => {
         resetMocks();
         smartTracks = [track(1)];
         beforePage = null;
+        beforeUpdatePlaylist = null;
         mockInvoke(async (cmd: string, args?: any) => {
             if (cmd === 'get_playlists') return [smart, imported].map((p) => ({ ...p }));
             if (cmd === 'get_local_playlist_tracks') {
@@ -54,6 +57,11 @@ describe('PlaylistView: smart playlists al día tras un sync', () => {
                 const tracks = all.slice(offset, offset + (args?.limit ?? 100));
                 await beforePage?.();
                 return { tracks, total: all.length, offset, limit: args?.limit, has_more: offset + tracks.length < all.length };
+            }
+            if (cmd === 'update_playlist') {
+                await beforeUpdatePlaylist?.();
+                const base = args?.id === 7 ? smart : imported;
+                return { ...base, ...args };
             }
             if (cmd === 'get_favorite_tracks') {
                 return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
@@ -72,7 +80,7 @@ describe('PlaylistView: smart playlists al día tras un sync', () => {
         await flushPromises();
 
         expect(vm.playlistTracks.map((t) => t.title)).toEqual(['Song 1', 'Song 2']);
-        expect(vm.selectedPlaylist.track_count).toBe(2);
+        expect(vm.selectedPlaylist?.track_count).toBe(2);
         wrapper.unmount();
     });
 
@@ -127,6 +135,55 @@ describe('PlaylistView: smart playlists al día tras un sync', () => {
         emitMockEvent('sync-complete', {});
         await flushPromises();
         expect(vm.playlistTracks).toBe(before);
+        wrapper.unmount();
+    });
+
+    it('un refresco smart en vuelo no reabre el detalle tras pulsar Back', async () => {
+        const { wrapper, vm } = await openPlaylist('Loved lately');
+        let release = () => {};
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        beforePage = () => held;
+
+        smartTracks = [track(1), track(2)];
+        emitMockEvent('sync-complete', {});
+        await flushPromises();
+
+        await wrapper.get('[data-testid="playlist-back-to-list"]').trigger('click');
+        await flushPromises();
+        expect(vm.selectedPlaylist).toBeNull();
+
+        beforePage = null;
+        release();
+        await flushPromises();
+
+        expect(vm.selectedPlaylist).toBeNull();
+        expect(wrapper.get('.playlist-view').attributes('data-has-selection')).toBe('false');
+        wrapper.unmount();
+    });
+
+    it('un guardado de nombre en vuelo no reabre el detalle tras Back y sí actualiza el catálogo', async () => {
+        const { wrapper, vm } = await openPlaylist('Road trip');
+        let release = () => {};
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        beforeUpdatePlaylist = () => held;
+
+        await wrapper.get('[data-testid="playlist-name-heading"]').trigger('click');
+        await flushPromises();
+        const input = wrapper.get('[data-testid="playlist-name-input"]');
+        await input.setValue('Road trip renamed');
+        await input.trigger('keyup.enter');
+        await flushPromises();
+
+        await wrapper.get('[data-testid="playlist-back-to-list"]').trigger('click');
+        await flushPromises();
+        expect(vm.selectedPlaylist).toBeNull();
+
+        beforeUpdatePlaylist = null;
+        release();
+        await flushPromises();
+
+        expect(vm.selectedPlaylist).toBeNull();
+        expect(vm.playlists.find((p) => p.id === 8)?.name).toBe('Road trip renamed');
         wrapper.unmount();
     });
 });

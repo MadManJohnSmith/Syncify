@@ -475,10 +475,18 @@ pub async fn save_account_profile(
     let mut account = normalize_update(&service, update)?;
     // S-34: guardar otro campo reenvía las colecciones ya sobrescritas; no deben
     // colapsar a «hereda» porque hoy coincidan con el default del servicio.
-    if let Ok(Some(existing)) = load_account_override(db, account_id).await {
-        if update.collections.is_some() && update.collections == existing.collections {
-            account.collections = existing.collections;
+    match load_account_override(db, account_id).await {
+        Ok(Some(existing)) => {
+            if update.collections.is_some() && update.collections == existing.collections {
+                account.collections = existing.collections;
+            }
         }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
+            account_id,
+            %error,
+            "could not read the previous sync override; saving the new one over it"
+        ),
     }
     let key = account_profile_key(account_id);
 

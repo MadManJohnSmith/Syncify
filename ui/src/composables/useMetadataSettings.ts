@@ -59,9 +59,11 @@ async function loadFromBackend() {
     }
 }
 
-// Último valor que la base de datos confirmó, y número del guardado en curso.
+// Último valor que la base de datos confirmó, número del guardado en curso y el
+// más reciente que confirmó.
 let stored: MetadataPreferences | null = null
 let saveSeq = 0
+let storedSeq = 0
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -72,11 +74,17 @@ async function saveToBackend() {
 
     const seq = ++saveSeq
     try {
-        const updated = await settingsApi.updateMetadataPreferences({ ...settings })
+        const sent = { ...settings }
+        const updated = await settingsApi.updateMetadataPreferences(sent)
+        // Aunque otro guardado vaya detrás, esto ya está en la base: es a lo
+        // que hay que volver si el siguiente falla.
+        if (seq > storedSeq) {
+            storedSeq = seq
+            stored = { ...sent, ...updated }
+        }
         // S-13: la respuesta de un guardado antiguo no pisa lo que se cambió después.
         if (seq === saveSeq) {
             Object.assign(settings, updated)
-            stored = { ...settings }
         }
         return updated
     } catch (e) {
