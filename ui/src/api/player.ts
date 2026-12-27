@@ -12,7 +12,8 @@
  */
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { invokeCommand, TauriEvents } from './tauri'
-import type { PlaybackQueueEntryDto, PlayerAdvanced } from './types'
+import { trackSave } from './saveStatus'
+import type { AudioOutputDevicesState, PlaybackQueueEntryDto, PlayerAdvanced } from './types'
 
 export type { PlayerAdvanced } from './types'
 
@@ -164,6 +165,18 @@ export function playerSetVolume(volume: number): Promise<void> {
 
 export function playerSetRate(rate: number): Promise<void> {
     return invokeCommand<void>('player_set_rate', { rate });
+}
+
+/** Enumerate available OS audio output devices and current active sink status. */
+export function playerListOutputDevices(): Promise<AudioOutputDevicesState> {
+    return invokeCommand<AudioOutputDevicesState>('player_list_output_devices');
+}
+
+/** Persist and hot-switch the active audio output device (`null` = System Default). */
+export function playerSetOutputDevice(deviceId: string | null): Promise<AudioOutputDevicesState> {
+    return trackSave(
+        invokeCommand<AudioOutputDevicesState>('player_set_output_device', { deviceId }),
+    );
 }
 
 /** Suscripción a `player:tick` (250 ms mientras suena; 1 por cambio de transporte). */

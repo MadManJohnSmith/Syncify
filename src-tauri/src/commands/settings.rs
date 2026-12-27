@@ -1560,6 +1560,59 @@ pub async fn set_player_eq_settings(
     Ok(saved)
 }
 
+/// Clave KV del dispositivo de salida de audio elegido (ausente/vacío = defecto del SO).
+pub const PLAYER_OUTPUT_DEVICE_KEY: &str = "player_output_device";
+
+/// Lee el identificador del dispositivo de salida persistido (`None` = defecto del SO).
+pub async fn perform_get_player_output_device(
+    db: &crate::DbPool,
+) -> Result<Option<String>, String> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(PLAYER_OUTPUT_DEVICE_KEY)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error reading output device setting: {}", e))?;
+
+    Ok(raw
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty()))
+}
+
+/// Persiste el identificador del dispositivo de salida (`None` o vacío = defecto del SO).
+pub async fn perform_set_player_output_device(
+    db: &crate::DbPool,
+    device_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let normalized = device_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(id) = &normalized {
+        sqlx::query(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(PLAYER_OUTPUT_DEVICE_KEY)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| format!("Failed to save output device setting: {}", e))?;
+    } else {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(PLAYER_OUTPUT_DEVICE_KEY)
+            .execute(db)
+            .await
+            .map_err(|e| format!("Failed to reset output device setting: {}", e))?;
+    }
+
+    tracing::info!(
+        device_id = normalized.as_deref().unwrap_or("system-default"),
+        "Audio output device setting updated"
+    );
+    Ok(normalized)
+}
+
 /// Statistics on library audio loudness normalization
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoudnessStats {

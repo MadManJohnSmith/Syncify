@@ -221,6 +221,7 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "preferred_quality",
     "global_max_quality",
     "player_eq_bands",
+    "player_output_device",
     "close_to_tray",
     "start_on_boot",
     "start_minimized",
