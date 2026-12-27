@@ -54,27 +54,19 @@ async fn una_lectura_fallida_no_limpia_el_favorito_de_otro_servicio() {
     .await
     .unwrap();
 
-    // Fallo inyectado: toda lectura de `track_sources` aborta con
-    // «integer overflow». La pista se resuelve por id numérico.
+    // Fallo inyectado: leer la fila del OTRO servicio aborta con «integer
+    // overflow». La pista se resuelve por `sp-1`; falla el recuento de favoritos.
     sqlx::raw_sql(
         "ALTER TABLE track_sources RENAME TO track_sources_real; \
          CREATE VIEW track_sources AS SELECT * FROM track_sources_real \
-         WHERE abs(-9223372036854775808) > 0;",
+         WHERE abs(CASE WHEN service_id = 102 THEN -9223372036854775808 ELSE 1 END) > 0;",
     )
     .execute(&db)
     .await
     .unwrap();
 
-    let result = perform_push_favorite_sync(
-        &db,
-        101,
-        101,
-        "spotify-f7",
-        "track",
-        &track_id.to_string(),
-        false,
-    )
-    .await;
+    let result =
+        perform_push_favorite_sync(&db, 101, 101, "spotify-f7", "track", "sp-1", false).await;
 
     let is_favorite: i64 = sqlx::query_scalar("SELECT is_favorite FROM tracks WHERE id = ?")
         .bind(track_id)
@@ -85,8 +77,6 @@ async fn una_lectura_fallida_no_limpia_el_favorito_de_otro_servicio() {
         is_favorite, 1,
         "sin poder contar los favoritos restantes no se limpia is_favorite"
     );
-    assert!(
-        result.is_err(),
-        "el fallo de lectura se propaga: {result:?}"
-    );
+    let error = result.expect_err("el fallo de lectura se propaga");
+    assert!(error.contains("remaining favorites"), "{error}");
 }

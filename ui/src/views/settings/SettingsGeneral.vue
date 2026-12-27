@@ -90,6 +90,7 @@ import { confirm, alert } from '@/composables/useToast'
 import { useGeneralSettings } from '@/composables/useGeneralSettings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useToast } from '@/composables/useToast'
+import { reportActionError } from '@/composables/useActionError'
 import { trayApi, type TraySettings } from '@/api/tray'
 import { deriveStagingRoot, settingsApi } from '@/api/settings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
@@ -111,9 +112,10 @@ async function setNotificationPreference(
 ) {
   // S-02: se parte de lo guardado ahora, no de la copia del montaje. Esa
   // copia llevaba un «Start on boot» viejo y el guardado lo revertía.
-  const current = await trayApi.getTraySettings().catch(() => trayNotifications.value)
-  const next = { ...current, [key]: !trayNotifications.value[key] }
+  // Sin leer lo guardado no se escribe: una copia por defecto lo pisaría.
   try {
+    const current = await trayApi.getTraySettings()
+    const next = { ...current, [key]: !trayNotifications.value[key] }
     await trayApi.updateTraySettings(next)
     trayNotifications.value = next
     // S-03: las ventanas emergentes siguen lo guardado sin reiniciar.
@@ -179,7 +181,12 @@ async function handleDownloadDirReset() {
       await handleDownloadDirChange(defaultPath)
     }
   } catch (err) {
-    console.error('Failed to reset download dir:', err)
+    reportActionError({
+      title: 'Could not reset download folder',
+      error: err,
+      context: 'Failed to reset download dir:',
+      retry: () => handleDownloadDirReset(),
+    })
   }
 }
 

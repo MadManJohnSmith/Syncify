@@ -5,5 +5,6 @@
 export * from './useEventBus';
 export * from './useAsyncState';
 export * from './useToast';
+export * from './useActionError';
 export * from './useKeyboardShortcuts';
 export * from './useLogs';
