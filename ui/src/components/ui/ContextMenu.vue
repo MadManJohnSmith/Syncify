@@ -24,6 +24,7 @@
  */
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { MenuItem } from '@/actions/contextMenu'
+import { useEscapeLayer } from '@/composables/useEscapeLayer'
 import ContextMenuList from './ContextMenuList.vue'
 
 const props = withDefaults(defineProps<{
@@ -65,20 +66,30 @@ function onScroll() {
   emit('close')
 }
 
+function onDocumentScroll(event: Event) {
+  if (root.value && event.target instanceof Node && root.value.contains(event.target)) return
+  emit('close')
+}
+
+useEscapeLayer(() => props.open, () => emit('close'))
+
 watch(() => [props.open, props.x, props.y] as const, async ([open]) => {
   document.removeEventListener('mousedown', onOutside, true)
+  document.removeEventListener('scroll', onDocumentScroll, true)
   window.removeEventListener('blur', onScroll)
   if (!open) return
   pos.value = { x: props.x, y: props.y }
   await nextTick()
   place()
   document.addEventListener('mousedown', onOutside, true)
+  document.addEventListener('scroll', onDocumentScroll, true)
   window.addEventListener('blur', onScroll)
   root.value?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus()
 }, { immediate: true })
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onOutside, true)
+  document.removeEventListener('scroll', onDocumentScroll, true)
   window.removeEventListener('blur', onScroll)
 })
 
@@ -90,6 +101,7 @@ function runItem(item: MenuItem) {
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
+    event.stopPropagation()
     emit('close')
     return
   }
