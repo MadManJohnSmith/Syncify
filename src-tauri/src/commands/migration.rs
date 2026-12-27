@@ -27,8 +27,9 @@ use crate::services::migration_review::{
     NewMigrationReviewDecision, REVIEW_ACTION_CLEAR,
 };
 use crate::services::playlist_migration::{
-    mirror_playlist, ExistingPlaylist, PlaylistMirrorOptions, PlaylistMirrorRequest,
-    PlaylistMirrorStatus, DEFAULT_PLAYLIST_MIRROR_CHUNK,
+    filter_missing_playlist_tracks, mirror_playlist_incremental, ExistingPlaylist,
+    PlaylistMirrorOptions, PlaylistMirrorRequest, PlaylistMirrorStatus,
+    DEFAULT_PLAYLIST_MIRROR_CHUNK,
 };
 use crate::sync::playlist_write::{
     PlaylistWriteCapabilities, PlaylistWriteError, PlaylistWriteGateway, PlaylistWriteOperation,
@@ -2394,6 +2395,64 @@ impl DestinationClients {
             );
         }
         Ok(directory)
+    }
+
+    /// Existing track IDs inside one destination playlist, used by scheduled
+    /// add-only sync so tracks already present are never inserted again.
+    async fn playlist_track_ids(
+        &self,
+        playlist_id: &str,
+    ) -> Result<std::collections::HashSet<String>, String> {
+        const PAGE_SIZE: i32 = 500;
+        let mut ids = std::collections::HashSet::new();
+        if let Some(ref client) = self.qobuz {
+            let numeric_id = playlist_id.parse::<i64>().map_err(|e| {
+                format!(
+                    "Invalid Qobuz playlist id '{}' for track read: {}",
+                    playlist_id, e
+                )
+            })?;
+            let mut offset = 0i32;
+            loop {
+                let detail = client
+                    .get_playlist_tracks(numeric_id, offset, PAGE_SIZE)
+                    .await
+                    .map_err(|e| format!("Failed to read Qobuz playlist tracks: {}", e))?;
+                let Some(tracks) = detail.tracks else {
+                    break;
+                };
+                let fetched = tracks.items.len();
+                ids.extend(tracks.items.into_iter().map(|track| track.id.to_string()));
+                if fetched == 0 || ids.len() as i32 >= tracks.total {
+                    break;
+                }
+                offset += fetched as i32;
+            }
+        } else if let Some(ref client) = self.tidal {
+            let mut offset = 0i32;
+            loop {
+                let page = client
+                    .get_playlist_tracks_with_retry(playlist_id, offset, PAGE_SIZE)
+                    .await
+                    .map_err(|e| format!("Failed to read Tidal playlist tracks: {}", e))?;
+                let fetched = page.items.len();
+                ids.extend(page.items.into_iter().map(|item| item.item.id.to_string()));
+                if !crate::services::tidal::should_continue_tidal_pagination(
+                    fetched,
+                    ids.len() as u64,
+                    page.total as i64,
+                ) {
+                    break;
+                }
+                offset += fetched as i32;
+            }
+        } else {
+            return Err(
+                "Destination service client unavailable; playlist tracks cannot be listed"
+                    .to_string(),
+            );
+        }
+        Ok(ids)
     }
 }
 
@@ -4851,6 +4910,22 @@ fn validate_requested_collections(
     Ok(requested)
 }
 
+/// Parameters for running a migration job through the canonical preflight and
+/// execution pipeline (`start_migration` and scheduled template runs).
+pub struct MigrationJobRequest {
+    pub source_service: String,
+    pub destination_service: String,
+    pub playlist_ids: Option<Vec<String>>,
+    pub options: MigrationOptions,
+    pub source_account_id: Option<i64>,
+    pub destination_account_id: Option<i64>,
+    pub collections: Option<Vec<String>>,
+    /// When true (scheduled playlist sync), destination playlists are merged
+    /// incrementally in add-only mode: existing tracks are inspected and
+    /// skipped so zero duplicates are inserted, and tracks are never deleted.
+    pub incremental_add_only: bool,
+}
+
 /// Start a new migration
 #[tauri::command]
 pub async fn start_migration<R: tauri::Runtime>(
@@ -4866,6 +4941,122 @@ pub async fn start_migration<R: tauri::Runtime>(
     // names. None keeps the legacy track-favorites flow.
     collections: Option<Vec<String>>,
 ) -> Result<String, String> {
+    execute_migration_job(
+        &app,
+        &state.db,
+        MigrationJobRequest {
+            source_service,
+            destination_service,
+            playlist_ids,
+            options,
+            source_account_id,
+            destination_account_id,
+            collections,
+            incremental_add_only: false,
+        },
+    )
+    .await
+}
+
+/// Run a saved migration template in scheduled incremental add-only playlist
+/// sync mode. Persists a real `migration_jobs` row (so history & undo work)
+/// and updates `migration_templates.last_run_at` when the run succeeds.
+pub async fn run_scheduled_migration_template<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &sqlx::SqlitePool,
+    template_id: i64,
+) -> Result<String, String> {
+    let template =
+        sqlx::query_as::<_, MigrationTemplate>("SELECT * FROM migration_templates WHERE id = ?")
+            .bind(template_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Failed to load scheduled template {}: {}", template_id, e))?
+            .ok_or_else(|| format!("Scheduled migration template {} not found", template_id))?;
+
+    if !template.schedule_enabled {
+        return Err(format!(
+            "Migration template {} has scheduling disabled",
+            template_id
+        ));
+    }
+
+    let mut options: MigrationOptions = serde_json::from_str(&template.options).map_err(|e| {
+        format!(
+            "Invalid options JSON on scheduled template {}: {}",
+            template_id, e
+        )
+    })?;
+    // Scheduled playlist sync is strictly add-only and always merges into
+    // existing destination playlists instead of creating duplicates or deleting.
+    options.create_playlists = true;
+    options.merge_existing = true;
+
+    let playlist_ids: Option<Vec<String>> = match template.playlist_ids.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let parsed: Vec<String> = serde_json::from_str(raw).map_err(|e| {
+                format!(
+                    "Invalid playlist_ids JSON on scheduled template {}: {}",
+                    template_id, e
+                )
+            })?;
+            if parsed.is_empty() {
+                None
+            } else {
+                Some(parsed)
+            }
+        }
+        _ => None,
+    };
+
+    let job_id = execute_migration_job(
+        app,
+        db,
+        MigrationJobRequest {
+            source_service: template.source_service,
+            destination_service: template.destination_service,
+            playlist_ids,
+            options,
+            source_account_id: template.source_account_id,
+            destination_account_id: template.destination_account_id,
+            collections: Some(vec!["tracks".to_string(), "playlists".to_string()]),
+            incremental_add_only: true,
+        },
+    )
+    .await?;
+
+    sqlx::query("UPDATE migration_templates SET last_run_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(template_id)
+        .execute(db)
+        .await
+        .map_err(|e| {
+            format!(
+                "Failed to persist last_run_at for scheduled template {}: {}",
+                template_id, e
+            )
+        })?;
+
+    Ok(job_id)
+}
+
+/// Core migration execution pipeline shared by manual `start_migration` and
+/// scheduled template syncs.
+pub async fn execute_migration_job<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &sqlx::SqlitePool,
+    request: MigrationJobRequest,
+) -> Result<String, String> {
+    let MigrationJobRequest {
+        source_service,
+        destination_service,
+        playlist_ids,
+        options,
+        source_account_id,
+        destination_account_id,
+        collections,
+        incremental_add_only,
+    } = request;
+
     // An explicit inactive account is eligible; its credentials may still work.
     validate_migration_account_pair(
         &source_service,
@@ -4880,9 +5071,9 @@ pub async fn start_migration<R: tauri::Runtime>(
     let requested_collections =
         validate_requested_collections(&destination_service, collections.as_deref())?;
     validate_migration_options_supported(&destination_service, &options)?;
-    resolve_migration_account(&state.db, &source_service, source_account_id).await?;
+    resolve_migration_account(db, &source_service, source_account_id).await?;
     let effective_destination =
-        resolve_migration_account(&state.db, &destination_service, destination_account_id).await?;
+        resolve_migration_account(db, &destination_service, destination_account_id).await?;
     // M03a: schema, stored credentials and capabilities are checked before the
     // first INSERT. A failure leaves no job row behind and returns the readable
     // reason. The legacy no-account path keeps running in its simulated mode
@@ -4901,7 +5092,7 @@ pub async fn start_migration<R: tauri::Runtime>(
         ],
     };
     let preflight = crate::services::migration_preview::preflight_migration(
-        &state.db,
+        db,
         &preflight_request,
         &options,
         crate::services::migration_preview::MissingDestinationAccount::AllowLegacy,
@@ -4953,7 +5144,7 @@ pub async fn start_migration<R: tauri::Runtime>(
     .bind(source_account_id)
     .bind(effective_destination)
     .bind(&collections_json)
-    .execute(&state.db)
+    .execute(db)
     .await
     .map_err(|e| format!("Failed to create migration job: {}", e))?;
 
@@ -4966,7 +5157,7 @@ pub async fn start_migration<R: tauri::Runtime>(
     // M01: a job that did not request the tracks collection reads none.
     let tracks = if tracks_requested {
         match fetch_migration_source_tracks(
-            &state.db,
+            db,
             &source_service,
             playlist_ids.as_deref(),
             // None reads the entire legacy service mirror.
@@ -4984,7 +5175,7 @@ pub async fn start_migration<R: tauri::Runtime>(
                     )
                     .bind(&e)
                     .bind(&job_id)
-                    .execute(&state.db),
+                    .execute(db),
                 )
                 .await;
                 return Err(e);
@@ -4997,7 +5188,7 @@ pub async fn start_migration<R: tauri::Runtime>(
     // Favorite albums (M01): same read-failure honesty as the track read —
     // a failed read fails the job instead of silently migrating nothing.
     let albums = if albums_requested {
-        match fetch_migration_source_albums(&state.db, &source_service, source_account_id).await {
+        match fetch_migration_source_albums(db, &source_service, source_account_id).await {
             Ok(albums) => albums,
             Err(e) => {
                 tracing::error!("Migration {} failed reading source albums: {}", job_id, e);
@@ -5008,7 +5199,7 @@ pub async fn start_migration<R: tauri::Runtime>(
                     )
                     .bind(&e)
                     .bind(&job_id)
-                    .execute(&state.db),
+                    .execute(db),
                 )
                 .await;
                 return Err(e);
@@ -5022,7 +5213,7 @@ pub async fn start_migration<R: tauri::Runtime>(
     // collections — a failed read fails the job instead of silently migrating
     // nothing.
     let artists = if artists_requested {
-        match fetch_migration_source_artists(&state.db, &source_service, source_account_id).await {
+        match fetch_migration_source_artists(db, &source_service, source_account_id).await {
             Ok(artists) => artists,
             Err(e) => {
                 tracing::error!("Migration {} failed reading source artists: {}", job_id, e);
@@ -5033,7 +5224,7 @@ pub async fn start_migration<R: tauri::Runtime>(
                     )
                     .bind(&e)
                     .bind(&job_id)
-                    .execute(&state.db),
+                    .execute(db),
                 )
                 .await;
                 return Err(e);
@@ -5050,9 +5241,9 @@ pub async fn start_migration<R: tauri::Runtime>(
     // after it, startup can recover every source row without re-reading a
     // mutable provider mirror.
     if let Err(error) =
-        preinsert_migration_items(&state.db, &job_id, &tracks, &albums, &artists, total_items).await
+        preinsert_migration_items(db, &job_id, &tracks, &albums, &artists, total_items).await
     {
-        fail_migration_job(&state.db, &job_id, &error).await;
+        fail_migration_job(db, &job_id, &error).await;
         return Err(error);
     }
 
@@ -5078,8 +5269,7 @@ pub async fn start_migration<R: tauri::Runtime>(
     // Destination clients for matching/transferring, built from the stored
     // account credentials of the destination service.
     let clients =
-        DestinationClients::for_destination(&state.db, &destination_service, effective_destination)
-            .await;
+        DestinationClients::for_destination(db, &destination_service, effective_destination).await;
     if !clients.available() && !(tracks.is_empty() && albums.is_empty() && artists.is_empty()) {
         tracing::warn!(
             "Migration {} has no usable destination account {:?} for {}",
@@ -5096,8 +5286,8 @@ pub async fn start_migration<R: tauri::Runtime>(
         false
     } else {
         match run_track_collection(
-            &state.db,
-            &app,
+            db,
+            app,
             &job_id,
             &destination_service,
             effective_destination,
@@ -5113,7 +5303,7 @@ pub async fn start_migration<R: tauri::Runtime>(
         {
             Ok(cancelled) => cancelled,
             Err(error) => {
-                fail_migration_job(&state.db, &job_id, &error).await;
+                fail_migration_job(db, &job_id, &error).await;
                 return Err(error);
             }
         }
@@ -5126,8 +5316,8 @@ pub async fn start_migration<R: tauri::Runtime>(
     let mut album_cancelled = false;
     if albums_requested && !albums.is_empty() && !cancelled {
         album_cancelled = match run_album_collection(
-            &state.db,
-            &app,
+            db,
+            app,
             &job_id,
             &source_service,
             &destination_service,
@@ -5144,7 +5334,7 @@ pub async fn start_migration<R: tauri::Runtime>(
         {
             Ok(cancelled) => cancelled,
             Err(error) => {
-                fail_migration_job(&state.db, &job_id, &error).await;
+                fail_migration_job(db, &job_id, &error).await;
                 return Err(error);
             }
         };
@@ -5156,8 +5346,8 @@ pub async fn start_migration<R: tauri::Runtime>(
     let mut artist_cancelled = false;
     if artists_requested && !artists.is_empty() && !cancelled && !album_cancelled {
         artist_cancelled = match run_artist_collection(
-            &state.db,
-            &app,
+            db,
+            app,
             &job_id,
             &source_service,
             &destination_service,
@@ -5174,7 +5364,7 @@ pub async fn start_migration<R: tauri::Runtime>(
         {
             Ok(cancelled) => cancelled,
             Err(error) => {
-                fail_migration_job(&state.db, &job_id, &error).await;
+                fail_migration_job(db, &job_id, &error).await;
                 return Err(error);
             }
         };
@@ -5186,11 +5376,12 @@ pub async fn start_migration<R: tauri::Runtime>(
     // and no playlist is created. This is the tail of the flag's journey:
     // the UI sends it in `MigrationOptions`, the command stores it with the
     // job, and here is where it finally changes behavior. Failures in this
-    // phase never fail the job — every track is already transferred and
+    // phase never fail a manual job — every track is already transferred and
     // reported — they are logged and the job closes with its real status.
-    // Each mirrored playlist is also recorded as a `kind = 'playlist'` item
-    // (#873), which is why the closing total can exceed the snapshot's.
+    // For scheduled incremental add-only runs, playlist sync failures are
+    // surfaced to the scheduler so backoff and failure classification apply.
     let mut closing_total = total_items;
+    let mut scheduled_playlist_error: Option<String> = None;
     if options.create_playlists && !cancelled && !album_cancelled && !artist_cancelled {
         if !clients.supports_playlist_creation() {
             tracing::info!(
@@ -5198,6 +5389,12 @@ pub async fn start_migration<R: tauri::Runtime>(
                 job_id,
                 destination_service
             );
+            if incremental_add_only {
+                scheduled_playlist_error = Some(format!(
+                    "Destination '{}' does not support remote playlist sync",
+                    destination_service
+                ));
+            }
         } else {
             // Fusionar por nombre exige conocer las playlists que ya existen en
             // el destino. Si esa lectura falla no se crea nada para ese job:
@@ -5212,6 +5409,12 @@ pub async fn start_migration<R: tauri::Runtime>(
                             job_id,
                             error
                         );
+                        if incremental_add_only {
+                            scheduled_playlist_error = Some(format!(
+                                "Could not list destination playlists for scheduled sync: {}",
+                                error
+                            ));
+                        }
                         None
                     }
                 }
@@ -5220,10 +5423,10 @@ pub async fn start_migration<R: tauri::Runtime>(
             };
 
             if let Some(directory) = directory {
-                match fetch_job_destination_playlists(&state.db, &job_id).await {
+                match fetch_job_destination_playlists(db, &job_id).await {
                     Ok(playlists) => {
                         if let Some(service_name) = clients.playlist_provider_name() {
-                            let source_ids = fetch_job_playlist_source_ids(&state.db, &job_id)
+                            let source_ids = fetch_job_playlist_source_ids(db, &job_id)
                                 .await
                                 .unwrap_or_else(|error| {
                                     tracing::warn!(
@@ -5244,22 +5447,68 @@ pub async fn start_migration<R: tauri::Runtime>(
                                     dest_ids,
                                 })
                                 .collect();
+
+                            let existing_tracks_by_playlist = if incremental_add_only {
+                                let needed_names: std::collections::HashSet<String> = job_playlists
+                                    .iter()
+                                    .map(|p| p.name.trim().to_lowercase())
+                                    .collect();
+                                let mut map = std::collections::HashMap::new();
+                                for existing in &directory {
+                                    if !needed_names.contains(&existing.name.trim().to_lowercase())
+                                    {
+                                        continue;
+                                    }
+                                    match clients.playlist_track_ids(&existing.playlist_id).await {
+                                        Ok(track_ids) => {
+                                            map.insert(existing.playlist_id.clone(), track_ids);
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(
+                                                "Migration {}: could not read existing tracks for destination playlist '{}' ({}): {}",
+                                                job_id,
+                                                existing.name,
+                                                existing.playlist_id,
+                                                error
+                                            );
+                                            scheduled_playlist_error.get_or_insert(error);
+                                        }
+                                    }
+                                }
+                                Some(map)
+                            } else {
+                                None
+                            };
+
                             let provider = DestinationPlaylistProvider::new(&clients, service_name);
-                            closing_total += run_playlist_phase(
-                                &state.db,
-                                &app,
-                                &job_id,
-                                &destination_service,
-                                effective_destination,
-                                &provider,
-                                directory,
-                                job_playlists,
-                                &options,
-                                &mut counters,
-                                total_items,
-                                started_at,
-                            )
-                            .await;
+                            let (recorded, failed_playlists) =
+                                run_playlist_phase_with_existing_tracks(
+                                    db,
+                                    app,
+                                    PlaylistPhaseJob {
+                                        job_id: &job_id,
+                                        destination_service: &destination_service,
+                                        destination_account_id: effective_destination,
+                                        total_items,
+                                        started_at,
+                                    },
+                                    &provider,
+                                    directory,
+                                    job_playlists,
+                                    existing_tracks_by_playlist.as_ref(),
+                                    &options,
+                                    &mut counters,
+                                )
+                                .await;
+                            closing_total += recorded;
+                            if incremental_add_only && failed_playlists > 0 {
+                                scheduled_playlist_error.get_or_insert_with(|| {
+                                    format!(
+                                        "{} playlist(s) failed during scheduled sync",
+                                        failed_playlists
+                                    )
+                                });
+                            }
                         }
                     }
                     Err(e) => {
@@ -5268,6 +5517,9 @@ pub async fn start_migration<R: tauri::Runtime>(
                             job_id,
                             e
                         );
+                        if incremental_add_only {
+                            scheduled_playlist_error = Some(e);
+                        }
                     }
                 }
             }
@@ -5279,15 +5531,13 @@ pub async fn start_migration<R: tauri::Runtime>(
     // transfer that never finished (and the UI would show it as finished).
     let cancelled = cancelled || album_cancelled || artist_cancelled;
     let processed = counters.processed();
+    if let Some(error) = scheduled_playlist_error {
+        fail_migration_job(db, &job_id, &error).await;
+        return Err(error);
+    }
     let requested_status = if cancelled { "cancelled" } else { "completed" };
-    let final_status = close_migration_job(
-        &state.db,
-        &job_id,
-        requested_status,
-        closing_total,
-        &counters,
-    )
-    .await?;
+    let final_status =
+        close_migration_job(db, &job_id, requested_status, closing_total, &counters).await?;
     let final_message = if final_status == "cancelled" {
         "Migration cancelled"
     } else {
@@ -5477,17 +5727,69 @@ pub async fn run_playlist_phase<P: PlaylistWriteProvider, R: tauri::Runtime>(
     destination_service: &str,
     destination_account_id: Option<i64>,
     provider: &P,
-    mut directory: Vec<ExistingPlaylist>,
+    directory: Vec<ExistingPlaylist>,
     playlists: Vec<JobPlaylist>,
     options: &MigrationOptions,
     counters: &mut MigrationCounters,
     total_items: i64,
     started_at: std::time::Instant,
 ) -> i64 {
+    let (recorded, _failed) = run_playlist_phase_with_existing_tracks(
+        db,
+        app,
+        PlaylistPhaseJob {
+            job_id,
+            destination_service,
+            destination_account_id,
+            total_items,
+            started_at,
+        },
+        provider,
+        directory,
+        playlists,
+        None,
+        options,
+        counters,
+    )
+    .await;
+    recorded
+}
+
+struct PlaylistPhaseJob<'a> {
+    job_id: &'a str,
+    destination_service: &'a str,
+    destination_account_id: Option<i64>,
+    total_items: i64,
+    started_at: std::time::Instant,
+}
+
+/// Playlist mirror phase with optional destination track membership map for
+/// incremental add-only deduplication. Returns `(recorded_items, failed_playlists)`.
+async fn run_playlist_phase_with_existing_tracks<P: PlaylistWriteProvider, R: tauri::Runtime>(
+    db: &sqlx::SqlitePool,
+    app: &tauri::AppHandle<R>,
+    job: PlaylistPhaseJob<'_>,
+    provider: &P,
+    mut directory: Vec<ExistingPlaylist>,
+    playlists: Vec<JobPlaylist>,
+    existing_tracks_by_playlist: Option<
+        &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    >,
+    options: &MigrationOptions,
+    counters: &mut MigrationCounters,
+) -> (i64, usize) {
+    let PlaylistPhaseJob {
+        job_id,
+        destination_service,
+        destination_account_id,
+        total_items,
+        started_at,
+    } = job;
     let gateway = PlaylistWriteGateway::new(provider);
     let phase_total = total_items + playlists.len() as i64;
     let mut created_playlists = std::collections::HashSet::new();
     let mut recorded = 0i64;
+    let mut failed_playlists = 0usize;
     let initial_directory_ids: std::collections::HashSet<String> = directory
         .iter()
         .map(|existing| existing.playlist_id.clone())
@@ -5523,10 +5825,11 @@ pub async fn run_playlist_phase<P: PlaylistWriteProvider, R: tauri::Runtime>(
             description: String::new(),
             track_ids: playlist.dest_ids.clone(),
         };
-        let report = mirror_playlist(
+        let report = mirror_playlist_incremental(
             &gateway,
             &request,
             &directory,
+            existing_tracks_by_playlist,
             PlaylistMirrorOptions {
                 merge_by_name: options.merge_existing,
                 chunk_size: DEFAULT_PLAYLIST_MIRROR_CHUNK,
@@ -5544,7 +5847,18 @@ pub async fn run_playlist_phase<P: PlaylistWriteProvider, R: tauri::Runtime>(
         }
 
         if let Some(playlist_id) = &report.playlist_id {
-            let appended = &request.track_ids[..report.added_tracks.min(request.track_ids.len())];
+            let candidate_ids = match existing_tracks_by_playlist {
+                Some(existing_map) if report.status == PlaylistMirrorStatus::Merged => existing_map
+                    .get(playlist_id)
+                    .map(|present| filter_missing_playlist_tracks(&request.track_ids, present))
+                    .unwrap_or_default(),
+                Some(_) => {
+                    let empty = std::collections::HashSet::new();
+                    filter_missing_playlist_tracks(&request.track_ids, &empty)
+                }
+                None => request.track_ids.clone(),
+            };
+            let appended = &candidate_ids[..report.added_tracks.min(candidate_ids.len())];
             let origin = if created_playlists.contains(playlist_id) {
                 PlaylistOrigin::CreatedEarlierByJob
             } else if initial_directory_ids.contains(playlist_id) {
@@ -5603,6 +5917,7 @@ pub async fn run_playlist_phase<P: PlaylistWriteProvider, R: tauri::Runtime>(
                 ("transferred", None)
             }
             PlaylistMirrorStatus::Failed => {
+                failed_playlists += 1;
                 let detail = match &report.error {
                     Some(error) => error.to_string(),
                     None => "no typed error".to_string(),
@@ -5658,7 +5973,7 @@ pub async fn run_playlist_phase<P: PlaylistWriteProvider, R: tauri::Runtime>(
             }
         }
     }
-    recorded
+    (recorded, failed_playlists)
 }
 
 fn migration_runner_lock(job_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
@@ -6227,6 +6542,21 @@ pub async fn get_migration_templates(
         .map_err(|e| format!("Failed to get templates: {}", e))
 }
 
+/// Optional recurring schedule settings saved on a migration template.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MigrationTemplateScheduleConfig {
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    #[serde(default)]
+    pub schedule_interval_hours: Option<i64>,
+    #[serde(default)]
+    pub source_account_id: Option<i64>,
+    #[serde(default)]
+    pub destination_account_id: Option<i64>,
+    #[serde(default)]
+    pub playlist_ids: Option<Vec<String>>,
+}
+
 /// Save a migration template
 #[tauri::command]
 pub async fn save_migration_template(
@@ -6236,14 +6566,27 @@ pub async fn save_migration_template(
     source_service: String,
     destination_service: String,
     options: serde_json::Value,
+    schedule_enabled: Option<bool>,
+    schedule_interval_hours: Option<i64>,
+    source_account_id: Option<i64>,
+    destination_account_id: Option<i64>,
+    playlist_ids: Option<Vec<String>>,
 ) -> Result<i64, String> {
-    perform_save_migration_template(
+    let schedule = MigrationTemplateScheduleConfig {
+        schedule_enabled: schedule_enabled.unwrap_or(false),
+        schedule_interval_hours,
+        source_account_id,
+        destination_account_id,
+        playlist_ids,
+    };
+    perform_save_migration_template_with_schedule(
         &state.db,
         &name,
         description.as_deref(),
         &source_service,
         &destination_service,
         options,
+        &schedule,
     )
     .await
 }
@@ -6260,26 +6603,95 @@ pub async fn perform_save_migration_template(
     destination_service: &str,
     options: serde_json::Value,
 ) -> Result<i64, String> {
+    perform_save_migration_template_with_schedule(
+        db,
+        name,
+        description,
+        source_service,
+        destination_service,
+        options,
+        &MigrationTemplateScheduleConfig::default(),
+    )
+    .await
+}
+
+/// Persist a migration template along with optional recurring schedule settings.
+pub async fn perform_save_migration_template_with_schedule(
+    db: &sqlx::SqlitePool,
+    name: &str,
+    description: Option<&str>,
+    source_service: &str,
+    destination_service: &str,
+    options: serde_json::Value,
+    schedule: &MigrationTemplateScheduleConfig,
+) -> Result<i64, String> {
     serde_json::from_value::<MigrationOptions>(options.clone())
         .map_err(|e| format!("Invalid migration template options: {}", e))?;
+    let interval_hours = if schedule.schedule_enabled {
+        let hours = schedule.schedule_interval_hours.unwrap_or(24);
+        if hours < 1 {
+            return Err(
+                "Invalid schedule interval: schedule_interval_hours must be at least 1".to_string(),
+            );
+        }
+        Some(hours)
+    } else {
+        match schedule.schedule_interval_hours {
+            Some(hours) if hours < 1 => {
+                return Err(
+                    "Invalid schedule interval: schedule_interval_hours must be at least 1"
+                        .to_string(),
+                );
+            }
+            other => other,
+        }
+    };
     let options_json = serde_json::to_string(&options).map_err(|e| e.to_string())?;
+    let playlist_ids_json = schedule
+        .playlist_ids
+        .as_ref()
+        .filter(|ids| !ids.is_empty())
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| format!("Invalid playlist_ids: {}", e))?;
 
     let id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO migration_templates (name, description, source_service, destination_service, options)
-           VALUES (?, ?, ?, ?, ?)
+        r#"INSERT INTO migration_templates (
+               name,
+               description,
+               source_service,
+               destination_service,
+               options,
+               schedule_enabled,
+               schedule_interval_hours,
+               source_account_id,
+               destination_account_id,
+               playlist_ids
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(name) DO UPDATE SET
-           description = excluded.description,
-           source_service = excluded.source_service,
-           destination_service = excluded.destination_service,
-           options = excluded.options,
-           updated_at = CURRENT_TIMESTAMP
-           RETURNING id"#
+               description = excluded.description,
+               source_service = excluded.source_service,
+               destination_service = excluded.destination_service,
+               options = excluded.options,
+               schedule_enabled = excluded.schedule_enabled,
+               schedule_interval_hours = excluded.schedule_interval_hours,
+               source_account_id = excluded.source_account_id,
+               destination_account_id = excluded.destination_account_id,
+               playlist_ids = excluded.playlist_ids,
+               updated_at = CURRENT_TIMESTAMP
+           RETURNING id"#,
     )
     .bind(name)
     .bind(description)
     .bind(source_service)
     .bind(destination_service)
     .bind(&options_json)
+    .bind(schedule.schedule_enabled)
+    .bind(interval_hours)
+    .bind(schedule.source_account_id)
+    .bind(schedule.destination_account_id)
+    .bind(&playlist_ids_json)
     .fetch_one(db)
     .await
     .map_err(|e| format!("Failed to save template: {}", e))?;

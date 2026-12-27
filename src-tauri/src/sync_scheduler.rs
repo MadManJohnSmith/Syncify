@@ -209,14 +209,22 @@ impl Clock for ManualClock {
     }
 }
 
-/// Seam that runs one account sync. The production implementation delegates to
-/// the canonical engine; tests inject a fake and never touch the network.
+/// Seam that runs one account sync or one scheduled migration template. The
+/// production implementation delegates to the canonical engines; tests inject
+/// a fake and never touch the network.
 pub trait SyncProvider: Send + Sync {
     fn sync_account<'a>(
         &'a self,
         account_id: i64,
         service: &'a str,
     ) -> BoxFuture<'a, Result<(), String>>;
+
+    fn sync_template<'a>(
+        &'a self,
+        _template: &'a TemplateScheduleInput,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 impl<T: SyncProvider + ?Sized> SyncProvider for std::sync::Arc<T> {
@@ -226,6 +234,13 @@ impl<T: SyncProvider + ?Sized> SyncProvider for std::sync::Arc<T> {
         service: &'a str,
     ) -> BoxFuture<'a, Result<(), String>> {
         (**self).sync_account(account_id, service)
+    }
+
+    fn sync_template<'a>(
+        &'a self,
+        template: &'a TemplateScheduleInput,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        (**self).sync_template(template)
     }
 }
 
@@ -265,6 +280,40 @@ impl SyncProvider for CommandSyncProvider {
                 Ok(sync) => Err(sync.message),
                 Err(error) => Err(error),
             }
+        })
+    }
+
+    fn sync_template<'a>(
+        &'a self,
+        template: &'a TemplateScheduleInput,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            // Acquire service sync gates for both source and destination in
+            // deterministic sorted order (deduplicated for same-service
+            // transfers) so scheduled playlist syncs serialize cleanly with
+            // manual syncs, account imports, and other templates without
+            // deadlocking.
+            let mut services = vec![
+                template.source_service.to_lowercase(),
+                template.destination_service.to_lowercase(),
+            ];
+            services.sort();
+            services.dedup();
+            let mut _guards = Vec::with_capacity(services.len());
+            for service in &services {
+                _guards.push(
+                    crate::services::concurrency_manager::acquire_service_sync_gate(service).await,
+                );
+            }
+
+            let db = self.app.state::<crate::AppState>().db.clone();
+            crate::commands::migration::run_scheduled_migration_template(
+                &self.app,
+                &db,
+                template.template_id,
+            )
+            .await
+            .map(|_| ())
         })
     }
 }
@@ -347,6 +396,34 @@ pub struct AccountScheduleState {
     pub last_failure: Option<AccountFailure>,
 }
 
+/// Inputs the scheduler needs for one scheduled migration template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateScheduleInput {
+    pub template_id: i64,
+    pub name: String,
+    pub source_service: String,
+    pub destination_service: String,
+    pub source_account_id: Option<i64>,
+    pub destination_account_id: Option<i64>,
+    pub playlist_ids: Option<Vec<String>>,
+    pub interval: Duration,
+    pub last_run_at: Option<SystemTime>,
+}
+
+/// Observable state for one scheduled migration template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateScheduleState {
+    pub template_id: i64,
+    pub name: String,
+    pub source_service: String,
+    pub destination_service: String,
+    pub next_run: Option<SystemTime>,
+    pub paused: bool,
+    pub pause_cause: Option<PauseCause>,
+    pub consecutive_failures: u32,
+    pub last_failure: Option<AccountFailure>,
+}
+
 /// Observable scheduler state. Empty until the scheduler starts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SchedulerSnapshot {
@@ -354,6 +431,116 @@ pub struct SchedulerSnapshot {
     pub paused: bool,
     pub pause_cause: Option<PauseCause>,
     pub accounts: Vec<AccountScheduleState>,
+    pub templates: Vec<TemplateScheduleState>,
+}
+
+#[derive(Debug, Clone)]
+struct TemplateRuntime {
+    input: TemplateScheduleInput,
+    next_run: SystemTime,
+    consecutive_failures: u32,
+    last_failure: Option<AccountFailure>,
+}
+
+impl TemplateRuntime {
+    fn from_input(now: SystemTime, input: &TemplateScheduleInput) -> Self {
+        Self {
+            input: input.clone(),
+            next_run: initial_next_run(now, input.last_run_at, input.interval),
+            consecutive_failures: 0,
+            last_failure: None,
+        }
+    }
+}
+
+/// Partition due templates into connected components by shared source or
+/// destination service (case-insensitive). Templates within a component run
+/// serially; disjoint components run in parallel.
+fn group_templates_by_shared_services(
+    templates: Vec<TemplateScheduleInput>,
+) -> Vec<Vec<TemplateScheduleInput>> {
+    let n = templates.len();
+    if n <= 1 {
+        return if n == 0 { Vec::new() } else { vec![templates] };
+    }
+    let service_sets: Vec<[String; 2]> = templates
+        .iter()
+        .map(|t| {
+            [
+                t.source_service.to_lowercase(),
+                t.destination_service.to_lowercase(),
+            ]
+        })
+        .collect();
+    let mut visited = vec![false; n];
+    let mut groups = Vec::new();
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        let mut component_indices = Vec::new();
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(idx) = stack.pop() {
+            component_indices.push(idx);
+            for other in 0..n {
+                if visited[other] {
+                    continue;
+                }
+                let overlaps = service_sets[idx]
+                    .iter()
+                    .any(|s| service_sets[other].iter().any(|o| s == o));
+                if overlaps {
+                    visited[other] = true;
+                    stack.push(other);
+                }
+            }
+        }
+        component_indices.sort_unstable();
+        groups.push(component_indices);
+    }
+
+    let mut slots: Vec<Option<TemplateScheduleInput>> = templates.into_iter().map(Some).collect();
+    groups
+        .into_iter()
+        .map(|indices| {
+            indices
+                .into_iter()
+                .filter_map(|idx| slots[idx].take())
+                .collect()
+        })
+        .collect()
+}
+
+/// Drain due scheduled templates: templates sharing a source or destination
+/// service run serially, while templates on disjoint service pairs run in
+/// parallel.
+async fn drain_templates_by_service<'a, T, F>(
+    templates: Vec<TemplateScheduleInput>,
+    run: F,
+) -> Vec<(i64, T)>
+where
+    F: Fn(TemplateScheduleInput) -> BoxFuture<'a, T>,
+    T: 'a,
+{
+    let run = &run;
+    futures::future::join_all(
+        group_templates_by_shared_services(templates)
+            .into_iter()
+            .map(|component| async move {
+                let mut results = Vec::with_capacity(component.len());
+                for template in component {
+                    let template_id = template.template_id;
+                    let outcome = run(template).await;
+                    results.push((template_id, outcome));
+                }
+                results
+            }),
+    )
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -396,6 +583,7 @@ pub struct SchedulerCore<C: Clock, P: SyncProvider, N: NetworkProbe> {
     provider: P,
     network: N,
     accounts: BTreeMap<i64, AccountRuntime>,
+    templates: BTreeMap<i64, TemplateRuntime>,
     auto_sync_enabled: bool,
     user_paused: bool,
     environment_paused: bool,
@@ -409,6 +597,7 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
             provider,
             network,
             accounts: BTreeMap::new(),
+            templates: BTreeMap::new(),
             auto_sync_enabled: true,
             user_paused: false,
             environment_paused: false,
@@ -478,9 +667,48 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
         }
     }
 
+    /// Reconcile known scheduled migration templates with persisted rows.
+    /// Removed or disabled templates are dropped; configuration changes
+    /// recompute `next_run` and clear backoff; a `last_run_at` change only
+    /// recomputes while the template is healthy.
+    pub fn reconcile_templates(&mut self, templates: &[TemplateScheduleInput]) {
+        let now = self.clock.now();
+        let known: HashSet<i64> = templates.iter().map(|input| input.template_id).collect();
+        self.templates
+            .retain(|template_id, _| known.contains(template_id));
+
+        for input in templates {
+            match self.templates.get_mut(&input.template_id) {
+                None => {
+                    self.templates
+                        .insert(input.template_id, TemplateRuntime::from_input(now, input));
+                }
+                Some(state) => {
+                    let config_changed = state.input.source_service != input.source_service
+                        || state.input.destination_service != input.destination_service
+                        || state.input.source_account_id != input.source_account_id
+                        || state.input.destination_account_id != input.destination_account_id
+                        || state.input.playlist_ids != input.playlist_ids
+                        || state.input.interval != input.interval;
+                    let last_run_changed = state.input.last_run_at != input.last_run_at;
+                    if config_changed {
+                        state.next_run = initial_next_run(now, input.last_run_at, input.interval);
+                        state.consecutive_failures = 0;
+                        state.last_failure = None;
+                    } else if last_run_changed && state.consecutive_failures == 0 {
+                        state.next_run = initial_next_run(now, input.last_run_at, input.interval);
+                    }
+                    state.input = input.clone();
+                }
+            }
+        }
+    }
+
     /// One scheduler turn. Probes connectivity, dispatches every due account
-    /// grouped by service (serial inside a group, parallel between groups) and
-    /// records the result per account. Returns how many accounts were attempted.
+    /// grouped by service (serial inside a group, parallel between groups),
+    /// then dispatches due scheduled migration templates (serialized on shared
+    /// source/destination services), and records outcomes per item. Returns
+    /// total attempted accounts + templates.
     pub async fn tick(&mut self) -> usize {
         let was_offline = self.offline;
         let online = self.network.is_online().await;
@@ -504,67 +732,137 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
             .map(|(account_id, state)| (*account_id, state.service.clone()))
             .collect();
 
-        if due.is_empty() {
-            return 0;
+        let mut attempted = 0usize;
+
+        if !due.is_empty() {
+            // Un servicio se drena en serie; los servicios corren en paralelo. El
+            // motor canónico toma además `acquire_service_sync_gate`, así que esto
+            // se compone con las peticiones manuales (#463).
+            let provider = &self.provider;
+            let results = drain_by_service(due, |account_id, service| {
+                Box::pin(async move { provider.sync_account(account_id, &service).await })
+            })
+            .await;
+
+            let finished_at = self.clock.now();
+            for (account_id, _service, outcome) in results {
+                attempted += 1;
+                let Some(state) = self.accounts.get_mut(&account_id) else {
+                    continue;
+                };
+                match outcome {
+                    Ok(()) => {
+                        state.consecutive_failures = 0;
+                        state.last_failure = None;
+                        state.next_run = finished_at
+                            .checked_add(state.interval)
+                            .unwrap_or(finished_at);
+                        tracing::info!(
+                            account_id,
+                            service = %state.service,
+                            interval_secs = state.interval.as_secs(),
+                            "Scheduled sync completed"
+                        );
+                    }
+                    Err(error) => {
+                        state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+                        // #448: la clase decide el siguiente turno. Una credencial
+                        // rechazada se pausa hasta reautenticar (la cuenta sale del
+                        // universo de participación en el siguiente reconcile); el
+                        // techo de backoff es la red de seguridad para que un
+                        // marcado que no persistió tampoco entre en bucle.
+                        let failure = AccountFailure::classify(&error);
+                        state.last_failure = Some(failure);
+                        let (backoff, action) = match failure
+                            .disposition(state.consecutive_failures)
+                        {
+                            AccountDisposition::PauseForReauth => (BACKOFF_MAX, "pause_for_reauth"),
+                            AccountDisposition::RetryAfter(delay) => (delay, "retry_after"),
+                            AccountDisposition::RecordGap => {
+                                (backoff_for(state.consecutive_failures), "record_gap")
+                            }
+                        };
+                        state.next_run = finished_at.checked_add(backoff).unwrap_or(finished_at);
+                        tracing::warn!(
+                            account_id,
+                            service = %state.service,
+                            consecutive_failures = state.consecutive_failures,
+                            failure = failure.as_str(),
+                            action,
+                            backoff_secs = backoff.as_secs(),
+                            "Scheduled sync failed: {}",
+                            error
+                        );
+                    }
+                }
+            }
         }
 
-        // Un servicio se drena en serie; los servicios corren en paralelo. El
-        // motor canónico toma además `acquire_service_sync_gate`, así que esto
-        // se compone con las peticiones manuales (#463).
-        let provider = &self.provider;
-        let results = drain_by_service(due, |account_id, service| {
-            Box::pin(async move { provider.sync_account(account_id, &service).await })
-        })
-        .await;
+        let template_now = self.clock.now();
+        let due_templates: Vec<TemplateScheduleInput> = self
+            .templates
+            .values()
+            .filter(|state| state.next_run <= template_now)
+            .map(|state| state.input.clone())
+            .collect();
 
-        let finished_at = self.clock.now();
-        let mut attempted = 0usize;
-        for (account_id, _service, outcome) in results {
-            attempted += 1;
-            let Some(state) = self.accounts.get_mut(&account_id) else {
-                continue;
-            };
-            match outcome {
-                Ok(()) => {
-                    state.consecutive_failures = 0;
-                    state.last_failure = None;
-                    state.next_run = finished_at
-                        .checked_add(state.interval)
-                        .unwrap_or(finished_at);
-                    tracing::info!(
-                        account_id,
-                        service = %state.service,
-                        interval_secs = state.interval.as_secs(),
-                        "Scheduled sync completed"
-                    );
-                }
-                Err(error) => {
-                    state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-                    // #448: la clase decide el siguiente turno. Una credencial
-                    // rechazada se pausa hasta reautenticar (la cuenta sale del
-                    // universo de participación en el siguiente reconcile); el
-                    // techo de backoff es la red de seguridad para que un
-                    // marcado que no persistió tampoco entre en bucle.
-                    let failure = AccountFailure::classify(&error);
-                    state.last_failure = Some(failure);
-                    let (backoff, action) = match failure.disposition(state.consecutive_failures) {
-                        AccountDisposition::PauseForReauth => (BACKOFF_MAX, "pause_for_reauth"),
-                        AccountDisposition::RetryAfter(delay) => (delay, "retry_after"),
-                        AccountDisposition::RecordGap => {
-                            (backoff_for(state.consecutive_failures), "record_gap")
-                        }
-                    };
-                    state.next_run = finished_at.checked_add(backoff).unwrap_or(finished_at);
-                    tracing::warn!(
-                        account_id,
-                        service = %state.service,
-                        consecutive_failures = state.consecutive_failures,
-                        failure = failure.as_str(),
-                        action,
-                        backoff_secs = backoff.as_secs(),
-                        "Scheduled sync failed: {}",
-                        error
-                    );
+        if !due_templates.is_empty() {
+            let provider = &self.provider;
+            let template_results = drain_templates_by_service(due_templates, |template| {
+                Box::pin(async move { provider.sync_template(&template).await })
+            })
+            .await;
+
+            let finished_at = self.clock.now();
+            for (template_id, outcome) in template_results {
+                attempted += 1;
+                let Some(state) = self.templates.get_mut(&template_id) else {
+                    continue;
+                };
+                match outcome {
+                    Ok(()) => {
+                        state.consecutive_failures = 0;
+                        state.last_failure = None;
+                        state.input.last_run_at = Some(finished_at);
+                        state.next_run = finished_at
+                            .checked_add(state.input.interval)
+                            .unwrap_or(finished_at);
+                        tracing::info!(
+                            template_id,
+                            name = %state.input.name,
+                            source_service = %state.input.source_service,
+                            destination_service = %state.input.destination_service,
+                            interval_secs = state.input.interval.as_secs(),
+                            "Scheduled migration template sync completed"
+                        );
+                    }
+                    Err(error) => {
+                        state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+                        let failure = AccountFailure::classify(&error);
+                        state.last_failure = Some(failure);
+                        let (backoff, action) = match failure
+                            .disposition(state.consecutive_failures)
+                        {
+                            AccountDisposition::PauseForReauth => (BACKOFF_MAX, "pause_for_reauth"),
+                            AccountDisposition::RetryAfter(delay) => (delay, "retry_after"),
+                            AccountDisposition::RecordGap => {
+                                (backoff_for(state.consecutive_failures), "record_gap")
+                            }
+                        };
+                        state.next_run = finished_at.checked_add(backoff).unwrap_or(finished_at);
+                        tracing::warn!(
+                            template_id,
+                            name = %state.input.name,
+                            source_service = %state.input.source_service,
+                            destination_service = %state.input.destination_service,
+                            consecutive_failures = state.consecutive_failures,
+                            failure = failure.as_str(),
+                            action,
+                            backoff_secs = backoff.as_secs(),
+                            "Scheduled migration template sync failed: {}",
+                            error
+                        );
+                    }
                 }
             }
         }
@@ -585,6 +883,21 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
                 .map(|(account_id, state)| AccountScheduleState {
                     account_id: *account_id,
                     service: state.service.clone(),
+                    next_run: Some(state.next_run),
+                    paused: cause.is_some(),
+                    pause_cause: cause,
+                    consecutive_failures: state.consecutive_failures,
+                    last_failure: state.last_failure,
+                })
+                .collect(),
+            templates: self
+                .templates
+                .iter()
+                .map(|(template_id, state)| TemplateScheduleState {
+                    template_id: *template_id,
+                    name: state.input.name.clone(),
+                    source_service: state.input.source_service.clone(),
+                    destination_service: state.input.destination_service.clone(),
                     next_run: Some(state.next_run),
                     paused: cause.is_some(),
                     pause_cause: cause,
@@ -627,6 +940,10 @@ fn snapshot_with_user_pause(mut snapshot: SchedulerSnapshot) -> SchedulerSnapsho
     for account in &mut snapshot.accounts {
         account.paused = snapshot.paused;
         account.pause_cause = snapshot.pause_cause;
+    }
+    for template in &mut snapshot.templates {
+        template.paused = snapshot.paused;
+        template.pause_cause = snapshot.pause_cause;
     }
     snapshot
 }
@@ -740,9 +1057,46 @@ async fn load_scheduled_accounts(db: &crate::DbPool) -> Result<Vec<AccountSchedu
     Ok(scheduled)
 }
 
+/// Load enabled scheduled migration templates from SQLite.
+async fn load_scheduled_templates(
+    db: &crate::DbPool,
+) -> Result<Vec<TemplateScheduleInput>, String> {
+    let rows = sqlx::query_as::<_, crate::models::MigrationTemplate>(
+        "SELECT * FROM migration_templates WHERE schedule_enabled = 1 ORDER BY id",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to load scheduled migration templates: {}", e))?;
+
+    let mut scheduled = Vec::with_capacity(rows.len());
+    for row in rows {
+        let interval_hours = row.schedule_interval_hours.unwrap_or(24).max(1) as u32;
+        let playlist_ids = row
+            .playlist_ids
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+            .filter(|ids| !ids.is_empty());
+        let last_run_at = row.last_run_at.as_deref().and_then(parse_last_synced);
+        scheduled.push(TemplateScheduleInput {
+            template_id: row.id,
+            name: row.name,
+            source_service: row.source_service,
+            destination_service: row.destination_service,
+            source_account_id: row.source_account_id,
+            destination_account_id: row.destination_account_id,
+            playlist_ids,
+            interval: interval_duration(interval_hours, "hours"),
+            last_run_at,
+        });
+    }
+
+    Ok(scheduled)
+}
+
 /// Scheduler loop: re-reads the toggle and profiles on every tick, publishes
-/// the observable state and fires due accounts. The first tick is immediate,
-/// which is the startup catch-up.
+/// the observable state and fires due accounts and scheduled templates. The
+/// first tick is immediate, which is the startup catch-up.
 async fn scheduler_loop(app: tauri::AppHandle) {
     let mut core = SchedulerCore::new(
         SystemClock,
@@ -762,22 +1116,40 @@ async fn scheduler_loop(app: tauri::AppHandle) {
         core.set_user_paused(is_auto_sync_paused());
         core.set_environment_paused(crate::system_conditions::environment_pause_active());
 
+        let mut loaded_any = false;
         match load_scheduled_accounts(&db).await {
             Ok(accounts) => {
                 core.reconcile(&accounts);
-                // Publica el próximo turno y la pausa antes de despachar: un
-                // catch-up largo no debe dejar la superficie sin estado.
-                publish_snapshot(core.snapshot());
-                let attempted = core.tick().await;
-                if attempted > 0 {
-                    tracing::info!(
-                        accounts = attempted,
-                        "Scheduled sync cycle dispatched (catch-up included)"
-                    );
-                }
+                loaded_any = true;
             }
             Err(error) => {
                 tracing::warn!("Scheduler could not load accounts: {}", error);
+            }
+        }
+
+        match load_scheduled_templates(&db).await {
+            Ok(templates) => {
+                core.reconcile_templates(&templates);
+                loaded_any = true;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "Scheduler could not load scheduled migration templates: {}",
+                    error
+                );
+            }
+        }
+
+        if loaded_any {
+            // Publica el próximo turno y la pausa antes de despachar: un
+            // catch-up largo no debe dejar la superficie sin estado.
+            publish_snapshot(core.snapshot());
+            let attempted = core.tick().await;
+            if attempted > 0 {
+                tracing::info!(
+                    dispatched = attempted,
+                    "Scheduled sync cycle dispatched (catch-up included)"
+                );
             }
         }
 
@@ -1432,5 +1804,309 @@ mod tests {
         .await;
         assert!(ran);
         drop(busy);
+    }
+
+    #[derive(Default)]
+    struct FakeTemplateProvider {
+        account_calls: Mutex<Vec<(i64, String)>>,
+        template_calls: Mutex<Vec<i64>>,
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+        active_by_service: Mutex<std::collections::HashMap<String, usize>>,
+        max_active_by_service: Mutex<std::collections::HashMap<String, usize>>,
+        fail_templates: Mutex<std::collections::HashMap<i64, String>>,
+        delay: Duration,
+    }
+
+    impl FakeTemplateProvider {
+        fn with_delay(delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                delay,
+                ..Self::default()
+            })
+        }
+
+        fn template_calls(&self) -> Vec<i64> {
+            self.template_calls.lock().expect("template calls").clone()
+        }
+
+        fn fail_template(&self, template_id: i64, message: &str) {
+            self.fail_templates
+                .lock()
+                .expect("fail templates")
+                .insert(template_id, message.to_string());
+        }
+
+        fn bump(&self, service: &str, delta: isize) {
+            let key = service.to_lowercase();
+            let mut active = self.active_by_service.lock().expect("active");
+            let current = active.entry(key.clone()).or_insert(0);
+            if delta > 0 {
+                *current += delta as usize;
+                let mut max = self.max_active_by_service.lock().expect("max");
+                let peak = max.entry(key).or_insert(0);
+                *peak = (*peak).max(*current);
+            } else {
+                *current = current.saturating_sub((-delta) as usize);
+            }
+        }
+
+        fn max_active_for(&self, service: &str) -> usize {
+            self.max_active_by_service
+                .lock()
+                .expect("max")
+                .get(&service.to_lowercase())
+                .copied()
+                .unwrap_or(0)
+        }
+    }
+
+    impl SyncProvider for FakeTemplateProvider {
+        fn sync_account<'a>(
+            &'a self,
+            account_id: i64,
+            service: &'a str,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                self.account_calls
+                    .lock()
+                    .expect("account calls")
+                    .push((account_id, service.to_string()));
+                Ok(())
+            })
+        }
+
+        fn sync_template<'a>(
+            &'a self,
+            template: &'a TemplateScheduleInput,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.max_active.fetch_max(active, Ordering::SeqCst);
+                self.bump(&template.source_service, 1);
+                if template.destination_service.to_lowercase()
+                    != template.source_service.to_lowercase()
+                {
+                    self.bump(&template.destination_service, 1);
+                }
+                self.template_calls
+                    .lock()
+                    .expect("template calls")
+                    .push(template.template_id);
+
+                if !self.delay.is_zero() {
+                    tokio::time::sleep(self.delay).await;
+                }
+
+                let failure = self
+                    .fail_templates
+                    .lock()
+                    .expect("fail templates")
+                    .get(&template.template_id)
+                    .cloned();
+
+                self.bump(&template.source_service, -1);
+                if template.destination_service.to_lowercase()
+                    != template.source_service.to_lowercase()
+                {
+                    self.bump(&template.destination_service, -1);
+                }
+                self.active.fetch_sub(1, Ordering::SeqCst);
+
+                match failure {
+                    Some(msg) => Err(msg),
+                    None => Ok(()),
+                }
+            })
+        }
+    }
+
+    fn template_input(
+        template_id: i64,
+        source: &str,
+        dest: &str,
+        interval: Duration,
+        last_run_at: Option<SystemTime>,
+    ) -> TemplateScheduleInput {
+        TemplateScheduleInput {
+            template_id,
+            name: format!("Template {template_id}"),
+            source_service: source.to_string(),
+            destination_service: dest.to_string(),
+            source_account_id: Some(1),
+            destination_account_id: Some(2),
+            playlist_ids: Some(vec!["pl-1".to_string()]),
+            interval,
+            last_run_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_template_dispatches_once_per_interval_and_catches_up_without_burst() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeTemplateProvider::default());
+        let network = FakeNetwork::new(true);
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), network);
+
+        // Overdue by 3 days (3 missed daily intervals) — catch-up must run at most once.
+        let three_days_ago = Some(before(start, Duration::from_secs(72 * 60 * 60)));
+        core.reconcile_templates(&[template_input(
+            10,
+            "spotify",
+            "qobuz",
+            day(),
+            three_days_ago,
+        )]);
+
+        assert_eq!(core.tick().await, 1);
+        assert_eq!(provider.template_calls(), vec![10]);
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.templates.len(), 1);
+        assert_eq!(snapshot.templates[0].next_run, Some(start + day()));
+
+        // Advancing 12h is still before next_run -> no dispatch.
+        clock.advance(Duration::from_secs(12 * 60 * 60));
+        assert_eq!(core.tick().await, 0);
+        assert_eq!(provider.template_calls(), vec![10]);
+
+        // Advancing another 12h reaches next_run -> dispatches again.
+        clock.advance(Duration::from_secs(12 * 60 * 60));
+        assert_eq!(core.tick().await, 1);
+        assert_eq!(provider.template_calls(), vec![10, 10]);
+    }
+
+    #[tokio::test]
+    async fn pause_offline_and_environment_rules_halt_scheduled_templates_and_resume_catches_up() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeTemplateProvider::default());
+        let network = FakeNetwork::new(true);
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), network.clone());
+
+        core.reconcile_templates(&[template_input(11, "spotify", "qobuz", day(), None)]);
+
+        // User pause stops template immediately.
+        core.set_user_paused(true);
+        assert_eq!(core.tick().await, 0);
+        assert!(core.snapshot().templates[0].paused);
+        assert_eq!(
+            core.snapshot().templates[0].pause_cause,
+            Some(PauseCause::User)
+        );
+
+        // Offline stops template.
+        core.set_user_paused(false);
+        network.set(false);
+        assert_eq!(core.tick().await, 0);
+        assert_eq!(
+            core.snapshot().templates[0].pause_cause,
+            Some(PauseCause::Offline)
+        );
+
+        // Environment pause (metered / low battery) stops template.
+        network.set(true);
+        core.set_environment_paused(true);
+        assert_eq!(core.tick().await, 0);
+        assert_eq!(
+            core.snapshot().templates[0].pause_cause,
+            Some(PauseCause::Environment)
+        );
+
+        // Resuming dispatches overdue template on next tick.
+        core.set_environment_paused(false);
+        assert_eq!(core.tick().await, 1);
+        assert_eq!(provider.template_calls(), vec![11]);
+    }
+
+    #[tokio::test]
+    async fn failed_template_applies_backoff_and_auth_classification_without_halting_others() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeTemplateProvider::default());
+        provider.fail_template(21, "RequiresAuth: HTTP 401 token expired");
+        provider.fail_template(22, "HTTP 503 service temporarily unavailable");
+
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+        core.reconcile_templates(&[
+            template_input(21, "spotify", "qobuz", day(), None),
+            template_input(22, "tidal", "qobuz", day(), None),
+            template_input(23, "deezer", "tidal", day(), None),
+        ]);
+
+        assert_eq!(core.tick().await, 3);
+        let snapshot = core.snapshot();
+
+        let auth_failed = snapshot
+            .templates
+            .iter()
+            .find(|t| t.template_id == 21)
+            .expect("template 21");
+        assert_eq!(auth_failed.consecutive_failures, 1);
+        assert_eq!(auth_failed.last_failure, Some(AccountFailure::AuthExpired));
+        assert_eq!(auth_failed.next_run, Some(start + BACKOFF_MAX));
+
+        let transient_failed = snapshot
+            .templates
+            .iter()
+            .find(|t| t.template_id == 22)
+            .expect("template 22");
+        assert_eq!(transient_failed.consecutive_failures, 1);
+        assert_eq!(
+            transient_failed.last_failure,
+            Some(AccountFailure::ProviderUnavailable)
+        );
+        assert_eq!(transient_failed.next_run, Some(start + BACKOFF_BASE));
+
+        let healthy = snapshot
+            .templates
+            .iter()
+            .find(|t| t.template_id == 23)
+            .expect("template 23");
+        assert_eq!(healthy.consecutive_failures, 0);
+        assert_eq!(healthy.last_failure, None);
+        assert_eq!(healthy.next_run, Some(start + day()));
+
+        // Second transient failure doubles the backoff.
+        clock.advance(BACKOFF_BASE);
+        assert_eq!(core.tick().await, 1);
+        let snapshot2 = core.snapshot();
+        let transient_failed2 = snapshot2
+            .templates
+            .iter()
+            .find(|t| t.template_id == 22)
+            .expect("template 22");
+        assert_eq!(transient_failed2.consecutive_failures, 2);
+        assert_eq!(
+            transient_failed2.next_run,
+            Some(start + BACKOFF_BASE + backoff_for(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduled_templates_serialize_on_shared_services_and_run_disjoint_in_parallel() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = FakeTemplateProvider::with_delay(Duration::from_millis(40));
+        let mut core = SchedulerCore::new(clock, provider.clone(), FakeNetwork::new(true));
+
+        // 31 & 32 share "qobuz" (dest vs source) -> must serialize.
+        // 33 uses disjoint ("deezer" -> "apple_music") -> runs in parallel.
+        core.reconcile_templates(&[
+            template_input(31, "spotify", "qobuz", day(), None),
+            template_input(32, "Qobuz", "tidal", day(), None),
+            template_input(33, "deezer", "apple_music", day(), None),
+        ]);
+
+        assert_eq!(core.tick().await, 3);
+        assert_eq!(
+            provider.max_active_for("qobuz"),
+            1,
+            "templates sharing qobuz must never overlap"
+        );
+        assert!(
+            provider.max_active.load(Ordering::SeqCst) >= 2,
+            "disjoint service pairs run in parallel"
+        );
     }
 }
