@@ -19,7 +19,6 @@ import logging
 import random
 import re
 from dataclasses import dataclass
-from typing import Optional
 
 import aiohttp
 
@@ -47,8 +46,8 @@ logger = logging.getLogger(__name__)
 class SoundCloudConfig:
     """Configuration for SoundCloud API access."""
     
-    client_id: Optional[str] = None
-    app_version: Optional[str] = None
+    client_id: str | None = None
+    app_version: str | None = None
 
 
 class SoundCloudService(MusicService):
@@ -73,7 +72,7 @@ class SoundCloudService(MusicService):
     BASE_URL = "https://api-v2.soundcloud.com"
     STOCK_URL = "https://soundcloud.com/"
     
-    def __init__(self, credentials: Optional[ServiceCredentials] = None, verbose: bool = False):
+    def __init__(self, credentials: ServiceCredentials | None = None, verbose: bool = False):
         """
         Initialize SoundCloud service.
         
@@ -104,7 +103,7 @@ class SoundCloudService(MusicService):
             str(random.randint(111111, 999999)) for _ in range(4)
         )
         
-        self.session: Optional[aiohttp.ClientSession] = None
+        self.session: aiohttp.ClientSession | None = None
 
     # ==========================================
     # ABSTRACT PROPERTY IMPLEMENTATIONS
@@ -165,7 +164,7 @@ class SoundCloudService(MusicService):
         logger.info(f"Successfully extracted tokens: client_id={self.client_id[:8]}..., app_version={self.app_version}")
         return True
     
-    async def get_user_playlists(self, user_id: Optional[str] = None) -> list[dict]:
+    async def get_user_playlists(self, user_id: str | None = None) -> list[dict]:
         """
         Get playlists for a user (defaults to likes if no user_id provided).
         

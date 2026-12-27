@@ -9,7 +9,7 @@ Rust.
 """
 
 import aiohttp
-from typing import List, Optional, Dict, Any
+from typing import Any
 import logging
 from random import randint
 
@@ -49,19 +49,19 @@ class DeezerService(MusicService):
     CLIENT_ID = "447462"
     CLIENT_SECRET = ""
     
-    def __init__(self, credentials: Optional[ServiceCredentials] = None, verbose: bool = False):
+    def __init__(self, credentials: ServiceCredentials | None = None, verbose: bool = False):
         if credentials is None:
             credentials = ServiceCredentials(service_type=ServiceType.DEEZER)
         elif not hasattr(credentials, "service_type") or credentials.service_type is None:
             credentials.service_type = ServiceType.DEEZER
         super().__init__(credentials, verbose)
-        self.session: Optional[aiohttp.ClientSession] = None
-        self.arl: Optional[str] = None
-        self.api_token: Optional[str] = None
-        self.license_token: Optional[str] = None
-        self.country: Optional[str] = None
-        self.user_id: Optional[str] = None
-        self.available_formats: List[str] = ['MP3_128']
+        self.session: aiohttp.ClientSession | None = None
+        self.arl: str | None = None
+        self.api_token: str | None = None
+        self.license_token: str | None = None
+        self.country: str | None = None
+        self.user_id: str | None = None
+        self.available_formats: list[str] = ['MP3_128']
         self.logger = logging.getLogger(__name__)
     
     # ==========================================
@@ -83,7 +83,7 @@ class DeezerService(MusicService):
         """Whether service supports lossless audio."""
         return True
     
-    async def _api_call(self, method: str, payload: Optional[Dict] = None) -> Dict[str, Any]:
+    async def _api_call(self, method: str, payload: dict | None = None) -> dict[str, Any]:
         """
         Make a call to the Deezer Gateway API.
         
@@ -201,7 +201,7 @@ class DeezerService(MusicService):
         """Check if currently authenticated."""
         return self.arl is not None and self.api_token is not None and self.user_id is not None
     
-    async def get_user_playlists(self) -> List[Dict[str, Any]]:
+    async def get_user_playlists(self) -> list[dict[str, Any]]:
         """
         Get all playlists for the authenticated user.
         
@@ -238,7 +238,7 @@ class DeezerService(MusicService):
             self._log(f"Failed to get user playlists: {e}", "error")
             return []
     
-    async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
+    async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """
         Get all tracks in a playlist.
         

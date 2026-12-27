@@ -108,6 +108,8 @@ mod multidisc_metadata_tags_test;
 mod multivalue_genre_normalization_test;
 #[path = "../musicbrainz_artist_credit_test.rs"]
 mod musicbrainz_artist_credit_test;
+#[path = "../musicbrainz_batch_enrichment_test.rs"]
+mod musicbrainz_batch_enrichment_test;
 #[path = "../musicbrainz_library_index_test.rs"]
 mod musicbrainz_library_index_test;
 #[path = "../musicbrainz_persistent_cache_test.rs"]

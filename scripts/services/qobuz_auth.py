@@ -9,11 +9,11 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 
-def cookie_names(cookies: Dict[str, Any]) -> list:
+def cookie_names(cookies: dict[str, Any]) -> list:
     """Names of the cookies present, never their values.
 
     `auth_token` and `uid` are session fragments that Qobuz reuses as
@@ -68,17 +68,17 @@ class QobuzAuth:
     
     QOBUZ_URL = "https://play.qobuz.com/login"
     
-    def __init__(self, credentials_file: Optional[Path] = None, verbose: bool = False):
+    def __init__(self, credentials_file: Path | None = None, verbose: bool = False):
         self.credentials_file = credentials_file
         self.verbose = verbose
-        self._session_data: Optional[Dict[str, Any]] = None
-        self._captured_credentials: Optional[Dict[str, str]] = None
+        self._session_data: dict[str, Any] | None = None
+        self._captured_credentials: dict[str, str] | None = None
     
     def _log(self, message: str):
         if self.verbose:
             print(f"[Qobuz Auth] {message}", flush=True)
 
-    def _is_viable_auth_token(self, token: Optional[str]) -> bool:
+    def _is_viable_auth_token(self, token: str | None) -> bool:
         """Return True when token looks like a real Qobuz API auth token."""
         if token is None:
             return False
@@ -122,18 +122,18 @@ class QobuzAuth:
             or " failed:" in v
         )
 
-    def _has_viable_credentials(self, username: Optional[str], password: Optional[str]) -> bool:
+    def _has_viable_credentials(self, username: str | None, password: str | None) -> bool:
         if not bool((username or "").strip()) or not bool((password or "").strip()):
             return False
         if self._is_error_artifact(username) or self._is_error_artifact(password):
             return False
         return True
     
-    def get_stored_session(self) -> Optional[Dict[str, str]]:
+    def get_stored_session(self) -> dict[str, str] | None:
         """Get stored session data from memory."""
         return self._session_data
     
-    def save_session(self, session_data: Dict[str, str]) -> bool:
+    def save_session(self, session_data: dict[str, str]) -> bool:
         """Save session data in memory.
         
         Credentials and passwords are NEVER persisted to plaintext files on disk.
@@ -149,7 +149,7 @@ class QobuzAuth:
         self._captured_credentials = None
         if self.credentials_file and self.credentials_file.exists():
             try:
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
                 
                 modified = False
@@ -171,7 +171,7 @@ class QobuzAuth:
                 return False
         return True
     
-    async def login_with_browser(self, timeout_seconds: int = 300) -> Tuple[bool, str]:
+    async def login_with_browser(self, timeout_seconds: int = 300) -> tuple[bool, str]:
         """
         Open browser for user to log in and capture session cookies.
         
@@ -573,7 +573,7 @@ class QobuzAuth:
                     """)
 
                     if isinstance(storage_dump, dict):
-                        def _apply_storage_map(items: Dict[str, Any]):
+                        def _apply_storage_map(items: dict[str, Any]):
                             nonlocal user_id, auth_token
                             for raw_key, raw_val in items.items():
                                 key = str(raw_key).lower()
@@ -690,7 +690,7 @@ class QobuzAuth:
         
         return False, "Unknown error"
     
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         """Get current Qobuz connection status."""
         session = self.get_stored_session()
         creds = self._captured_credentials
@@ -732,9 +732,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "login":
         print("Starting Qobuz login...")
         auth = QobuzAuth(verbose=True)
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        success, result = loop.run_until_complete(auth.login_with_browser())
+        success, result = asyncio.run(auth.login_with_browser())
         print(f"Result: {success}, {result}")
     else:
         print("Checking Qobuz status...")

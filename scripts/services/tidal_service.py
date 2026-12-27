@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import random
-from typing import List, Optional
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 import aiohttp
@@ -80,21 +79,21 @@ class TidalService(MusicService):
             verbose: Enable verbose logging
         """
         super().__init__(credentials, verbose)
-        self.session: Optional[aiohttp.ClientSession] = None
+        self.session: aiohttp.ClientSession | None = None
         self.use_pkce = use_pkce
         
         # Authentication state
-        self.access_token: Optional[str] = None
-        self.refresh_token: Optional[str] = None
+        self.access_token: str | None = None
+        self.refresh_token: str | None = None
         self.token_type: str = "Bearer"
-        self.session_id: Optional[str] = None
-        self.user_id: Optional[int] = None
-        self.country_code: Optional[str] = None
+        self.session_id: str | None = None
+        self.user_id: int | None = None
+        self.country_code: str | None = None
         
         # PKCE state
-        self.client_unique_key: Optional[str] = None
-        self.code_verifier: Optional[str] = None
-        self.code_challenge: Optional[str] = None
+        self.client_unique_key: str | None = None
+        self.code_verifier: str | None = None
+        self.code_challenge: str | None = None
         
         if self.verbose:
             logging.basicConfig(level=logging.DEBUG)
@@ -397,14 +396,14 @@ class TidalService(MusicService):
         """Check if service is currently authenticated."""
         return self.access_token is not None and self.session_id is not None
     
-    def _load_cached_tokens(self) -> Optional[dict]:
+    def _load_cached_tokens(self) -> dict | None:
         """Load cached tokens from browser-based login."""
         from pathlib import Path
         
         cache_file = Path(__file__).parent.parent / ".gui_credentials_cache.json"
         try:
             if cache_file.exists():
-                with open(cache_file, 'r') as f:
+                with open(cache_file) as f:
                     cache = json.load(f)
                     tidal_data = cache.get("tidal", {})
                     if tidal_data.get("access_token"):
@@ -436,7 +435,7 @@ class TidalService(MusicService):
             self.logger.debug(f"Session validation failed: {e}")
             return False
     
-    async def get_user_playlists(self) -> List[dict]:
+    async def get_user_playlists(self) -> list[dict]:
         """
         Get all playlists for the authenticated user.
         
@@ -484,7 +483,7 @@ class TidalService(MusicService):
             self.logger.error(f"Failed to get playlists: {e}")
             return []
     
-    async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
+    async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """
         Get all tracks in a playlist.
         

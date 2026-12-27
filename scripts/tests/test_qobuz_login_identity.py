@@ -53,21 +53,17 @@ class _FakeQobuzAuth:
         return dict(self._session)
 
     async def login_with_browser(self, timeout_seconds: int = 300):
-        return _FakeLoop.result
+        return (True, NUMERIC_ID)
 
 
-class _FakeLoop:
-    """Sustituye al event loop del navegador."""
+def _fake_asyncio_run(result):
+    """Sustituye a `asyncio.run` sin levantar event loop ni dejar corutinas abiertas."""
 
-    result = (True, NUMERIC_ID)
+    def _run(coro):
+        coro.close()
+        return result
 
-    @classmethod
-    def run_until_complete(cls, _coro):
-        return cls.result
-
-    @staticmethod
-    def close():
-        return None
+    return _run
 
 
 class QobuzLoginPayloadTest(unittest.TestCase):
@@ -77,8 +73,7 @@ class QobuzLoginPayloadTest(unittest.TestCase):
         """Invoca `handle_qobuz('login')` y devuelve su payload."""
         with patch("services.qobuz_auth.QobuzAuth",
                    return_value=_FakeQobuzAuth(session)), \
-             patch("asyncio.new_event_loop", return_value=_FakeLoop):
-            _FakeLoop.result = (True, result)
+             patch("asyncio.run", side_effect=_fake_asyncio_run((True, result))):
             try:
                 payload = auth_bridge.handle_qobuz("login")
             except BridgeFailure as exc:
@@ -144,8 +139,7 @@ class QobuzBrowserEntitlementLimitTest(unittest.TestCase):
     def _run_login(self, session):
         with patch("services.qobuz_auth.QobuzAuth",
                    return_value=_FakeQobuzAuth(session)), \
-             patch("asyncio.new_event_loop", return_value=_FakeLoop):
-            _FakeLoop.result = (True, NUMERIC_ID)
+             patch("asyncio.run", side_effect=_fake_asyncio_run((True, NUMERIC_ID))):
             try:
                 payload = auth_bridge.handle_qobuz("login")
             except BridgeFailure as exc:

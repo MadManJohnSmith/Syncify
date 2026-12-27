@@ -3,11 +3,9 @@ Qobuz service integration.
 Based on QobuzDownloaderX-MOD architecture.
 """
 
-import asyncio
 import aiohttp
 import hashlib
 import os
-from typing import List, Optional
 import logging
 
 
@@ -53,12 +51,12 @@ class QobuzService(MusicService):
         credentials: ServiceCredentials, 
         verbose: bool = False,
         enable_metadata_enrichment: bool = True,
-        lastfm_api_key: Optional[str] = None
+        lastfm_api_key: str | None = None
     ):
         super().__init__(credentials, verbose)
-        self.session: Optional[aiohttp.ClientSession] = None
-        self.user_auth_token: Optional[str] = None
-        self.user_id: Optional[str] = None
+        self.session: aiohttp.ClientSession | None = None
+        self.user_auth_token: str | None = None
+        self.user_id: str | None = None
         self.subscription_credential: dict = {}
         self.logger = logging.getLogger(__name__)
 
@@ -72,7 +70,7 @@ class QobuzService(MusicService):
         self.lastfm_api_key = lastfm_api_key
 
     @staticmethod
-    def _first_credential_value(credentials: ServiceCredentials, *keys: str) -> Optional[str]:
+    def _first_credential_value(credentials: ServiceCredentials, *keys: str) -> str | None:
         """Return the first non-empty string among the credential aliases."""
         extra = getattr(credentials, "extra", None) or {}
         for key in keys:
@@ -160,7 +158,7 @@ class QobuzService(MusicService):
                     self._log(f"Authentication failed (HTTP {response.status}): {error_msg}", "error")
                     return False
         
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._log("Authentication timeout", "error")
             return False
         except Exception as e:
@@ -172,7 +170,7 @@ class QobuzService(MusicService):
         """Check if currently authenticated."""
         return self._authenticated and self.user_auth_token is not None
     
-    async def get_user_playlists(self) -> List[dict]:
+    async def get_user_playlists(self) -> list[dict]:
         """
         Get all playlists for the authenticated user.
         
@@ -229,7 +227,7 @@ class QobuzService(MusicService):
             self._log(f"Error getting playlists: {e}", "error")
             return []
     
-    async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
+    async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """Get all tracks in a playlist."""
         if not await self.is_authenticated():
             await self.authenticate()

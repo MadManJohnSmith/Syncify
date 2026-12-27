@@ -28,7 +28,7 @@ def read_events(path):
     events = []
     if not os.path.exists(path):
         return events
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+    with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             line = line.strip()
             if not line:
@@ -51,7 +51,7 @@ def count_errors(log_path):
     hits = {}
     if not os.path.exists(log_path):
         return hits
-    with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+    with open(log_path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             for pattern in ERROR_PATTERNS:
                 if pattern in line:
@@ -69,7 +69,7 @@ def load_run(run_dir):
     meta_path = os.path.join(run_dir, "run.json")
     meta = {}
     if os.path.exists(meta_path):
-        with open(meta_path, "r", encoding="utf-8") as handle:
+        with open(meta_path, encoding="utf-8") as handle:
             meta = json.load(handle)
     geometry = first(events, "geometry")
     measure = first(events, "measure")
@@ -179,9 +179,9 @@ def aggregate(runs):
         elif any(presents):
             verdict = "inestable"
         elif failed:
-            verdict = "no compone (falla de proceso: %s)" % ",".join(
+            verdict = "no compone (falla de proceso: {})".format(",".join(
                 str(item["exit_code"]) for item in failed
-            )
+            ))
         else:
             verdict = "no compone"
 
@@ -240,7 +240,7 @@ def format_detail(runs, out_dir):
         "|---|---|---|---|---|---|---:|---:|---:|---:|---|",
     ]
     for run in runs:
-        errors = ", ".join("%s×%d" % (key, value) for key, value in sorted(run["errors"].items()))
+        errors = ", ".join(f"{key}×{value:d}" for key, value in sorted(run["errors"].items()))
         lines.append(
             "| {name} | {route} | {code} | {timeout} | {ready} | {hidden} | {frames} | {paints} | {red} | {snap} | {errors} |".format(
                 name=os.path.relpath(run["dir"], out_dir),
@@ -272,7 +272,7 @@ def main(argv):
     runs = [load_run(path) for path in sorted(run_dirs)]
     runs = [run for run in runs if run["route"]]
     if not runs:
-        print("no hay corridas en %s" % args.out_dir, file=sys.stderr)
+        print(f"no hay corridas en {args.out_dir}", file=sys.stderr)
         return 2
 
     rows = aggregate(runs)
@@ -286,12 +286,12 @@ def main(argv):
     with open(os.path.join(args.out_dir, "resumen.md"), "w", encoding="utf-8") as handle:
         handle.write("# WK-01 · resumen de la medición\n\n")
         if args.label:
-            handle.write("Etiqueta: `%s`\n\n" % args.label)
+            handle.write(f"Etiqueta: `{args.label}`\n\n")
         handle.write(table + "\n\n## Detalle por corrida\n\n" + detail + "\n")
 
     print(table)
     print()
-    print("detalle y results.json en %s" % args.out_dir)
+    print(f"detalle y results.json en {args.out_dir}")
     return 0
 
 
