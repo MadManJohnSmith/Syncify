@@ -1987,12 +1987,6 @@ fn looks_like_audio_path(line: &str) -> bool {
         .any(|ext| lowered.rsplit('.').next() == Some(*ext) && lowered.contains('.'))
 }
 
-/// Normaliza un ISRC para comparación (paridad con migration 0064):
-/// mayúsculas sin guiones ni espacios.
-fn normalize_isrc(isrc: &str) -> String {
-    isrc.trim().to_uppercase().replace(['-', ' '], "")
-}
-
 /// Parsea el contenido de un .m3u/.m3u8: cabecera `#EXTM3U`, directivas
 /// `#EXTINF:<segundos>,<Artista - Título>` (+ `# ISRC:` opcional, paridad CLI)
 /// seguidas de la ruta del archivo, o líneas sueltas "Artista - Título"/título.
@@ -2352,7 +2346,7 @@ async fn match_entry_to_track(
 ) -> Result<Option<i64>, String> {
     // 1. ISRC exacto (normalizado: mayúsculas sin guiones).
     if let Some(isrc) = &entry.isrc {
-        let norm = normalize_isrc(isrc);
+        let norm = crate::services::track_identity::normalize_isrc(isrc);
         if !norm.is_empty() {
             let id: Option<(i64,)> = sqlx::query_as(
                 "SELECT id FROM tracks WHERE UPPER(REPLACE(TRIM(isrc), '-', '')) = ? LIMIT 1",
