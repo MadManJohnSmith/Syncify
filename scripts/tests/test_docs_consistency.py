@@ -138,15 +138,17 @@ RUST_REQUIRED_RUNS = {
         "cargo check --workspace --all-targets --locked"
     ),
     "Compilar binarios de test sin ejecutar (base del manifiesto comctl32)": (
-        "cargo test --workspace --locked --no-run"
+        "cargo test --workspace --locked --no-run --features syncify-tauri/test-helpers"
     ),
     "Suite de tests completa": (
         "cargo nextest run --workspace --locked --no-fail-fast"
+        " --features syncify-tauri/test-helpers"
         " --profile ci --failure-output final --status-level fail"
     ),
     "Suite de tests completa (sin red)": (
         "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace"
-        " --locked --no-fail-fast --profile ci --failure-output final --status-level fail --offline'"
+        " --locked --no-fail-fast --features syncify-tauri/test-helpers"
+        " --profile ci --failure-output final --status-level fail --offline'"
     ),
     "Doctests": "cargo test --workspace --locked --doc",
 }
@@ -279,6 +281,7 @@ class CiNarrativeTests(unittest.TestCase):
         """
         suite = (
             "      run: cargo nextest run --workspace --locked --no-fail-fast"
+            " --features syncify-tauri/test-helpers"
             " --profile ci --failure-output final --status-level fail\n"
         )
         cases = [
@@ -287,6 +290,7 @@ class CiNarrativeTests(unittest.TestCase):
                 suite,
                 "      run: |\n"
                 "        cargo nextest run --workspace --locked --no-fail-fast"
+                " --features syncify-tauri/test-helpers"
                 " -- --skip batch_50_audit_test\n",
                 {"Suite de tests completa"},
             ),
@@ -295,13 +299,14 @@ class CiNarrativeTests(unittest.TestCase):
                 suite,
                 "      run: >\n"
                 "        cargo nextest run --workspace --locked --no-fail-fast"
+                " --features syncify-tauri/test-helpers"
                 " -- --skip batch_50_audit_test\n",
                 {"Suite de tests completa"},
             ),
             (
                 "batch_50 serializado",
-                "cargo test --locked --test batch_50_audit_test -- --test-threads=1",
-                "cargo test --locked --test batch_50_audit_test -- --test-threads=1"
+                "cargo test --locked --features test-helpers --test batch_50_audit_test -- --test-threads=1",
+                "cargo test --locked --features test-helpers --test batch_50_audit_test -- --test-threads=1"
                 " --skip some_other_test",
                 {"batch_50_audit_test serializado (--test-threads=1)"},
             ),
@@ -350,8 +355,8 @@ class CiNarrativeTests(unittest.TestCase):
     def test_prebuild_gate_catches_a_missing_workspace(self):
         """Quitar `--workspace` del prebuild Windows debe romper la puerta."""
         mutated = self._mutated_workflow(
-            "run: cargo test --workspace --locked --no-run",
-            "run: cargo test --locked --no-run",
+            "run: cargo test --workspace --locked --no-run --features syncify-tauri/test-helpers",
+            "run: cargo test --locked --no-run --features syncify-tauri/test-helpers",
         )
         violations = _missing_required_rust_runs(mutated)
         self.assertIn(
@@ -368,7 +373,10 @@ class CiNarrativeTests(unittest.TestCase):
     def test_serialized_batch_50_step_keeps_its_own_command(self):
         """El paso serializado no hereda `--workspace`: conserva comando y timeout propios."""
         batch = self.ci.split("batch_50_audit_test serializado", 1)[1].split("- name:", 1)[0]
-        self.assertIn("cargo test --locked --test batch_50_audit_test -- --test-threads=1", batch)
+        self.assertIn(
+            "cargo test --locked --features test-helpers --test batch_50_audit_test -- --test-threads=1",
+            batch,
+        )
         self.assertNotIn(
             "--workspace",
             batch,

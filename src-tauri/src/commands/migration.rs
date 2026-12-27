@@ -3274,7 +3274,7 @@ async fn prefetch_local_destination_artist_matches(
 /// previous migration job toward the exact destination account. Legacy NULL
 /// jobs only match a NULL destination; a concrete account must not inherit
 /// an unscoped choice made by a different user.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn find_manual_match(
     db: &sqlx::SqlitePool,
     source_track_id: &str,

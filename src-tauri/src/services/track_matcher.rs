@@ -3,16 +3,16 @@
 //! Provides shared logic for finding or creating tracks using ISRC as primary key.
 //! These utilities are designed to be used by service importers for consistent track handling.
 
+#[cfg(any(test, feature = "test-helpers"))]
 use sqlx::SqlitePool;
+#[cfg(any(test, feature = "test-helpers"))]
 use syncify_core_domain::metadata::{is_placeholder_title, ProviderTrackIdentity};
 
+#[cfg(any(test, feature = "test-helpers"))]
 use crate::services::track_identity::{self, normalize_isrc};
 
 /// Result of a track lookup or creation
 #[derive(Debug, Clone)]
-// Construido por `find_or_create_track_with_identity`, que solo la exercise
-// `tests/catalog_identity_and_import_prevention_test.rs`.
-#[allow(dead_code)]
 pub struct TrackMatch {
     pub track_id: i64,
     pub is_new: bool,
@@ -21,8 +21,6 @@ pub struct TrackMatch {
 /// Check if an explicit requirement is compatible with an existing track's explicit flag.
 /// Explicit is a hard discrimination criterion: an explicit track must not collapse onto a clean track,
 /// and a clean track must not collapse onto an explicit track.
-// Cubierta por `tests/duplicates_level2_3_merge_test.rs`.
-#[allow(dead_code)]
 pub fn is_explicit_compatible(req_explicit: Option<bool>, db_explicit: Option<i32>) -> bool {
     match (req_explicit, db_explicit) {
         (Some(true), Some(0)) => false,
@@ -32,8 +30,7 @@ pub fn is_explicit_compatible(req_explicit: Option<bool>, db_explicit: Option<i3
 }
 
 /// Check if two tracks match by normalized title (via clean_title) and duration tolerance ± 2000 ms.
-// Cubierta por `tests/duplicates_level2_3_merge_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn is_fuzzy_track_match(
     title_a: &str,
     dur_a: Option<i64>,
@@ -56,6 +53,7 @@ pub fn is_fuzzy_track_match(
 /// Primero usa el índice (`isrc = ? COLLATE NOCASE`). Si no hay fila, compara
 /// la forma canónica del valor guardado: un proveedor pudo persistirlo con
 /// guiones o espacios después de la 0064.
+#[cfg(any(test, feature = "test-helpers"))]
 async fn find_track_by_isrc(db: &SqlitePool, isrc: &str) -> Option<(i64, Option<i32>)> {
     let exact = sqlx::query_as::<_, (i64, Option<i32>)>(
         "SELECT id, explicit FROM tracks WHERE isrc = ? COLLATE NOCASE LIMIT 1",
@@ -83,8 +81,7 @@ async fn find_track_by_isrc(db: &SqlitePool, isrc: &str) -> Option<(i64, Option<
 
 /// Find an existing track by (service_id, service_track_id) first, then valid ISRC with explicit check,
 /// then normalized fuzzy matching within album/artist, or create a new one.
-// Cubierta por `tests/catalog_identity_and_import_prevention_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn find_or_create_track_with_identity(
     db: &SqlitePool,
     identity: &ProviderTrackIdentity,

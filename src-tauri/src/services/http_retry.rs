@@ -115,7 +115,6 @@ impl HttpRetryPolicy {
     }
 
     /// Create a policy with custom config
-    #[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs`, `tests/layout_sidecars_test.rs`.
     pub fn with_config(config: RetryConfig) -> Self {
         Self { config }
     }

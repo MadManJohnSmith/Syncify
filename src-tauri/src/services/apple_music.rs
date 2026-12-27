@@ -296,10 +296,8 @@ impl AppleMusicClient {
         }
     }
 
-    // Seam de test explícito: redirige la API en
-    // `tests/service_import_pagination_and_purchases_test.rs` y
-    // `tests/apple_music_storefront_pagination_and_migration_test.rs`.
-    #[allow(dead_code)]
+    // Seam de test explícito: redirige la API en tests de integración.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_base_url(mut self, base_url: String) -> Self {
         self.base_url = base_url;
         self
@@ -581,7 +579,6 @@ impl AppleMusicClient {
     }
 
     /// Import all library songs to database
-    #[allow(dead_code)] // Cubierta por `tests/backup_restore_e2e_test.rs`, `tests/service_import_pagination_and_purchases_test.rs`.
     pub async fn import_library(
         &self,
         db: &SqlitePool,

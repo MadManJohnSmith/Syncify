@@ -24,8 +24,8 @@ compila. `test_suites_hygiene_test` falla si queda alguno fuera o repetido.
 ## Correr un solo fichero
 
 ```bash
-cargo nextest run -p syncify-tauri -E 'test(/^mi_cambio_test::/)'
-cargo nextest run -p syncify-tauri --test downloads   # una suite
+cargo nextest run -p syncify-tauri --features test-helpers -E 'test(/^mi_cambio_test::/)'
+cargo nextest run -p syncify-tauri --features test-helpers --test downloads   # una suite
 ```
 
 Usa nextest: corre cada prueba en su propio proceso. Con `cargo test`, las de

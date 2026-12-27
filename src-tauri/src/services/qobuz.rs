@@ -48,13 +48,11 @@ pub fn qobuz_api_base() -> String {
 }
 
 /// Resolve Qobuz App ID dynamically from environment or fallback placeholder.
-#[allow(dead_code)] // Cubierta por `tests/secrets_isolation_security_test.rs`.
 pub fn get_qobuz_app_id() -> String {
     std::env::var("QOBUZ_APP_ID").unwrap_or_else(|_| QOBUZ_APP_ID.to_string())
 }
 
 /// Resolve Qobuz App Secret dynamically from environment or fallback placeholder.
-#[allow(dead_code)] // Cubierta por `tests/secrets_isolation_security_test.rs`.
 pub fn get_qobuz_app_secret() -> String {
     std::env::var("QOBUZ_APP_SECRET").unwrap_or_else(|_| QOBUZ_APP_SECRET.to_string())
 }
@@ -306,16 +304,12 @@ pub struct QobuzTrack {
     #[serde(default)]
     pub isrc: Option<String>,
     #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub copyright: Option<String>,
     #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
     pub performers: Option<String>,
     #[serde(default, deserialize_with = "deserialize_artist")]
     pub composer: Option<QobuzArtist>,
     #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub work: Option<String>,
     #[serde(default)]
     pub track_number: Option<i32>,
@@ -342,8 +336,6 @@ pub struct QobuzArtist {
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct QobuzLabel {
     #[serde(default, deserialize_with = "deserialize_opt_id_i64")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,
@@ -400,8 +392,6 @@ pub struct QobuzImage {
     #[serde(default)]
     pub large: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub thumbnail: Option<String>,
 }
 
@@ -482,8 +472,6 @@ pub struct QobuzPlaylistMeta {
 #[derive(Debug, Clone, Deserialize)]
 pub struct QobuzPlaylistOwner {
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,
@@ -492,11 +480,7 @@ pub struct QobuzPlaylistOwner {
 /// Qobuz playlist detail with tracks (/playlist/get?extra=tracks)
 #[derive(Debug, Clone, Deserialize)]
 pub struct QobuzPlaylistDetail {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: i64,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub name: String,
     #[serde(default)]
     pub tracks: Option<QobuzTracksContainer>,
@@ -514,8 +498,6 @@ pub struct QobuzArtistsContainer {
     // `artist/search` can omit the total; the favorites reader never needed it
     // to be optional, so the default only widens what parses.
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos: el adaptador lee el total del JSON crudo; se conserva el tipo completo.
     pub total: i32,
 }
 
@@ -602,7 +584,7 @@ impl QobuzClient {
         }
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/service_import_pagination_and_purchases_test.rs`, `tests/songlink_native_engines_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_base_url(mut self, base_url: String) -> Self {
         self.base_url = base_url;
         self
@@ -1335,7 +1317,7 @@ impl QobuzClient {
     }
 
     /// Import user's purchased albums and tracks, persisting is_purchased = 1 (TASK-108)
-    #[allow(dead_code)] // Cubierta por `tests/service_import_pagination_and_purchases_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn import_purchases(
         &self,
         db: &SqlitePool,

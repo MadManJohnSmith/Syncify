@@ -521,7 +521,7 @@ pub async fn query_library_albums_inner(
 /// del criterio «los planes usan índices» del issue #104. Entra por los
 /// índices de pertenencia de L00/L01 y por `tracks.album_id`
 /// (`idx_tracks_album` / `idx_tracks_search_filters`).
-#[allow(dead_code)] // Cubierta por `tests/library_albums_test.rs` (el IPC no la expone).
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn album_query_plan(
     db: &SqlitePool,
     query: &LibraryAlbumQuery,

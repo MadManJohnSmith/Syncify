@@ -1030,9 +1030,6 @@ async fn evaluate_track_preflight_inner(
         album: Option<String>,
         isrc: Option<String>,
         musicbrainz_id: Option<String>,
-        #[allow(dead_code)]
-        // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-        album_id: Option<i64>,
         duration_ms: Option<i64>,
         track_number: Option<i32>,
     }
@@ -1177,9 +1174,6 @@ async fn evaluate_track_preflight_inner(
         quality_score: Option<i64>,
         available: i64,
         availability_status: Option<String>,
-        #[allow(dead_code)]
-        // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-        availability_reason: Option<String>,
         active_accounts: i64,
         supports_download: i64,
     }
@@ -3862,7 +3856,7 @@ pub async fn clear_download_history(
 }
 
 /// Perform reset download history and finished queue entries (preserves downloads ledger)
-#[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs` y `tests/fresh_install_adversarial_pipeline_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn perform_reset_download_history(db: &crate::DbPool) -> Result<String, String> {
     tracing::info!("reset_download_history called");
     sqlx::query("DELETE FROM download_queue WHERE status IN ('complete', 'failed', 'cancelled')")

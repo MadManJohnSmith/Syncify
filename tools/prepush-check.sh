@@ -194,9 +194,9 @@ if [ "$has_docs" -eq 1 ] && [ "$has_python" -eq 0 ]; then
 fi
 
 if [ "$has_rust" -eq 1 ]; then
-    run_cmd cargo clippy --workspace --all-targets --locked -- -D warnings
+    run_cmd cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
     if [ "$run_tests" -eq 1 ]; then
-        run_cmd cargo nextest run --workspace --locked --no-fail-fast
+        run_cmd cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers
         run_cmd cargo test --workspace --locked --doc
     fi
 fi

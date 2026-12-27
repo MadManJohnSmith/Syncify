@@ -216,7 +216,6 @@ impl SpotifyAlbum {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[allow(dead_code)] // Payload de la API de Spotify; se deserializa íntegra aunque el código solo lea `url`.
 pub struct SpotifyImage {
     #[serde(default, deserialize_with = "deserialize_null_as_empty_string")]
     pub url: String,
@@ -242,7 +241,6 @@ pub struct SpotifyFollowedArtistsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)] // Fila paginada de la API de Spotify; se deserializa íntegra aunque el código solo lea `items`.
 pub struct SpotifyArtistsCursorPaginated {
     pub items: Vec<SpotifyArtist>,
     pub next: Option<String>,
@@ -292,7 +290,6 @@ pub struct SpotifyPlaylist {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[allow(dead_code)] // Payload de la API de Spotify; se deserializa íntegra aunque el código solo lea `display_name`.
 pub struct SpotifyPlaylistOwner {
     #[serde(default)]
     pub id: String,
@@ -566,7 +563,7 @@ impl SpotifyClient {
 
     /// Base de la API para tests de regresión contra un servidor local.
     /// Producción nunca la llama.
-    #[allow(dead_code)] // La ejercitan los tests del adaptador; el bin no la construye.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_api_base(mut self, api_base: String) -> Self {
         self.api_base = api_base;
         self
@@ -1478,7 +1475,7 @@ impl SpotifyClient {
     }
 
     /// Process a batch of Spotify tracks (public for testing)
-    #[allow(dead_code)] // Cubierta por `tests/spotify_import_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn process_spotify_import_batch(
         &self,
         db: &SqlitePool,

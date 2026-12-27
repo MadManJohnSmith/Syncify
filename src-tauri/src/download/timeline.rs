@@ -191,7 +191,7 @@ impl TimelineArtifact {
         }
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/dlx01_local_baseline_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     fn uso_categoria(&self, categoria: &str) -> u64 {
         self.categorias
             .iter()
@@ -201,7 +201,7 @@ impl TimelineArtifact {
     }
 
     /// Informe textual: el total explicado con sus etapas y esperas.
-    #[allow(dead_code)] // Cubierta por `tests/dlx01_local_baseline_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn report(&self) -> String {
         let denominador = self.total_pared_ms.max(self.union_ms);
         let pct = |ms: u64| -> f64 {
@@ -260,7 +260,7 @@ impl TimelineArtifact {
 
     /// Compara esta corrida (baseline) con otra (candidata) por unión de
     /// intervalos, nunca por suma de duraciones.
-    #[allow(dead_code)] // Cubierta por `tests/dlx01_local_baseline_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn compare_runs(&self, candidata: &TimelineArtifact) -> RunComparison {
         let delta = |base: u64, cand: u64| cand as i64 - base as i64;
         let categorias = [CATEGORIA_AUDIO, CATEGORIA_COMPLEMENTOS, CATEGORIA_PIPELINE]
@@ -291,7 +291,7 @@ impl TimelineArtifact {
 }
 
 /// Compara dos corridas y devuelve su informe textual combinado.
-#[allow(dead_code)] // Cubierta por `tests/dlx01_local_baseline_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn compare_and_report(baseline: &TimelineArtifact, candidata: &TimelineArtifact) -> String {
     let partes = vec![
         baseline.report(),
@@ -302,8 +302,8 @@ pub fn compare_and_report(baseline: &TimelineArtifact, candidata: &TimelineArtif
 }
 
 /// Delta de una categoría entre dos corridas, calculado sobre la unión.
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[allow(dead_code)] // Cubierta por `tests/dlx01_local_baseline_test.rs`.
 pub struct CategoryDelta {
     pub categoria: String,
     pub union_baseline_ms: u64,
@@ -312,8 +312,8 @@ pub struct CategoryDelta {
 }
 
 /// Comparación entre dos corridas por unión de intervalos.
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[allow(dead_code)] // Cubierta por `tests/dlx01_local_baseline_test.rs`.
 pub struct RunComparison {
     pub schema_version: u32,
     pub corrida_baseline: String,
@@ -327,9 +327,9 @@ pub struct RunComparison {
     pub categorias: Vec<CategoryDelta>,
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
 impl RunComparison {
     /// Informe textual de la comparación.
-    #[allow(dead_code)] // Cubierta por `tests/dlx01_local_baseline_test.rs`.
     pub fn report(&self) -> String {
         let mut lineas = Vec::new();
         lineas.push(format!(

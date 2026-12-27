@@ -637,7 +637,7 @@ pub async fn query_library_artist_tracks_inner(
 /// del criterio de índices del issue #105. Entra por la pertenencia de
 /// L00/L01 y por `idx_track_artists_artist_role` /
 /// `idx_tracks_album` según el filtro.
-#[allow(dead_code)] // Cubierta por `tests/library_artists_test.rs` (el IPC no la expone).
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn artist_query_plan(
     db: &SqlitePool,
     query: &LibraryArtistQuery,

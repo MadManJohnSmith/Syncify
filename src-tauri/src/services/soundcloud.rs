@@ -244,8 +244,6 @@ pub struct SoundCloudTrack {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SoundCloudUser {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: i64,
     pub username: String,
 }
@@ -265,8 +263,6 @@ pub struct SoundCloudPublisherMetadata {
     #[serde(default)]
     pub album_title: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub title: Option<String>,
     #[serde(default)]
     pub isrc: Option<String>,
@@ -275,8 +271,6 @@ pub struct SoundCloudPublisherMetadata {
     #[serde(default)]
     pub year: Option<i64>,
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub contains_music: Option<bool>,
 }
 
@@ -298,14 +292,12 @@ pub struct SoundCloudLike {
 /// Colección paginada de la API v2: `next_href` es la URL completa de la
 /// página siguiente (o `null` en la última), igual que en los likes.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
 pub struct SoundCloudPlaylistCollection {
     pub collection: Vec<SoundCloudPlaylistItem>,
     pub next_href: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
 pub struct SoundCloudPlaylistItem {
     pub playlist: Option<SoundCloudPlaylist>,
 }
@@ -315,7 +307,6 @@ pub struct SoundCloudPlaylistItem {
 /// servicio Python (`scripts/services/soundcloud_service.py:454`), así que el
 /// endpoint es real y no una suposición.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
 pub struct SoundCloudPlaylist {
     pub id: i64,
     pub title: String,
@@ -331,7 +322,6 @@ pub struct SoundCloudPlaylist {
 }
 
 impl SoundCloudPlaylist {
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
     pub fn display_name(&self) -> &str {
         self.title.trim()
     }
@@ -452,7 +442,7 @@ impl SoundCloudClient {
 
     /// Sustituye la cuota de proceso por otra. Costura de tests: la
     /// producción comparte siempre [`SoundCloudLikesQuota::shared`].
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_likes_quota_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_likes_quota(mut self, quota: Arc<SoundCloudLikesQuota>) -> Self {
         self.likes_quota = quota;
         self
@@ -471,7 +461,7 @@ impl SoundCloudClient {
     /// Redirige el cliente a otro host. La costura explícita gana sobre la
     /// variable de entorno; la producción siempre habla con la API pública de
     /// SoundCloud, igual que `DeezerClient::with_api_base`.
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_unified_engine_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
         self.api_base = api_base.into().trim_end_matches('/').to_string();
         self
@@ -590,7 +580,6 @@ impl SoundCloudClient {
     /// El brazo del motor unificado avisaba de que SoundCloud no expone playlists
     /// de usuario; el endpoint `/me/library/playlists_without_albums` sí existe
     /// y es el que ya usaba el servicio Python para la misma cuenta.
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
     pub async fn get_playlists(
         &self,
         url: Option<&str>,
@@ -606,7 +595,6 @@ impl SoundCloudClient {
     }
 
     /// Pistas de una playlist concreta, en el orden en que las guarda el usuario.
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
     pub async fn get_playlist_tracks(
         &self,
         playlist_id: &str,
@@ -774,8 +762,6 @@ impl SoundCloudClient {
 /// The account a stored SoundCloud OAuth token resolves to.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SoundCloudUserSummary {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub id: i64,
     #[serde(default)]
     pub username: Option<String>,
