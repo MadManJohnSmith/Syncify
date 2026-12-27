@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+from urllib.parse import urlparse
 
 _LINUX_CANDIDATES = [
     "/usr/bin/google-chrome-stable",
@@ -286,6 +287,18 @@ def open_in_system_browser(url: str) -> bool:
     without that tab, so the return value is checked and platform-specific
     openers are tried as fallbacks until one opens the URL.
     """
+    if not isinstance(url, str):
+        return False
+    candidate = url.strip()
+    if not candidate or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in candidate):
+        return False
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or "\\" in parsed.netloc:
+        return False
+
     # Antes de lanzar CUALQUIER hijo: dentro del AppImage, xdg-open/gio mueren
     # al cargar por el LD_LIBRARY_PATH del paquete y webbrowser.open devuelve
     # True aunque el navegador jamás aparezca (ver scrub_loader_env).
@@ -294,7 +307,7 @@ def open_in_system_browser(url: str) -> bool:
     import webbrowser
 
     try:
-        if webbrowser.open(url, new=2):
+        if webbrowser.open(candidate, new=2):
             return True
     except Exception:
         pass
@@ -303,7 +316,7 @@ def open_in_system_browser(url: str) -> bool:
         resolved = shutil.which(opener)
         if not resolved:
             continue
-        argv = [resolved, "open", url] if opener == "gio" else [resolved, url]
+        argv = [resolved, "open", candidate] if opener == "gio" else [resolved, candidate]
         try:
             # `explorer.exe` returns 1 even when it opens the window successfully,
             # so any exit status is accepted as long as it is not a launch failure.
