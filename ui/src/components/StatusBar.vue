@@ -282,7 +282,7 @@ Open Accounts to Sync
       <!-- Title and artist (clickable to expand) -->
       <button
         @click="openFullscreen"
-        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors focus:outline-none lg:hidden"
+        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded lg:hidden"
         title="Expand player (Fullscreen)"
         data-testid="status-bar-track-info"
       >

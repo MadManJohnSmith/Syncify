@@ -387,6 +387,22 @@
   .material-symbols-filled {
     font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
   }
+
+  /* WCAG 2.2 SC 2.4.7 & SC 1.4.11: two-color keyboard focus indicator using
+     native CSS outline (preserved in forced-colors mode and render-lite mode). */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--bg-base);
+  }
+
+  /* WCAG 2.2 SC 2.4.11: keep keyboard-focused controls clear of the fixed
+     StatusBar when scrolled into view. */
+  #page-content,
+  #page-content [class*='overflow-y-auto'],
+  #page-content [class*='overflow-auto'] {
+    scroll-padding-bottom: calc(var(--status-bar-h, 48px) + 12px);
+  }
 }
 
 /* #489: pintado ligero cuando WebKitGTK corre sin composición acelerada
