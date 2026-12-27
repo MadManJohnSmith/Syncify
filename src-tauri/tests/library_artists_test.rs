@@ -277,6 +277,111 @@ async fn una_fila_por_artista_y_solo_artistas_con_pistas_vivas() {
 // ==========================================================================
 
 #[tokio::test]
+async fn paginacion_y_offset_fuera_de_rango_conserva_total_exacto() {
+    let pool = seed().await;
+
+    let page1 = query_library_artists_inner(
+        &pool,
+        LibraryArtistQuery {
+            offset: 0,
+            limit: Some(2),
+            ..q()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page1.total, 3);
+    assert_eq!(page1.artists.len(), 2);
+    assert!(page1.has_more);
+    assert!(!page1.artists[0].services.is_empty());
+    assert!(!page1.artists[0].accounts.is_empty());
+
+    let page2 = query_library_artists_inner(
+        &pool,
+        LibraryArtistQuery {
+            offset: 2,
+            limit: Some(2),
+            ..q()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page2.total, 3);
+    assert_eq!(page2.artists.len(), 1);
+    assert!(!page2.has_more);
+    assert!(!page2.artists[0].services.is_empty());
+    assert!(!page2.artists[0].accounts.is_empty());
+
+    // Offset >= total sobre filtro no vacío debe devolver página vacía con el total exacto.
+    for offset in [3, 50] {
+        let past_end = query_library_artists_inner(
+            &pool,
+            LibraryArtistQuery {
+                offset,
+                limit: Some(10),
+                ..q()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(past_end.total, 3, "offset={offset}");
+        assert!(past_end.artists.is_empty(), "offset={offset}");
+        assert!(!past_end.has_more, "offset={offset}");
+    }
+
+    // Filtro vacío con offset 0 devuelve total 0 sin filas.
+    let empty = query_library_artists_inner(
+        &pool,
+        LibraryArtistQuery {
+            account_ids: vec![1],
+            service_ids: vec![2],
+            offset: 0,
+            limit: Some(10),
+            ..q()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.total, 0);
+    assert!(empty.artists.is_empty());
+    assert!(!empty.has_more);
+}
+
+#[tokio::test]
+async fn roles_duplicados_en_track_artists_no_duplican_contadores_ni_badges() {
+    let pool = seed().await;
+
+    // El mismo artista (Alpha Band, id 1) aparece bajo varios roles en T1 y T11.
+    sqlx::query(
+        "INSERT INTO track_artists (track_id, artist_id, role) VALUES \
+         (1, 1, 'featured'), (11, 1, 'remixer')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let result = query_library_artists_inner(&pool, q()).await.unwrap();
+    assert_eq!(result.total, 3);
+    let alpha = result.artists.iter().find(|a| a.artist_id == 1).unwrap();
+    assert_eq!(alpha.track_count, 8);
+    assert_eq!(alpha.album_count, 3);
+    assert_eq!(alpha.collaboration_count, 1);
+
+    let accounts: Vec<(&str, i64)> = alpha
+        .accounts
+        .iter()
+        .map(|a| (a.display_name.as_deref().unwrap_or(""), a.account_id))
+        .collect();
+    assert_eq!(accounts, vec![("A2", 2), ("A1", 1)]);
+    let services: Vec<&str> = alpha
+        .services
+        .iter()
+        .map(|s| s.service_name.as_str())
+        .collect();
+    assert_eq!(services, vec!["qobuz", "spotify"]);
+}
+
+#[tokio::test]
 async fn orden_por_fecha_anadida_deja_los_nulos_al_final() {
     let pool = seed().await;
 
@@ -503,4 +608,36 @@ async fn plan_de_consulta_usa_indices() {
             || plan.contains("sqlite_autoindex_track_artists"),
         "plan={plan}"
     );
+}
+
+/// L-49: las pistas y apariciones del detalle de artista exponen `explicit`.
+#[tokio::test]
+async fn artist_tracks_and_appearances_expose_explicit() {
+    let pool = seed().await;
+    sqlx::query("UPDATE tracks SET explicit = 1 WHERE id IN (1, 11)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tracks = query_library_artist_tracks_inner(
+        &pool,
+        ArtistTracksQuery {
+            artist_id: 1,
+            offset: 0,
+            limit: Some(20),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(tracks.tracks.iter().find(|t| t.id == 1).unwrap().explicit);
+    assert!(tracks.tracks.iter().find(|t| t.id == 11).unwrap().explicit);
+    assert!(!tracks.tracks.iter().find(|t| t.id == 2).unwrap().explicit);
+
+    let guest = fetch_artist(&pool, 2).await.unwrap();
+    let appears_11 = guest
+        .appearances
+        .iter()
+        .find(|t| t.id == 11)
+        .expect("guest appears on track 11");
+    assert!(appears_11.explicit);
 }

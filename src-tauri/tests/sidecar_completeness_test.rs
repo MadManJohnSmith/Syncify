@@ -12,7 +12,8 @@ use mp4ameta::{Data, Fourcc, Tag};
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
 use syncify_tauri_lib::commands::lyrics::{
-    materialize_missing_covers_pool, materialize_missing_lrc_sidecars_pool,
+    cancel_library_sweep, materialize_missing_covers_pool, materialize_missing_lrc_sidecars_pool,
+    materialize_missing_lrc_sidecars_with_cancel, LibrarySweep,
 };
 use syncify_tauri_lib::services::mp4_writer::ensure_m4a_sidecars_intact;
 use tempfile::TempDir;
@@ -401,4 +402,82 @@ fn test_ensure_m4a_sidecars_intact_standalone() {
     let second_call =
         ensure_m4a_sidecars_intact(&m4a_path, temp_dir.path()).expect("second call failed");
     assert!(second_call.is_empty());
+}
+
+#[tokio::test]
+async fn test_lrc_sidecars_sweep_cancel_flag_and_cooperative_stop() {
+    LibrarySweep::LrcSidecars.start();
+    assert!(!LibrarySweep::LrcSidecars.cancelled());
+    cancel_library_sweep("lrc_sidecars".to_string())
+        .await
+        .expect("lrc_sidecars must be a recognized sweep kind");
+    assert!(LibrarySweep::LrcSidecars.cancelled());
+    LibrarySweep::LrcSidecars.start();
+    assert!(!LibrarySweep::LrcSidecars.cancelled());
+
+    let pool = init_test_db().await;
+    let temp_dir = TempDir::new().expect("temp dir");
+    let album_dir = temp_dir.path().join("Artist - Cancel Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+
+    let audio_1 = album_dir.join("01 - First.flac");
+    let audio_2 = album_dir.join("02 - Second.flac");
+    std::fs::write(&audio_1, b"FLAC1").unwrap();
+    std::fs::write(&audio_2, b"FLAC2").unwrap();
+
+    sqlx::query("INSERT INTO albums (id, title) VALUES (10, 'Cancel Album')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for (id, title, path, lrc) in [
+        (101i64, "First", &audio_1, "[00:01.00]First"),
+        (102i64, "Second", &audio_2, "[00:02.00]Second"),
+    ] {
+        sqlx::query("INSERT INTO tracks (id, album_id, title) VALUES (?, 10, ?)")
+            .bind(id)
+            .bind(title)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO downloads (id, track_id, file_path) VALUES (?, ?, ?)")
+            .bind(id)
+            .bind(id)
+            .bind(path.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES (?, 'lrc', 'line', 'lrclib', ?)",
+        )
+        .bind(id)
+        .bind(lrc)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Cancel after the first file has been written.
+    let checks = std::cell::Cell::new(0usize);
+    let result = materialize_missing_lrc_sidecars_with_cancel(&pool, None, None, || {
+        let n = checks.get();
+        checks.set(n + 1);
+        n >= 1
+    })
+    .await
+    .expect("materialization with cancel should return partial result");
+
+    assert!(result.cancelled, "result must report cancelled=true");
+    assert_eq!(
+        result.materialized, 1,
+        "only the first file should be written"
+    );
+    assert!(
+        audio_1.with_extension("lrc").exists(),
+        "first .lrc must be preserved"
+    );
+    assert!(
+        !audio_2.with_extension("lrc").exists(),
+        "second .lrc must not be written after cancel"
+    );
 }
