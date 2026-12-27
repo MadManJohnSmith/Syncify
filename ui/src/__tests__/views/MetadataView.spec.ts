@@ -8,7 +8,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import MetadataView from '@/views/MetadataView.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import ErrorMessage from '@/components/ui/ErrorMessage.vue';
-import { useToast } from '@/composables/useToast';
+import { useDialog, useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack } from '@/api/types';
 import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes';
@@ -611,6 +611,7 @@ describe('WP-14 metadata fixes', () => {
     });
 
     it('PL-09: editor fields are filled from the selected row, not carried over', async () => {
+        const { activeDialog, resolveDialog } = useDialog();
         mockLibrary(() => [
             createTestTrack({ id: 1, title: 'Alpha', record_label: 'Label A' }),
             createTestTrack({ id: 2, title: 'Beta' }),
@@ -626,11 +627,66 @@ describe('WP-14 metadata fixes', () => {
         expect(labelInput().value).toBe('Label A');
         composerInput(wrapper).value = 'Someone';
         composerInput(wrapper).dispatchEvent(new Event('input'));
+        await flushPromises();
 
         await rowOf('Beta').trigger('click');
         await flushPromises();
+        expect(activeDialog.value?.confirmLabel).toBe('Discard changes');
+        resolveDialog('confirm');
+        await flushPromises();
         expect(composerInput(wrapper).value).toBe('');
         expect(labelInput().value).toBe('');
+    });
+
+    it('guards track switch, clearSelection, and selectAll when dirty, and passes through when clean', async () => {
+        const { activeDialog, dialogQueue, resolveDialog } = useDialog();
+        mockLibrary(() => [
+            createTestTrack({ id: 1, title: 'Alpha', record_label: 'Label A' }),
+            createTestTrack({ id: 2, title: 'Beta', record_label: 'Label B' }),
+        ]);
+        const wrapper = await mountView();
+        const rows = wrapper.findAll('.track-row');
+        const rowOf = (title: string) => rows.find(r => r.text().includes(title))!;
+
+        // Clean switch completes immediately with zero prompts
+        await rowOf('Alpha').trigger('click');
+        await flushPromises();
+        await rowOf('Beta').trigger('click');
+        await flushPromises();
+        expect(dialogQueue.value).toHaveLength(0);
+        expect(titleInput(wrapper).element.value).toBe('Beta');
+        expect(wrapper.find('[data-testid="metadata-unsaved-indicator"]').exists()).toBe(false);
+
+        // Dirty edit shows indicator and cancel keeps edits intact
+        await titleInput(wrapper).setValue('Beta Edited');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="metadata-unsaved-indicator"]').exists()).toBe(true);
+
+        await rowOf('Alpha').trigger('click');
+        await flushPromises();
+        expect(activeDialog.value?.confirmLabel).toBe('Discard changes');
+        expect(activeDialog.value?.cancelLabel).toBe('Keep editing');
+        resolveDialog(null);
+        await flushPromises();
+        expect(titleInput(wrapper).element.value).toBe('Beta Edited');
+
+        // Select all prompts when dirty; canceling keeps current edit
+        const selectAllBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Select All')!;
+        await selectAllBtn.trigger('click');
+        await flushPromises();
+        expect(activeDialog.value?.confirmLabel).toBe('Discard changes');
+        resolveDialog(null);
+        await flushPromises();
+        expect(titleInput(wrapper).element.value).toBe('Beta Edited');
+
+        // Clear selection prompts when dirty; confirming clears selection
+        const clearBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Clear')!;
+        await clearBtn.trigger('click');
+        await flushPromises();
+        expect(activeDialog.value?.confirmLabel).toBe('Discard changes');
+        resolveDialog('confirm');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="metadata-unsaved-indicator"]').exists()).toBe(false);
     });
 
     it('PL-11: a background refresh keeps unsaved edits, even if the track left the page', async () => {

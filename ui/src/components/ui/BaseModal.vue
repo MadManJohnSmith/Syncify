@@ -70,7 +70,7 @@ const props = withDefaults(
 )
 
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; dismissAttempt: [] }>()
 
 const card = ref<HTMLElement | null>(null)
 useFocusTrap(card, toRef(() => open.value), { trapTab: () => props.trapTab })
@@ -97,11 +97,20 @@ function close() {
 }
 
 function onBackdrop() {
-  if (!props.persistent && !props.staticBackdrop) close()
+  if (props.staticBackdrop) return
+  if (props.persistent) {
+    emit('dismissAttempt')
+    return
+  }
+  close()
 }
 
 useEscapeLayer(() => open.value, () => {
-  if (!props.persistent) close()
+  if (props.persistent) {
+    emit('dismissAttempt')
+    return
+  }
+  close()
 })
 </script>
 

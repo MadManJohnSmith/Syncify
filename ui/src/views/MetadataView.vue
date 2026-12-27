@@ -986,6 +986,14 @@
               <span v-if="isSaving" class="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
               {{ isSaving ? 'Saving...' : 'Save Changes' }}
             </button>
+            <span
+              v-if="isDirty"
+              data-testid="metadata-unsaved-indicator"
+              class="inline-flex items-center gap-2 text-xs font-medium text-warn"
+            >
+              <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+              Unsaved changes
+            </span>
             <button @click="revertChanges" class="px-5 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Revert Changes
             </button>
@@ -1541,6 +1549,11 @@ import { TauriEvents } from '@/api/tauri'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useToast } from '@/composables/useToast'
+import {
+  normalizeNumber,
+  normalizeText,
+  useUnsavedChangesGuard,
+} from '@/composables/useUnsavedChangesGuard'
 import { reportActionError } from '@/composables/useActionError'
 import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
 import type { MetadataIssueFilter } from '@/api/types/library'
@@ -2964,8 +2977,37 @@ function formFromTrack(track: MetadataTrack): typeof editFormState {
 }
 
 /** What the form was last filled with: a field that differs has unsaved edits. */
-let formBaseline: typeof editFormState = { ...editFormState }
-let formTrackId: number | null = null
+const formBaseline = ref<typeof editFormState>({ ...editFormState })
+const formTrackId = ref<number | null>(null)
+
+const isDirty = computed(() => {
+  if (!currentTrack.value || formTrackId.value !== currentTrack.value.id) return false
+  const base = formBaseline.value
+  return (
+    normalizeText(editForm.title) !== normalizeText(base.title)
+    || normalizeText(editForm.artist) !== normalizeText(base.artist)
+    || normalizeText(editForm.album) !== normalizeText(base.album)
+    || normalizeText(editForm.albumArtist) !== normalizeText(base.albumArtist)
+    || normalizeNumber(editForm.year) !== normalizeNumber(base.year)
+    || normalizeText(editForm.trackNumber) !== normalizeText(base.trackNumber)
+    || normalizeText(editForm.discNumber) !== normalizeText(base.discNumber)
+    || normalizeText(editForm.genre) !== normalizeText(base.genre)
+    || normalizeText(editForm.subgenre) !== normalizeText(base.subgenre)
+    || normalizeText(editForm.composer) !== normalizeText(base.composer)
+    || normalizeText(editForm.label) !== normalizeText(base.label)
+    || normalizeText(editForm.releaseType) !== normalizeText(base.releaseType)
+    || normalizeText(editForm.isrc) !== normalizeText(base.isrc)
+    || normalizeText(editForm.mbTrackId) !== normalizeText(base.mbTrackId)
+    || normalizeText(editForm.mbReleaseId) !== normalizeText(base.mbReleaseId)
+    || Boolean(editForm.explicit) !== Boolean(base.explicit)
+    || normalizeNumber(editForm.bpm) !== normalizeNumber(base.bpm)
+    || normalizeText(editForm.musicalKey) !== normalizeText(base.musicalKey)
+    || normalizeText(editForm.upc) !== normalizeText(base.upc)
+    || normalizeText(editForm.copyright) !== normalizeText(base.copyright)
+  )
+})
+
+const { confirmDiscard } = useUnsavedChangesGuard(isDirty)
 
 /**
  * Fills the form from `track`. For the track already in the form (a refreshed
@@ -2973,13 +3015,14 @@ let formTrackId: number | null = null
  */
 function loadForm(track: MetadataTrack, replace = false) {
   const next = formFromTrack(track)
-  const keepEdits = !replace && track.id === formTrackId
+  const keepEdits = !replace && track.id === formTrackId.value
   const target = editForm as Record<string, unknown>
+  const prevBaseline = formBaseline.value
   for (const key of Object.keys(next) as Array<keyof typeof next>) {
-    if (!keepEdits || editForm[key] === formBaseline[key]) target[key] = next[key]
+    if (!keepEdits || editForm[key] === prevBaseline[key]) target[key] = next[key]
   }
-  formBaseline = next
-  formTrackId = track.id
+  formBaseline.value = next
+  formTrackId.value = track.id
 }
 
 // Track Sources & Availability
@@ -3066,9 +3109,18 @@ const batchFields = reactive({
 
 // Selección por ids del composable (ADR-0025, decisión 3); los nombres
 // externos se conservan porque el template los consume.
-function selectTrack(track: MetadataTrack) {
+async function selectTrack(track: MetadataTrack): Promise<boolean> {
+  if (selectedTracks.value.length === 1 && currentTrack.value?.id === track.id) {
+    narrowDetailOpen.value = true
+    return true
+  }
+  if (isDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return false
+  }
   browser.selection.selectOnly(track.id)
   narrowDetailOpen.value = true
+  return true
 }
 
 function toggleTrackSelection(trackId: number) {
@@ -3084,10 +3136,13 @@ function selectRange(trackId: number) {
   selectionAnchorId = trackId
 }
 
-function handleRowClick(track: MetadataTrack, event: MouseEvent) {
+async function handleRowClick(track: MetadataTrack, event: MouseEvent) {
   if (event.shiftKey) return selectRange(track.id)
   if (event.ctrlKey || event.metaKey) toggleTrackSelection(track.id)
-  else selectTrack(track)
+  else {
+    const switched = await selectTrack(track)
+    if (!switched) return
+  }
   selectionAnchorId = track.id
 }
 
@@ -3101,13 +3156,21 @@ function handleCheckboxClick(trackId: number, event: MouseEvent) {
   ;(event.target as HTMLInputElement).checked = selectedTracks.value.includes(trackId)
 }
 
-function clearSelection() {
+async function clearSelection() {
+  if (isDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return
+  }
   browser.selection.clear()
-  formTrackId = null
+  formTrackId.value = null
   narrowDetailOpen.value = false
 }
 
-function selectAll() {
+async function selectAll() {
+  if (isDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return
+  }
   browser.selection.selectAll(filteredTracks.value)
 }
 
@@ -3200,6 +3263,7 @@ async function saveTrackMetadata() {
     // como «Not Downloaded» tras guardar.
     const fresh = await libraryApi.getTrackDetail(trackId).then(d => d.track).catch(() => null)
     if (fresh) onTrackSaved(fresh as unknown as LibraryTrack, { replaceForm: true })
+    else if (currentTrack.value?.id === trackId) formBaseline.value = { ...editForm }
 
     // #58: con la pista descargada, lo editado también se escribe en el
     // archivo. Se parte de las etiquetas que ya tiene el archivo para no
@@ -3349,9 +3413,13 @@ function fetchFromMusicBrainz() {
 }
 
 /** PL-04: a row action targets that row, whatever else is selected. */
-function focusTrack(track: MetadataTrack) {
+async function focusTrack(track: MetadataTrack) {
+  if (currentTrack.value?.id !== track.id && isDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return
+  }
   browser.selection.clear()
-  selectTrack(track)
+  browser.selection.selectOnly(track.id)
 }
 
 const entityActions = useEntityActions()

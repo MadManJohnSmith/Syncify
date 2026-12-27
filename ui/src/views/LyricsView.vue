@@ -454,6 +454,14 @@
             </div>
 
             <div class="flex-1"></div>
+            <span
+              v-if="isEditDirty"
+              data-testid="lyrics-unsaved-indicator"
+              class="inline-flex items-center gap-2 text-xs font-medium text-warn"
+            >
+              <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+              Unsaved changes
+            </span>
             <button @click="cancelLyricsEdit" class="px-4 py-2 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Cancel
             </button>
@@ -1017,7 +1025,15 @@
               <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
-              <button @click="showSyncEditor = false" class="px-4 py-2 text-ink-2 hover:bg-elevated rounded-lg font-medium transition-colors">
+              <span
+                v-if="isSyncDirty"
+                data-testid="sync-unsaved-indicator"
+                class="inline-flex items-center gap-2 text-xs font-medium text-warn mr-2"
+              >
+                <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+                Unsaved changes
+              </span>
+              <button @click="cancelSyncEditor" class="px-4 py-2 text-ink-2 hover:bg-elevated rounded-lg font-medium transition-colors">
                 Cancel
               </button>
               <button @click="saveSyncEditor" :disabled="isSavingSync" class="px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
@@ -1359,6 +1375,11 @@ import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDire
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
+import {
+  normalizeMultilineText,
+  normalizeText,
+  useUnsavedChangesGuard,
+} from '@/composables/useUnsavedChangesGuard'
 import { reportActionError } from '@/composables/useActionError'
 
 // ==============================================
@@ -2521,10 +2542,38 @@ function addVisualLine() {
 }
 
 const editorFormat = computed<'lrc' | 'plain' | 'ttml'>(() => detectFormat(editableLyrics.value))
+const editBaselineLyrics = ref('')
+const syncBaselineSnapshot = ref('')
+
+function serializeSyncLinesState(lines: readonly SyncLine[]): string {
+  return JSON.stringify(
+    lines.map((line) => ({
+      t: line.t === null || !Number.isFinite(line.t) ? null : Math.round(line.t * 1000) / 1000,
+      text: normalizeText(line.text),
+    })),
+  )
+}
+
+const isEditDirty = computed(() => {
+  if (!isEditing.value) return false
+  if (tokenDocument.value && editorMode.value === 'visual' && tokenDocumentChanged(tokenDocument.value)) {
+    return true
+  }
+  return normalizeMultilineText(editableLyrics.value) !== normalizeMultilineText(editBaselineLyrics.value)
+})
+
+const isSyncDirty = computed(() => {
+  if (!showSyncEditor.value) return false
+  return serializeSyncLinesState(syncLines.value) !== syncBaselineSnapshot.value
+})
+
+const isDirty = computed(() => isEditDirty.value || isSyncDirty.value)
+const { confirmDiscard } = useUnsavedChangesGuard(isDirty)
 
 function startEditing() {
   validationMessage.value = null
   editableLyrics.value = currentLyrics.value?.content ?? ''
+  editBaselineLyrics.value = editableLyrics.value
   const level = currentLyrics.value?.sync_level
   tokenDocument.value = level === 'word' || level === 'syllable'
     ? parseTokenDocument(editableLyrics.value, level) : null
@@ -2537,8 +2586,13 @@ function startEditing() {
   isEditing.value = true
 }
 
-function cancelLyricsEdit() {
+async function cancelLyricsEdit() {
+  if (isEditDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return
+  }
   editableLyrics.value = currentLyrics.value?.content ?? ''
+  editBaselineLyrics.value = editableLyrics.value
   tokenDocument.value = null
   validationMessage.value = null
   isEditing.value = false
@@ -2597,7 +2651,11 @@ async function saveLyricsEdit() {
       source: previous && previous.content === content ? previous.source ?? 'manual' : 'manual',
       language: previous?.language ?? undefined,
     })
-    if (showSavedLyrics(trackId, result)) isEditing.value = false
+    if (showSavedLyrics(trackId, result)) {
+      editBaselineLyrics.value = content
+      tokenDocument.value = null
+      isEditing.value = false
+    }
     await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics saved', 'success')
   } catch (err) {
@@ -3477,9 +3535,18 @@ function openSyncEditor() {
   const source = editableLyrics.value.trim() ? editableLyrics.value : activeLyrics.value?.content ?? ''
   syncLines.value = readSyncLines(source)
   if (syncLines.value.length === 0) syncLines.value = [{ t: null, text: '' }]
+  syncBaselineSnapshot.value = serializeSyncLinesState(syncLines.value)
   syncTrackId = selectedTrackId.value
   syncSelectedIdx.value = 0
   showSyncEditor.value = true
+}
+
+async function cancelSyncEditor() {
+  if (isSyncDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return
+  }
+  showSyncEditor.value = false
 }
 
 function addSyncLine() {
@@ -3639,6 +3706,9 @@ async function saveSyncEditor() {
       language: previous?.language ?? undefined,
     })
     if (showSavedLyrics(trackId, result)) {
+      editBaselineLyrics.value = content
+      syncBaselineSnapshot.value = serializeSyncLinesState(syncLines.value)
+      tokenDocument.value = null
       showSyncEditor.value = false
       isEditing.value = false
     }
@@ -3702,7 +3772,7 @@ async function leaveSelectedTrack() {
 }
 
 // PL-38: nada de la pista anterior sigue abierto ni se puede guardar en la nueva.
-function selectTrack(track: LibraryTrack) {
+function applyTrackSelection(track: LibraryTrack) {
   if (selectedTrackId.value !== track.id) {
     selectedTrackId.value = track.id
     tokenDocument.value = null
@@ -3719,6 +3789,19 @@ function selectTrack(track: LibraryTrack) {
   selectedRow.value = track
   isEditing.value = false
   void loadTrackLyrics(track.id)
+}
+
+function selectTrack(track: LibraryTrack) {
+  if (selectedTrackId.value === track.id && (isEditing.value || showSyncEditor.value)) {
+    return
+  }
+  if (!isDirty.value) {
+    applyTrackSelection(track)
+    return
+  }
+  void confirmDiscard().then((confirmed) => {
+    if (confirmed) applyTrackSelection(track)
+  })
 }
 
 function toggleTrackSelection(trackId: number) {

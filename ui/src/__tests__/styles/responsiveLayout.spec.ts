@@ -492,9 +492,13 @@ describe('WP-23 mounted responsive DOM contracts', () => {
     await flushPromises()
     expect((wrapper.get('[data-testid="edit-title"]').element as HTMLInputElement).value).toBe('Unsaved Draft Title')
 
+    const { dialogQueue, resolveDialog } = useDialog()
     await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
     await flushPromises()
     await secondRow.trigger('click')
+    await flushPromises()
+    expect(dialogQueue.value).toHaveLength(1)
+    resolveDialog('confirm')
     await flushPromises()
     expect((wrapper.get('[data-testid="edit-title"]').element as HTMLInputElement).value).toBe('Second Track')
   })

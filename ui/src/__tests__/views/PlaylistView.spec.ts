@@ -719,4 +719,73 @@ describe('PlaylistView smart playlist builder (#430)', () => {
         expect(updateCall!.args).toMatchObject({ playlistId: 99, name: 'Edited Smart' });
         expect(updateCall!.args.rulesJson).toBe(previewArgs.rulesJson);
     });
+
+    it('guards Smart Playlist modal on backdrop click, Escape, and Cancel when dirty, and closes immediately when clean', async () => {
+        const { activeDialog, dialogQueue, resolveDialog } = useDialog();
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return [smartPlaylist];
+            if (cmd === 'get_local_playlist_tracks') {
+                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
+            }
+            if (cmd === 'preview_smart_playlist') {
+                return { count: 0, offset: 0, limit: 20, tracks: [] };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView, { attachTo: document.body });
+        await flushPromises();
+
+        const smartItem = wrapper.findAll('.playlist-item').find((el) => el.text().includes('Old Smart'));
+        await smartItem!.trigger('click');
+        await flushPromises();
+
+        // Open and close immediately on backdrop click when clean
+        await wrapper.find('[data-testid="smart-playlist-edit"]').trigger('click');
+        await flushPromises();
+        expect(document.body.querySelector('[data-testid="smart-playlist-unsaved-indicator"]')).toBeNull();
+
+        let backdrop = document.body.querySelector('.modal-backdrop') as HTMLElement;
+        backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flushPromises();
+        expect(dialogQueue.value).toHaveLength(0);
+        expect(document.body.querySelector('[data-testid="smart-playlist-name"]')).toBeNull();
+
+        // Re-open, edit name, verify unsaved indicator and guard on backdrop, Escape, and Cancel
+        await wrapper.find('[data-testid="smart-playlist-edit"]').trigger('click');
+        await flushPromises();
+        const nameInput = document.body.querySelector('[data-testid="smart-playlist-name"]') as HTMLInputElement;
+        nameInput.value = 'Chill Mix Updated';
+        nameInput.dispatchEvent(new Event('input'));
+        await flushPromises();
+        expect(document.body.querySelector('[data-testid="smart-playlist-unsaved-indicator"]')).not.toBeNull();
+
+        backdrop = document.body.querySelector('.modal-backdrop') as HTMLElement;
+        backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flushPromises();
+        expect(activeDialog.value?.confirmLabel).toBe('Discard changes');
+        resolveDialog(null);
+        await flushPromises();
+        expect(document.body.querySelector('[data-testid="smart-playlist-name"]')).not.toBeNull();
+
+        backdrop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await flushPromises();
+        expect(activeDialog.value?.confirmLabel).toBe('Discard changes');
+        resolveDialog(null);
+        await flushPromises();
+        expect(document.body.querySelector('[data-testid="smart-playlist-name"]')).not.toBeNull();
+
+        const cancelBtn = Array.from(document.body.querySelectorAll('.modal-footer button')).find(
+            (b) => b.textContent?.trim() === 'Cancel',
+        ) as HTMLButtonElement;
+        cancelBtn.click();
+        await flushPromises();
+        expect(activeDialog.value?.confirmLabel).toBe('Discard changes');
+        resolveDialog('confirm');
+        await flushPromises();
+        expect(document.body.querySelector('[data-testid="smart-playlist-name"]')).toBeNull();
+
+        wrapper.unmount();
+    });
 });
