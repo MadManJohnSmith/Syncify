@@ -286,8 +286,9 @@ fn write_tags(path: &Path, container: Container, snapshot: &TagSnapshot) -> Resu
         }
     };
     match container {
-        Container::Mp3 => replace_atomically_checking(path, mp3_audio_hash, apply),
-        _ => replace_atomically_checking(path, extract_audio_content_hash_from_bytes, apply),
+        Container::Mp3 => replace_atomically_checking(path, mp3_audio_hash, apply).map(|_| ()),
+        _ => replace_atomically_checking(path, extract_audio_content_hash_from_bytes, apply)
+            .map(|_| ()),
     }
 }
 

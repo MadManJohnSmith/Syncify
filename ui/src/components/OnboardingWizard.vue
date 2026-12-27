@@ -484,6 +484,7 @@ import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSe
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import type { ImportPreferences } from '@/api/types'
@@ -510,6 +511,7 @@ const downloadSettings = useDownloadSettings()
 // Wizard State
 const isVisible = ref(true)
 const dialogEl = ref<HTMLElement | null>(null)
+useFocusTrap(dialogEl, isVisible)
 const currentStep = ref(0)
 
 // Step 1: Download Location
