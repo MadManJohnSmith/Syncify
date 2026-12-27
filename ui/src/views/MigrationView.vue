@@ -52,7 +52,16 @@
       </PageHeader>
     </div>
 
-    <div v-if="migration.migrationAudit.value" class="page-body shrink-0">
+    <div v-if="migration.auditError.value" class="page-body shrink-0" data-testid="schema-audit-error">
+      <ErrorMessage
+        title="Could not check migration database"
+        :message="migration.auditError.value"
+        retry-label="Retry"
+        retry-testid="retry-schema-audit"
+        @retry="runSchemaAudit"
+      />
+    </div>
+    <div v-else-if="migration.migrationAudit.value" class="page-body shrink-0">
       <div class="rounded-xl border fluid-card-pad text-sm" :class="migration.migrationAudit.value.schema_ok ? 'border-ok/30 bg-ok/10 text-ok' : 'border-error/30 bg-error/10 text-error'">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2 font-semibold">
@@ -376,7 +385,16 @@
                   />
 
                   <!-- Reviewable matches: real items of the last migration on this route -->
-                  <div v-if="reviewJob" class="mb-2">
+                  <div v-if="reviewItemsError" class="mb-6" data-testid="svc-review-items-error">
+                    <ErrorMessage
+                      title="Could not load migration review items"
+                      :message="reviewItemsError"
+                      retry-label="Retry"
+                      retry-testid="retry-svc-review-items"
+                      @retry="retryLoadReviewItems"
+                    />
+                  </div>
+                  <div v-else-if="reviewJob" class="mb-2">
                     <p class="text-xs text-ink-2 mb-2">Matches from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. Attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
                     <div class="flex items-center gap-2 mb-4">
                       <button
@@ -511,6 +529,8 @@
                   @start="startServiceMigration"
                   @cancel="cancelServiceMigration"
                   :breakdown="transferBreakdown"
+                  :breakdown-error="transferBreakdownError"
+                  @retry-breakdown="retryLoadTransferBreakdown"
                   @view-details="openCurrentJobDetails"
                   @reset="resetServiceMode"
                 />
@@ -750,24 +770,33 @@
                     </div>
                   </div>
 
-                  <!-- Filter Pills (real counts from the last migration on this route) -->
-                  <div v-if="reviewJob" class="flex items-center gap-2 mb-4">
-                    <button
-                      v-for="filter in matchFilterOptions"
-                      :key="filter.id"
-                      @click="matchFilter = filter.id"
-                      :class="[
-                        'px-4 py-2 rounded-full text-sm font-medium transition-all',
-                        matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
-                      ]"
-                    >
-                      {{ filter.label }}
-                      <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
-                    </button>
+                  <!-- Filter Pills and Match Review List (real items from the last migration on this route) -->
+                  <div v-if="reviewItemsError" class="mb-6" data-testid="review-items-error">
+                    <ErrorMessage
+                      title="Could not load migration review items"
+                      :message="reviewItemsError"
+                      retry-label="Retry"
+                      retry-testid="retry-review-items"
+                      @retry="retryLoadReviewItems"
+                    />
                   </div>
+                  <template v-else-if="reviewJob">
+                    <div class="flex items-center gap-2 mb-4">
+                      <button
+                        v-for="filter in matchFilterOptions"
+                        :key="filter.id"
+                        @click="matchFilter = filter.id"
+                        :class="[
+                          'px-4 py-2 rounded-full text-sm font-medium transition-all',
+                          matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
+                        ]"
+                      >
+                        {{ filter.label }}
+                        <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
+                      </button>
+                    </div>
 
-                  <!-- Match Review List (real items from the last migration on this route) -->
-                  <div v-if="reviewJob" class="mb-2">
+                    <div class="mb-2">
                     <p class="text-xs text-ink-2 mb-2">Unmatched and matched items from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. You can attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
                     <div class="match-preview border border-line rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
                       <div
@@ -824,7 +853,8 @@
                     >
                       Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
                     </button>
-                  </div>
+                    </div>
+                  </template>
 
                   <!-- Honest note when there is no previous migration on this route -->
                   <div v-else class="rounded-xl border border-line bg-elevated p-6 mb-6">
@@ -887,6 +917,8 @@
                   @start="startTransfer"
                   @cancel="cancelTransfer"
                   :breakdown="transferBreakdown"
+                  :breakdown-error="transferBreakdownError"
+                  @retry-breakdown="retryLoadTransferBreakdown"
                   @view-details="openCurrentJobDetails"
                   @reset="resetWizard"
                 />
@@ -1419,6 +1451,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
+import { reportActionError } from '../composables/useActionError'
 import { accountsApi } from '../api/accounts'
 import { getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
@@ -1537,7 +1570,12 @@ async function runSchemaAudit() {
   try {
     await migration.runAudit()
   } catch (err) {
-    console.error('Migration audit failed:', err)
+    reportActionError({
+      title: 'Could not check migration database',
+      error: err,
+      context: 'Migration audit failed:',
+      retry: () => runSchemaAudit(),
+    })
   }
 }
 
@@ -1608,6 +1646,9 @@ const realProgress = computed(() => {
 
 // M-19: what the finished job added, per collection.
 const transferBreakdown = ref<Record<string, number>>({})
+const transferBreakdownError = ref<string | null>(null)
+const transferBreakdownJobId = ref<string | null>(null)
+let transferBreakdownLoadSeq = 0
 
 // Activity log built from real migration-progress events.
 const activityLog = ref<MigrationActivityEntry[]>([])
@@ -1640,7 +1681,10 @@ watch(() => migration.progress.current_item, () => {
 })
 
 function resetActivityLog(): void {
+  transferBreakdownLoadSeq++
   transferBreakdown.value = {}
+  transferBreakdownError.value = null
+  transferBreakdownJobId.value = null
   activityLog.value = []
   lastProgressCounts.failed = 0
   lastProgressCounts.skipped = 0
@@ -2021,8 +2065,14 @@ function setAssistantMode(mode: AssistantMode): void {
     // M-04: la vista previa y la revisión son de un modo y un par; no se
     // muestran en otro. Al volver, el paso de revisión se calcula de nuevo.
     migration.previewResult.value = null
+    reviewItemsLoadSeq++
     reviewJob.value = null
     reviewItems.value = []
+    reviewItemsError.value = null
+    lastReviewTarget.value = null
+    transferBreakdownLoadSeq++
+    transferBreakdownError.value = null
+    transferBreakdownJobId.value = null
     matchFilter.value = 'all'
     previewedPair.value = null
     svcPreviewedPair.value = null
@@ -2596,10 +2646,16 @@ async function loadServicePreview(): Promise<void> {
  */
 const reviewJob = ref<{ id: string; source_service: string; destination_service: string; source_account_id: number | null; destination_account_id: number | null } | null>(null)
 const reviewItems = ref<MigrationItem[]>([])
+const reviewItemsError = ref<string | null>(null)
+const lastReviewTarget = ref<{ source: string; destination: string } | null>(null)
+let reviewItemsLoadSeq = 0
 
 async function loadReviewItems(source: string, destination: string): Promise<void> {
+  const seq = ++reviewItemsLoadSeq
   reviewJob.value = null
   reviewItems.value = []
+  reviewItemsError.value = null
+  lastReviewTarget.value = { source, destination }
   visibleReviewCount.value = 25
   const sourceId = assistantMode.value === 'service' ? svcSourceAccount.value : sourceAccount.value
   const destinationId = assistantMode.value === 'service' ? svcDestinationAccount.value : (destinationAccounts.value[destination] ?? null)
@@ -2610,11 +2666,25 @@ async function loadReviewItems(source: string, destination: string): Promise<voi
   if (!job) return
   try {
     const items = await getMigrationItemsByStatus(job.id)
+    if (seq !== reviewItemsLoadSeq) return
     reviewJob.value = { id: job.id, source_service: job.source_service, destination_service: job.destination_service,
       source_account_id: job.source_account_id, destination_account_id: job.destination_account_id }
     reviewItems.value = items
   } catch (e) {
-    console.error('Failed to load review items:', e)
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = reportActionError({
+      title: 'Could not load migration review items',
+      error: e,
+      context: 'Failed to load review items:',
+      retry: () => loadReviewItems(source, destination),
+    }).message
+  }
+}
+
+function retryLoadReviewItems(): void {
+  const target = lastReviewTarget.value
+  if (target) {
+    void loadReviewItems(target.source, target.destination)
   }
 }
 
@@ -2653,20 +2723,60 @@ const transferComplete = ref(false)
 const transferError = ref<string | null>(null)
 const completedJobIds = ref<string[]>([])
 
-watch(() => [transferComplete.value || svcComplete.value, completedJobIds.value.length] as const, async ([done, count]) => {
-  const jobId = completedJobIds.value[count - 1] ?? migration.progress.job_id
-  if (!done || !jobId) return
+async function loadTransferBreakdown(jobId: string): Promise<void> {
+  const seq = ++transferBreakdownLoadSeq
+  transferBreakdownError.value = null
+  transferBreakdownJobId.value = jobId
   try {
     const added = await getMigrationItemsByStatus(jobId, 'transferred')
+    if (seq !== transferBreakdownLoadSeq) return
     transferBreakdown.value = added.reduce<Record<string, number>>((totals, item) => {
       const kind = item.kind ?? 'track'
       totals[kind] = (totals[kind] ?? 0) + 1
       return totals
     }, {})
   } catch (e) {
-    console.error('Failed to read the migration breakdown:', e)
+    if (seq !== transferBreakdownLoadSeq) return
+    transferBreakdown.value = {}
+    transferBreakdownError.value = reportActionError({
+      title: 'Could not load transfer breakdown',
+      error: e,
+      context: 'Failed to read the migration breakdown:',
+      retry: () => loadTransferBreakdown(jobId),
+    }).message
   }
+}
+
+function retryLoadTransferBreakdown(): void {
+  if (transferBreakdownJobId.value) {
+    void loadTransferBreakdown(transferBreakdownJobId.value)
+  }
+}
+
+watch(() => [transferComplete.value || svcComplete.value, completedJobIds.value.length] as const, async ([done, count]) => {
+  const jobId = completedJobIds.value[count - 1] ?? migration.progress.job_id
+  if (!done || !jobId) return
+  await loadTransferBreakdown(jobId)
 })
+
+watch(
+  () => [
+    assistantMode.value,
+    sourceService.value,
+    sourceAccount.value,
+    destinationServices.value.join(','),
+    svcSource.value,
+    svcSourceAccount.value,
+    svcDestination.value,
+    svcDestinationAccount.value,
+  ] as const,
+  () => {
+    reviewItemsLoadSeq++
+    reviewItemsError.value = null
+    transferBreakdownLoadSeq++
+    transferBreakdownError.value = null
+  },
+)
 
 const readyTrackCount = computed(() => {
   const total = previewSummary.value.total
@@ -2841,8 +2951,11 @@ function resetServiceMode(): void {
   svcError.value = null
   completedJobIds.value = []
   matchFilter.value = 'all'
+  reviewItemsLoadSeq++
   reviewJob.value = null
   reviewItems.value = []
+  reviewItemsError.value = null
+  lastReviewTarget.value = null
   visibleReviewCount.value = 25
   resetActivityLog()
 }
@@ -2862,8 +2975,11 @@ function resetWizard() {
   transferError.value = null
   completedJobIds.value = []
   matchFilter.value = 'all'
+  reviewItemsLoadSeq++
   reviewJob.value = null
   reviewItems.value = []
+  reviewItemsError.value = null
+  lastReviewTarget.value = null
   visibleReviewCount.value = 25
   previewError.value = null
   skipNotFound.value = migration.defaultOptions.skip_unmatched

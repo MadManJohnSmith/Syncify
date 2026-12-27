@@ -1330,6 +1330,7 @@ import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDire
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
+import { reportActionError } from '@/composables/useActionError'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -2229,7 +2230,12 @@ async function cancelKaraokeRefetchAction(): Promise<void> {
     await lyricsApi.cancelKaraokeRefetch()
     notify('Cancelling after the current track…', 'info')
   } catch (err) {
-    console.error('Cancel failed:', err)
+    reportActionError({
+      title: 'Could not cancel karaoke refetch',
+      error: err,
+      context: 'Cancel failed:',
+      retry: () => cancelKaraokeRefetchAction(),
+    })
   }
 }
 

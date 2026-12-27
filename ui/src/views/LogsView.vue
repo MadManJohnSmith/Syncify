@@ -292,6 +292,7 @@ import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, typ
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
 import { useLogs, type LogEntry } from '@/composables/useLogs'
 import { useToast } from '@/composables/useToast'
+import { reportActionError } from '@/composables/useActionError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { copyText } from '@/utils/clipboard'
@@ -520,15 +521,21 @@ async function fetchStatus() {
 
 async function toggleWorkerPause() {
   if (!enrichmentStatus.value) return
+  const wasPaused = enrichmentStatus.value.is_paused
   try {
-    if (enrichmentStatus.value.is_paused) {
+    if (wasPaused) {
       await resumeEnrichmentWorker()
     } else {
       await pauseEnrichmentWorker()
     }
     await fetchStatus()
   } catch (e) {
-    console.error('Failed to toggle enrichment worker:', e)
+    reportActionError({
+      title: wasPaused ? 'Could not resume enrichment worker' : 'Could not pause enrichment worker',
+      error: e,
+      context: 'Failed to toggle enrichment worker:',
+      retry: () => toggleWorkerPause(),
+    })
   }
 }
 
