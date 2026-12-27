@@ -362,9 +362,17 @@ function tracksArePending(): boolean {
   return !!typed.trim() && !typed.startsWith('/') && !typed.startsWith('>') && typed !== tracksQuery.value
 }
 
+// A newer query with nothing to ask for also ends the previous request's
+// «Searching…»: that request is obsolete and will not clear it.
+function finishWithNoTracks(forQuery: string, searchId: number) {
+  if (searchId !== latestSearchId) return
+  setTracks([], forQuery)
+  isSearching.value = false
+}
+
 async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
   if (!searchQuery.trim() || searchQuery.startsWith('/') || searchQuery.startsWith('>')) {
-    if (searchId === latestSearchId) setTracks([], searchQuery)
+    finishWithNoTracks(searchQuery, searchId)
     return
   }
 
@@ -375,7 +383,7 @@ async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
   const text = (scope ? searchQuery.slice(1) : searchQuery).trim()
 
   if (!text) {
-    if (searchId === latestSearchId) setTracks([], searchQuery)
+    finishWithNoTracks(searchQuery, searchId)
     return
   }
 

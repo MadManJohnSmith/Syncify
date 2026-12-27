@@ -255,6 +255,7 @@ watch(text, (value) => {
 watch([appliedText, accountId, serviceId, coverage, sort, direction], () => {
   if (suppressFilterWatch || !isActive) return
   syncUrl()
+  forgetScrollPosition()
   reload()
 })
 
@@ -291,6 +292,7 @@ const scrollMemoryKey = computed(
 const {
   restore: restoreScrollPosition,
   reapply: reapplyScrollPosition,
+  forget: forgetScrollPosition,
 } = useScrollMemory(containerRef, scrollMemoryKey)
 watch(totalVirtualHeight, () => reapplyScrollPosition())
 
@@ -603,7 +605,7 @@ onDeactivated(() => {
             data-testid="album-row"
             :data-album-id="album.albumId"
             :style="{ height: rowHeight + 'px' }"
-            :class="['album-row relative page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
+            :class="['album-row relative page-gutter flex items-center gap-3 border-b border-line box-border overflow-hidden cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openAlbum(album.albumId, $event)"
             @contextmenu.prevent="albumMenu = { x: $event.clientX, y: $event.clientY, row: album }"
           >
@@ -616,20 +618,24 @@ onDeactivated(() => {
               :src="album.coverArtUrl"
               :item-id="album.albumId"
               :alt="album.title"
-              :size-class="density === 'compact' ? 'w-10 h-10' : 'w-12 h-12'"
+              :size-class="density === 'compact' ? 'w-9 h-9' : 'w-12 h-12'"
               rounded="rounded-lg"
               icon="album"
             />
-            <div class="w-1/3 min-w-[180px]">
-              <p class="text-sm font-semibold text-ink truncate">{{ album.title }}</p>
-              <p class="text-xs text-ink-2 truncate">
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-semibold text-ink truncate" :title="album.title">{{ album.title }}</p>
+              <p class="text-xs text-ink-2 truncate" :title="album.artistName || 'Unknown artist'">
                 {{ album.artistName || 'Unknown artist' }}
                 <span v-if="album.releaseYear"> · {{ album.releaseYear }}</span>
+                <span class="album-mobile-meta"> · {{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }} · {{ formatCoverage(album.coverage) }}</span>
               </p>
             </div>
-            <div class="w-40 text-xs text-ink-2 shrink-0 space-y-1">
-              <p>{{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }}</p>
-              <p data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</p>
+            <div class="album-col-stats w-48 text-xs text-ink-2 shrink-0 space-y-0.5 min-w-0">
+              <p class="truncate">
+                <span>{{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }}</span>
+                <span aria-hidden="true"> · </span>
+                <span data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</span>
+              </p>
               <!-- L14 (#109): los mismos cinco estados que el badge de la
                    pista; los contadores salen de la consulta de la página,
                    no de una consulta por álbum. -->
@@ -656,7 +662,7 @@ onDeactivated(() => {
                 >{{ album.notDownloadedCount }} not downloaded</AppBadge>
               </div>
             </div>
-            <div class="w-28 shrink-0" data-testid="album-coverage">
+            <div class="album-col-coverage w-28 shrink-0" data-testid="album-coverage">
               <ProgressBar
                 :value="coveragePercent(album.coverage)"
                 tone="ok"
@@ -665,10 +671,10 @@ onDeactivated(() => {
               />
               <p class="text-xs text-ink-2 mt-1">{{ formatCoverage(album.coverage) }} downloaded</p>
             </div>
-            <div class="flex items-center w-36 shrink-0 min-w-0" data-testid="album-accounts">
+            <div class="album-col-accounts flex items-center w-36 shrink-0 min-w-0" data-testid="album-accounts">
               <AccountsSummary :accounts="album.accounts" />
             </div>
-            <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="album-services">
+            <div class="album-col-services flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="album-services">
               <AppBadge
                 v-for="service in album.services"
                 :key="service.serviceId"
@@ -693,3 +699,42 @@ onDeactivated(() => {
     />
   </div>
 </template>
+
+<style scoped>
+/* X-50: progressive column hiding keyed to #page-content width. */
+.album-mobile-meta {
+  display: none;
+}
+
+@container page-content (max-width: 900px) {
+  .album-col-accounts {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 780px) {
+  .album-col-services {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 640px) {
+  .album-col-coverage {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 540px) {
+  .album-col-stats {
+    display: none;
+  }
+
+  .album-mobile-meta {
+    display: inline;
+  }
+
+  .album-row {
+    gap: var(--space-2);
+  }
+}
+</style>

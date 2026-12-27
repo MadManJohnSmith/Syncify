@@ -270,20 +270,21 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
     });
 
     it('L-82: filtro, búsqueda, orden y vista sobreviven a volver a la vista', async () => {
-        const trackCalls: unknown[] = [];
+        const trackCalls: Array<Record<string, unknown> | undefined> = [];
         mockInvoke((cmd, args) => {
             if (cmd === 'get_favorites_tracks') {
-                trackCalls.push(args?.service);
+                trackCalls.push(args);
                 return [favoriteTrack(1, { title: 'Beta' }), favoriteTrack(2, { title: 'Alpha' })];
             }
             return [];
         });
         const { wrapper, router } = await mountFavorites('/favorites?tab=tracks&service=qobuz&q=a&sort=title');
-        expect(trackCalls[0]).toBe('qobuz');
+        expect(trackCalls[0]).toMatchObject({ service: 'qobuz', search: 'a', sort: 'title' });
         expect((wrapper.find('[data-testid="favorites-tracks-filter"]').element as HTMLInputElement).value).toBe('a');
         expect((wrapper.find('[data-testid="favorites-tracks-sort"]').element as HTMLSelectElement).value).toBe('title');
         const ids = wrapper.findAll('[data-testid="favorites-track-row"]').map((r) => r.attributes('data-track-id'));
-        expect(ids).toEqual(['2', '1']);
+        // El orden es el del backend: la vista no reordena las filas cargadas.
+        expect(ids).toEqual(['1', '2']);
 
         await wrapper.find('[data-testid="favorites-tracks-sort"]').setValue('artist');
         await flushPromises();
@@ -633,26 +634,91 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         expect(calls[0]).toMatchObject({ offset: 0, limit: 100 })
     })
 
-    it('filtra por texto y ordena por título sin volver al backend', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_tracks') {
-                return [
-                    favoriteTrack(1, { title: 'Zeta', artist: 'Bee' }),
-                    favoriteTrack(2, { title: 'Alpha', artist: 'Cee' }),
-                    favoriteTrack(3, { title: 'Mid', artist: 'Ay' }),
-                ]
-            }
-            return []
+    it('búsqueda y orden viajan al backend y abarcan todos los favoritos (C-51)', async () => {
+        const calls: Array<Record<string, unknown> | undefined> = []
+        mockInvoke((cmd, args) => {
+            if (cmd !== 'get_favorites_tracks') return []
+            calls.push(args)
+            if (args?.search === 'nothing-here') return []
+            // 'Alpha' no está en la primera página: solo el backend la encuentra.
+            return args?.search === 'alph' ? [favoriteTrack(900, { title: 'Alpha' })] : [favoriteTrack(1), favoriteTrack(2)]
         })
         const { wrapper } = await mountFavorites()
         await wrapper.find('[data-testid="favorites-tracks-sort"]').setValue('title')
-        expect(rows(wrapper)).toEqual(['2', '3', '1'])
-        await wrapper.find('[data-testid="favorites-tracks-sort"]').setValue('artist')
-        expect(rows(wrapper)).toEqual(['3', '1', '2'])
-        await wrapper.find('[data-testid="favorites-tracks-filter"]').setValue('alph')
+        await flushPromises()
+        expect(calls[calls.length - 1]).toMatchObject({ sort: 'title', offset: 0 })
+
+        vi.useFakeTimers()
+        try {
+            await wrapper.find('[data-testid="favorites-tracks-filter"]').setValue('alph')
+            await vi.advanceTimersByTimeAsync(200)
+            await flushPromises()
+            expect(calls[calls.length - 1]).toMatchObject({ search: 'alph', offset: 0 })
+            expect(rows(wrapper)).toEqual(['900'])
+
+            await wrapper.find('[data-testid="favorites-tracks-filter"]').setValue('nothing-here')
+            await vi.advanceTimersByTimeAsync(200)
+            await flushPromises()
+            expect(wrapper.find('[data-testid="favorites-tracks-empty"]').exists()).toBe(true)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('C-21: las pestañas muestran los totales exactos del backend, no «100+»', async () => {
+        const page = Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_counts') return { tracks: 1234, albums: 56, artists: 7 }
+            return cmd === 'get_favorites_tracks' ? page : []
+        })
+        const { wrapper } = await mountFavorites()
+        const total = wrapper.find('[data-testid="favorites-total"]').text()
+        expect(total.match(/\d+\+?/g)).toEqual(['1234', '56', '7'])
+    })
+
+    it('quitar de favoritos desde el corazón saca la fila y fija false', async () => {
+        const sent: unknown[] = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'set_favorite') {
+                sent.push(args)
+                return {
+                    entityType: 'track', entityId: 1, isFavorite: false, localOnly: false,
+                    pushed: ['qobuz'], failed: [], unsupported: [],
+                }
+            }
+            return cmd === 'get_favorites_tracks' ? [favoriteTrack(1), favoriteTrack(2)] : []
+        })
+        const { wrapper } = await mountFavorites()
+        await wrapper.find('[data-testid="favorites-track-row"] [data-testid="favorite-button"]').trigger('click')
+        await flushPromises()
+        expect(sent).toEqual([{ entityType: 'track', entityId: 1, isFavorite: false }])
         expect(rows(wrapper)).toEqual(['2'])
-        await wrapper.find('[data-testid="favorites-tracks-filter"]').setValue('nothing-here')
-        expect(wrapper.find('[data-testid="favorites-tracks-empty"]').exists()).toBe(true)
+    })
+
+    it('álbumes y artistas también tienen corazón para quitarlos', async () => {
+        const sent: Array<Record<string, unknown> | undefined> = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'set_favorite') {
+                sent.push(args)
+                return {
+                    entityType: args?.entityType, entityId: args?.entityId, isFavorite: false, localOnly: false,
+                    pushed: ['qobuz'], failed: [], unsupported: [],
+                }
+            }
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(5)]
+            if (cmd === 'get_favorites_artists') return [favoriteArtist(7)]
+            return []
+        })
+        const { wrapper } = await mountFavorites()
+        for (const card of ['favorites-album-card', 'favorites-artist-card']) {
+            await wrapper.find(`[data-testid="${card}"] [data-testid="favorite-button"]`).trigger('click')
+            await flushPromises()
+            expect(wrapper.find(`[data-testid="${card}"]`).exists()).toBe(false)
+        }
+        expect(sent.map((a) => [a?.entityType, a?.entityId, a?.isFavorite])).toEqual([
+            ['album', 5, false],
+            ['artist', 7, false],
+        ])
     })
 
     it('reproducir una pista encola desde ella hasta el final de la lista visible', async () => {

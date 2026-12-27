@@ -520,9 +520,12 @@ fn mp3_patch(
         crate::services::tag_writer::join_multi_value_genre(raw, &prefs.multi_value_separator)
     });
     fill("genre", &genre, &existing.genre, &mut tags.genre, true);
+    let label = values.label.as_deref().map(|raw| {
+        crate::services::tag_writer::join_multi_value_label(raw, &prefs.multi_value_separator)
+    });
     fill(
         "label",
-        &values.label,
+        &label,
         &existing.label,
         &mut tags.label,
         prefs.write_label,
@@ -580,7 +583,7 @@ fn mp3_patch(
 }
 
 /// Hash del audio de un MP3: el fichero sin ID3v2 al principio ni ID3v1 al final.
-fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
     let mut audio = bytes;
     if audio.len() >= 10 && audio.starts_with(b"ID3") {
         let size = audio[6..10]
@@ -866,6 +869,24 @@ mod tests {
         assert_eq!(fields, vec!["label"]);
         assert_eq!(meta.genre, None);
         assert_eq!(meta.label.as_deref(), Some("RCA"));
+    }
+
+    /// El separador elegido también vale para el sello del MP3 (`TPUB`).
+    #[test]
+    fn mp3_labels_use_the_chosen_separator() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("t.mp3");
+        std::fs::write(&path, [0xFFu8, 0xFB, 0x90, 0x00]).unwrap();
+        let values = DbValues {
+            label: Some("Label A; Label B".into()),
+            ..Default::default()
+        };
+        let prefs = MetadataPreferences {
+            multi_value_separator: "|".to_string(),
+            ..Default::default()
+        };
+        let (tags, _) = mp3_patch(&values, &path, &prefs).unwrap();
+        assert_eq!(tags.label.as_deref(), Some("Label A|Label B"));
     }
 
     /// #777: el MP3 solo recibe lo que le falta y el audio no cambia.
