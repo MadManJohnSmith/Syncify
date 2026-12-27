@@ -11,7 +11,7 @@
     :class="`seek-bar--${variant}`"
     min="0"
     :max="max"
-    step="0.1"
+    step="1"
     :value="shownValue"
     :disabled="disabled || max <= 0"
     :aria-label="label"

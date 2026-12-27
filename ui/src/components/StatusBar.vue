@@ -68,7 +68,12 @@
       <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-64 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Background Processes</span>
-          <button @click="showSyncPopover = false" class="p-1 hover:bg-elevated rounded">
+          <button
+            type="button"
+            aria-label="Close background processes"
+            @click="showSyncPopover = false"
+            class="p-1 hover:bg-elevated rounded"
+          >
             <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
           </button>
         </div>
@@ -183,8 +188,6 @@ Open Accounts to Sync
           :aria-label="`Network status: ${networkLabel}`"
           aria-haspopup="dialog"
           :aria-expanded="showNetworkPopover"
-          @keydown.enter.prevent="toggleNetworkPopover"
-          @keydown.space.prevent.stop="toggleNetworkPopover"
         >
           <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']" aria-hidden="true"></span>
           <span :class="['network-status__label', isOnline ? 'text-ink-2' : 'text-error']" data-testid="status-bar-network-label">{{ networkLabel }}</span>
@@ -195,7 +198,12 @@ Open Accounts to Sync
           <div v-if="showNetworkPopover" :style="networkPopoverStyle()" class="status-popover absolute z-[160] w-72 max-w-[calc(100vw-1.5rem)] bg-surface border border-line rounded-xl shadow-xl p-4">
             <div class="flex items-center justify-between mb-3">
               <span class="font-medium text-ink">Network Status</span>
-              <button @click="showNetworkPopover = false" class="p-1 hover:bg-elevated rounded">
+              <button
+                type="button"
+                aria-label="Close network status"
+                @click="showNetworkPopover = false"
+                class="p-1 hover:bg-elevated rounded"
+              >
                 <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
               </button>
             </div>
@@ -281,8 +289,9 @@ Open Accounts to Sync
 
       <!-- Title and artist (clickable to expand) -->
       <button
+        type="button"
         @click="openFullscreen"
-        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded lg:hidden"
+        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
         title="Expand player (Fullscreen)"
         data-testid="status-bar-track-info"
       >
@@ -415,8 +424,6 @@ Open Accounts to Sync
       aria-haspopup="dialog"
       :aria-expanded="showStoragePopover"
       data-testid="status-bar-storage"
-      @keydown.enter.prevent="toggleStoragePopover"
-      @keydown.space.prevent.stop="toggleStoragePopover"
     >
       <span class="material-symbols-outlined text-ink-2 text-sm" aria-hidden="true">hard_drive_2</span>
       <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
@@ -437,7 +444,12 @@ Open Accounts to Sync
       <div v-if="showStoragePopover" :class="['status-popover absolute z-[160] right-3 w-72 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Storage Details</span>
-          <button type="button" @click="showStoragePopover = false" class="p-1 hover:bg-elevated rounded">
+          <button
+            type="button"
+            aria-label="Close storage details"
+            @click="showStoragePopover = false"
+            class="p-1 hover:bg-elevated rounded"
+          >
             <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
           </button>
         </div>
