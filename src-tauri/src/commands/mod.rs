@@ -164,6 +164,8 @@ pub use search::*;
 /// P10b (#409): comandos de la búsqueda de catálogo sobre el gateway de #402.
 pub mod catalog_search_commands;
 pub use catalog_search_commands::*;
+pub mod album_editions;
+pub use album_editions::*;
 pub mod full_album;
 pub use full_album::*;
 pub mod full_artist;
