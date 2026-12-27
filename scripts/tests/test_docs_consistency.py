@@ -415,6 +415,38 @@ class CiNarrativeTests(unittest.TestCase):
                         found.append((path.name, step))
         return found
 
+    def test_docs_path_filter_includes_ui_and_rust_code_paths(self):
+        """El filtro `docs` de dorny/paths-filter incluye UI y Rust.
+
+        Las puertas de `docs` validan cifras y rutas citadas contra `ui/**`,
+        `src-tauri/**`, `crates/**` y `Cargo.toml`; omitir cualquiera dejaria
+        que un PR de solo codigo mergeara recuentos desfasados en verde.
+        """
+        workflow = yaml.safe_load(self.ci)
+        changed_steps = ((workflow.get("jobs") or {}).get("changed") or {}).get("steps") or []
+        filter_step = next(
+            (
+                step
+                for step in changed_steps
+                if isinstance(step, dict)
+                and str(step.get("uses") or "").strip().startswith("dorny/paths-filter@")
+            ),
+            None,
+        )
+        self.assertIsNotNone(filter_step, "ci.yml debe mantener el paso dorny/paths-filter")
+        raw_filters = (filter_step.get("with") or {}).get("filters")
+        self.assertIsInstance(raw_filters, str, "dorny/paths-filter debe declarar `with.filters`")
+        parsed_filters = yaml.safe_load(raw_filters)
+        self.assertIsInstance(parsed_filters, dict)
+        docs_patterns = set(parsed_filters.get("docs") or [])
+        required = {"ui/**", "src-tauri/**", "crates/**", "Cargo.toml"}
+        missing = sorted(required - docs_patterns)
+        self.assertEqual(
+            missing,
+            [],
+            f"el filtro `docs` de ci.yml debe cubrir rutas de codigo UI/Rust; faltan: {missing}",
+        )
+
 
 class ReadmeTests(unittest.TestCase):
     """SYNC-AUD-064 and SYNC-AUD-065: the README must describe this tree."""
