@@ -567,13 +567,273 @@ def parse_m3u_file(path: Path) -> List[Dict[str, Any]]:
     return tracks
 
 
+ALLOWED_PLAYLIST_EXTENSIONS = (".json", ".m3u", ".m3u8")
+MAX_PLAYLIST_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+_PROTECTED_UNIX_ROOTS = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/var",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/boot",
+    "/lib",
+)
+
+_PROTECTED_PATH_SUBSTRINGS = (
+    "/.ssh",
+    "/.gnupg",
+    "/.aws",
+    "/.config/autostart",
+    "/.local/bin",
+    ":/windows/",
+    ":/program files",
+)
+
+
+def _is_protected_system_path(path: Path) -> bool:
+    """Return True if path points into a protected OS or credential directory."""
+    path_str = str(path).replace("\\", "/")
+    lower = path_str.lower()
+    in_unix_root = any(
+        path_str == root or path_str.startswith(f"{root}/")
+        for root in _PROTECTED_UNIX_ROOTS
+    ) and not path_str.startswith("/var/home/")
+    if in_unix_root:
+        return True
+    return any(part in lower for part in _PROTECTED_PATH_SUBSTRINGS)
+
+
+def _configured_library_roots_from_db() -> List[Path]:
+    """Read configured library roots from syncify.db if available."""
+    db_path = find_syncify_db()
+    if not db_path:
+        return []
+
+    import sqlite3
+
+    roots: List[Path] = []
+    try:
+        conn = sqlite3.connect(str(db_path))
+        cur = conn.cursor()
+        try:
+            row = cur.execute(
+                "SELECT value FROM settings WHERE key = 'library_roots'"
+            ).fetchone()
+            if row and row[0]:
+                stored = json.loads(row[0])
+                if isinstance(stored, list):
+                    for item in stored:
+                        if isinstance(item, dict) and not item.get("removed", False):
+                            raw = str(item.get("path") or "").strip()
+                            if raw:
+                                roots.append(Path(raw))
+        except Exception:
+            pass
+
+        try:
+            row = cur.execute(
+                "SELECT base_folder FROM folder_settings WHERE id = 1 "
+                "AND base_folder IS NOT NULL AND TRIM(base_folder) != ''"
+            ).fetchone()
+            if row and row[0]:
+                roots.append(Path(str(row[0]).strip()))
+        except Exception:
+            pass
+
+        try:
+            row = cur.execute(
+                "SELECT value FROM settings "
+                "WHERE key IN ('dl_download_path', 'download_dir', 'download_path') "
+                "AND value IS NOT NULL AND TRIM(value) != '' "
+                "ORDER BY CASE key WHEN 'dl_download_path' THEN 1 "
+                "WHEN 'download_dir' THEN 2 ELSE 3 END LIMIT 1"
+            ).fetchone()
+            if row and row[0]:
+                roots.append(Path(str(row[0]).strip()))
+        except Exception:
+            pass
+
+        conn.close()
+    except Exception:
+        return []
+
+    return roots
+
+
+def _get_allowed_playlist_read_directories() -> List[Path]:
+    """Return allowed base directories for local playlist file reads.
+
+    Confined to app data, Music, Downloads, Documents, and configured library roots.
+    """
+    candidates: List[Path] = []
+
+    local_appdata = os.getenv("LOCALAPPDATA")
+    if local_appdata:
+        candidates.append(Path(local_appdata) / "com.syncify.app")
+
+    appdata = os.getenv("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "com.syncify.app")
+
+    xdg_data_home = os.getenv("XDG_DATA_HOME")
+    if xdg_data_home:
+        candidates.append(Path(xdg_data_home) / "com.syncify.app")
+
+    home = Path.home()
+    candidates.extend([
+        home / "Library" / "Application Support" / "com.syncify.app",
+        home / ".local" / "share" / "com.syncify.app",
+        home / "Music",
+        home / "Downloads",
+        home / "Documents",
+    ])
+
+    for env_var in ("XDG_MUSIC_DIR", "XDG_DOWNLOAD_DIR", "XDG_DOCUMENTS_DIR"):
+        env_dir = os.getenv(env_var)
+        if env_dir:
+            candidates.append(Path(env_dir))
+
+    candidates.extend(_configured_library_roots_from_db())
+
+    allowed: List[Path] = []
+    seen = set()
+    for base in candidates:
+        if not base.is_absolute() or _is_protected_system_path(base):
+            continue
+        try:
+            resolved = base.resolve(strict=False)
+        except OSError:
+            continue
+        if _is_protected_system_path(resolved):
+            continue
+        key = str(resolved)
+        if key not in seen:
+            seen.add(key)
+            allowed.append(resolved)
+    return allowed
+
+
+def _looks_like_local_playlist_path(playlist_id: str) -> bool:
+    """Return True if playlist_id looks like a filesystem path rather than a DB ID/name."""
+    if "/" in playlist_id or "\\" in playlist_id:
+        return True
+    return Path(playlist_id).suffix.lower() in ALLOWED_PLAYLIST_EXTENSIONS
+
+
+def _validate_local_playlist_path(
+    path_str: str,
+    allowed_bases: Optional[List[Path]] = None,
+) -> Path:
+    """Validate and canonicalize a local playlist path before opening it.
+
+    Enforces:
+    - Non-empty, non-flag, absolute path
+    - No '..' traversal segments (POSIX or Windows separators)
+    - No hidden files (before or after symlink resolution)
+    - Extension whitelist: .json, .m3u, .m3u8 (case-insensitive, before and after resolution)
+    - No protected system/credential directories
+    - Containment inside allowed base directories after symlink resolution
+    - Existing regular file within MAX_PLAYLIST_FILE_SIZE_BYTES (10 MB)
+    """
+    raw = (path_str or "").strip()
+    if not raw:
+        raise PermissionError("Access denied: playlist path cannot be empty")
+    if raw.startswith("-"):
+        raise PermissionError("Access denied: playlist path cannot start with '-'")
+
+    if any(seg == ".." for seg in re.split(r"[/\\]", raw)):
+        raise PermissionError("Access denied: playlist path cannot contain '..'")
+
+    p = Path(raw)
+    if not p.is_absolute():
+        raise PermissionError("Access denied: playlist path must be absolute")
+
+    if _is_protected_system_path(p):
+        raise PermissionError("Access denied: protected system path is not allowed")
+
+    if not p.name or p.name.startswith("."):
+        raise PermissionError("Access denied: hidden or configuration files cannot be read")
+
+    if p.suffix.lower() not in ALLOWED_PLAYLIST_EXTENSIONS:
+        raise PermissionError(
+            f"Access denied: '{p.suffix or '(none)'}' files cannot be read as playlists. "
+            f"Allowed: {', '.join(ALLOWED_PLAYLIST_EXTENSIONS)}"
+        )
+
+    bases = (
+        [b.resolve(strict=False) for b in allowed_bases if not _is_protected_system_path(b)]
+        if allowed_bases is not None
+        else _get_allowed_playlist_read_directories()
+    )
+    if not bases:
+        raise PermissionError("Access denied: no allowed playlist directories are defined")
+
+    try:
+        if p.is_symlink() or p.exists():
+            lstat = os.lstat(p)
+            if lstat.st_size > MAX_PLAYLIST_FILE_SIZE_BYTES:
+                raise PermissionError(
+                    f"Access denied: playlist file exceeds 10 MB limit ({lstat.st_size} bytes)"
+                )
+    except PermissionError:
+        raise
+    except OSError:
+        pass
+
+    try:
+        resolved = p.resolve(strict=False)
+    except OSError as exc:
+        raise PermissionError(f"Access denied: could not resolve playlist path: {exc}") from exc
+
+    if _is_protected_system_path(resolved):
+        raise PermissionError("Access denied: protected system path is not allowed")
+
+    if not resolved.name or resolved.name.startswith("."):
+        raise PermissionError("Access denied: hidden or configuration files cannot be read")
+
+    if resolved.suffix.lower() not in ALLOWED_PLAYLIST_EXTENSIONS:
+        raise PermissionError(
+            f"Access denied: resolved file '{resolved.suffix or '(none)'}' is not an allowed playlist extension"
+        )
+
+    in_allowed_base = False
+    for base in bases:
+        if resolved != base and resolved.is_relative_to(base):
+            in_allowed_base = True
+            break
+
+    if not in_allowed_base:
+        raise PermissionError(
+            "Access denied: playlist file is outside the allowed directories"
+        )
+
+    if not resolved.exists():
+        raise FileNotFoundError(f"Local playlist file not found: {path_str}")
+
+    if not resolved.is_file():
+        raise PermissionError("Access denied: playlist path must point to a regular file")
+
+    size = resolved.stat().st_size
+    if size > MAX_PLAYLIST_FILE_SIZE_BYTES:
+        raise PermissionError(
+            f"Access denied: playlist file exceeds 10 MB limit ({size} bytes)"
+        )
+
+    return resolved
+
+
 def get_local_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
     """Get tracks from a local file (JSON / M3U / M3U8) or from the local SQLite database."""
     p = Path(playlist_id)
-    if p.is_file():
-        suffix = p.suffix.lower()
+    if _looks_like_local_playlist_path(playlist_id) or p.is_file():
+        safe_path = _validate_local_playlist_path(playlist_id)
+        suffix = safe_path.suffix.lower()
         if suffix == ".json":
-            with open(p, "r", encoding="utf-8") as f:
+            with open(safe_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             raw = data if isinstance(data, list) else data.get("tracks", [])
             tracks = []
@@ -592,7 +852,7 @@ def get_local_playlist_tracks(playlist_id: str) -> List[Dict[str, Any]]:
             return tracks
 
         if suffix in (".m3u", ".m3u8"):
-            return parse_m3u_file(p)
+            return parse_m3u_file(safe_path)
 
     db_path = find_syncify_db()
     if db_path:
@@ -828,16 +1088,18 @@ def classify_playlist_by_isrc(playlist_file: str, target_service: str) -> Dict[s
             f"Supported: {', '.join(ISRC_TARGET_SERVICES)}"
         )
 
-    p = Path(playlist_file)
-    if not p.exists():
-        raise FileNotFoundError(f"Playlist file not found: {playlist_file}")
-
-    if p.suffix.lower() in (".m3u", ".m3u8"):
-        tracks = parse_m3u_file(p)
-    else:
-        with open(p, "r", encoding="utf-8") as f:
+    safe_path = _validate_local_playlist_path(playlist_file)
+    suffix = safe_path.suffix.lower()
+    if suffix in (".m3u", ".m3u8"):
+        tracks = parse_m3u_file(safe_path)
+    elif suffix == ".json":
+        with open(safe_path, "r", encoding="utf-8") as f:
             playlist_data = json.load(f)
         tracks = playlist_data.get("tracks", []) if isinstance(playlist_data, dict) else playlist_data
+    else:
+        raise PermissionError(
+            f"Access denied: unsupported playlist file extension '{suffix or '(none)'}'"
+        )
 
     matchable = []
     unmatchable = []
