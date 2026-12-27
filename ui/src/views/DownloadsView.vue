@@ -329,13 +329,13 @@
                       @move-prev="moveQueuedRow(row, -1, 'prev')"
                       @move-next="moveQueuedRow(row, 1, 'next')"
                     />
-                    <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
+                    <button v-if="row.status === 'complete'" type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
                       <span class="material-symbols-outlined text-[18px]">info</span>
                     </button>
-                    <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId || row.missing" @click.stop="showInFolder(row.trackId)">
+                    <button v-if="row.status === 'complete'" type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId || row.missing" @click.stop="showInFolder(row.trackId)">
                       <span class="material-symbols-outlined text-[18px]">folder_open</span>
                     </button>
-                    <button type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-error" title="Remove from queue" aria-label="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
+                    <button type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-error" title="Remove from queue" aria-label="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
                       <span class="material-symbols-outlined text-[18px]">close</span>
                     </button>
                   </span>

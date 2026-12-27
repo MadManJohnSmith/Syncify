@@ -72,7 +72,7 @@
             label="Close background processes"
             icon="close"
             icon-class="text-ink-2 text-sm"
-            class="p-1 hover:bg-elevated rounded"
+            class="icon-btn-target p-1 hover:bg-elevated rounded"
             @click="showSyncPopover = false"
           />
         </div>
@@ -214,7 +214,7 @@ Open Accounts to Sync
                 label="Close network status"
                 icon="close"
                 icon-class="text-ink-2 text-sm"
-                class="p-1 hover:bg-elevated rounded"
+                class="icon-btn-target p-1 hover:bg-elevated rounded"
                 @click="showNetworkPopover = false"
               />
             </div>
@@ -317,7 +317,7 @@ Open Accounts to Sync
       <div class="flex items-center gap-0.5 shrink-0 lg:hidden">
         <IconButton
           @click="previous"
-          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           label="Previous track"
           icon="skip_previous"
           icon-class="text-[18px]"
@@ -326,7 +326,7 @@ Open Accounts to Sync
         <button
           type="button"
           @click="toggle"
-          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
+          class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
           :title="statusView.label"
           :aria-label="statusView.label"
           :data-status="playbackStatus"
@@ -348,7 +348,7 @@ Open Accounts to Sync
         </button>
         <IconButton
           @click="next"
-          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           label="Next track"
           icon="skip_next"
           icon-class="text-[18px]"
@@ -370,7 +370,7 @@ Open Accounts to Sync
       <button
         type="button"
         @click="toggleSilence"
-        class="status-bar-btn target-min inline-flex items-center justify-center gap-1 rounded hover:bg-elevated transition-colors shrink-0"
+        class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center gap-1 rounded hover:bg-elevated transition-colors shrink-0"
         :class="isSilent ? 'text-warn' : 'text-ink-2 hover:text-ink'"
         :title="isSilent ? 'No sound: click to restore it' : 'Mute'"
         :aria-label="isSilent ? 'Restore sound' : 'Mute'"
@@ -383,7 +383,7 @@ Open Accounts to Sync
       <!-- Explicit button to expand to fullscreen -->
       <IconButton
         @click="openFullscreen"
-        class="status-bar-btn status-bar-expand target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
+        class="icon-btn-target status-bar-btn status-bar-expand target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
         label="Fullscreen"
         icon="open_in_full"
         icon-class="text-[18px]"
@@ -458,7 +458,7 @@ Open Accounts to Sync
             label="Close storage details"
             icon="close"
             icon-class="text-ink-2 text-sm"
-            class="p-1 hover:bg-elevated rounded"
+            class="icon-btn-target p-1 hover:bg-elevated rounded"
             @click="showStoragePopover = false"
           />
         </div>
