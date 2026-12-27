@@ -345,6 +345,7 @@ async fn seed(pool: &SqlitePool, output_dir: &TempDir) -> (i64, i64) {
                 releases: None,
                 genres: None,
                 tags: None,
+                isrcs: None,
             }),
         );
     }
