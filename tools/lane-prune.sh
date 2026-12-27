@@ -72,6 +72,8 @@ has_unexpected_changes() {
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         case "$line" in
+            # Conservado solo para worktrees legados en commits anteriores a la
+            # eliminación de las barras finales de .gitignore.
             "?? .venv"|"?? node_modules"|"?? ui/node_modules") ;;
             *) return 0 ;;
         esac

@@ -261,7 +261,7 @@ pub fn release_title_is_live(title: &str) -> bool {
 
 /// Title reduced to what names the take: no featured credits, no "Remaster" /
 /// "Album Version" qualifiers, no punctuation or case.
-fn comparable_title(title: &str) -> String {
+pub(crate) fn comparable_title(title: &str) -> String {
     let (base, _) = clean_title_and_extract_featured(title);
     let mut kept = String::new();
     let mut segment = String::new();

@@ -102,7 +102,7 @@ describe('SettingsGeneral.vue & PathSelector Integration', () => {
 
   it('#197: the retired db_location viewer is not rendered and is never saved', async () => {
     const wrapper = mount(SettingsGeneral)
-    await new Promise(r => setTimeout(r, 50))
+    await flushPromises()
 
     // Retired in #197 (SB02): the engine manages the DB location itself and
     // the db_location KV had no reader (AJ-01 in the matrix).

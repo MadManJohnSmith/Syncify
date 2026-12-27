@@ -9,6 +9,7 @@ pub mod animated_cover;
 pub mod apple_music;
 pub mod catalog_identity_audit;
 pub mod catalog_identity_repair;
+pub mod catalog_upsert;
 pub mod concurrency_manager;
 pub mod decision_log;
 pub mod deezer;
