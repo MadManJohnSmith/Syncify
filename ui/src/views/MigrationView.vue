@@ -2323,20 +2323,11 @@ function contentSupportedByDestinations(destinations: string[]): string[] {
 }
 
 /** Wire collections (M01) the selected content maps to, in selection order.
- *
- * The playlist mirror has no read of its own — the engine builds destination
- * playlists from the track items the job transferred — so a selection that
- * carries 'playlists' without 'tracks' would start an empty job (the server
- * refuses it, and before that refusal it closed as an empty "completed").
- * Playlists never travel alone: the track favorites read is added here. */
+ * Playlists can be transferred standalone without forcing 'tracks'. */
 const selectedCollections = computed(() => {
-  const collections = selectedContent.value
+  return selectedContent.value
     .map(contentId => MIGRATION_COLLECTION_BY_CONTENT[contentId])
     .filter((collection): collection is string => Boolean(collection))
-  if (collections.includes('playlists') && !collections.includes('tracks')) {
-    collections.unshift('tracks')
-  }
-  return collections
 })
 
 /** Selected content the chosen destinations do not declare (M00 gating). */

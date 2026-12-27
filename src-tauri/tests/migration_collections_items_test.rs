@@ -14,13 +14,15 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
 use syncify_tauri_lib::commands::migration::{
-    pick_remote_album_match, pick_remote_artist_match, resume_migration_job_with_gateway,
-    run_album_collection, run_artist_collection, run_playlist_phase, run_track_collection,
-    AlbumTransferGateway, ArtistTransferGateway, JobPlaylist, MigrationCounters,
-    MigrationSourceAlbum, MigrationSourceArtist, MigrationSourceTrack, RemoteAlbumCandidate,
-    RemoteArtistCandidate, TrackTransferGateway,
+    pick_remote_album_match, pick_remote_artist_match, resolve_standalone_job_playlists,
+    resume_migration_job_with_gateway, run_album_collection, run_artist_collection,
+    run_playlist_phase, run_track_collection, AlbumTransferGateway, ArtistTransferGateway,
+    JobPlaylist, MigrationCounters, MigrationSourceAlbum, MigrationSourceArtist,
+    MigrationSourceTrack, RemoteAlbumCandidate, RemoteArtistCandidate, StandalonePlaylistScope,
+    TrackTransferGateway,
 };
 use syncify_tauri_lib::models::MigrationOptions;
+use syncify_tauri_lib::services::migration_review::TrackMatchGateway;
 use syncify_tauri_lib::services::playlist_migration::ExistingPlaylist;
 use syncify_tauri_lib::sync::playlist_write::{
     FakePlaylistWriteProvider, PlaylistWriteCapabilities,
@@ -612,4 +614,195 @@ async fn resume_accepts_playlist_items_written_after_the_snapshot() {
     .await
     .unwrap();
     assert_eq!(job, ("completed".to_string(), 2, 2));
+}
+
+impl TrackMatchGateway for FakeQobuz {
+    async fn match_track(
+        &self,
+        isrc: Option<&str>,
+        title: &str,
+        artist: &str,
+    ) -> (f64, &'static str, Option<String>, Option<String>) {
+        TrackTransferGateway::match_track(self, isrc, title, artist).await
+    }
+}
+
+/// Standalone playlist transfers resolve selected source playlist tracks
+/// through the existing matcher, preserve order and repeated occurrences, and
+/// mirror playlists without ever calling favorite writes (`write_track`).
+#[tokio::test]
+async fn standalone_playlist_resolution_preserves_order_and_never_writes_favorites() {
+    let pool = setup_test_db().await;
+    let qobuz_service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let qobuz_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, email, is_active) VALUES (?, 'src@qobuz.dev', 1) RETURNING id",
+    )
+    .bind(qobuz_service_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let album_id: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Mix Album') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Mix Artist') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let mut track_db_ids = Vec::new();
+    for (ext_id, title) in [
+        ("qb-t1", "Opening Track"),
+        ("qb-t2", "Unmatched Song"),
+        ("qb-t3", "Closing Track"),
+        ("qb-t4", "Other Playlist Song"),
+    ] {
+        let tid: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, album_id, duration_ms) VALUES (?, ?, 180000) RETURNING id",
+        )
+        .bind(title)
+        .bind(album_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO track_artists (track_id, artist_id) VALUES (?, ?)")
+            .bind(tid)
+            .bind(artist_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, ?, ?)",
+        )
+        .bind(tid)
+        .bind(qobuz_service_id)
+        .bind(ext_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        track_db_ids.push(tid);
+    }
+
+    let selected_pl: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (account_id, external_id, name, source_service) VALUES (?, 'qb-pl-1', 'Road Trip', 'qobuz') RETURNING id",
+    )
+    .bind(qobuz_account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // Order: Opening Track, Unmatched Song, Closing Track, Opening Track (repeated)
+    for (pos, li_id) in [
+        (0, track_db_ids[0]),
+        (1, track_db_ids[1]),
+        (2, track_db_ids[2]),
+        (3, track_db_ids[0]),
+    ] {
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(selected_pl)
+        .bind(li_id)
+        .bind(pos)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let unselected_pl: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (account_id, external_id, name, source_service) VALUES (?, 'qb-pl-2', 'Ignored', 'qobuz') RETURNING id",
+    )
+    .bind(qobuz_account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 0)")
+        .bind(unselected_pl)
+        .bind(track_db_ids[3])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO migration_jobs (id, source_service, destination_service, options, status, collections)
+         VALUES ('standalone-pl-job', 'qobuz', 'spotify', '{}', 'running', '[\"playlists\"]')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut matcher = FakeQobuz::new();
+    matcher
+        .track_matches
+        .insert("Opening Track".into(), "sp-t1".into());
+    matcher
+        .track_matches
+        .insert("Closing Track".into(), "sp-t3".into());
+    matcher
+        .track_matches
+        .insert("Other Playlist Song".into(), "sp-t4".into());
+
+    let selected_ids = vec!["qb-pl-1".to_string()];
+    let scope = StandalonePlaylistScope {
+        job_id: "standalone-pl-job",
+        source_service: "qobuz",
+        source_account_id: Some(qobuz_account),
+        playlist_ids: Some(&selected_ids),
+        destination_service: "spotify",
+        destination_account_id: None,
+    };
+    let (resolved_playlists, cancelled) =
+        resolve_standalone_job_playlists(&pool, &scope, &matcher, &options())
+            .await
+            .expect("standalone playlist resolution should succeed");
+
+    assert!(!cancelled);
+    assert!(
+        matcher.written().is_empty(),
+        "standalone playlist transfer must never mutate destination track favorites"
+    );
+    assert_eq!(resolved_playlists.len(), 1);
+    assert_eq!(resolved_playlists[0].source_id, "qb-pl-1");
+    assert_eq!(resolved_playlists[0].name, "Road Trip");
+    assert_eq!(
+        resolved_playlists[0].dest_ids,
+        vec![
+            "sp-t1".to_string(),
+            "sp-t3".to_string(),
+            "sp-t1".to_string(),
+        ],
+        "source order and repeated occurrences must be preserved while unmatched tracks are omitted"
+    );
+
+    let app = test_app(pool.clone());
+    let provider = FakePlaylistWriteProvider::new();
+    let mut counters = MigrationCounters::default();
+    let recorded = run_playlist_phase(
+        &pool,
+        app.handle(),
+        "standalone-pl-job",
+        "spotify",
+        None,
+        &provider,
+        Vec::new(),
+        resolved_playlists,
+        &options(),
+        &mut counters,
+        0,
+        std::time::Instant::now(),
+    )
+    .await;
+
+    assert_eq!(recorded, 1);
+    assert_eq!((counters.completed, counters.failed), (1, 0));
+    let items = job_items(&pool, "standalone-pl-job").await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].0, "playlist");
+    assert_eq!(items[0].1, "qb-pl-1");
+    assert_eq!(items[0].2, "transferred");
 }

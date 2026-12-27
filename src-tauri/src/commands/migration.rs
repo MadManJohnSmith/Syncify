@@ -1570,7 +1570,7 @@ macro_rules! migration_capability_matrix {
 
 migration_capability_matrix! {
     // Real capability today: every destination receives track favorites
-    // (`DestinationClients::add_favorite`); only Qobuz and Tidal can create
+    // (`DestinationClients::add_favorite`); Qobuz, Tidal, and Spotify can create
     // and fill remote playlists (`supports_playlist_creation`). Album
     // favorites (M01) match on the local mirror's destination-service id
     // (prefetch_local_destination_album_matches) and write through the
@@ -1585,7 +1585,7 @@ migration_capability_matrix! {
     // SoundCloud have neither, and no client exposes an artist search yet.
     ("qobuz", [Tracks, Albums, Artists, Playlists]),
     ("tidal", [Tracks, Albums, Artists, Playlists]),
-    ("spotify", [Tracks, Albums, Artists]),
+    ("spotify", [Tracks, Albums, Artists, Playlists]),
     ("deezer", [Tracks]),
     ("soundcloud", [Tracks]),
     ("apple_music", [Tracks]),
@@ -2443,13 +2443,15 @@ impl DestinationClients {
         self.playlist_provider_name().is_some()
     }
 
-    /// Nombre estático del proveedor para el gateway de PL06. Solo Qobuz y
-    /// Tidal tienen la superficie de escritura de playlists en este árbol.
+    /// Nombre estático del proveedor para el gateway de PL06. Qobuz, Tidal y
+    /// Spotify tienen la superficie de escritura de playlists en este árbol.
     fn playlist_provider_name(&self) -> Option<&'static str> {
         if self.qobuz.is_some() {
             Some("qobuz")
         } else if self.tidal.is_some() {
             Some("tidal")
+        } else if self.spotify.is_some() {
+            Some("spotify")
         } else {
             None
         }
@@ -2463,6 +2465,8 @@ impl DestinationClients {
             let id = client.create_playlist(name, description).await?;
             Ok(id.to_string())
         } else if let Some(ref client) = self.tidal {
+            client.create_playlist(name, description).await
+        } else if let Some(ref client) = self.spotify {
             client.create_playlist(name, description).await
         } else {
             Err(
@@ -2500,6 +2504,12 @@ impl DestinationClients {
             client
                 .add_playlist_tracks(playlist_id, track_ids, false)
                 .await
+        } else if let Some(ref client) = self.spotify {
+            // Spotify accepts at most 100 URIs per POST /playlists/{id}/items.
+            for chunk in track_ids.chunks(DEFAULT_PLAYLIST_MIRROR_CHUNK) {
+                client.add_playlist_items(playlist_id, chunk).await?;
+            }
+            Ok(())
         } else {
             Err(
                 "Destination service client unavailable; remote playlists cannot be filled"
@@ -2539,6 +2549,21 @@ impl DestinationClients {
                     name: playlist.title,
                 }));
                 if fetched == 0 {
+                    break;
+                }
+                offset += fetched as i32;
+            }
+        } else if let Some(ref client) = self.spotify {
+            let mut offset = 0i32;
+            loop {
+                let page = client.get_playlists(offset, 50).await?;
+                let fetched = page.items.len();
+                let has_next = page.next.is_some();
+                directory.extend(page.items.into_iter().map(|playlist| ExistingPlaylist {
+                    playlist_id: playlist.id,
+                    name: playlist.name,
+                }));
+                if fetched == 0 || !has_next {
                     break;
                 }
                 offset += fetched as i32;
@@ -4879,6 +4904,214 @@ async fn fetch_job_destination_playlists(
         .collect())
 }
 
+/// Scope for resolving tracks of standalone source playlists without mutating
+/// destination track favorites.
+#[derive(Debug, Clone)]
+pub struct StandalonePlaylistScope<'a> {
+    pub job_id: &'a str,
+    pub source_service: &'a str,
+    pub source_account_id: Option<i64>,
+    pub playlist_ids: Option<&'a [String]>,
+    pub destination_service: &'a str,
+    pub destination_account_id: Option<i64>,
+}
+
+/// Source playlists and their tracks in playlist order (`p.name`, `pt.position`),
+/// preserving repeated track occurrences for standalone playlist migrations.
+async fn fetch_standalone_source_playlists(
+    db: &sqlx::SqlitePool,
+    source_service: &str,
+    source_account_id: Option<i64>,
+    playlist_ids: Option<&[String]>,
+) -> Result<Vec<(String, String, Vec<MigrationSourceTrack>)>, String> {
+    if let Some(ids) = playlist_ids {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+    }
+
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        r#"SELECT COALESCE(p.external_id, CAST(p.id AS TEXT)) AS playlist_source_id,
+                  p.name AS playlist_name,
+                  ts.service_track_id AS track_external_id,
+                  li.title,
+                  li.artist,
+                  li.album
+           FROM playlists p
+           JOIN playlist_tracks pt ON pt.playlist_id = p.id
+           JOIN library_items li ON li.id = pt.track_id
+           JOIN track_sources ts ON ts.track_id = li.id
+           JOIN services s ON s.id = ts.service_id AND s.name = "#,
+    );
+    query.push_bind(source_service);
+    query.push(" WHERE p.source_service = ");
+    query.push_bind(source_service);
+    if let Some(account_id) = source_account_id {
+        query.push(" AND p.account_id = ").push_bind(account_id);
+    }
+    if let Some(ids) = playlist_ids {
+        query.push(" AND COALESCE(p.external_id, CAST(p.id AS TEXT)) IN (");
+        let mut separated = query.separated(", ");
+        for id in ids {
+            separated.push_bind(id);
+        }
+        query.push(")");
+    }
+    query.push(" ORDER BY p.name COLLATE NOCASE, p.id, pt.position");
+
+    let rows: Vec<(String, String, String, String, String, Option<String>)> = query
+        .build_query_as()
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Failed to load standalone source playlists: {}", e))?;
+
+    let mut ordered_names: Vec<String> = Vec::new();
+    let mut by_name: std::collections::HashMap<String, (String, Vec<MigrationSourceTrack>)> =
+        std::collections::HashMap::new();
+    for (playlist_source_id, name, external_id, title, artist, album) in rows {
+        let entry = by_name.entry(name.clone()).or_insert_with(|| {
+            ordered_names.push(name.clone());
+            (playlist_source_id.clone(), Vec::new())
+        });
+        entry.1.push(MigrationSourceTrack {
+            external_id,
+            title,
+            artist,
+            album,
+            playlist_id: Some(playlist_source_id),
+            playlist_name: Some(name),
+        });
+    }
+
+    Ok(ordered_names
+        .into_iter()
+        .filter_map(|name| {
+            by_name
+                .remove(&name)
+                .map(|(source_id, tracks)| (source_id, name, tracks))
+        })
+        .collect())
+}
+
+/// Resolve destination track IDs for standalone playlist migrations without
+/// calling `DestinationClients::add_favorite` or mutating track favorites.
+///
+/// Reads tracks for the selected `source_playlist_ids` (or all playlists of the
+/// source service/account when `None`), resolves each unique source track
+/// through the existing matcher (`manual/review` -> local mirror -> `gateway`),
+/// and reconstructs `JobPlaylist` entries in source track order.
+pub async fn resolve_standalone_job_playlists<
+    G: crate::services::migration_review::TrackMatchGateway,
+>(
+    db: &sqlx::SqlitePool,
+    scope: &StandalonePlaylistScope<'_>,
+    gateway: &G,
+    options: &MigrationOptions,
+) -> Result<(Vec<JobPlaylist>, bool), String> {
+    let source_playlists = fetch_standalone_source_playlists(
+        db,
+        scope.source_service,
+        scope.source_account_id,
+        scope.playlist_ids,
+    )
+    .await?;
+    if source_playlists.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+
+    let mut seen_tracks = std::collections::HashSet::new();
+    let mut unique_tracks: Vec<MigrationSourceTrack> = Vec::new();
+    for (_, _, tracks) in &source_playlists {
+        for track in tracks {
+            if seen_tracks.insert(track.external_id.clone()) {
+                unique_tracks.push(track.clone());
+            }
+        }
+    }
+
+    let isrc_map = prefetch_isrc_map(db, &unique_tracks).await;
+    let local_matches =
+        prefetch_local_destination_matches(db, scope.destination_service, &unique_tracks).await;
+    let mut manual_matches =
+        prefetch_manual_matches(db, scope.destination_service, scope.destination_account_id).await;
+    let (review_matches, review_skips) =
+        split_decisions(decisions_for_job(db, scope.job_id).await?);
+    manual_matches.extend(review_matches);
+
+    let policy = BatchPolicy::for_destination(scope.destination_service);
+    let mut resolved: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+    for range in policy.batches(unique_tracks.len()) {
+        if migration_job_cancelled(db, scope.job_id).await? {
+            return Ok((Vec::new(), true));
+        }
+        let batch_items = range
+            .map(|index| {
+                let track = &unique_tracks[index];
+                let isrc_map = &isrc_map;
+                let local_matches = &local_matches;
+                let manual_matches = &manual_matches;
+                let review_skips = &review_skips;
+                let retry = &policy.retry;
+                async move {
+                    if review_skips.contains(&track.external_id) {
+                        return Ok((track.external_id.clone(), None));
+                    }
+                    let dest_id = if let Some(dest_id) = manual_matches.get(&track.external_id) {
+                        Some(dest_id.clone())
+                    } else if let Some(dest_id) = local_matches.get(&track.external_id) {
+                        Some(dest_id.clone())
+                    } else {
+                        let (confidence, _method, dest_id, _error) =
+                            retry_track_match(retry, || {
+                                gateway.match_track(
+                                    isrc_map.get(&track.external_id).map(String::as_str),
+                                    &track.title,
+                                    &track.artist,
+                                )
+                            })
+                            .await;
+                        if confidence >= options.match_threshold {
+                            dest_id
+                        } else {
+                            None
+                        }
+                    };
+                    let dest_id = dest_id.filter(|id| !id.trim().is_empty());
+                    Ok::<(String, Option<String>), String>((track.external_id.clone(), dest_id))
+                }
+            })
+            .collect::<Vec<_>>();
+        let outcomes = collect_batch(batch_items, policy.effective_concurrency()).await?;
+        for (source_id, dest_id) in outcomes {
+            if let Some(dest_id) = dest_id {
+                resolved.insert(source_id, dest_id);
+            }
+        }
+    }
+
+    let job_playlists = source_playlists
+        .into_iter()
+        .filter_map(|(source_id, name, tracks)| {
+            let dest_ids: Vec<String> = tracks
+                .into_iter()
+                .filter_map(|track| resolved.get(&track.external_id).cloned())
+                .collect();
+            if dest_ids.is_empty() {
+                None
+            } else {
+                Some(JobPlaylist {
+                    source_id,
+                    name,
+                    dest_ids,
+                })
+            }
+        })
+        .collect();
+
+    Ok((job_playlists, false))
+}
+
 /// Same-service transfers cannot use the service-wide source mirror: it mixes
 /// accounts, including their playlists, so both ends must be explicit and distinct.
 fn validate_migration_account_pair(
@@ -4958,9 +5191,9 @@ async fn resolve_migration_account(
 /// when the UI is stale or bypassed (the M00 rule, now per collection).
 /// Returns the deduplicated requested collections, empty for the legacy call.
 ///
-/// It also gates the combinations the matrix cannot see: `playlists` has no
-/// source read of its own (the mirror joins the job's transferred track
-/// items), so it is only startable next to `tracks`. See the check below.
+/// Standalone `playlists` requests are supported without `tracks`: the engine
+/// resolves source playlist tracks directly without mutating destination track
+/// favorites.
 fn validate_requested_collections(
     destination_service: &str,
     collections: Option<&[String]>,
@@ -4985,23 +5218,6 @@ fn validate_requested_collections(
     }
     if requested.is_empty() {
         return Err("The migration must request at least one collection".to_string());
-    }
-    // The playlist mirror has no read of its own: it joins the job's
-    // transferred track items back to the source playlists named in
-    // `source_playlist_ids` (`fetch_job_destination_playlists`). A request
-    // asking for `playlists` without `tracks` carries no source read, so the
-    // job starts with `total_items = 0`, mirrors nothing and used to close as
-    // an empty "completed" — BD-4's failure mode on a route the wizard shows.
-    // The wizard computes the same rule when it builds the request (it adds
-    // `tracks` to a playlists selection); this is the invariant that holds
-    // for any caller, stale UI included.
-    if requested.contains(&MigrationCollection::Playlists)
-        && !requested.contains(&MigrationCollection::Tracks)
-    {
-        return Err(
-            "The 'playlists' collection cannot run on its own: destination playlists are mirrored from the job's transferred track favorites and from the source playlists it selects, so the migration must also request 'tracks'; the migration was not started"
-                .to_string(),
-        );
     }
     Ok(requested)
 }
@@ -5346,6 +5562,7 @@ pub async fn start_migration<R: tauri::Runtime>(
     // Each mirrored playlist is also recorded as a `kind = 'playlist'` item
     // (#873), which is why the closing total can exceed the snapshot's.
     let mut closing_total = total_items;
+    let mut playlist_cancelled = false;
     if options.create_playlists && !cancelled && !album_cancelled && !artist_cancelled {
         if !clients.supports_playlist_creation() {
             tracing::info!(
@@ -5375,9 +5592,9 @@ pub async fn start_migration<R: tauri::Runtime>(
             };
 
             if let Some(directory) = directory {
-                match fetch_job_destination_playlists(&state.db, &job_id).await {
-                    Ok(playlists) => {
-                        if let Some(service_name) = clients.playlist_provider_name() {
+                let job_playlists = if tracks_requested {
+                    match fetch_job_destination_playlists(&state.db, &job_id).await {
+                        Ok(playlists) => {
                             let source_ids = fetch_job_playlist_source_ids(&state.db, &job_id)
                                 .await
                                 .unwrap_or_else(|error| {
@@ -5388,42 +5605,79 @@ pub async fn start_migration<R: tauri::Runtime>(
                                     );
                                     std::collections::HashMap::new()
                                 });
-                            let job_playlists: Vec<JobPlaylist> = playlists
-                                .into_iter()
-                                .map(|(name, dest_ids)| JobPlaylist {
-                                    source_id: source_ids
-                                        .get(&name)
-                                        .cloned()
-                                        .unwrap_or_else(|| name.clone()),
-                                    name,
-                                    dest_ids,
-                                })
-                                .collect();
-                            let provider = DestinationPlaylistProvider::new(&clients, service_name);
-                            closing_total += run_playlist_phase(
-                                &state.db,
-                                &app,
-                                &job_id,
-                                &destination_service,
-                                effective_destination,
-                                &provider,
-                                directory,
-                                job_playlists,
-                                &options,
-                                &mut counters,
-                                total_items,
-                                started_at,
+                            Some(
+                                playlists
+                                    .into_iter()
+                                    .map(|(name, dest_ids)| JobPlaylist {
+                                        source_id: source_ids
+                                            .get(&name)
+                                            .cloned()
+                                            .unwrap_or_else(|| name.clone()),
+                                        name,
+                                        dest_ids,
+                                    })
+                                    .collect::<Vec<JobPlaylist>>(),
                             )
-                            .await;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "Migration {}: could not collect source playlists for the destination mirror: {}",
+                                job_id,
+                                e
+                            );
+                            None
                         }
                     }
-                    Err(e) => {
-                        tracing::warn!(
-                            "Migration {}: could not collect source playlists for the destination mirror: {}",
-                            job_id,
-                            e
-                        );
+                } else {
+                    let scope = StandalonePlaylistScope {
+                        job_id: &job_id,
+                        source_service: &source_service,
+                        source_account_id,
+                        playlist_ids: playlist_ids.as_deref(),
+                        destination_service: &destination_service,
+                        destination_account_id: effective_destination,
+                    };
+                    match resolve_standalone_job_playlists(&state.db, &scope, &clients, &options)
+                        .await
+                    {
+                        Ok((playlists, was_cancelled)) => {
+                            playlist_cancelled = was_cancelled;
+                            if was_cancelled {
+                                None
+                            } else {
+                                Some(playlists)
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "Migration {}: could not resolve standalone source playlists for the destination mirror: {}",
+                                job_id,
+                                e
+                            );
+                            None
+                        }
                     }
+                };
+
+                if let (Some(job_playlists), Some(service_name)) =
+                    (job_playlists, clients.playlist_provider_name())
+                {
+                    let provider = DestinationPlaylistProvider::new(&clients, service_name);
+                    closing_total += run_playlist_phase(
+                        &state.db,
+                        &app,
+                        &job_id,
+                        &destination_service,
+                        effective_destination,
+                        &provider,
+                        directory,
+                        job_playlists,
+                        &options,
+                        &mut counters,
+                        total_items,
+                        started_at,
+                    )
+                    .await;
                 }
             }
         }
@@ -5432,7 +5686,7 @@ pub async fn start_migration<R: tauri::Runtime>(
     // Close the job with the status it really ended in: a job the user
     // cancelled stopped early, so writing 'completed' here would claim a
     // transfer that never finished (and the UI would show it as finished).
-    let cancelled = cancelled || album_cancelled || artist_cancelled;
+    let cancelled = cancelled || album_cancelled || artist_cancelled || playlist_cancelled;
     let processed = counters.processed();
     let requested_status = if cancelled { "cancelled" } else { "completed" };
     let final_status = close_migration_job(
@@ -6962,16 +7216,21 @@ mod migration_tests {
             create_playlists: true,
             ..Default::default()
         };
+        assert!(validate_migration_options_supported("qobuz", &with_playlists).is_ok());
+        assert!(validate_migration_options_supported("tidal", &with_playlists).is_ok());
+        assert!(validate_migration_options_supported("spotify", &with_playlists).is_ok());
         assert!(
-            validate_migration_options_supported("spotify", &with_playlists).is_err(),
-            "spotify must not start a playlist transfer"
+            validate_migration_options_supported("deezer", &with_playlists).is_err(),
+            "deezer must not start a playlist transfer before Phase 2"
         );
         assert!(
             validate_migration_options_supported("soundcloud", &with_playlists).is_err(),
-            "soundcloud must not start a playlist transfer"
+            "soundcloud must not start a playlist transfer before Phase 2"
         );
-        assert!(validate_migration_options_supported("qobuz", &with_playlists).is_ok());
-        assert!(validate_migration_options_supported("tidal", &with_playlists).is_ok());
+        assert!(
+            validate_migration_options_supported("apple_music", &with_playlists).is_err(),
+            "apple_music must not start a playlist transfer before Phase 2"
+        );
         assert!(
             validate_migration_options_supported("napster", &with_playlists).is_err(),
             "an unknown destination declares nothing and starts nothing"
@@ -6981,6 +7240,7 @@ mod migration_tests {
             create_playlists: false,
             ..Default::default()
         };
+        assert!(validate_migration_options_supported("deezer", &favorites_only).is_ok());
         assert!(validate_migration_options_supported("spotify", &favorites_only).is_ok());
     }
 
@@ -8227,5 +8487,315 @@ mod migration_tests {
                 assert!(!msg.contains("11"), "leaked numeric id: {msg}");
             }
         }
+    }
+
+    #[test]
+    fn validate_requested_collections_allows_standalone_playlists_and_enforces_phase2_gates() {
+        for supported in ["qobuz", "tidal", "spotify"] {
+            let parsed =
+                validate_requested_collections(supported, Some(&["playlists".to_string()]))
+                    .unwrap_or_else(|e| {
+                        panic!("{supported} should allow standalone playlists: {e}")
+                    });
+            assert_eq!(parsed, vec![MigrationCollection::Playlists]);
+        }
+        for phase2 in ["deezer", "soundcloud", "apple_music"] {
+            let err = validate_requested_collections(phase2, Some(&["playlists".to_string()]))
+                .expect_err(&format!("{phase2} must reject playlists until Phase 2"));
+            assert!(
+                err.contains("does not support") && err.contains("playlists"),
+                "unexpected error for {phase2}: {err}"
+            );
+        }
+    }
+
+    /// Minimal loopback HTTP responder for Spotify playlist write/list tests.
+    async fn spawn_spotify_mock<F>(handler: F) -> (String, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = std::sync::Arc::new(handler);
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let handler = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_length = 0usize;
+                    loop {
+                        let n = match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let headers_str = String::from_utf8_lossy(&buf[..pos]);
+                                for line in headers_str.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.eq_ignore_ascii_case("content-length") {
+                                            content_length = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if buf.len() >= end + content_length {
+                                break;
+                            }
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    let head = String::from_utf8_lossy(&buf[..end]);
+                    let first_line = head.lines().next().unwrap_or_default();
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default();
+                    let path = parts.next().unwrap_or_default();
+                    let body = String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
+                    let (status, resp_body) = handler(method, path, &body);
+                    let response = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn spotify_destination_clients_create_and_chunk_playlist_items_above_100() {
+        let recorded_creates =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let recorded_batches =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let creates_ref = std::sync::Arc::clone(&recorded_creates);
+        let batches_ref = std::sync::Arc::clone(&recorded_batches);
+
+        let (base, server) = spawn_spotify_mock(move |method, path, body| {
+            if method == "POST" && path == "/me/playlists" {
+                let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+                creates_ref.lock().unwrap().push(parsed);
+                (201, r#"{"id":"sp-pl-created"}"#.to_string())
+            } else if method == "POST" && path == "/playlists/sp-pl-created/items" {
+                let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+                let uris = parsed["uris"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect();
+                batches_ref.lock().unwrap().push(uris);
+                (201, r#"{"snapshot_id":"snap-1"}"#.to_string())
+            } else {
+                (404, r#"{"error":"unexpected"}"#.to_string())
+            }
+        })
+        .await;
+
+        let client = crate::services::SpotifyClient::new("test-token".to_string(), None, i64::MAX)
+            .with_api_base(base);
+        let clients = DestinationClients {
+            account_id: Some(7),
+            qobuz: None,
+            tidal: None,
+            spotify: Some(client),
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+
+        assert!(clients.supports_playlist_creation());
+        assert_eq!(clients.playlist_provider_name(), Some("spotify"));
+
+        let playlist_id = clients
+            .create_playlist("Long Road Trip", "Weekend mix")
+            .await
+            .expect("spotify create_playlist should succeed");
+        assert_eq!(playlist_id, "sp-pl-created");
+
+        let track_ids: Vec<String> = (1..=205).map(|i| format!("trk-{i}")).collect();
+        clients
+            .add_playlist_tracks(&playlist_id, &track_ids)
+            .await
+            .expect("spotify add_playlist_tracks should chunk >100 items");
+
+        server.abort();
+
+        let creates = recorded_creates.lock().unwrap();
+        assert_eq!(creates.len(), 1);
+        assert_eq!(creates[0]["name"], "Long Road Trip");
+        assert_eq!(creates[0]["public"], false);
+
+        let batches = recorded_batches.lock().unwrap();
+        let sizes: Vec<usize> = batches.iter().map(Vec::len).collect();
+        assert_eq!(sizes, vec![100, 100, 5]);
+        assert_eq!(batches[0][0], "spotify:track:trk-1");
+        assert_eq!(batches[0][99], "spotify:track:trk-100");
+        assert_eq!(batches[1][0], "spotify:track:trk-101");
+        assert_eq!(batches[2][4], "spotify:track:trk-205");
+    }
+
+    #[tokio::test]
+    async fn spotify_destination_clients_playlist_directory_paginates_and_supports_merge_existing()
+    {
+        let created_names = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let added_targets =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<String>)>::new()));
+        let created_ref = std::sync::Arc::clone(&created_names);
+        let added_ref = std::sync::Arc::clone(&added_targets);
+
+        let (base, server) = spawn_spotify_mock(move |method, path, body| {
+            if method == "GET" && path == "/me/playlists?offset=0&limit=50" {
+                (
+                    200,
+                    r#"{"items":[{"id":"sp-existing-1","name":"Chill Vibes"}],"next":"http://next-page","total":2}"#
+                        .to_string(),
+                )
+            } else if method == "GET" && path == "/me/playlists?offset=1&limit=50" {
+                (
+                    200,
+                    r#"{"items":[{"id":"sp-existing-2","name":"Workout"}],"next":null,"total":2}"#
+                        .to_string(),
+                )
+            } else if method == "POST" && path == "/me/playlists" {
+                let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+                created_ref
+                    .lock()
+                    .unwrap()
+                    .push(parsed["name"].as_str().unwrap().to_string());
+                (201, r#"{"id":"sp-new-1"}"#.to_string())
+            } else if method == "POST" && path.starts_with("/playlists/") && path.ends_with("/items")
+            {
+                let pid = path
+                    .trim_start_matches("/playlists/")
+                    .trim_end_matches("/items")
+                    .to_string();
+                let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+                let uris = parsed["uris"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect();
+                added_ref.lock().unwrap().push((pid, uris));
+                (201, r#"{"snapshot_id":"snap-2"}"#.to_string())
+            } else {
+                (404, format!(r#"{{"error":"unexpected {method} {path}"}}"#))
+            }
+        })
+        .await;
+
+        let client = crate::services::SpotifyClient::new("test-token".to_string(), None, i64::MAX)
+            .with_api_base(base);
+        let clients = DestinationClients {
+            account_id: Some(8),
+            qobuz: None,
+            tidal: None,
+            spotify: Some(client),
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+
+        let directory = clients
+            .playlist_directory()
+            .await
+            .expect("spotify playlist_directory should paginate");
+        assert_eq!(
+            directory,
+            vec![
+                ExistingPlaylist {
+                    playlist_id: "sp-existing-1".to_string(),
+                    name: "Chill Vibes".to_string(),
+                },
+                ExistingPlaylist {
+                    playlist_id: "sp-existing-2".to_string(),
+                    name: "Workout".to_string(),
+                },
+            ]
+        );
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO migration_jobs (id, source_service, destination_service, options, status) VALUES ('sp-merge-job', 'qobuz', 'spotify', '{}', 'running')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let app = tauri::test::mock_app();
+        let provider = DestinationPlaylistProvider::new(&clients, "spotify");
+        let mut counters = MigrationCounters::default();
+        let options = MigrationOptions {
+            create_playlists: true,
+            merge_existing: true,
+            ..Default::default()
+        };
+        let recorded = run_playlist_phase(
+            &db,
+            app.handle(),
+            "sp-merge-job",
+            "spotify",
+            Some(8),
+            &provider,
+            directory,
+            vec![
+                JobPlaylist {
+                    source_id: "qb-pl-1".to_string(),
+                    name: "chill vibes".to_string(),
+                    dest_ids: vec!["sp-t1".to_string(), "sp-t2".to_string()],
+                },
+                JobPlaylist {
+                    source_id: "qb-pl-2".to_string(),
+                    name: "Brand New".to_string(),
+                    dest_ids: vec!["sp-t3".to_string()],
+                },
+            ],
+            &options,
+            &mut counters,
+            0,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        server.abort();
+
+        assert_eq!(recorded, 2);
+        assert_eq!((counters.completed, counters.failed), (2, 0));
+        assert_eq!(
+            *created_names.lock().unwrap(),
+            vec!["Brand New".to_string()],
+            "existing playlist must be merged instead of duplicated"
+        );
+        assert_eq!(
+            *added_targets.lock().unwrap(),
+            vec![
+                (
+                    "sp-existing-1".to_string(),
+                    vec![
+                        "spotify:track:sp-t1".to_string(),
+                        "spotify:track:sp-t2".to_string(),
+                    ],
+                ),
+                (
+                    "sp-new-1".to_string(),
+                    vec!["spotify:track:sp-t3".to_string()],
+                ),
+            ]
+        );
     }
 }

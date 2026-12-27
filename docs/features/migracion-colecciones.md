@@ -24,7 +24,8 @@ destino; esta página dice qué hace el motor con ellas y qué no hace todavía.
   petición por elemento no resuelto, sobre el cliente existente y su límite de
   peticiones.
 - **Playlists.** Se crean en el destino con sus pistas en el orden del origen
-  (solo Qobuz y Tidal escriben playlists).
+  (Qobuz, Tidal y Spotify escriben playlists) y pueden transferirse de forma
+  independiente sin incluir pistas favoritas.
 
 ## Lo que la migración todavía no hace
 
@@ -34,10 +35,9 @@ destino; esta página dice qué hace el motor con ellas y qué no hace todavía.
 | Qobuz | artistas | Solo nombre exacto normalizado; homónimos no se distinguen. |
 | Tidal | álbumes, artistas | Sin búsqueda remota: solo resuelve lo que el espejo local ya conoce. El cliente no expone búsqueda de álbumes ni de artistas. |
 | Spotify, Deezer, SoundCloud, Apple Music | álbumes, artistas | Igual que Tidal: solo espejo local. |
-| Spotify, Deezer, SoundCloud, Apple Music | playlists | No se crean playlists remotas. |
-| Todos | playlists | Solo se replican las playlists con al menos una pista transferida; una playlist sin pistas no deja fila. |
+| Deezer, SoundCloud, Apple Music | playlists | No se crean playlists remotas. |
+| Todos | playlists | Solo se replican las playlists con al menos una pista transferida o emparejada; una playlist sin pistas no deja fila. |
 | Todos | playlists | «Reintentar» no vuelve a ejecutar una playlist fallida: el ítem queda `failed` con su error. |
-| Todos | playlists | Las playlists no viajan solas: exigen `tracks` en la misma petición. |
 | Todos | vista previa y resumen | La vista previa sigue contando solo pistas; el resumen final no desglosa por colección. |
 | Todos | álbumes, artistas | La lectura de origen sale del espejo de favoritos: un favorito que nunca se sincronizó no se migra. |
 
