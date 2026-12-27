@@ -707,6 +707,14 @@ impl PlayerState {
             self.open_target_once(app, cache, db, target.clone(), autoplay, volume)
         })
         .await;
+        if result.is_ok() && autoplay {
+            let db_clone = db.clone();
+            let target_clone = target.clone();
+            tauri::async_runtime::spawn(async move {
+                crate::services::scrobbler::send_now_playing_for_target(&db_clone, &target_clone)
+                    .await;
+            });
+        }
         if let Err(error) = &result {
             if !is_replaced_load(error) {
                 self.rearm_end_of_loaded_track();
