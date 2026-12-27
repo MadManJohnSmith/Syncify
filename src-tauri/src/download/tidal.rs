@@ -412,12 +412,10 @@ impl TidalOrchestratorExt for TidalDownloader {
                 )
             {
                 (info.bits_per_sample as i32, info.sample_rate as f64)
-            } else if let Ok(tag) = metaflac::Tag::read_from_path(&output_path) {
-                if let Some(info) = tag.get_streaminfo() {
-                    (info.bits_per_sample as i32, info.sample_rate as f64)
-                } else {
-                    (stream_res.bit_depth as i32, stream_res.sample_rate)
-                }
+            } else if let Some(info) =
+                crate::download::file_io::read_flac_streaminfo(&output_path).await
+            {
+                info
             } else {
                 (stream_res.bit_depth as i32, stream_res.sample_rate)
             }
