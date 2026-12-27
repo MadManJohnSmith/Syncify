@@ -8,7 +8,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any
+from typing import Any
 
 
 class DeezerAuth:
@@ -21,16 +21,16 @@ class DeezerAuth:
     
     DEEZER_URL = "https://www.deezer.com/login"
     
-    def __init__(self, credentials_file: Optional[Path] = None, verbose: bool = False):
+    def __init__(self, credentials_file: Path | None = None, verbose: bool = False):
         self.credentials_file = credentials_file
         self.verbose = verbose
-        self._arl: Optional[str] = None
+        self._arl: str | None = None
     
     def _log(self, message: str):
         if self.verbose:
             print(f"[Deezer Auth] {message}", flush=True)
     
-    def get_stored_arl(self) -> Optional[str]:
+    def get_stored_arl(self) -> str | None:
         """Get stored ARL from memory."""
         return self._arl
     
@@ -49,7 +49,7 @@ class DeezerAuth:
         self._arl = None
         if self.credentials_file and self.credentials_file.exists():
             try:
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
                 
                 if "deezer" in cache:
@@ -64,7 +64,7 @@ class DeezerAuth:
                 return False
         return True
     
-    async def login_with_browser(self, timeout_seconds: int = 300) -> Tuple[bool, str]:
+    async def login_with_browser(self, timeout_seconds: int = 300) -> tuple[bool, str]:
         """
         Open browser for user to log in and capture the ARL cookie.
         
@@ -172,7 +172,7 @@ class DeezerAuth:
         
         return False, "Unknown error"
     
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         """Get current Deezer connection status."""
         arl = self.get_stored_arl()
         
@@ -195,17 +195,12 @@ def deezer_login() -> dict:
     """Start Deezer browser login flow."""
     auth = DeezerAuth(verbose=True)
     
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        success, result = loop.run_until_complete(auth.login_with_browser())
-        return {
-            "status": "success" if success else "error",
-            "message": "Successfully connected to Deezer" if success else result,
-            "arl": result if success else None,
-        }
-    finally:
-        loop.close()
+    success, result = asyncio.run(auth.login_with_browser())
+    return {
+        "status": "success" if success else "error",
+        "message": "Successfully connected to Deezer" if success else result,
+        "arl": result if success else None,
+    }
 
 
 def deezer_status() -> dict:

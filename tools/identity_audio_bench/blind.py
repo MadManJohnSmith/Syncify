@@ -20,7 +20,7 @@ DEFAULT_BLIND_SALT = "identity-audio-bench/blind/v1"
 
 def blind_id(pair_id: str, salt: str = DEFAULT_BLIND_SALT) -> str:
     """Id opaco estable; el salt es separación de dominio, no un secreto."""
-    material = f"{salt}\0{pair_id}".encode("utf-8")
+    material = f"{salt}\0{pair_id}".encode()
     return hashlib.sha256(material).hexdigest()[:12]
 
 

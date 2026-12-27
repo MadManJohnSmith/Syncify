@@ -414,7 +414,18 @@ pub async fn reconcile_downloads_from_storage(
     state: State<'_, AppState>,
     music_dir_override: Option<String>,
 ) -> Result<StorageReconciliationResult, String> {
-    perform_reconcile_downloads_from_storage(&state.db, music_dir_override).await
+    // Storage reconciliation performs filesystem walking, hashing, and media metadata inspection.
+    // Run the complete operation on Tokio's blocking pool so those calls cannot starve IPC workers.
+    let db = state.db.clone();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        runtime.block_on(perform_reconcile_downloads_from_storage(
+            &db,
+            music_dir_override,
+        ))
+    })
+    .await
+    .map_err(|e| format!("Storage reconciliation worker failed: {}", e))?
 }
 
 #[cfg(test)]

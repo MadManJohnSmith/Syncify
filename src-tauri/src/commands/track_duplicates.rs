@@ -38,10 +38,10 @@ use crate::commands::library_query::{DOWNLOAD_QUALITY_SQL, DOWNLOAD_STATUS_SQL};
 use crate::services::identity_duplicates::{
     find_merge_groups, find_same_song_groups, without_identity_overlap, MergeGroup,
 };
+use crate::services::library_values::canonical_isrc;
 use crate::services::track_duplicates::{
     self, DismissalGroup, DuplicateCluster, TrackDuplicateDismissal, TrackMerge, TrackMergeError,
 };
-use crate::services::track_identity::normalize_isrc;
 
 /// Fuente de una pista con la calidad que declara el proveedor.
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -550,12 +550,6 @@ fn number_diff<T: ToString>(
         source.map(|value| value.to_string()),
         target.map(|value| value.to_string()),
     )
-}
-
-/// ISRC canónico para comparar: dos formas del mismo código no son un cambio
-/// de identidad. Vacío después de normalizar es ausencia, no un valor.
-fn canonical_isrc(raw: Option<&str>) -> Option<String> {
-    raw.map(normalize_isrc).filter(|value| !value.is_empty())
 }
 
 /// Diff campo a campo entre dos pistas del mismo clúster. Un par que no

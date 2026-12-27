@@ -355,7 +355,7 @@ describe('LibraryAlbumsView error and empty states', () => {
     });
 
     it('shows filtered empty state for dropdown or text filters and clears all filters in one click', async () => {
-        const queries: any[] = [];
+        const queries: Array<{ text: string | null; coverage: string[] }> = [];
         mockInvoke((cmd, args) => {
             if (cmd === 'query_library_albums') {
                 const q = args?.query as { text: string | null; coverage: string[] };

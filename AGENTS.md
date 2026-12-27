@@ -37,20 +37,23 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basen
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
-cargo nextest run --workspace --locked --no-fail-fast   # 41 objetivos de test: recuento real
+cargo nextest run --workspace --locked --no-fail-fast   # 26 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 294 ficheros de test UI
-npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
-ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
-.venv/bin/python -m unittest discover -s scripts/tests                    # 369 tests (2 skipped)
+npm --prefix ui run build && npm --prefix ui run test:run                  # 295 ficheros de test UI
+npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): Vue + @eslint/js + typescript-eslint, tope 770 avisos
+ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
+.venv/bin/python -m unittest discover -s scripts/tests                    # 371 tests (2 skipped)
 
 ```
 
-Los ficheros de `src-tauri/tests/` no son binarios sueltos: son módulos de las
-suites de `src-tauri/tests/suites/`. Un fichero nuevo se declara en una; para
-correr uno solo: `cargo nextest run -p syncify-tauri -E 'test(/^mi_test::/)'`
-(`src-tauri/tests/README.md`).
+Los ficheros de `src-tauri/tests/` (y los crates con múltiples tests de
+integración bajo `crates/*/tests/`) no son binarios sueltos: son módulos de
+suites en `tests/suites/`. Un fichero nuevo se declara en su suite; para correr
+uno solo: `cargo nextest run -p syncify-tauri -E 'test(/^mi_test::/)'`
+(`src-tauri/tests/README.md`). Para marcar tests lentos igual que en CI
+(`.config/nextest.toml`), pasa `--profile ci`:
+`cargo nextest run --workspace --locked --profile ci --no-fail-fast`.
 
 Todo corre sin red salvo los 15 tests `#[ignore]`, que necesitan servicios reales.
 No los des-ignores en CI ni añadas `--skip`. La pata Ubuntu del CI lo comprueba:

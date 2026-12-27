@@ -3,6 +3,12 @@ name = "syncify-flac-writer"
 version = "0.1.0"
 edition = "2021"
 description = "Non-destructive FLAC VorbisComments and METADATA_BLOCK_PICTURE writer with animated WebP preservation for Syncify"
+# Las pruebas de `tests/` se agrupan en una suite (`tests/suites/flac_writer.rs`).
+autotests = false
+
+[[test]]
+name = "flac_writer"
+path = "tests/suites/flac_writer.rs"
 
 [dependencies]
 metaflac = "0.2"

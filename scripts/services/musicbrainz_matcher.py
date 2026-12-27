@@ -5,7 +5,6 @@ Provides ISRC-based and fuzzy metadata matching for enriching track metadata.
 """
 
 from dataclasses import dataclass
-from typing import Optional, List
 
 try:
     import musicbrainzngs
@@ -21,13 +20,13 @@ class MBRecording:
     id: str  # MusicBrainz recording ID
     title: str
     artist: str
-    artist_id: Optional[str] = None
-    album: Optional[str] = None
-    album_id: Optional[str] = None
-    release_date: Optional[str] = None
-    genres: List[str] = None
-    isrc: Optional[str] = None
-    duration_ms: Optional[int] = None
+    artist_id: str | None = None
+    album: str | None = None
+    album_id: str | None = None
+    release_date: str | None = None
+    genres: list[str] = None
+    isrc: str | None = None
+    duration_ms: int | None = None
     score: int = 0  # Match confidence score (0-100)
     
     def __post_init__(self):
@@ -59,7 +58,7 @@ class MusicBrainzMatcher:
             )
             self._initialized = True
     
-    def match_by_isrc(self, isrc: str) -> Optional[MBRecording]:
+    def match_by_isrc(self, isrc: str) -> MBRecording | None:
         """Match a track by its ISRC.
         
         This is the most accurate matching method.
@@ -143,9 +142,9 @@ class MusicBrainzMatcher:
         self,
         title: str,
         artist: str,
-        album: Optional[str] = None,
+        album: str | None = None,
         limit: int = 5
-    ) -> List[MBRecording]:
+    ) -> list[MBRecording]:
         """Fuzzy match by metadata (title, artist, album)."""
         if not MUSICBRAINZ_AVAILABLE:
             return []
@@ -217,7 +216,7 @@ class MusicBrainzMatcher:
             self._log(f"Error: {e}")
             return []
     
-    def get_recording_details(self, recording_id: str) -> Optional[MBRecording]:
+    def get_recording_details(self, recording_id: str) -> MBRecording | None:
         """Get full details for a recording by ID."""
         if not MUSICBRAINZ_AVAILABLE:
             return None
@@ -284,9 +283,9 @@ class MusicBrainzMatcher:
         self,
         title: str,
         artist: str,
-        isrc: Optional[str] = None,
-        album: Optional[str] = None
-    ) -> Optional[MBRecording]:
+        isrc: str | None = None,
+        album: str | None = None
+    ) -> MBRecording | None:
         """Enrich track metadata using best available method.
         
         Priority:

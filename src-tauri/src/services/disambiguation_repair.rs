@@ -46,6 +46,9 @@ pub struct DisambiguationRepairReport {
     pub errors: Vec<String>,
     pub applied_actions: Vec<String>,
     pub rollback_state: Option<String>,
+    /// #885: true when execution stopped early between tracks after a cancel request.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Compute SHA-256 hash of a file
@@ -148,6 +151,7 @@ impl PlanCancellation {
 }
 
 static PLAN_CANCELLATION: PlanCancellation = PlanCancellation::new();
+static EXECUTION_CANCELLATION: PlanCancellation = PlanCancellation::new();
 
 /// Mensaje con el que termina un plan cancelado.
 pub const PLAN_CANCELLED: &str = "Cancelled: the repair plan was stopped";
@@ -157,18 +161,69 @@ pub fn cancel_disambiguation_plan() {
     PLAN_CANCELLATION.cancel();
 }
 
+/// #885: pide parar la ejecución de reparación en curso antes de la siguiente pista.
+pub fn cancel_disambiguation_repair() {
+    EXECUTION_CANCELLATION.cancel();
+}
+
+/// #885: emite progreso por elemento para las fases «plan» y «execute».
+fn emit_disambiguation_repair_progress(
+    app: Option<&tauri::AppHandle>,
+    phase: &str,
+    current: usize,
+    total: usize,
+    cancelled: bool,
+) {
+    use tauri::Emitter;
+    if let Some(app) = app {
+        let _ = app.emit(
+            "disambiguation-repair-progress",
+            serde_json::json!({
+                "phase": phase,
+                "current": current,
+                "total": total,
+                "cancelled": cancelled,
+            }),
+        );
+    }
+}
+
 /// Build dry-run repair plan without altering filesystem or database
 pub async fn plan_disambiguation_repair(
     db: &SqlitePool,
 ) -> Result<DisambiguationRepairReport, String> {
+    plan_disambiguation_repair_with_app(db, None).await
+}
+
+/// Build dry-run repair plan, emitting `disambiguation-repair-progress` when `app` is provided.
+pub async fn plan_disambiguation_repair_with_app(
+    db: &SqlitePool,
+    app: Option<&tauri::AppHandle>,
+) -> Result<DisambiguationRepairReport, String> {
     let run = PLAN_CANCELLATION.start();
-    plan_disambiguation_repair_with(db, || PLAN_CANCELLATION.is_cancelled(run)).await
+    plan_disambiguation_repair_with_progress(
+        db,
+        || PLAN_CANCELLATION.is_cancelled(run),
+        app,
+        |_, _, _, _| {},
+    )
+    .await
 }
 
 /// El plan, con la pregunta «¿me cancelaron?» inyectada (pruebas y comando).
 pub async fn plan_disambiguation_repair_with(
     db: &SqlitePool,
     cancelled: impl Fn() -> bool,
+) -> Result<DisambiguationRepairReport, String> {
+    plan_disambiguation_repair_with_progress(db, cancelled, None, |_, _, _, _| {}).await
+}
+
+/// El plan con cancelación y observador de progreso inyectables (#885).
+pub async fn plan_disambiguation_repair_with_progress(
+    db: &SqlitePool,
+    cancelled: impl Fn() -> bool,
+    app: Option<&tauri::AppHandle>,
+    mut on_progress: impl FnMut(&str, usize, usize, bool),
 ) -> Result<DisambiguationRepairReport, String> {
     let mut items = Vec::new();
 
@@ -201,13 +256,24 @@ pub async fn plan_disambiguation_repair_with(
     .await
     .map_err(|e| format!("Failed to query downloaded tracks: {}", e))?;
 
-    for (track_id, title, isrc, _album, track_num, album_id, file_path, file_disambiguator) in rows
+    let total = rows.len();
+    on_progress("plan", 0, total, false);
+    emit_disambiguation_repair_progress(app, "plan", 0, total, false);
+
+    for (
+        index,
+        (track_id, title, isrc, _album, track_num, album_id, file_path, file_disambiguator),
+    ) in rows.into_iter().enumerate()
     {
         if cancelled() {
+            on_progress("plan", index, total, true);
+            emit_disambiguation_repair_progress(app, "plan", index, total, true);
             return Err(PLAN_CANCELLED.to_string());
         }
         let current_path = PathBuf::from(&file_path);
         if !current_path.exists() {
+            on_progress("plan", index + 1, total, false);
+            emit_disambiguation_repair_progress(app, "plan", index + 1, total, false);
             continue;
         }
 
@@ -271,6 +337,8 @@ pub async fn plan_disambiguation_repair_with(
                         track_id,
                         "Missing file_disambiguator despite can_apply_to_catalog_and_disk"
                     );
+                    on_progress("plan", index + 1, total, false);
+                    emit_disambiguation_repair_progress(app, "plan", index + 1, total, false);
                     continue;
                 }
             };
@@ -292,6 +360,8 @@ pub async fn plan_disambiguation_repair_with(
                         error = %err,
                         "Skipping candidate due to invalid file path"
                     );
+                    on_progress("plan", index + 1, total, false);
+                    emit_disambiguation_repair_progress(app, "plan", index + 1, total, false);
                     continue;
                 }
             };
@@ -364,12 +434,16 @@ pub async fn plan_disambiguation_repair_with(
                 rollback_state: None,
             });
         }
+        on_progress("plan", index + 1, total, false);
+        emit_disambiguation_repair_progress(app, "plan", index + 1, total, false);
     }
 
     let total_candidates = items.len();
     // Una cancelación que llegó durante la última fila (o sin filas) también
     // cuenta: no se publica el informe.
     if cancelled() {
+        on_progress("plan", total, total, true);
+        emit_disambiguation_repair_progress(app, "plan", total, total, true);
         return Err(PLAN_CANCELLED.to_string());
     }
     let total_renamed = items.iter().filter(|i| i.status == "ready").count();
@@ -384,6 +458,7 @@ pub async fn plan_disambiguation_repair_with(
         errors: Vec::new(),
         applied_actions: Vec::new(),
         rollback_state: None,
+        cancelled: false,
     })
 }
 
@@ -392,16 +467,67 @@ pub async fn execute_disambiguation_repair(
     db: &SqlitePool,
     plan: DisambiguationRepairReport,
 ) -> Result<DisambiguationRepairReport, String> {
+    execute_disambiguation_repair_with_app(db, plan, None).await
+}
+
+/// Execute disambiguation repair, emitting `disambiguation-repair-progress` when `app` is provided.
+pub async fn execute_disambiguation_repair_with_app(
+    db: &SqlitePool,
+    plan: DisambiguationRepairReport,
+    app: Option<&tauri::AppHandle>,
+) -> Result<DisambiguationRepairReport, String> {
+    let run = EXECUTION_CANCELLATION.start();
+    execute_disambiguation_repair_with_progress(
+        db,
+        plan,
+        || EXECUTION_CANCELLATION.is_cancelled(run),
+        app,
+        |_, _, _, _| {},
+    )
+    .await
+}
+
+/// Execute disambiguation repair with injectable cancellation and progress observer (#885).
+/// Cooperative cancellation is checked strictly between tracks so each track's rename,
+/// SHA-256 verification, and SQLite transaction remains atomic.
+pub async fn execute_disambiguation_repair_with_progress(
+    db: &SqlitePool,
+    plan: DisambiguationRepairReport,
+    cancelled: impl Fn() -> bool,
+    app: Option<&tauri::AppHandle>,
+    mut on_progress: impl FnMut(&str, usize, usize, bool),
+) -> Result<DisambiguationRepairReport, String> {
     let mut executed_items = Vec::new();
     let mut errors = Vec::new();
     let mut report_applied_actions = Vec::new();
     let mut renamed_count = 0;
     let mut skipped_count = 0;
+    let mut was_cancelled = false;
 
-    for item in plan.items {
+    let total = plan.items.len();
+    on_progress("execute", 0, total, false);
+    emit_disambiguation_repair_progress(app, "execute", 0, total, false);
+
+    let mut items_iter = plan.items.into_iter().enumerate();
+    while let Some((index, item)) = items_iter.next() {
+        if cancelled() {
+            was_cancelled = true;
+            skipped_count += 1;
+            executed_items.push(item);
+            for (_, remaining) in items_iter {
+                skipped_count += 1;
+                executed_items.push(remaining);
+            }
+            on_progress("execute", index, total, true);
+            emit_disambiguation_repair_progress(app, "execute", index, total, true);
+            break;
+        }
+
         if item.status != "ready" {
             skipped_count += 1;
             executed_items.push(item);
+            on_progress("execute", index + 1, total, false);
+            emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
             continue;
         }
 
@@ -413,6 +539,8 @@ pub async fn execute_disambiguation_repair(
             let mut updated = item.clone();
             updated.status = "file_not_found".to_string();
             executed_items.push(updated);
+            on_progress("execute", index + 1, total, false);
+            emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
             continue;
         }
 
@@ -431,6 +559,8 @@ pub async fn execute_disambiguation_repair(
                 updated.rollback_state =
                     Some("AbortedWithoutMutation: Baseline validation failed".to_string());
                 executed_items.push(updated);
+                on_progress("execute", index + 1, total, false);
+                emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
                 continue;
             }
         }
@@ -442,6 +572,8 @@ pub async fn execute_disambiguation_repair(
             Ok(h) => h,
             Err(e) => {
                 errors.push(format!("Failed to hash before move {:?}: {}", cur_audio, e));
+                on_progress("execute", index + 1, total, false);
+                emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
                 continue;
             }
         };
@@ -460,6 +592,8 @@ pub async fn execute_disambiguation_repair(
                 "Failed to rename audio file {:?} -> {:?}: {}",
                 cur_audio, tgt_audio, e
             ));
+            on_progress("execute", index + 1, total, false);
+            emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
             continue;
         }
         item_actions.push(format!("renamed_audio: {:?} -> {:?}", cur_audio, tgt_audio));
@@ -487,6 +621,8 @@ pub async fn execute_disambiguation_repair(
                         "RollbackExecuted: Restored audio after LRC rename failure".to_string(),
                     );
                     executed_items.push(updated);
+                    on_progress("execute", index + 1, total, false);
+                    emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
                     continue;
                 }
                 lrc_renamed = true;
@@ -516,6 +652,8 @@ pub async fn execute_disambiguation_repair(
                     "RollbackExecuted: Restored files after post-move hash failure".to_string(),
                 );
                 executed_items.push(updated);
+                on_progress("execute", index + 1, total, false);
+                emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
                 continue;
             }
         };
@@ -533,6 +671,8 @@ pub async fn execute_disambiguation_repair(
             updated.rollback_state =
                 Some("RollbackExecuted: Restored files after SHA-256 mismatch".to_string());
             executed_items.push(updated);
+            on_progress("execute", index + 1, total, false);
+            emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
             continue;
         }
 
@@ -580,6 +720,8 @@ pub async fn execute_disambiguation_repair(
             updated.rollback_state =
                 Some("RollbackExecuted: Restored files after SQLite failure".to_string());
             executed_items.push(updated);
+            on_progress("execute", index + 1, total, false);
+            emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
             continue;
         }
 
@@ -639,6 +781,8 @@ pub async fn execute_disambiguation_repair(
         .await;
 
         executed_items.push(updated);
+        on_progress("execute", index + 1, total, false);
+        emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
     }
 
     Ok(DisambiguationRepairReport {
@@ -650,5 +794,6 @@ pub async fn execute_disambiguation_repair(
         errors,
         applied_actions: report_applied_actions,
         rollback_state: None,
+        cancelled: was_cancelled,
     })
 }

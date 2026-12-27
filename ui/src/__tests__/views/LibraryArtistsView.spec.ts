@@ -166,7 +166,7 @@ describe('LibraryArtistsView — pestaña de artistas (L08 #105)', () => {
     });
 
     it('shows filtered empty state for dropdown or text filters and clears all filters in one click', async () => {
-        const queries: any[] = [];
+        const queries: Array<{ text: string | null; serviceIds: number[] }> = [];
         mockInvoke((cmd, args) => {
             if (cmd === 'query_library_artists') {
                 const q = args?.query as { text: string | null; serviceIds: number[] };
