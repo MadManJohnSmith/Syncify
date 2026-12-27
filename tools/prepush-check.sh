@@ -6,8 +6,8 @@
 #   tools/prepush-check.sh --force       fuerza la puerta Rust completa aunque el diff no toque Rust
 #   tools/prepush-check.sh --dry-run     imprime áreas detectadas y comandos sin ejecutarlos
 #
-# Clasifica el diff contra el upstream (o contra origin/main / origin/dev si la
-# rama no tiene upstream) en rust, frontend, python y docs:
+# Clasifica el diff contra el upstream (o contra origin/main si la rama no
+# tiene upstream) en rust, frontend, python y docs:
 #   - solo docs:      puertas de docs (sin cargo ni frontend)
 #   - frontend:       eslint + vue-tsc (+ vitest con --with-tests), sin clippy
 #   - python:         ruff + unittest scripts/tests, sin clippy
@@ -81,8 +81,6 @@ if [ -n "$upstream" ] && git rev-parse --verify --quiet "$upstream" >/dev/null 2
     base="$upstream"
 elif git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
     base="origin/main"
-elif git rev-parse --verify --quiet origin/dev >/dev/null 2>&1; then
-    base="origin/dev"
 fi
 
 has_rust=0
@@ -127,7 +125,7 @@ if [ -n "$base" ]; then
         has_rust=1
     fi
 else
-    echo "AVISO: no encuentro upstream, origin/main ni origin/dev; se ejecuta la puerta Rust completa." >&2
+    echo "AVISO: no encuentro upstream ni origin/main; se ejecuta la puerta Rust completa." >&2
     has_rust=1
 fi
 
