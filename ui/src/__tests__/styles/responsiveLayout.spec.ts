@@ -138,6 +138,9 @@ describe('WP-23 responsive CSS and token contracts', () => {
     const albumDetail = read('views/AlbumDetailView.vue')
     expect(albumDetail).toMatch(/@container\s+page-content\s*\(max-width:\s*560px\)\s*\{(?:[^{}]|\{[^}]*\})*\.album-row__badge-wrap\s*\{[^}]*order:\s*10;/)
     expect(albumDetail).not.toMatch(/\.album-row__badge,\s*\.album-row__num\s*\{\s*display:\s*none;/)
+
+    const metadata = read('views/MetadataView.vue')
+    expect(metadata).toMatch(/@container\s+page-content\s*\(max-width:\s*640px\)\s*\{(?:[^{}]|\{[^}]*\})*\.autofix-panel\s*\{[^}]*max-height:[^;]+;[^}]*overflow-y:\s*auto;/s)
   })
 })
 
@@ -247,9 +250,13 @@ describe('WP-23 mounted responsive DOM contracts', () => {
         }
       }
       if (cmd === 'get_lyrics') {
-        return args?.trackId === 301
-          ? { id: 1, track_id: 301, format: 'plain', content: 'Original lyrics', sync_level: 'none' }
-          : null
+        if (args?.trackId === 301) {
+          return { id: 1, track_id: 301, format: 'plain', content: 'Original lyrics', sync_level: 'none' }
+        }
+        if (args?.trackId === 302) {
+          return { id: 2, track_id: 302, format: 'lrc', content: '[00:01.00] <00:01.00>Hello <00:02.00>world', sync_level: 'word' }
+        }
+        return null
       }
       if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
       if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
@@ -346,6 +353,68 @@ describe('WP-23 mounted responsive DOM contracts', () => {
     expect(split.attributes('data-has-selection')).toBe('true')
     expect(wrapper.find('textarea').exists()).toBe(true)
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Unsaved lyrics draft')
+
+    await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(dialogQueue.value).toHaveLength(1)
+    resolveDialog('confirm')
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('false')
+  })
+
+  it('LyricsView confirms on Back after word-synced edits across Visual and LRC Text modes', async () => {
+    const { dialogQueue, resolveDialog } = useDialog()
+    const wrapper = await mountWithRouter(LyricsView, '/lyrics')
+    const split = wrapper.get('.lyrics-split')
+    const secondTrackRow = () => wrapper.findAll('.lyrics-track-list .cursor-pointer').find((row) => row.text().includes('Second Track'))!
+
+    await secondTrackRow().trigger('click')
+    await flushPromises()
+    await wrapper.get('button[title="Edit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="token-editor"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(dialogQueue.value).toHaveLength(0)
+    expect(split.attributes('data-has-selection')).toBe('false')
+
+    await secondTrackRow().trigger('click')
+    await flushPromises()
+    await wrapper.get('button[title="Edit"]').trigger('click')
+    await flushPromises()
+
+    const wordInput = () => wrapper.get<HTMLInputElement>('input[aria-label="Text token 1-2"]')
+    await wordInput().setValue('galaxy')
+    await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(dialogQueue.value).toHaveLength(1)
+    resolveDialog(null)
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('true')
+    expect(wordInput().element.value).toBe('galaxy')
+
+    const textModeBtn = wrapper.findAll('button').find((b) => b.text().includes('LRC Text'))!
+    const visualModeBtn = wrapper.findAll('button').find((b) => b.text().includes('Visual'))!
+    await textModeBtn.trigger('click')
+    await flushPromises()
+    await wrapper.get('textarea').setValue('[00:01.00] <00:01.00>Hello <00:02.00>planet')
+    await visualModeBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="token-editor"]').exists()).toBe(true)
+    expect(wordInput().element.value).toBe('planet')
+
+    await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(dialogQueue.value).toHaveLength(1)
+    expect(split.attributes('data-has-selection')).toBe('true')
+
+    resolveDialog(null)
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('true')
+    expect(wrapper.find('[data-testid="token-editor"]').exists()).toBe(true)
+    expect(wordInput().element.value).toBe('planet')
 
     await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
     await flushPromises()

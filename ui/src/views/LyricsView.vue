@@ -3595,10 +3595,15 @@ async function saveSyncEditor() {
 
 function hasUnsavedLyricsEdit(): boolean {
   if (!isEditing.value) return false
+  const persisted = currentLyrics.value?.content ?? ''
   if (tokenDocument.value && editorMode.value === 'visual') {
-    return tokenDocumentChanged(tokenDocument.value)
+    if (!tokenDocumentChanged(tokenDocument.value)) {
+      return tokenDocument.value.original !== persisted
+    }
+    if (validateTokenDocument(tokenDocument.value) !== null) return true
+    return serializeTokenDocument(tokenDocument.value) !== persisted
   }
-  return editableLyrics.value !== (currentLyrics.value?.content ?? '')
+  return editableLyrics.value !== persisted
 }
 
 let confirmingBackToList = false

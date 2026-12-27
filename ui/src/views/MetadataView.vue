@@ -3869,6 +3869,11 @@ function notifyComparisonHint() {
     height: 7rem;
   }
 
+  .autofix-panel {
+    max-height: 55%;
+    overflow-y: auto;
+  }
+
   .autofix-grid,
   .editor-form .grid {
     grid-template-columns: minmax(0, 1fr);
