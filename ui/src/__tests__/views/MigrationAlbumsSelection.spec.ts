@@ -164,7 +164,7 @@ describe('M01 favorite albums in the transfer wizard', () => {
     wrapper.unmount()
   })
 
-  it('never sends playlists without the track read that feeds them', async () => {
+  it('sends standalone playlists without forcing the track favorites read', async () => {
     const calls: InvokeCalls = []
     backend(calls)
     const wrapper = await mountView()
@@ -186,9 +186,8 @@ describe('M01 favorite albums in the transfer wizard', () => {
 
     const call = calls.find(c => c.cmd === 'start_migration')
     expect(call, 'start_migration should have been invoked').toBeTruthy()
-    // The playlist mirror is built from the transferred track favorites: the
-    // wire carries the track read even though only Playlists was selected.
-    expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks', 'playlists'])
+    // Standalone playlists transfer without forcing track favorites.
+    expect((call!.args as { collections?: string[] }).collections).toEqual(['playlists'])
     wrapper.unmount()
   })
 })
