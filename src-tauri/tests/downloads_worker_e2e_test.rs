@@ -337,6 +337,7 @@ struct App {
     db: SqlitePool,
     provider: Provider,
     worker: DownloadWorkerState,
+    _loopback_covers: syncify_tauri_lib::download::cover_art::LoopbackCoverGuard,
 }
 
 impl App {
@@ -352,6 +353,8 @@ impl App {
         }
         let provider = Provider::start().await;
         std::env::set_var(QOBUZ_API_BASE_ENV, &provider.base);
+        let loopback_covers =
+            syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
         let folder = TempDir::new().expect("app folder");
         let db = open_db(folder.path()).await;
         seed_library(&db, &folder.path().join("Music"), favorites, parallel).await;
@@ -360,6 +363,7 @@ impl App {
             db,
             provider,
             worker: DownloadWorkerState::new(1),
+            _loopback_covers: loopback_covers,
         }
     }
 
