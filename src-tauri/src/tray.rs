@@ -104,6 +104,15 @@ fn kv_bool(raw: Option<&String>, default: bool) -> bool {
 /// with what the user had actually chosen, and the frontend then re-sent those
 /// defaults on every save.
 pub async fn load_tray_settings(db: &crate::DbPool) -> TraySettings {
+    try_load_tray_settings(db).await.unwrap_or_else(|e| {
+        tracing::warn!("Could not read tray settings from the database: {}", e);
+        TraySettings::default()
+    })
+}
+
+/// [`load_tray_settings`] for callers that write the result back: a failed read
+/// is an error, never the defaults dressed up as the saved choices.
+pub async fn try_load_tray_settings(db: &crate::DbPool) -> Result<TraySettings, String> {
     let defaults = TraySettings::default();
     let keys = vec![
         KV_CLOSE_TO_TRAY.to_string(),
@@ -118,8 +127,9 @@ pub async fn load_tray_settings(db: &crate::DbPool) -> TraySettings {
         KV_NOTIFY_WHEN_VISIBLE.to_string(),
     ];
 
-    match crate::commands::perform_get_kv_settings(db, keys).await {
-        Ok(map) => TraySettings {
+    crate::commands::perform_get_kv_settings(db, keys)
+        .await
+        .map(|map| TraySettings {
             close_to_tray: kv_bool(map.get(KV_CLOSE_TO_TRAY), defaults.close_to_tray),
             start_minimized: kv_bool(map.get(KV_START_MINIMIZED), defaults.start_minimized),
             start_on_boot: kv_bool(map.get(KV_START_ON_BOOT), defaults.start_on_boot),
@@ -146,12 +156,7 @@ pub async fn load_tray_settings(db: &crate::DbPool) -> TraySettings {
                 defaults.notify_when_visible,
             ),
             ..defaults
-        },
-        Err(e) => {
-            tracing::warn!("Could not read tray settings from the database: {}", e);
-            defaults
-        }
-    }
+        })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -691,21 +696,42 @@ async fn apply_startup_window_preference<R: Runtime>(app: &AppHandle<R>) {
         hide_main_window(app);
     }
     // Re-registering an entry that the OS lost (AppImage moved, new machine,
-    // user cleaned the autostart folder) keeps the saved promise true without
-    // waiting for the user to toggle the switch again.
-    if settings.start_on_boot && !is_autostart_enabled_via_plugin(app) {
+    // user cleaned the autostart folder), or removing one that a restored backup
+    // turned off, keeps the saved choice true without waiting for the user to
+    // toggle the switch again.
+    let saved = crate::commands::perform_get_kv_settings(
+        &app.state::<crate::AppState>().db,
+        vec![KV_START_ON_BOOT.to_string()],
+    )
+    .await
+    .ok()
+    .and_then(|map| map.get(KV_START_ON_BOOT).cloned());
+    if let Some(enabled) =
+        autostart_reconcile(saved.as_deref(), is_autostart_enabled_via_plugin(app))
+    {
         let manual_fallback = |e: String| {
             tracing::warn!(
-                "Plugin autostart registration failed ({}), using manual artifacts",
+                "Plugin autostart reconciliation failed ({}), using manual artifacts",
                 e
             );
-            resolve_autostart_exe().and_then(|exe| apply_autostart(&exe, true))
+            resolve_autostart_exe().and_then(|exe| apply_autostart(&exe, enabled))
         };
-        match apply_autostart_via_plugin(app, true).or_else(manual_fallback) {
-            Ok(()) => tracing::info!("Re-registered the missing autostart entry"),
-            Err(e) => tracing::warn!("Could not re-register the autostart entry: {}", e),
+        match apply_autostart_via_plugin(app, enabled).or_else(manual_fallback) {
+            Ok(()) => tracing::info!("Autostart entry reconciled (enabled: {})", enabled),
+            Err(e) => tracing::warn!("Could not reconcile the autostart entry: {}", e),
         }
     }
+}
+
+/// What startup must do with the OS autostart entry. Only an explicitly saved
+/// choice acts: a missing or unreadable preference touches nothing.
+fn autostart_reconcile(saved: Option<&str>, registered: bool) -> Option<bool> {
+    let wanted = match saved {
+        Some("true" | "1") => true,
+        Some("false" | "0") => false,
+        _ => return None,
+    };
+    (wanted != registered).then_some(wanted)
 }
 
 /// Toggle main window visibility
@@ -1130,7 +1156,7 @@ pub async fn update_tray_settings<R: Runtime>(
 /// Tauri command to retrieve current tray settings
 #[tauri::command]
 pub async fn get_tray_settings(state: State<'_, crate::AppState>) -> Result<TraySettings, String> {
-    let mut settings = load_tray_settings(&state.db).await;
+    let mut settings = try_load_tray_settings(&state.db).await?;
     // The running atomic wins for this one field: it is what the window-close
     // handler actually consults, and the tray-less fallback may have flipped it.
     settings.close_to_tray = is_close_to_tray_enabled();
@@ -1193,7 +1219,26 @@ pub async fn show_notification<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::catch_tray_panic;
+    use super::{autostart_reconcile, catch_tray_panic, try_load_tray_settings};
+
+    #[tokio::test]
+    async fn an_unreadable_preference_is_an_error_not_the_defaults() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        sqlx::query("DROP TABLE settings")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(try_load_tray_settings(&db).await.is_err());
+    }
+
+    #[test]
+    fn startup_reconciles_both_saved_autostart_choices() {
+        assert_eq!(autostart_reconcile(Some("true"), false), Some(true));
+        assert_eq!(autostart_reconcile(Some("false"), true), Some(false));
+        assert_eq!(autostart_reconcile(Some("true"), true), None);
+        assert_eq!(autostart_reconcile(Some("false"), false), None);
+        assert_eq!(autostart_reconcile(None, true), None);
+    }
 
     /// TASK-154 regression: a panic raised inside the tray initialization FFI
     /// (e.g. `libappindicator-sys` failing to load ayatana-appindicator3)
