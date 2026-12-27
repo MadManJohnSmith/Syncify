@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tracing::{debug, warn};
@@ -64,9 +64,8 @@ struct KeyEntry {
     ref_count: usize,
 }
 
-lazy_static::lazy_static! {
-    static ref GLOBAL_CONCURRENCY_MANAGER: Arc<ConcurrencyManager> = Arc::new(ConcurrencyManager::new());
-}
+static GLOBAL_CONCURRENCY_MANAGER: LazyLock<Arc<ConcurrencyManager>> =
+    LazyLock::new(|| Arc::new(ConcurrencyManager::new()));
 
 /// Returns the global shared instance of ConcurrencyManager
 pub fn get_global_concurrency_manager() -> Arc<ConcurrencyManager> {

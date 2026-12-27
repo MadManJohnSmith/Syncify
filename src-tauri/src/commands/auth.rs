@@ -271,46 +271,12 @@ impl Drop for AuthGuard {
 /// Resultado del puente de autenticación: el envelope común de los puentes.
 pub type AuthResult = crate::bridges::BridgeEnvelope<serde_json::Value>;
 
-/// Redact sensitive tokens and credentials from output strings before logging or surfacing in errors
+/// Redact sensitive tokens and credentials from output strings before logging or surfacing in errors.
 ///
-/// Se decide por el NOMBRE de la clave (todo lo que contenga `token`, `secret`,
-/// `password` o `cookie`), no por una lista de claves conocidas: así una clave
-/// nueva de un puente no llega en claro al log.
+/// Delegates to the shared `OnceLock`-compiled redaction rules in `services::logging` so auth
+/// error payloads, Tauri events, and log sinks enforce identical credential redaction.
 pub fn redact_auth_payload(raw: &str) -> String {
-    static RULES: std::sync::LazyLock<Vec<(regex::Regex, &'static str)>> =
-        std::sync::LazyLock::new(|| {
-            let key = r"[\w-]*(?:token|secret|password|cookie)[\w-]*|session_id|sp_dc|arl";
-            [
-                // JSON.
-                (
-                    format!(r#"(?i)"({key})"\s*:\s*"(?:[^"\\]|\\.)+""#),
-                    r#""${1}": "[REDACTED]""#,
-                ),
-                // Diccionarios de Python impresos en stderr.
-                (
-                    format!(r#"(?i)'({key})'\s*:\s*'(?:[^'\\]|\\.)+'"#),
-                    "'${1}': '[REDACTED]'",
-                ),
-                // Parámetros de URL y formularios.
-                (format!(r#"(?i)\b({key})=[^&\s"',;\[]+"#), "${1}=[REDACTED]"),
-                // Cabeceras de autorización.
-                (
-                    r"\b(OAuth|Bearer) +[A-Za-z0-9._~+/=-]{20,}".to_string(),
-                    "${1} [REDACTED]",
-                ),
-            ]
-            .into_iter()
-            .filter_map(|(pattern, replacement)| {
-                regex::Regex::new(&pattern).ok().map(|re| (re, replacement))
-            })
-            .collect()
-        });
-
-    RULES
-        .iter()
-        .fold(raw.to_string(), |text, (re, replacement)| {
-            re.replace_all(&text, *replacement).into_owned()
-        })
+    crate::services::logging::redact_sensitive_payload(raw)
 }
 
 /// Helper to run auth_bridge.py subprocess safely.
@@ -2911,6 +2877,55 @@ mod auth_security_tests {
             assert!(!redacted.contains(secret), "{secret}: {redacted}");
         }
         assert!(redacted.contains("limit=1"));
+    }
+
+    #[test]
+    fn redact_auth_payload_covers_provider_tokens_escaped_json_dicts_and_headers() {
+        let qobuz = r#"{"success": true, "data": {"user_auth_token": "DUMMY_QOBUZ_UAT_11111111", "auth_token": "DUMMY_QOBUZ_AUTH_TOKEN_22222222"}}"#;
+        let apple = r#"{"success": true, "data": {"music_user_token": "DUMMY_APPLE_MUT_33333333", "developer_token": "DUMMY_APPLE_DEV_TOKEN_44444444"}}"#;
+        let tidal = "[Tidal Auth] Refresh response: {'access_token': 'DUMMY_TIDAL_ACCESS_TOKEN_12345678', 'refresh_token': 'DUMMY_TIDAL_REFRESH_TOKEN_87654321'}";
+        let escaped = r#"bridge error: {\"auth_token\": \"DUMMY_ESCAPED_AUTH_9999\", \"developer_token\": \"DUMMY_ESCAPED_DEV_8888\"}"#;
+        let bearer = "HTTP 401 Authorization: Bearer DUMMY_BEARER_TOKEN_55555555";
+        let basic = "HTTP 401 Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ=";
+        let cookie = "HTTP 403 Cookie: sp_dc=DUMMY_SP_DC_6666; sp_key=DUMMY_SP_KEY_7777";
+        let extras = r#"{"sp_key": "DUMMY_SP_KEY_JSON_1111", "api_key": "DUMMY_API_KEY_JSON_2222", "app_secret": "DUMMY_APP_SECRET_3333", "session_token": "DUMMY_SESSION_TOK_4444", "user_token": "DUMMY_USER_TOK_5555"}"#;
+
+        for (input, secret) in [
+            (qobuz, "DUMMY_QOBUZ_UAT_11111111"),
+            (qobuz, "DUMMY_QOBUZ_AUTH_TOKEN_22222222"),
+            (apple, "DUMMY_APPLE_MUT_33333333"),
+            (apple, "DUMMY_APPLE_DEV_TOKEN_44444444"),
+            (tidal, "DUMMY_TIDAL_ACCESS_TOKEN_12345678"),
+            (tidal, "DUMMY_TIDAL_REFRESH_TOKEN_87654321"),
+            (escaped, "DUMMY_ESCAPED_AUTH_9999"),
+            (escaped, "DUMMY_ESCAPED_DEV_8888"),
+            (bearer, "DUMMY_BEARER_TOKEN_55555555"),
+            (basic, "dXNlcjpwYXNzd29yZDEyMzQ="),
+            (cookie, "DUMMY_SP_DC_6666"),
+            (cookie, "DUMMY_SP_KEY_7777"),
+            (extras, "DUMMY_SP_KEY_JSON_1111"),
+            (extras, "DUMMY_API_KEY_JSON_2222"),
+            (extras, "DUMMY_APP_SECRET_3333"),
+            (extras, "DUMMY_SESSION_TOK_4444"),
+            (extras, "DUMMY_USER_TOK_5555"),
+        ] {
+            let redacted = redact_auth_payload(input);
+            assert!(
+                !redacted.contains(secret),
+                "secret '{secret}' leaked in: {redacted}"
+            );
+            assert!(
+                redacted.contains("[REDACTED]"),
+                "missing [REDACTED] marker in: {redacted}"
+            );
+        }
+
+        // Valid JSON structure is preserved after redaction.
+        for json_input in [qobuz, apple, extras] {
+            let redacted = redact_auth_payload(json_input);
+            serde_json::from_str::<serde_json::Value>(&redacted)
+                .unwrap_or_else(|e| panic!("redacted JSON must remain valid ({e}): {redacted}"));
+        }
     }
 
     #[test]

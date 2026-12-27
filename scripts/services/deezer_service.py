@@ -9,7 +9,7 @@ disco) se retiraron en D14 (#126). La descarga de Deezer es nativa en Rust.
 
 import aiohttp
 import os
-from typing import List, Optional, Dict, Any
+from typing import Any
 import logging
 from random import randint
 
@@ -59,7 +59,7 @@ class DeezerService(MusicService):
     PUBLIC_BLOWFISH_KEY: bytes = b"g4el58wc0zvf9na1"
 
     @classmethod
-    def resolve_blowfish_key(cls, credentials: Optional[ServiceCredentials] = None) -> bytes:
+    def resolve_blowfish_key(cls, credentials: ServiceCredentials | None = None) -> bytes:
         """Resolve the Deezer Blowfish key: env or credentials override, then the public key.
 
         El descifrado ya no ocurre en Python (D14, #126), pero la resolución se
@@ -82,19 +82,19 @@ class DeezerService(MusicService):
         return self.resolve_blowfish_key(self.credentials)
     
     
-    def __init__(self, credentials: Optional[ServiceCredentials] = None, verbose: bool = False):
+    def __init__(self, credentials: ServiceCredentials | None = None, verbose: bool = False):
         if credentials is None:
             credentials = ServiceCredentials(service_type=ServiceType.DEEZER)
         elif not hasattr(credentials, "service_type") or credentials.service_type is None:
             credentials.service_type = ServiceType.DEEZER
         super().__init__(credentials, verbose)
-        self.session: Optional[aiohttp.ClientSession] = None
-        self.arl: Optional[str] = None
-        self.api_token: Optional[str] = None
-        self.license_token: Optional[str] = None
-        self.country: Optional[str] = None
-        self.user_id: Optional[str] = None
-        self.available_formats: List[str] = ['MP3_128']
+        self.session: aiohttp.ClientSession | None = None
+        self.arl: str | None = None
+        self.api_token: str | None = None
+        self.license_token: str | None = None
+        self.country: str | None = None
+        self.user_id: str | None = None
+        self.available_formats: list[str] = ['MP3_128']
         self.logger = logging.getLogger(__name__)
     
     # ==========================================
@@ -116,7 +116,7 @@ class DeezerService(MusicService):
         """Whether service supports lossless audio."""
         return True
     
-    async def _api_call(self, method: str, payload: Optional[Dict] = None) -> Dict[str, Any]:
+    async def _api_call(self, method: str, payload: dict | None = None) -> dict[str, Any]:
         """
         Make a call to the Deezer Gateway API.
         
@@ -240,7 +240,7 @@ class DeezerService(MusicService):
         result_type: str = "track",
         limit: int = 50,
         offset: int = 0
-    ) -> List[SearchResult]:
+    ) -> list[SearchResult]:
         """
         Search Deezer catalog.
         
@@ -325,7 +325,7 @@ class DeezerService(MusicService):
             self._log(f"Search failed: {e}", "error")
             return []
     
-    async def get_track_metadata(self, track_id: str) -> Optional[TrackMetadata]:
+    async def get_track_metadata(self, track_id: str) -> TrackMetadata | None:
         """
         Get detailed metadata for a track.
         
@@ -413,7 +413,7 @@ class DeezerService(MusicService):
             self._log(f"Failed to get metadata for track {track_id}: {e}", "error")
             return None
     
-    async def get_album_metadata(self, album_id: str) -> Optional[AlbumMetadata]:
+    async def get_album_metadata(self, album_id: str) -> AlbumMetadata | None:
         """Retrieve and normalize Deezer album metadata."""
         if not self.is_authenticated():
             self._log("Not authenticated", "error")
@@ -437,7 +437,7 @@ class DeezerService(MusicService):
             self._log(f"Failed to get album {album_id}: {exc}", "error")
             return None
 
-    async def get_album_tracks(self, album_id: str) -> List[TrackMetadata]:
+    async def get_album_tracks(self, album_id: str) -> list[TrackMetadata]:
         """Retrieve all Deezer album tracks through the canonical normalizer."""
         if not self.is_authenticated():
             self._log("Not authenticated", "error")
@@ -458,7 +458,7 @@ class DeezerService(MusicService):
             self._log(f"Failed to get tracks for album {album_id}: {exc}", "error")
             return []
     
-    async def get_user_playlists(self) -> List[Dict[str, Any]]:
+    async def get_user_playlists(self) -> list[dict[str, Any]]:
         """
         Get all playlists for the authenticated user.
         
@@ -495,7 +495,7 @@ class DeezerService(MusicService):
             self._log(f"Failed to get user playlists: {e}", "error")
             return []
     
-    async def get_playlist_metadata(self, playlist_id: str) -> Optional[PlaylistMetadata]:
+    async def get_playlist_metadata(self, playlist_id: str) -> PlaylistMetadata | None:
         """
         Retrieve playlist metadata.
         
@@ -530,7 +530,7 @@ class DeezerService(MusicService):
             self._log(f"Failed to get playlist metadata: {e}", "error")
             return None
     
-    async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
+    async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """
         Get all tracks in a playlist.
         
@@ -591,7 +591,7 @@ class DeezerService(MusicService):
             self._log(f"Failed to get playlist tracks: {e}", "error")
             return []
     
-    async def get_available_qualities(self, track_id: str) -> List[DownloadQuality]:
+    async def get_available_qualities(self, track_id: str) -> list[DownloadQuality]:
         """Get available quality options for a track."""
         # Deezer supports these quality levels depending on subscription
         return [
