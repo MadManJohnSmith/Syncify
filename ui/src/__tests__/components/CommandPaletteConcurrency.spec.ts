@@ -69,3 +69,27 @@ describe('CommandPalette search concurrency', () => {
     wrapper.unmount()
   })
 })
+
+describe('CommandPalette — consulta de ámbito vacía', () => {
+  it('quita «Searching...» al teclear solo «#»', async () => {
+    vi.useFakeTimers()
+    vi.mocked(libraryApi.searchTracks).mockReturnValue(deferred<ReturnType<typeof page>>().promise)
+    const wrapper = mount(CommandPalette, { attachTo: document.body })
+    wrapper.vm.open()
+    await flushPromises()
+    const input = document.body.querySelector('input') as HTMLInputElement
+    input.value = 'abc'
+    input.dispatchEvent(new Event('input'))
+    await vi.advanceTimersByTimeAsync(200)
+    expect(document.body.textContent).toMatch(/Searching/)
+
+    input.value = '#'
+    input.dispatchEvent(new Event('input'))
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(document.body.textContent).not.toMatch(/Searching/)
+    wrapper.unmount()
+    vi.useRealTimers()
+    document.body.innerHTML = ''
+  })
+})

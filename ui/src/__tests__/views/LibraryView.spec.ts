@@ -223,10 +223,10 @@ describe('LibraryView context menu playback & shortcuts (FE-9)', () => {
         expect(call?.args).toEqual({ trackId: 401, autoplay: true, volume: 1 });
     });
 
-    it('context menu "Play Now" starts real playback of the track', async () => {
+    it('context menu "Play now" starts real playback of the track', async () => {
         const { invokeCalls, menu } = await mountWithTrack();
 
-        menuButton(menu, 'Play Now').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        menuButton(menu, 'Play now').dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await flushPromises();
 
         const call = invokeCalls.find(c => c.cmd === 'player_load_track');
