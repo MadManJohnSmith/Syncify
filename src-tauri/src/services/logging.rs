@@ -75,8 +75,9 @@ impl LogBuffer {
 
     /// Add a new structured log entry into the ring buffer
     pub fn push(&self, mut entry: SystemLogEntry) {
-        // Sanitize message before persisting
+        // Sanitize message and structured fields before emitting or persisting
         entry.message = sanitize_log_message(&entry.message);
+        entry.fields = entry.fields.map(sanitize_log_value);
 
         // Assign incremental monotonic ID if missing
         if entry.id.is_empty() {
@@ -974,6 +975,43 @@ pub fn sanitize_log_message(msg: &str) -> String {
     })
 }
 
+/// Returns true when a structured log field key names a credential, token, or session cookie.
+fn is_sensitive_log_key(key: &str) -> bool {
+    static SENSITIVE_KEY_REGEX: OnceLock<Regex> = OnceLock::new();
+    let re = SENSITIVE_KEY_REGEX.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:auth[_-]?token|user[_-]?auth[_-]?token|access[_-]?token|refresh[_-]?token|token|api[_-]?key|client[_-]?secret|password|secret|app[_-]?secret|user[_-]?token|sp[_-]?dc|sp[_-]?key|arl|session[_-]?token|session[_-]?id|cookie|set[_-]?cookie|authorization|credentials[_-]?json)$",
+        )
+        .unwrap()
+    });
+    re.is_match(key.trim())
+}
+
+/// Recursively sanitizes structured JSON log fields: sensitive object keys are redacted
+/// directly and all remaining string values are sanitized with `sanitize_log_message`.
+pub fn sanitize_log_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(s) => serde_json::Value::String(sanitize_log_message(&s)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(sanitize_log_value).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let sanitized = map
+                .into_iter()
+                .map(|(k, v)| {
+                    if is_sensitive_log_key(&k) {
+                        (k, serde_json::Value::String("[REDACTED]".to_string()))
+                    } else {
+                        (k, sanitize_log_value(v))
+                    }
+                })
+                .collect();
+            serde_json::Value::Object(sanitized)
+        }
+        other => other,
+    }
+}
+
 /// Normalizes target/module paths to clean high-level categories
 pub fn normalize_target_module(target: &str) -> String {
     let lower = target.to_lowercase();
@@ -1172,6 +1210,148 @@ mod tests {
         let sanitized_sp_dc = sanitize_log_message(sp_dc_log);
         assert!(!sanitized_sp_dc.contains("AQB_secret_session_token_value"));
         assert!(sanitized_sp_dc.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_log_buffer_layer_sanitizes_sensitive_keys_and_signed_urls() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let buffer = Arc::new(LogBuffer::new(32));
+        let subscriber =
+            tracing_subscriber::registry().with(LogBufferLayer::new(Arc::clone(&buffer)));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                arl = "dummy_secret_value_123456",
+                segment_idx = 4_u64,
+                attempt = 2_i64,
+                retryable = true,
+                "deezer session check"
+            );
+            tracing::warn!(
+                error = "error sending request for url (https://audio.tidal.com/stream?Signature=dummy_sig&Expires=1789000000&Key-Pair-Id=K12345)",
+                segment_idx = 7_u64,
+                http_status = 503_u64,
+                "tidal dash segment retry"
+            );
+        });
+
+        let logs = buffer.get_logs(Some(10), None, None, None);
+        assert_eq!(logs.len(), 2);
+
+        let tidal_entry = logs
+            .iter()
+            .find(|e| e.message.contains("tidal dash segment retry"))
+            .expect("tidal log entry should exist");
+        let tidal_fields = tidal_entry
+            .fields
+            .as_ref()
+            .and_then(|v| v.as_object())
+            .expect("tidal fields should be an object");
+        let error_str = tidal_fields
+            .get("error")
+            .and_then(|v| v.as_str())
+            .expect("error field should be a string");
+        assert!(!error_str.contains("dummy_sig"), "{error_str}");
+        assert!(!error_str.contains("1789000000"), "{error_str}");
+        assert!(!error_str.contains("K12345"), "{error_str}");
+        assert!(error_str.contains("[REDACTED]"), "{error_str}");
+        assert_eq!(tidal_fields.get("segment_idx"), Some(&serde_json::json!(7)));
+        assert_eq!(
+            tidal_fields.get("http_status"),
+            Some(&serde_json::json!(503))
+        );
+
+        let deezer_entry = logs
+            .iter()
+            .find(|e| e.message.contains("deezer session check"))
+            .expect("deezer log entry should exist");
+        let deezer_fields = deezer_entry
+            .fields
+            .as_ref()
+            .and_then(|v| v.as_object())
+            .expect("deezer fields should be an object");
+        assert_eq!(
+            deezer_fields.get("arl"),
+            Some(&serde_json::json!("[REDACTED]"))
+        );
+        assert_eq!(
+            deezer_fields.get("segment_idx"),
+            Some(&serde_json::json!(4))
+        );
+        assert_eq!(deezer_fields.get("attempt"), Some(&serde_json::json!(2)));
+        assert_eq!(
+            deezer_fields.get("retryable"),
+            Some(&serde_json::json!(true))
+        );
+    }
+
+    #[test]
+    fn test_log_buffer_push_sanitizes_nested_json_fields_and_preserves_types() {
+        let buffer = LogBuffer::new(16);
+        buffer.push(SystemLogEntry {
+            id: String::new(),
+            timestamp: Utc::now().to_rfc3339(),
+            level: "warn".to_string(),
+            target: "syncify_tidal_downloader".to_string(),
+            module: "Tidal".to_string(),
+            message: "retry with Bearer secret_bearer_token_123456".to_string(),
+            fields: Some(serde_json::json!({
+                "sp_dc": "sp_dc_secret_value",
+                "sp_key": "sp_key_secret_value",
+                "Set-Cookie": "sid=top_secret_cookie",
+                "Authorization": "Basic dXNlcjpwYXNzd29yZDEyMw==",
+                "credentials_json": "{\"secret\":\"abc\"}",
+                "track_id": 42,
+                "isrc": "USRC17607839",
+                "elapsed_ms": 1250,
+                "nested": {
+                    "password": "my_password_123",
+                    "url": "https://audio.tidal.com/stream?Signature=sig_nested&Expires=1790000000&Key-Pair-Id=KNESTED",
+                    "headers": [
+                        "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==",
+                        "Bearer nested_bearer_token_abcdef"
+                    ]
+                }
+            })),
+        });
+
+        let logs = buffer.get_logs(Some(5), None, None, None);
+        assert_eq!(logs.len(), 1);
+        let entry = &logs[0];
+        assert!(!entry.message.contains("secret_bearer_token_123456"));
+
+        let fields = entry.fields.as_ref().unwrap();
+        let serialized = fields.to_string();
+        for secret in [
+            "sp_dc_secret_value",
+            "sp_key_secret_value",
+            "top_secret_cookie",
+            "dXNlcjpwYXNzd29yZDEyMw==",
+            "my_password_123",
+            "sig_nested",
+            "1790000000",
+            "KNESTED",
+            "nested_bearer_token_abcdef",
+        ] {
+            assert!(
+                !serialized.contains(secret),
+                "secret leaked in fields: {serialized}"
+            );
+        }
+
+        assert_eq!(fields["sp_dc"], serde_json::json!("[REDACTED]"));
+        assert_eq!(fields["sp_key"], serde_json::json!("[REDACTED]"));
+        assert_eq!(fields["Set-Cookie"], serde_json::json!("[REDACTED]"));
+        assert_eq!(fields["Authorization"], serde_json::json!("[REDACTED]"));
+        assert_eq!(fields["credentials_json"], serde_json::json!("[REDACTED]"));
+        assert_eq!(
+            fields["nested"]["password"],
+            serde_json::json!("[REDACTED]")
+        );
+        assert_eq!(fields["track_id"], serde_json::json!(42));
+        assert_eq!(fields["isrc"], serde_json::json!("USRC17607839"));
+        assert_eq!(fields["elapsed_ms"], serde_json::json!(1250));
     }
     #[test]
     fn el_mensaje_de_un_panic_se_extrae_de_str_y_string() {

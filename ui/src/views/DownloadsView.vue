@@ -545,6 +545,7 @@ const HISTORY_PAGE = 250
 const SEARCH_LIMIT = 2000
 const SEARCH_DEBOUNCE_MS = 300
 type HistoryStatus = 'complete' | 'failed' | 'cancelled'
+type PagedStatus = 'queued' | HistoryStatus
 
 const ROW_CLASS: Record<RowStatus, string> = {
   downloading: 'download-item',
@@ -806,6 +807,7 @@ const missingRowsNotice = ref('')
 const showQueueReport = ref(false)
 const showSecondaryMenu = ref(false)
 /** El historial cargado agotó lo que el backend tiene de ese estado. */
+const queuedExhausted = ref(false)
 const completedExhausted = ref(false)
 const failedExhausted = ref(false)
 const cancelledExhausted = ref(false)
@@ -820,6 +822,8 @@ const backfilling = ref(0)
  * moverlo (#609-A2).
  */
 const historyCursor: Partial<Record<HistoryStatus, number>> = {}
+/** Cursor `afterId` para paginar `queued` bajo demanda en orden ascendente por id. */
+let queuedCursor: number | undefined
 /**
  * #609-A3: generación del historial. Se incrementa cuando el historial se
  * limpia o se reemplaza; una respuesta de «Show More» en vuelo que capturó una
@@ -837,14 +841,29 @@ const workerStatus = ref<WorkerStatus>({ running: true, paused: false, active_do
 // turned them into 50,000 reactive proxies that Vue walked on every progress
 // event: measured at 194 ms of main thread per event (ui/scripts/
 // measure-downloads-reactivity.mts), versus 2.7 ms with plain data. Here the
-// items are plain objects and change notification arrives via `progressTick`,
-// which only increments when an event beats the throttle and actually mutates.
+// items are plain objects; structural membership/status changes bump
+// `structureTick`, while 250 ms numeric progress flushes bump `progressTick`.
 const rawQueueItems = shallowRef<EnrichedQueueItem[]>([])
+const queueItemsById = new Map<number, EnrichedQueueItem>()
+let maxKnownQueueId = 0
+const structureTick = ref(0)
 const progressTick = ref(0)
 
-/** The current queue; reading it registers the `progressTick` dependency. */
+function setRawQueueItems(items: EnrichedQueueItem[]) {
+  rawQueueItems.value = items
+  queueItemsById.clear()
+  let maxId = 0
+  for (const item of items) {
+    queueItemsById.set(item.id, item)
+    if (item.id > maxId) maxId = item.id
+  }
+  maxKnownQueueId = maxId
+  structureTick.value += 1
+}
+
+/** The current queue; reading it registers the `structureTick` dependency. */
 function currentQueueItems(): EnrichedQueueItem[] {
-  void progressTick.value
+  void structureTick.value
   return rawQueueItems.value
 }
 
@@ -882,12 +901,17 @@ const UI_FLUSH_MS = 250
 let lastFlushAt = 0
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let throughputSample = 0
+let pendingStructureFlush = false
 const hiddenJobProgress = new Map<number, DownloadJobProgress>()
 
 function flushProgress() {
   cancelProgressFlush()
   lastFlushAt = Date.now()
-  if (!rawQueueItems.value.some(item => item.status === 'downloading')) throughputSample = 0
+  if (pendingStructureFlush) {
+    pendingStructureFlush = false
+    structureTick.value += 1
+  }
+  if (activeDownloads.value.length === 0) throughputSample = 0
   throughputKbps.value = throughputSample
   progressTick.value += 1
 }
@@ -925,12 +949,13 @@ const cancelledItemsRaw = computed(() =>
 )
 const retryScheduledCount = computed(() => queueStats.value?.retry_scheduled ?? 0)
 /**
- * Píldora y pestaña comparten número (D-17). La cola y sus reintentos se leen
- * enteros; el recuento del backend manda mientras la lectura va detrás.
+ * Píldora y pestaña comparten número (D-17). Con la cola en ventana, el
+ * recuento real llega de get_queue_stats y max() cubre el desfase en vuelo.
  */
-const queuedCount = computed(() =>
+const totalQueuedCount = computed(() =>
   Math.max((queueStats.value?.queued ?? 0) + retryScheduledCount.value, queuedItemsRaw.value.length)
 )
+const queuedCount = totalQueuedCount
 
 // #601: con el historial en ventana, los contadores visibles son los reales
 // (get_queue_stats); lo cargado solo puede superarlos durante los ~400 ms que
@@ -1104,16 +1129,17 @@ watch(viewFilter, (view) => {
   if (view !== 'failed') causeFilter.value = null
 })
 
-/** «Show more» del historial que la vista actual tiene a medias. */
+/** «Show more» de la cola o el historial que la vista actual tiene a medias. */
 const historyFooter = computed(() => {
   if (searchQuery.value.trim()) return []
   const sections = [
+    { status: 'queued' as const, label: 'queued', views: ['all', 'queued'], total: totalQueuedCount.value, loaded: queuedItemsRaw.value.length, exhausted: queuedExhausted.value },
     { status: 'failed' as const, label: 'failed', views: ['all', 'failed'], total: totalFailedCount.value, loaded: failedItemsRaw.value.length, exhausted: failedExhausted.value },
     { status: 'complete' as const, label: 'done', views: ['all', 'completed'], total: totalCompletedCount.value, loaded: completedItemsRaw.value.length, exhausted: completedExhausted.value },
     { status: 'cancelled' as const, label: 'cancelled', views: ['all', 'cancelled'], total: totalCancelledCount.value, loaded: cancelledItemsRaw.value.length, exhausted: cancelledExhausted.value },
   ]
   return sections
-    .filter(s => !(historyCollapsed.value && viewFilter.value === 'all' && s.status !== 'failed'))
+    .filter(s => !(historyCollapsed.value && viewFilter.value === 'all' && s.status !== 'failed' && s.status !== 'queued'))
     .filter(s => s.views.includes(viewFilter.value) && !s.exhausted && s.total > s.loaded)
     .map(s => ({ status: s.status, label: s.label, remaining: s.total - s.loaded }))
 })
@@ -1144,9 +1170,11 @@ const formattedThroughput = computed<string>(() => {
 })
 
 const etaSeconds = computed<number | null>(() => {
+  void progressTick.value
   const activeCount = activeDownloads.value.length
   // D-04: lo bloqueado no avanza y no entra en la estimación.
-  const pendingCount = queuedItemsRaw.value.filter(item => !item.blocked_reason).length
+  const loadedBlocked = queuedItemsRaw.value.filter(item => item.blocked_reason).length
+  const pendingCount = Math.max(0, totalQueuedCount.value - loadedBlocked)
   if (activeCount === 0 && pendingCount === 0) return 0
   if (isPaused.value) return null
 
@@ -1210,12 +1238,14 @@ function rowContext(): RowContext {
 
 // R11: solo se mapea lo que se pinta.
 const visibleRows = computed(() => {
+  void progressTick.value
   const context = rowContext()
   return visibleItems.value.map(item => toDownloadRow(item, rowStatus(item)!, context))
 })
 
 /** KB/s que suman las pistas activas de cada trabajo (de sus avisos de progreso). */
 const jobSpeeds = computed<Record<number, number>>(() => {
+  void progressTick.value
   const speeds: Record<number, number> = {}
   for (const item of activeDownloads.value) {
     if (item.job_id == null) continue
@@ -1232,8 +1262,10 @@ function jobName(jobId: number | null | undefined): string {
 
 /** La fila abierta en el panel. Copia: el original se muta en el sitio. */
 const selected = computed(() => {
+  void structureTick.value
+  void progressTick.value
   if (selectedId.value === null) return null
-  const item = currentQueueItems().find(candidate => candidate.id === selectedId.value)
+  const item = queueItemsById.get(selectedId.value)
   const status = item && rowStatus(item)
   if (!item || !status) return null
   const copy: EnrichedQueueItem = { ...item, timeline: item.timeline?.slice() }
@@ -1264,7 +1296,7 @@ function runAction(action: FailureAction, row: DownloadRow) {
       openSettings(row.failure?.cause === 'quality' ? 'quality' : 'general')
       break
     case 'review': {
-      const item = rawQueueItems.value.find(candidate => candidate.id === row.id)
+      const item = queueItemsById.get(row.id)
       openReviews(item?.failure_class === 'needs_review')
       break
     }
@@ -1300,14 +1332,13 @@ function runGroupAction(action: FailureAction, cause: FailureCause) {
 const requeueInFlight = new Set<number>()
 
 /** Pistas con una fila viva: su cancelada anterior ya no se ofrece encolar. */
-const liveTrackIds = computed(() => new Set(
-  rawQueueItems.value
-    .filter(item => item.status === 'queued' || item.status === 'downloading')
-    .map(item => item.track_id),
-))
+const liveTrackIds = computed(() => new Set([
+  ...activeDownloads.value.map(item => item.track_id),
+  ...queuedItemsRaw.value.map(item => item.track_id),
+]))
 
 function canRequeue(id: number): boolean {
-  const item = rawQueueItems.value.find(candidate => candidate.id === id)
+  const item = queueItemsById.get(id)
   return !!item && !liveTrackIds.value.has(item.track_id)
 }
 
@@ -1508,11 +1539,16 @@ async function reloadTerminalRows() {
   const ids = [...rowsToReload]
   rowsToReload.clear()
   try {
-    const fresh = new Map(applyTerminalSeen(await queueApi.getQueueRows(ids)).map(row => [row.id, row]))
-    for (const item of rawQueueItems.value) {
-      const row = fresh.get(item.id)
-      if (row) Object.assign(item, row)
+    let statusChanged = false
+    for (const row of applyTerminalSeen(await queueApi.getQueueRows(ids))) {
+      const item = queueItemsById.get(row.id)
+      if (item) {
+        const prevStatus = rowStatus(item)
+        Object.assign(item, row)
+        if (rowStatus(item) !== prevStatus) statusChanged = true
+      }
     }
+    if (statusChanged) structureTick.value += 1
     progressTick.value += 1
   } catch (e) {
     console.error('Failed to reload finished rows:', e)
@@ -1545,29 +1581,26 @@ function isHistoryRow(item: EnrichedQueueItem): boolean {
  */
 async function fetchNewRows(includeWorkingSet = false) {
   const known = rawQueueItems.value
-  const lastKnownId = known.reduce((max, item) => (item.id > max ? item.id : max), 0)
+  const lastKnownId = maxKnownQueueId
   try {
     const workingRead: Promise<EnrichedQueueItem[][]> = includeWorkingSet
-      ? Promise.all([queueApi.getQueue('downloading'), queueApi.getQueue('queued')])
+      ? Promise.all([queueApi.getQueue('downloading'), queueApi.getQueue('queued', HISTORY_PAGE)])
       : Promise.resolve([])
     const [rows, working] = await Promise.all([
-      queueApi.getQueue(undefined, 50000, lastKnownId),
+      queueApi.getQueue(undefined, HISTORY_PAGE, lastKnownId, true),
       workingRead,
       refreshStats(),
       loadJobs(),
     ])
-    const knownIds = new Set(known.map(item => item.id))
-    const fresh = applyTerminalSeen(rows.filter(item => !knownIds.has(item.id)))
+    const fresh = applyTerminalSeen(rows.filter(item => !queueItemsById.has(item.id)))
     if (includeWorkingSet) {
       // La copia recién leída manda (mergeQueueRows: el último grupo gana);
       // terminalSeen se aplica después, sobre las copias ganadoras.
-      rawQueueItems.value = applyTerminalSeen(mergeQueueRows(known, ...working, fresh))
-      progressTick.value += 1
+      setRawQueueItems(applyTerminalSeen(mergeQueueRows(known, ...working, fresh)))
     } else if (fresh.length > 0) {
       // D-02: el historial nuevo va delante, como en las páginas (nuevo → viejo).
       const finished = fresh.filter(item => isHistoryRow(item)).sort((a, b) => b.id - a.id)
-      rawQueueItems.value = [...finished, ...known, ...fresh.filter(item => !isHistoryRow(item))]
-      progressTick.value += 1
+      setRawQueueItems([...finished, ...known, ...fresh.filter(item => !isHistoryRow(item))])
     }
   } catch (e) {
     console.error('Failed to fetch new queue rows:', e)
@@ -1604,7 +1637,8 @@ function readHistoryPage(status: HistoryStatus, beforeId?: number) {
   return queueApi.getQueue(status, HISTORY_PAGE, undefined, false, { beforeId })
 }
 
-const exhaustedByStatus = {
+const exhaustedByStatus: Record<PagedStatus, typeof completedExhausted> = {
+  queued: queuedExhausted,
   complete: completedExhausted,
   failed: failedExhausted,
   cancelled: cancelledExhausted,
@@ -1612,6 +1646,10 @@ const exhaustedByStatus = {
 
 function oldestId(rows: EnrichedQueueItem[]): number | undefined {
   return rows.reduce<number | undefined>((min, item) => (min === undefined || item.id < min ? item.id : min), undefined)
+}
+
+function newestId(rows: EnrichedQueueItem[]): number | undefined {
+  return rows.reduce<number | undefined>((max, item) => (max === undefined || item.id > max ? item.id : max), undefined)
 }
 
 async function fetchData() {
@@ -1623,7 +1661,7 @@ async function fetchData() {
   try {
     const [active, queued, scheduled, failed, completed, cancelled, stats, worker] = await Promise.all([
       queueApi.getQueue('downloading'),
-      queueApi.getQueue('queued'),
+      queueApi.getQueue('queued', HISTORY_PAGE),
       queueApi.getQueue('retry_scheduled'),
       readHistoryPage('failed'),
       readHistoryPage('complete'),
@@ -1632,8 +1670,10 @@ async function fetchData() {
       queueApi.getWorkerStatus(),
     ])
 
-    rawQueueItems.value = applyTerminalSeen(mergeQueueRows(active, queued, scheduled, failed, completed, cancelled))
+    setRawQueueItems(applyTerminalSeen(mergeQueueRows(active, queued, scheduled, failed, completed, cancelled)))
     searchOnlyIds = new Set()
+    queuedExhausted.value = queued.length < HISTORY_PAGE
+    queuedCursor = undefined
     const pages = { complete: completed, failed, cancelled }
     for (const status of ['complete', 'failed', 'cancelled'] as const) {
       exhaustedByStatus[status].value = pages[status].length < HISTORY_PAGE
@@ -1668,17 +1708,17 @@ function toggleQueueReport() {
   if (showQueueReport.value) void loadAudit()
 }
 
-/** #601: pide la página siguiente de un estado del historial. */
-async function showMoreHistory(status: HistoryStatus) {
+/** #601: pide la página siguiente de un estado paginado (cola o historial). */
+async function showMoreHistory(status: PagedStatus) {
   await fetchNextHistoryPage(status)
 }
 
-/** Una petición de página del historial por estado en vuelo: dos «Show More»
- * concurrentes (o un «Show More» y el relleno de búsqueda) comparten la misma
- * promesa y el cursor avanza una sola vez, sin saltarse páginas. */
-const historyPageInFlight: Partial<Record<HistoryStatus, Promise<boolean>>> = {}
+/** Una petición de página por estado en vuelo: dos «Show More» concurrentes
+ * (o un «Show More» y el relleno de filtros) comparten la misma promesa y el
+ * cursor avanza una sola vez, sin saltarse páginas. */
+const historyPageInFlight: Partial<Record<PagedStatus, Promise<boolean>>> = {}
 
-function fetchNextHistoryPage(status: HistoryStatus): Promise<boolean> {
+function fetchNextHistoryPage(status: PagedStatus): Promise<boolean> {
   const inFlight = historyPageInFlight[status]
   if (inFlight) return inFlight
   const job = doFetchHistoryPage(status).finally(() => {
@@ -1693,11 +1733,14 @@ let searchOnlyIds = new Set<number>()
 
 /** Añade las filas que la vista aún no tiene. */
 function appendUnknownRows(rows: EnrichedQueueItem[]): number[] {
-  const known = new Set(currentQueueItems().map(item => item.id))
-  const add = rows.filter(item => !known.has(item.id))
+  const add = rows.filter(item => !queueItemsById.has(item.id))
   if (add.length === 0) return []
   rawQueueItems.value = [...rawQueueItems.value, ...add]
-  progressTick.value += 1
+  for (const item of add) {
+    queueItemsById.set(item.id, item)
+    if (item.id > maxKnownQueueId) maxKnownQueueId = item.id
+  }
+  structureTick.value += 1
   return add.map(item => item.id)
 }
 
@@ -1705,36 +1748,61 @@ function appendUnknownRows(rows: EnrichedQueueItem[]): number[] {
  * cargar y, si se quedaran, el historial dejaría de ir de nuevo a viejo. */
 function dropSearchRows() {
   if (searchOnlyIds.size === 0) return
-  rawQueueItems.value = currentQueueItems().filter(item => !searchOnlyIds.has(item.id))
+  setRawQueueItems(rawQueueItems.value.filter(item => !searchOnlyIds.has(item.id)))
   searchOnlyIds = new Set()
-  progressTick.value += 1
 }
 
 /** Una página de historial entra por delante de los resultados de búsqueda. */
-function appendHistoryPage(rows: EnrichedQueueItem[]) {
+function appendHistoryPage(rows: EnrichedQueueItem[]): number[] {
   if (searchOnlyIds.size > 0) {
     const inPage = new Set(rows.map(item => item.id))
-    const current = currentQueueItems()
+    const current = rawQueueItems.value
     const loaded = current.filter(item => !searchOnlyIds.has(item.id))
     const hits = current.filter(item => searchOnlyIds.has(item.id) && !inPage.has(item.id))
     searchOnlyIds = new Set(hits.map(item => item.id))
     const known = new Set(loaded.map(item => item.id))
-    rawQueueItems.value = [...loaded, ...rows.filter(item => !known.has(item.id)), ...hits]
-    progressTick.value += 1
-    return
+    const added = rows.filter(item => !known.has(item.id))
+    setRawQueueItems([...loaded, ...added, ...hits])
+    return added.map(item => item.id)
   }
-  appendUnknownRows(rows)
+  return appendUnknownRows(rows)
 }
 
 /**
- * Trae la página siguiente de un estado del historial con el cursor guardado
- * de la última página cargada (#609-A2). Devuelve true si trajo filas; una
- * página corta marca el historial agotado para ese estado.
+ * Trae la página siguiente de un estado paginado (cola o historial) con su
+ * cursor guardado (#609-A2). Devuelve true si trajo filas nuevas; una página
+ * corta marca el estado agotado.
  */
-async function doFetchHistoryPage(status: HistoryStatus): Promise<boolean> {
+async function doFetchHistoryPage(status: PagedStatus): Promise<boolean> {
   // #609-A3: si el historial se limpia o se reemplaza mientras la página vuela,
   // la respuesta ya no pertenece y se descarta entera.
   const generation = historyGeneration
+  if (status === 'queued') {
+    try {
+      let addedTotal = 0
+      while (true) {
+        const prevCursor = queuedCursor
+        const fresh = applyTerminalSeen(
+          await queueApi.getQueue('queued', HISTORY_PAGE, queuedCursor, true),
+        )
+        if (generation !== historyGeneration) return false
+        if (fresh.length < HISTORY_PAGE) queuedExhausted.value = true
+        if (fresh.length === 0) break
+        const nextCursor = newestId(fresh)
+        queuedCursor = nextCursor
+        const added = appendHistoryPage(fresh)
+        addedTotal += added.length
+        if (added.length > 0 || queuedExhausted.value || nextCursor === prevCursor) {
+          if (nextCursor === prevCursor && added.length === 0) queuedExhausted.value = true
+          break
+        }
+      }
+      return addedTotal > 0
+    } catch (e) {
+      console.error('Failed to load more queued items:', e)
+      return false
+    }
+  }
   try {
     const fresh = applyTerminalSeen(await readHistoryPage(status, historyCursor[status]))
     if (generation !== historyGeneration) return false
@@ -1755,9 +1823,9 @@ async function doFetchHistoryPage(status: HistoryStatus): Promise<boolean> {
  * dijera «no hay» sobre filas que simplemente no están cargadas. Se cargan las
  * páginas restantes, una sola vez y con el mismo cursor.
  */
-const historyBackfill: Partial<Record<HistoryStatus, Promise<void>>> = {}
+const historyBackfill: Partial<Record<PagedStatus, Promise<void>>> = {}
 
-function backfillHistory(statuses: HistoryStatus[]) {
+function backfillHistory(statuses: PagedStatus[]) {
   const generation = historyGeneration
   for (const status of statuses) {
     if (historyBackfill[status]) continue
@@ -1814,7 +1882,7 @@ watch(searchQuery, (query) => {
 })
 
 watch([jobFilter, serviceFilter], ([job, service]) => {
-  if (job !== null || service) backfillHistory(['complete', 'failed', 'cancelled'])
+  if (job !== null || service) backfillHistory(['queued', 'complete', 'failed', 'cancelled'])
 })
 
 watch(causeFilter, (cause) => {
@@ -1865,12 +1933,14 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
 
   // D-05: la velocidad total es la suma de las filas activas que traen la suya;
   // antes cada evento la sustituía por la de una sola pista.
+  const item = queueItemsById.get(queueId)
   if (typeof event.instant_kbps === 'number' && event.instant_kbps > 0) {
-    const current = rawQueueItems.value.find(q => q.id === queueId)
-    if (current) current.instant_kbps = event.instant_kbps
-    throughputSample = Math.round(rawQueueItems.value
-      .filter(q => q.status === 'downloading' && typeof q.instant_kbps === 'number')
-      .reduce((sum, q) => sum + (q.instant_kbps ?? 0), 0))
+    if (item) item.instant_kbps = event.instant_kbps
+    let sum = 0
+    for (const active of activeDownloads.value) {
+      if (typeof active.instant_kbps === 'number') sum += active.instant_kbps
+    }
+    throughputSample = Math.round(sum)
   } else if (progressSamples.length > 1) {
     const durationSec = Math.max(0.5, (now - progressSamples[0].time) / 1000)
     const totalBytesInWindow = progressSamples.reduce((sum, s) => sum + s.bytes, 0)
@@ -1894,14 +1964,13 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
     terminalSeen.delete(queueId)
   }
 
-  const item = rawQueueItems.value.find(q => q.id === queueId)
   // Una fila que la vista no tiene (job lanzado desde otra vista, o encolado
   // después de la última lectura) solo aparece releyendo la cola. Si su id no
   // supera el watermark de lo conocido, `id > ?` no la trae nunca (#609-A4:
   // filas reencoladas por un reintento): hace falta releer el conjunto de
-  // trabajo, activos y en cola completos.
+  // trabajo, activos y en cola.
   if (!item) {
-    const lastKnownId = rawQueueItems.value.reduce((max, q) => (q.id > max ? q.id : max), 0)
+    const lastKnownId = maxKnownQueueId
     requestRefresh(lastKnownId > 0 && queueId <= lastKnownId ? 'new-work' : 'new')
   } else if (isTerminal) {
     requestRefresh('stats')
@@ -1965,6 +2034,7 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
       })
     }
 
+    const prevStatus = item.status
     if (status === 'completed' || status === 'complete') {
       item.status = 'complete'
       item.progress_percent = 100
@@ -1992,9 +2062,16 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
       item.status = 'downloading'
     }
 
-    // Items are plain: a single notification invalidates the derived values that
-    // read `currentQueueItems()`, instead of depending on each reactive field.
-    scheduleProgressFlush(isTerminal || isPhaseChange)
+    const statusChanged = item.status !== prevStatus
+    if (statusChanged) {
+      if (viewActive) structureTick.value += 1
+      else pendingStructureFlush = true
+    }
+
+    // Items are plain: structural computeds only recompute on `structureTick`
+    // (status/membership changes), while progress-sensitive computeds react to
+    // the throttled `progressTick` flush.
+    scheduleProgressFlush(isTerminal || isPhaseChange || statusChanged)
   }
 }
 
@@ -2099,7 +2176,7 @@ async function removeQueueItem(id: number) {
   try {
     await queueApi.removeFromQueue(id)
     if (selectedId.value === id) selectedId.value = null
-    rawQueueItems.value = currentQueueItems().filter(q => q.id !== id)
+    setRawQueueItems(rawQueueItems.value.filter(q => q.id !== id))
     lastProgressTimestamps.delete(id)
   } catch (e) {
     toast.error('Could not remove the track from the queue', String(e))
@@ -2119,8 +2196,11 @@ async function cancelActiveItem(id: number) {
   isProcessing.value = true
   try {
     await queueApi.cancelItem(id)
-    const item = rawQueueItems.value.find(q => q.id === id)
-    if (item) item.status = 'cancelled'
+    const item = queueItemsById.get(id)
+    if (item && item.status !== 'cancelled') {
+      item.status = 'cancelled'
+      structureTick.value += 1
+    }
     lastProgressTimestamps.delete(id)
     requestRefresh('stats')
     scheduleProgressFlush(true)
