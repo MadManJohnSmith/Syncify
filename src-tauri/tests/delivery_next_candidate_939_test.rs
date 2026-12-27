@@ -424,6 +424,7 @@ async fn run_row_with_previous(
     let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
     let mock = spawn_mock(build_flac(total_samples), build_jpeg(), search_has_good).await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
 
     DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
         .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
@@ -653,6 +654,7 @@ async fn a_pinned_smart_studio_row_is_not_substituted_after_a_rejection() {
     let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
     let mock = spawn_mock(build_flac(total_samples), build_jpeg(), true).await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
 
     DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
         .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
@@ -709,6 +711,7 @@ async fn run_edition_variant_row() -> (SqlitePool, TempDir, MockServer, i64, i64
     let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
     let mock = spawn_mock(build_flac(total_samples), build_jpeg(), false).await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
     DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
         .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
         .await;

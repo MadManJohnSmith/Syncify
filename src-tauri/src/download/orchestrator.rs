@@ -623,10 +623,14 @@ impl DownloadOrchestrator {
         // llama lo trata como «sin equivalente» y conserva su escalera dentro
         // del servicio original.
         if let Some(ref db) = self.db {
-            if crate::download::resolver::disabled_download_services_or_none(db)
+            // Si no se puede leer la lista, no se cruza: mejor no descargar que
+            // usar un proveedor que el usuario apagó.
+            let disabled = crate::download::resolver::disabled_download_services(db)
                 .await
-                .contains(target_service)
-            {
+                .map_err(|e| {
+                    format!("Could not read which services have downloads turned off: {e}")
+                })?;
+            if disabled.contains(target_service) {
                 return Err(format!(
                     "Downloads are turned off for {target_service_display} in Settings › Services"
                 ));
@@ -1866,6 +1870,8 @@ impl DownloadOrchestrator {
             "Tidal account could not serve the candidate"
         } else if error.starts_with("Downloads are turned off") {
             "Downloads are turned off for Tidal in Settings › Services"
+        } else if error.starts_with("Could not read which services") {
+            "Could not read which services have downloads turned off"
         } else if error.contains("RejectedQuality") {
             "Tidal candidate did not meet the requested quality"
         } else {
@@ -3598,11 +3604,14 @@ impl DownloadOrchestrator {
     pub async fn is_service_available(&self, service: &str) -> bool {
         if let Some(ref db) = self.db {
             // S-04: un servicio apagado en Ajustes no descarga, tenga cuenta o no.
-            if crate::download::resolver::disabled_download_services_or_none(db)
-                .await
-                .contains(&service.to_ascii_lowercase())
-            {
-                return false;
+            // Sin poder leer la lista, el servicio no se da por disponible.
+            match crate::download::resolver::disabled_download_services(db).await {
+                Ok(disabled) if !disabled.contains(&service.to_ascii_lowercase()) => {}
+                Ok(_) => return false,
+                Err(error) => {
+                    warn!(%error, "[S-04] disabled download services unreadable");
+                    return false;
+                }
             }
             // Traemos el flag JUNTO con su edad en una sola fila por servicio.
             let rows: Result<Vec<(i64, Option<String>)>, _> = sqlx::query_as(
@@ -4422,6 +4431,10 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
+        sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+            .execute(&db)
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE track_sources (track_id INTEGER, service_id INTEGER, service_track_id TEXT, format TEXT, available INTEGER)")
             .execute(&db).await.unwrap();
         sqlx::query("INSERT INTO services VALUES (3, 'tidal')")
@@ -4519,6 +4532,39 @@ mod tests {
             let message = outcome.unwrap_err().to_string();
             assert!(message.contains("turned off"), "{failed}: {message}");
         }
+    }
+
+    /// S-04: si la lista de servicios apagados no se puede leer, no se cruza a
+    /// ningún proveedor.
+    #[tokio::test]
+    async fn fallbacks_fail_closed_when_the_switches_cannot_be_read() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        sqlx::query("DROP TABLE settings")
+            .execute(&db)
+            .await
+            .unwrap();
+        let orchestrator = DownloadOrchestrator::new().with_db(db);
+        let request = DownloadRequest {
+            item_id: "unreadable-switches".to_string(),
+            isrc: Some("TESTISRC123".to_string()),
+            service_name: Some("qobuz".to_string()),
+            service_track_id: Some("999".to_string()),
+            quality: "LOSSLESS".to_string(),
+            allow_fallback: true,
+            strict_quality: true,
+            ..Default::default()
+        };
+        let failure = ProviderError::classify(
+            "qobuz",
+            "QobuzPreviewPayload: Qobuz delivered MP3 instead of FLAC format_id=6",
+        );
+        let message = orchestrator
+            .handle_qobuz_fallback(&request, failure, true, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("Could not read"), "{message}");
+        assert!(!orchestrator.is_service_available("tidal").await);
     }
 
     /// A-4: un rechazo RECIÉN ocurrido debe seguir bloqueando el servicio.
@@ -5568,6 +5614,7 @@ mod tests {
     /// y escribe el APIC que el gate D05 exigirá.
     #[tokio::test]
     async fn d16_embed_artwork_fetches_and_writes_apic() {
+        let _loopback_covers = crate::download::cover_art::allow_loopback_covers_for_test();
         let png = b"\x89PNG\r\n\x1a\nportada-de-prueba".to_vec();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
@@ -5616,6 +5663,7 @@ mod tests {
     /// corto inyectado la omite y el MP3 se etiqueta igualmente.
     #[tokio::test]
     async fn d16_cover_download_timeout_still_delivers() {
+        let _loopback_covers = crate::download::cover_art::allow_loopback_covers_for_test();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
         tokio::spawn(async move {

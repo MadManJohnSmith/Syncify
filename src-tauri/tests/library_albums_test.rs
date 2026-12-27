@@ -387,6 +387,132 @@ async fn filtra_y_ordena_por_cuenta_servicio_cobertura_y_clave() {
 // Paginación en servidor
 // ==========================================================================
 
+#[tokio::test]
+async fn paginacion_y_offset_fuera_de_rango_conserva_total_exacto() {
+    let pool = seed().await;
+
+    let page1 = query_library_albums_inner(
+        &pool,
+        LibraryAlbumQuery {
+            offset: 0,
+            limit: Some(2),
+            ..q()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page1.total, 4);
+    assert_eq!(page1.albums.len(), 2);
+    assert!(page1.has_more);
+
+    let page2 = query_library_albums_inner(
+        &pool,
+        LibraryAlbumQuery {
+            offset: 2,
+            limit: Some(2),
+            ..q()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page2.total, 4);
+    assert_eq!(page2.albums.len(), 2);
+    assert!(!page2.has_more);
+
+    // Offset >= total sobre filtro no vacío debe devolver página vacía con el total exacto.
+    for offset in [4, 100] {
+        let past_end = query_library_albums_inner(
+            &pool,
+            LibraryAlbumQuery {
+                offset,
+                limit: Some(10),
+                ..q()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(past_end.total, 4, "offset={offset}");
+        assert!(past_end.albums.is_empty(), "offset={offset}");
+        assert!(!past_end.has_more, "offset={offset}");
+    }
+
+    // Offset fuera de rango combinado con filtro de cobertura.
+    let past_coverage = query_library_albums_inner(
+        &pool,
+        LibraryAlbumQuery {
+            coverage: vec![AlbumCoverageFilter::Complete],
+            offset: 5,
+            limit: Some(10),
+            ..q()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(past_coverage.total, 1);
+    assert!(past_coverage.albums.is_empty());
+    assert!(!past_coverage.has_more);
+
+    // Filtro vacío con offset 0 devuelve total 0 sin páginas.
+    let empty = query_library_albums_inner(
+        &pool,
+        LibraryAlbumQuery {
+            account_ids: vec![1],
+            service_ids: vec![2],
+            offset: 0,
+            limit: Some(10),
+            ..q()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.total, 0);
+    assert!(empty.albums.is_empty());
+    assert!(!empty.has_more);
+}
+
+#[tokio::test]
+async fn cuenta_los_cinco_estados_de_descarga_por_album() {
+    let pool = seed().await;
+
+    // Añadimos a Nightfall (álbum 1) una pista descargándose (T10) y otra fallida (T11),
+    // además de una fila de cola fallida vieja para T1 (ya descargada: debe seguir contando
+    // solo como downloaded).
+    sqlx::query(
+        "INSERT INTO tracks (id, title, album_id, duration_ms, release_year, created_at) VALUES \
+         (10, 'Twilight', 1, 205000, 1999, '2025-12-01T09:00:00Z'), \
+         (11, 'Eclipse', 1, 215000, 1999, '2025-12-01T09:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO library_entries (account_id, track_id, added_at, is_liked) VALUES \
+         (1, 10, '2026-03-02T10:00:00Z', 1), \
+         (1, 11, '2026-03-03T10:00:00Z', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO download_queue (track_id, status) VALUES \
+         (1, 'failed'), (10, 'downloading'), (11, 'failed')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let result = query_library_albums_inner(&pool, q()).await.unwrap();
+    let nightfall = result.albums.iter().find(|a| a.album_id == 1).unwrap();
+    assert_eq!(nightfall.track_count, 5);
+    assert_eq!(nightfall.downloaded_count, 1);
+    assert_eq!(nightfall.queued_count, 1);
+    assert_eq!(nightfall.downloading_count, 1);
+    assert_eq!(nightfall.failed_count, 1);
+    assert_eq!(nightfall.not_downloaded_count, 1);
+    let ratio = nightfall.coverage.unwrap();
+    assert!((ratio - 0.2).abs() < 1e-9, "coverage={ratio}");
+}
+
 // ==========================================================================
 // Detalle con todas las pistas (sin truncar)
 // ==========================================================================

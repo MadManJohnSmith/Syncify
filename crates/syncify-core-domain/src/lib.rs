@@ -29,6 +29,7 @@ pub mod parity;
 pub mod process;
 pub mod quality;
 pub mod repair;
+pub mod url_guard;
 pub mod version_derivation;
 
 pub use account_failure::{

@@ -43,6 +43,23 @@ describe('SettingsGeneral — only offers settings the app honours', () => {
     return wrapper
   }
 
+  it('does not write anything when the saved preferences cannot be read', async () => {
+    const wrapper = await mountView()
+    const { invoke } = await import('@tauri-apps/api/core')
+    vi.mocked(invoke).mockClear()
+    mockInvoke((command) => {
+      if (command === 'get_tray_settings') throw new Error('database is locked')
+      return null
+    })
+    const errors = wrapper.find('[data-testid="notification-preferences"]')
+      .findAll('button[role="switch"]').find(b => b.attributes('aria-label') === 'Errors')
+    await errors!.trigger('click')
+    await flushPromises()
+
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'update_tray_settings')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('loads and saves category notification preferences without touching startup toggles', async () => {
     const wrapper = await mountView()
     const section = wrapper.find('[data-testid="notification-preferences"]')
