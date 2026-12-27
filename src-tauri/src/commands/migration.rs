@@ -1417,17 +1417,11 @@ migration_capability_matrix! {
     // Real capability today: every destination receives track favorites
     // (`DestinationClients::add_favorite`); only Qobuz and Tidal can create
     // and fill remote playlists (`supports_playlist_creation`). Album
-    // favorites (M01) match on the local mirror's destination-service id
-    // (prefetch_local_destination_album_matches) and write through the
-    // client's favorite-album call, so a row declares Albums exactly where
-    // both halves exist (Qobuz, Tidal, Spotify) and the albums table has an
-    // id column for the service; remote album search does not exist on any
-    // client yet, so an album unknown to the mirror honestly fails or skips.
-    // Followed artists (M02) follow the same rule: the artists table's
-    // per-service id columns (spotify/tidal/qobuz) supply the mirror match and
-    // the client's follow call writes it, so exactly those three declare
-    // Artists. Apple Music has an album write but no artist follow; Deezer and
-    // SoundCloud have neither, and no client exposes an artist search yet.
+    // favorites (M01) and followed artists (M02) check the local mirror first
+    // and fall back to live catalogue search on Qobuz, Tidal, and Spotify,
+    // writing through each client's favorite-album / follow-artist call.
+    // Apple Music has an album write but no artist follow; Deezer and
+    // SoundCloud have neither, and remain Tracks-only here.
     ("qobuz", [Tracks, Albums, Artists, Playlists]),
     ("tidal", [Tracks, Albums, Artists, Playlists]),
     ("spotify", [Tracks, Albums, Artists]),
@@ -1462,12 +1456,14 @@ pub(crate) fn parse_migration_collection(name: &str) -> Option<MigrationCollecti
 
 /// A source album selected for a migration job (M01): one favorite album of
 /// the source service or account, identified by that service's own external
-/// id.
+/// id, with optional UPC and track count for remote catalogue matching.
 #[derive(Debug, Clone)]
 pub struct MigrationSourceAlbum {
     pub external_id: String,
     pub title: String,
     pub artist: String,
+    pub upc: Option<String>,
+    pub total_tracks: Option<i32>,
 }
 
 /// External-id column of the `albums` mirror per service. Only the three
@@ -1511,14 +1507,33 @@ pub async fn fetch_migration_source_albums(
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("");
         if let Some(account_id) = source_account_id {
             // Per-account cache (0045): the favorites rows of kind 'album'
-            // carry the source service's own album id.
-            query.push(
-                r#"SELECT f.service_item_id, f.title,
-                          COALESCE(NULLIF(f.artist_name, ''), 'Unknown Artist')
-                   FROM favorites f
-                   JOIN services s ON s.id = f.service_id
-                   WHERE s.name = "#,
-            );
+            // carry the source service's own album id and optional UPC; when
+            // the service has an albums-table mirror column we also enrich UPC
+            // (fallback) and total_tracks from `albums` without multiplying rows.
+            if let Some(column) = album_mirror_column(source_service) {
+                query.push(format!(
+                    r#"SELECT f.service_item_id, f.title,
+                              COALESCE(NULLIF(f.artist_name, ''), 'Unknown Artist'),
+                              COALESCE(
+                                  NULLIF(TRIM(f.upc), ''),
+                                  (SELECT NULLIF(TRIM(al.upc), '') FROM albums al WHERE al.{column} = f.service_item_id AND al.upc IS NOT NULL LIMIT 1)
+                              ),
+                              (SELECT al.total_tracks FROM albums al WHERE al.{column} = f.service_item_id AND al.total_tracks IS NOT NULL LIMIT 1)
+                       FROM favorites f
+                       JOIN services s ON s.id = f.service_id
+                       WHERE s.name = "#
+                ));
+            } else {
+                query.push(
+                    r#"SELECT f.service_item_id, f.title,
+                              COALESCE(NULLIF(f.artist_name, ''), 'Unknown Artist'),
+                              NULLIF(TRIM(f.upc), ''),
+                              NULL
+                       FROM favorites f
+                       JOIN services s ON s.id = f.service_id
+                       WHERE s.name = "#,
+                );
+            }
             query.push_bind(source_service);
             query
                 .push(" AND f.account_id = ")
@@ -1534,7 +1549,9 @@ pub async fn fetch_migration_source_albums(
             };
             query.push(format!(
                 r#"SELECT al.{column}, al.title,
-                          COALESCE((SELECT a.name FROM album_artists aa JOIN artists a ON a.id = aa.artist_id WHERE aa.album_id = al.id AND aa.is_primary = 1 LIMIT 1), 'Unknown Artist')
+                          COALESCE((SELECT a.name FROM album_artists aa JOIN artists a ON a.id = aa.artist_id WHERE aa.album_id = al.id AND aa.is_primary = 1 LIMIT 1), 'Unknown Artist'),
+                          NULLIF(TRIM(al.upc), ''),
+                          al.total_tracks
                    FROM albums al
                    WHERE al.{column} IS NOT NULL AND al.is_favorite = 1
                    ORDER BY al.{column} LIMIT "#
@@ -1545,7 +1562,7 @@ pub async fn fetch_migration_source_albums(
             .push(" OFFSET ")
             .push_bind(offset);
 
-        let rows: Vec<(String, String, String)> = query
+        let rows: Vec<(String, String, String, Option<String>, Option<i32>)> = query
             .build_query_as()
             .fetch_all(db)
             .await
@@ -1553,11 +1570,15 @@ pub async fn fetch_migration_source_albums(
         let fetched = rows.len();
         albums.extend(
             rows.into_iter()
-                .map(|(external_id, title, artist)| MigrationSourceAlbum {
-                    external_id,
-                    title,
-                    artist,
-                }),
+                .map(
+                    |(external_id, title, artist, upc, total_tracks)| MigrationSourceAlbum {
+                        external_id,
+                        title,
+                        artist,
+                        upc,
+                        total_tracks,
+                    },
+                ),
         );
         if (fetched as i64) < ALBUM_SOURCE_PAGE_SIZE {
             break;
@@ -2841,6 +2862,10 @@ impl TrackTransferGateway for DestinationClients {
 /// count at one per unmatched item.
 const REMOTE_SEARCH_LIMIT: i32 = 10;
 
+/// Confidence of a remote album hit whose normalized UPC equals the source's.
+/// Higher than a name-only search match (0.95) and below a local mirror id (1.0).
+const REMOTE_UPC_MATCH_CONFIDENCE: f64 = 0.99;
+
 /// Confidence of a remote hit whose normalized names equal the source's. It
 /// clears the default threshold (0.80) but stays below the 1.0 of an id the
 /// mirror already knew: it is a name match, not an identity.
@@ -2852,6 +2877,8 @@ pub struct RemoteAlbumCandidate {
     pub id: String,
     pub title: String,
     pub artist: String,
+    pub upc: Option<String>,
+    pub total_tracks: Option<i32>,
 }
 
 /// One artist returned by a destination catalogue search.
@@ -2859,6 +2886,31 @@ pub struct RemoteAlbumCandidate {
 pub struct RemoteArtistCandidate {
     pub id: String,
     pub name: String,
+}
+
+/// Normalize a UPC/EAN/GTIN barcode for cross-provider comparison.
+///
+/// Strips separators and leading zeros on all-digit codes so 12-digit UPC-A,
+/// 13-digit EAN-13, and 14-digit GTIN-14 representations of the same release
+/// compare equal.
+fn normalize_upc(upc: &str) -> Option<String> {
+    let cleaned: String = upc
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.chars().all(|c| c.is_ascii_digit()) {
+        let stripped = cleaned.trim_start_matches('0');
+        if stripped.is_empty() {
+            return None;
+        }
+        Some(stripped.to_string())
+    } else {
+        Some(cleaned)
+    }
 }
 
 /// Names compared without case, punctuation or spacing differences.
@@ -2877,25 +2929,84 @@ fn normalize_remote_name(text: &str) -> String {
         .join(" ")
 }
 
-/// First candidate (the catalogue's relevance order) whose normalized artist
-/// and title both equal the source album's. Edition variants ("Deluxe") do not
-/// match: a wrong edition is worse than an honest unmatched item.
+/// Rank remote album candidates:
+/// 1. Exact normalized UPC match first (tie-broken by `total_tracks`, then
+///    exact normalized artist + title, then catalogue relevance order).
+/// 2. Exact normalized artist and title equality, tie-broken by `total_tracks`
+///    when available (catalogue relevance order otherwise).
+/// 3. Ambiguous candidates that match neither UPC nor exact normalized artist
+///    and title are rejected (`None`) so a wrong edition is never saved silently.
 pub fn pick_remote_album_match(
     album: &MigrationSourceAlbum,
     candidates: &[RemoteAlbumCandidate],
 ) -> Option<(String, f64, &'static str)> {
     let title = normalize_remote_name(&album.title);
     let artist = normalize_remote_name(&album.artist);
+
+    if let Some(source_upc) = album.upc.as_deref().and_then(normalize_upc) {
+        let upc_matches: Vec<&RemoteAlbumCandidate> = candidates
+            .iter()
+            .filter(|candidate| {
+                candidate
+                    .upc
+                    .as_deref()
+                    .and_then(normalize_upc)
+                    .is_some_and(|candidate_upc| candidate_upc == source_upc)
+            })
+            .collect();
+        if !upc_matches.is_empty() {
+            let best = upc_matches
+                .iter()
+                .copied()
+                .find(|candidate| {
+                    album.total_tracks.is_some()
+                        && candidate.total_tracks == album.total_tracks
+                        && !title.is_empty()
+                        && !artist.is_empty()
+                        && normalize_remote_name(&candidate.title) == title
+                        && normalize_remote_name(&candidate.artist) == artist
+                })
+                .or_else(|| {
+                    upc_matches.iter().copied().find(|candidate| {
+                        album.total_tracks.is_some() && candidate.total_tracks == album.total_tracks
+                    })
+                })
+                .or_else(|| {
+                    upc_matches.iter().copied().find(|candidate| {
+                        !title.is_empty()
+                            && !artist.is_empty()
+                            && normalize_remote_name(&candidate.title) == title
+                            && normalize_remote_name(&candidate.artist) == artist
+                    })
+                })
+                .unwrap_or(upc_matches[0]);
+            return Some((best.id.clone(), REMOTE_UPC_MATCH_CONFIDENCE, "upc"));
+        }
+    }
+
     if title.is_empty() || artist.is_empty() {
         return None;
     }
-    candidates
+    let name_matches: Vec<&RemoteAlbumCandidate> = candidates
         .iter()
-        .find(|candidate| {
+        .filter(|candidate| {
             normalize_remote_name(&candidate.title) == title
                 && normalize_remote_name(&candidate.artist) == artist
         })
-        .map(|candidate| (candidate.id.clone(), REMOTE_NAME_MATCH_CONFIDENCE, "search"))
+        .collect();
+    if name_matches.is_empty() {
+        return None;
+    }
+    let best = album
+        .total_tracks
+        .and_then(|expected| {
+            name_matches
+                .iter()
+                .copied()
+                .find(|candidate| candidate.total_tracks == Some(expected))
+        })
+        .unwrap_or(name_matches[0]);
+    Some((best.id.clone(), REMOTE_NAME_MATCH_CONFIDENCE, "search"))
 }
 
 /// First candidate whose normalized name equals the source artist's.
@@ -2975,30 +3086,139 @@ impl AlbumTransferGateway for DestinationClients {
         &self,
         album: &MigrationSourceAlbum,
     ) -> Result<Option<(String, f64, &'static str)>, String> {
-        // Only Qobuz exposes a catalogue album search so far. Every other
-        // destination keeps the honest threshold/skip path for albums the
-        // mirror does not know (docs/features/migracion-colecciones.md).
-        let Some(ref client) = self.qobuz else {
-            return Ok(None);
-        };
         let query = format!("{} {}", album.artist, album.title);
-        let page = client
-            .search_albums(query.trim(), REMOTE_SEARCH_LIMIT)
-            .await?;
-        let candidates: Vec<RemoteAlbumCandidate> = page
-            .albums
-            .items
-            .into_iter()
-            .map(|candidate| RemoteAlbumCandidate {
-                id: candidate.id,
-                title: candidate.title.unwrap_or_default(),
-                artist: candidate
-                    .artist
-                    .and_then(|artist| artist.name)
-                    .unwrap_or_default(),
+        let text_query = query.trim();
+        let upc_query = album
+            .upc
+            .as_deref()
+            .map(|u| {
+                u.chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .collect::<String>()
             })
-            .collect();
-        Ok(pick_remote_album_match(album, &candidates))
+            .filter(|u| !u.is_empty());
+
+        if let Some(ref client) = self.qobuz {
+            if !text_query.is_empty() {
+                let page = client
+                    .search_albums(text_query, REMOTE_SEARCH_LIMIT)
+                    .await?;
+                let candidates: Vec<RemoteAlbumCandidate> = page
+                    .albums
+                    .items
+                    .into_iter()
+                    .map(|candidate| RemoteAlbumCandidate {
+                        id: candidate.id,
+                        title: candidate.title.unwrap_or_default(),
+                        artist: candidate
+                            .artist
+                            .and_then(|artist| artist.name)
+                            .unwrap_or_default(),
+                        upc: candidate.upc,
+                        total_tracks: candidate
+                            .tracks_count
+                            .or_else(|| candidate.tracks.map(|tracks| tracks.total)),
+                    })
+                    .collect();
+                if let Some(matched) = pick_remote_album_match(album, &candidates) {
+                    return Ok(Some(matched));
+                }
+            }
+            if let Some(ref upc) = upc_query {
+                let page = client.search_albums(upc, REMOTE_SEARCH_LIMIT).await?;
+                let candidates: Vec<RemoteAlbumCandidate> = page
+                    .albums
+                    .items
+                    .into_iter()
+                    .map(|candidate| RemoteAlbumCandidate {
+                        id: candidate.id,
+                        title: candidate.title.unwrap_or_default(),
+                        artist: candidate
+                            .artist
+                            .and_then(|artist| artist.name)
+                            .unwrap_or_default(),
+                        upc: candidate.upc,
+                        total_tracks: candidate
+                            .tracks_count
+                            .or_else(|| candidate.tracks.map(|tracks| tracks.total)),
+                    })
+                    .collect();
+                return Ok(pick_remote_album_match(album, &candidates));
+            }
+            Ok(None)
+        } else if let Some(ref client) = self.tidal {
+            if !text_query.is_empty() {
+                let items = client
+                    .search_albums(text_query, REMOTE_SEARCH_LIMIT)
+                    .await?;
+                let candidates: Vec<RemoteAlbumCandidate> = items
+                    .into_iter()
+                    .map(|candidate| RemoteAlbumCandidate {
+                        id: candidate.id,
+                        title: candidate.title,
+                        artist: candidate.artist,
+                        upc: candidate.upc,
+                        total_tracks: candidate.total_tracks,
+                    })
+                    .collect();
+                if let Some(matched) = pick_remote_album_match(album, &candidates) {
+                    return Ok(Some(matched));
+                }
+            }
+            if let Some(ref upc) = upc_query {
+                let items = client.search_albums(upc, REMOTE_SEARCH_LIMIT).await?;
+                let candidates: Vec<RemoteAlbumCandidate> = items
+                    .into_iter()
+                    .map(|candidate| RemoteAlbumCandidate {
+                        id: candidate.id,
+                        title: candidate.title,
+                        artist: candidate.artist,
+                        upc: candidate.upc,
+                        total_tracks: candidate.total_tracks,
+                    })
+                    .collect();
+                return Ok(pick_remote_album_match(album, &candidates));
+            }
+            Ok(None)
+        } else if let Some(ref client) = self.spotify {
+            if let Some(ref upc) = upc_query {
+                let items = client
+                    .search_albums_by_upc(upc, REMOTE_SEARCH_LIMIT)
+                    .await?;
+                let candidates: Vec<RemoteAlbumCandidate> = items
+                    .into_iter()
+                    .map(|candidate| RemoteAlbumCandidate {
+                        id: candidate.id,
+                        title: candidate.title,
+                        artist: candidate.artist,
+                        upc: candidate.upc,
+                        total_tracks: candidate.total_tracks,
+                    })
+                    .collect();
+                if let Some(matched) = pick_remote_album_match(album, &candidates) {
+                    return Ok(Some(matched));
+                }
+            }
+            if !text_query.is_empty() {
+                let items = client
+                    .search_albums(text_query, REMOTE_SEARCH_LIMIT)
+                    .await?;
+                let candidates: Vec<RemoteAlbumCandidate> = items
+                    .into_iter()
+                    .map(|candidate| RemoteAlbumCandidate {
+                        id: candidate.id,
+                        title: candidate.title,
+                        artist: candidate.artist,
+                        upc: candidate.upc,
+                        total_tracks: candidate.total_tracks,
+                    })
+                    .collect();
+                return Ok(pick_remote_album_match(album, &candidates));
+            }
+            Ok(None)
+        } else {
+            Ok(None)
+        }
     }
 
     async fn write_album(&self, dest_album_id: &str) -> Result<(), String> {
@@ -3027,10 +3247,9 @@ impl AlbumTransferGateway for DestinationClients {
 /// (the mold of `AlbumTransferGateway`).
 ///
 /// Matching is mirror-first by design: the destination-side ids the local
-/// mirror already knows (prefetch_local_destination_artist_matches) are the
-/// real match source, and no client exposes an artist search, so the real
-/// gateway's own pass finds nothing — an artist unknown to the mirror lands on
-/// the honest unmatched path instead of a fabricated match.
+/// mirror already knows (prefetch_local_destination_artist_matches) avoid any
+/// network call, and unmirrored artists fall back to a bounded remote catalogue
+/// search on Qobuz, Tidal, and Spotify.
 pub trait ArtistTransferGateway: Send + Sync {
     /// Destination artist ids already followed/favorited in this account.
     fn existing_artists(
@@ -3118,26 +3337,47 @@ impl ArtistTransferGateway for DestinationClients {
         &self,
         artist: &MigrationSourceArtist,
     ) -> Result<Option<(String, f64, &'static str)>, String> {
-        // Only Qobuz exposes a catalogue artist search so far; see
-        // `match_album` for the other destinations.
-        let Some(ref client) = self.qobuz else {
+        let query = artist.name.trim();
+        if query.is_empty() {
             return Ok(None);
-        };
-        let page = client
-            .search_artists(artist.name.trim(), REMOTE_SEARCH_LIMIT)
-            .await?;
-        let candidates: Vec<RemoteArtistCandidate> = page
-            .artists
-            .items
-            .into_iter()
-            .filter_map(|candidate| {
-                Some(RemoteArtistCandidate {
-                    id: candidate.id?.to_string(),
-                    name: candidate.name.unwrap_or_default(),
+        }
+        if let Some(ref client) = self.qobuz {
+            let page = client.search_artists(query, REMOTE_SEARCH_LIMIT).await?;
+            let candidates: Vec<RemoteArtistCandidate> = page
+                .artists
+                .items
+                .into_iter()
+                .filter_map(|candidate| {
+                    Some(RemoteArtistCandidate {
+                        id: candidate.id?.to_string(),
+                        name: candidate.name.unwrap_or_default(),
+                    })
                 })
-            })
-            .collect();
-        Ok(pick_remote_artist_match(artist, &candidates))
+                .collect();
+            Ok(pick_remote_artist_match(artist, &candidates))
+        } else if let Some(ref client) = self.tidal {
+            let items = client.search_artists(query, REMOTE_SEARCH_LIMIT).await?;
+            let candidates: Vec<RemoteArtistCandidate> = items
+                .into_iter()
+                .map(|candidate| RemoteArtistCandidate {
+                    id: candidate.id,
+                    name: candidate.name,
+                })
+                .collect();
+            Ok(pick_remote_artist_match(artist, &candidates))
+        } else if let Some(ref client) = self.spotify {
+            let items = client.search_artists(query, REMOTE_SEARCH_LIMIT).await?;
+            let candidates: Vec<RemoteArtistCandidate> = items
+                .into_iter()
+                .map(|candidate| RemoteArtistCandidate {
+                    id: candidate.id,
+                    name: candidate.name,
+                })
+                .collect();
+            Ok(pick_remote_artist_match(artist, &candidates))
+        } else {
+            Ok(None)
+        }
     }
 
     async fn write_artist(&self, dest_artist_id: &str) -> Result<(), String> {
@@ -5858,6 +6098,8 @@ async fn resume_migration_job_inner<
                 external_id: item.source_track_id.clone(),
                 title: item.source_track_title.clone(),
                 artist: item.source_track_artist.clone(),
+                upc: None,
+                total_tracks: None,
             }),
             "artist" => artists.push(MigrationSourceArtist {
                 external_id: item.source_track_id.clone(),
@@ -8072,5 +8314,384 @@ mod migration_tests {
                 assert!(!msg.contains("11"), "leaked numeric id: {msg}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn destination_clients_match_and_write_empty_tidal_account() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let writes: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let writes_server = Arc::clone(&writes);
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let writes_req = Arc::clone(&writes_server);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = raw.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("");
+
+                    let body = if method == "GET" && target.starts_with("/users/1/favorites/albums")
+                    {
+                        serde_json::json!({"items": [], "totalNumberOfItems": 0}).to_string()
+                    } else if method == "GET" && target.starts_with("/users/1/favorites/artists") {
+                        serde_json::json!({"items": [], "totalNumberOfItems": 0}).to_string()
+                    } else if method == "GET" && target.starts_with("/search/albums") {
+                        serde_json::json!({
+                            "items": [
+                                {
+                                    "id": 7001,
+                                    "title": "Random Access Memories",
+                                    "numberOfTracks": 13,
+                                    "upc": "0886443927087",
+                                    "artist": {"id": 501, "name": "Daft Punk"}
+                                },
+                                {
+                                    "id": 7002,
+                                    "title": "Random Access Memories (10th Anniversary Edition)",
+                                    "numberOfTracks": 22,
+                                    "upc": "0196587737320",
+                                    "artist": {"id": 501, "name": "Daft Punk"}
+                                }
+                            ]
+                        })
+                        .to_string()
+                    } else if method == "GET" && target.starts_with("/search/artists") {
+                        serde_json::json!({
+                            "items": [{"id": 501, "name": "Daft Punk"}]
+                        })
+                        .to_string()
+                    } else if method == "POST" && target.starts_with("/users/1/favorites/") {
+                        writes_req.lock().unwrap().push(raw.clone());
+                        "{}".to_string()
+                    } else {
+                        "{}".to_string()
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let clients = DestinationClients {
+            account_id: None,
+            qobuz: None,
+            tidal: Some(
+                crate::services::TidalClient::new("test-token".to_string())
+                    .with_user("1".to_string(), "US".to_string())
+                    .with_base_url(base),
+            ),
+            spotify: None,
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+
+        let album = MigrationSourceAlbum {
+            external_id: "sp-alb-ram-10".to_string(),
+            title: "Random Access Memories".to_string(),
+            artist: "Daft Punk".to_string(),
+            upc: Some("196587737320".to_string()),
+            total_tracks: Some(22),
+        };
+        let matched_album = clients.match_album(&album).await.unwrap();
+        assert_eq!(
+            matched_album,
+            Some(("7002".to_string(), REMOTE_UPC_MATCH_CONFIDENCE, "upc"))
+        );
+
+        let artist = MigrationSourceArtist {
+            external_id: "sp-art-dp".to_string(),
+            name: "daft punk".to_string(),
+        };
+        let matched_artist = clients.match_artist(&artist).await.unwrap();
+        assert_eq!(
+            matched_artist,
+            Some(("501".to_string(), REMOTE_NAME_MATCH_CONFIDENCE, "search"))
+        );
+
+        assert!(clients.existing_albums().await.unwrap().is_empty());
+        assert!(clients.existing_artists().await.unwrap().is_empty());
+        clients.write_album("7002").await.unwrap();
+        clients.write_artist("501").await.unwrap();
+        let recorded = writes.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[0].contains("albumId=7002"));
+        assert!(recorded[1].contains("artistId=501"));
+    }
+
+    #[tokio::test]
+    async fn destination_clients_match_and_write_empty_spotify_account() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let requests_server = Arc::clone(&requests);
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let requests_req = Arc::clone(&requests_server);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = raw.lines().next().unwrap_or("").to_string();
+                    requests_req.lock().unwrap().push(first_line.clone());
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("");
+
+                    let body = if method == "GET" && target.starts_with("/me/albums") {
+                        serde_json::json!({"items": [], "total": 0, "limit": 50, "offset": 0, "next": null}).to_string()
+                    } else if method == "GET" && target.starts_with("/me/following") {
+                        serde_json::json!({"artists": {"items": [], "total": 0, "next": null, "cursors": null}}).to_string()
+                    } else if method == "GET"
+                        && target.contains("type=album")
+                        && target.contains("upc%3A")
+                    {
+                        serde_json::json!({
+                            "albums": {
+                                "items": [{
+                                    "id": "sp-alb-upc-hit",
+                                    "name": "Discovery (2001 Edition)",
+                                    "total_tracks": 14,
+                                    "artists": [{"id": "sp-art-dp", "name": "Daft Punk"}]
+                                }],
+                                "total": 1, "limit": 10, "offset": 0, "next": null
+                            }
+                        })
+                        .to_string()
+                    } else if method == "GET" && target.contains("type=album") {
+                        serde_json::json!({
+                            "albums": {
+                                "items": [
+                                    {
+                                        "id": "sp-alb-10",
+                                        "name": "Homework",
+                                        "total_tracks": 10,
+                                        "artists": [{"id": "sp-art-dp", "name": "Daft Punk"}]
+                                    },
+                                    {
+                                        "id": "sp-alb-16",
+                                        "name": "Homework",
+                                        "total_tracks": 16,
+                                        "artists": [{"id": "sp-art-dp", "name": "Daft Punk"}]
+                                    }
+                                ],
+                                "total": 2, "limit": 10, "offset": 0, "next": null
+                            }
+                        })
+                        .to_string()
+                    } else if method == "GET" && target.contains("type=artist") {
+                        serde_json::json!({
+                            "artists": {
+                                "items": [{"id": "sp-art-dp", "name": "Daft Punk"}],
+                                "total": 1, "limit": 10, "offset": 0, "next": null
+                            }
+                        })
+                        .to_string()
+                    } else {
+                        "{}".to_string()
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let clients = DestinationClients {
+            account_id: None,
+            qobuz: None,
+            tidal: None,
+            spotify: Some(
+                crate::services::SpotifyClient::new("test-token".to_string(), None, 9_999_999_999)
+                    .with_api_base(base),
+            ),
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+
+        let upc_album = MigrationSourceAlbum {
+            external_id: "td-alb-1".to_string(),
+            title: "Discovery".to_string(),
+            artist: "Daft Punk".to_string(),
+            upc: Some("0724384960650".to_string()),
+            total_tracks: Some(14),
+        };
+        assert_eq!(
+            clients.match_album(&upc_album).await.unwrap(),
+            Some((
+                "sp-alb-upc-hit".to_string(),
+                REMOTE_UPC_MATCH_CONFIDENCE,
+                "upc"
+            ))
+        );
+
+        let track_count_album = MigrationSourceAlbum {
+            external_id: "td-alb-2".to_string(),
+            title: "Homework".to_string(),
+            artist: "Daft Punk".to_string(),
+            upc: None,
+            total_tracks: Some(16),
+        };
+        assert_eq!(
+            clients.match_album(&track_count_album).await.unwrap(),
+            Some((
+                "sp-alb-16".to_string(),
+                REMOTE_NAME_MATCH_CONFIDENCE,
+                "search"
+            ))
+        );
+
+        let artist = MigrationSourceArtist {
+            external_id: "td-art-1".to_string(),
+            name: "Daft Punk".to_string(),
+        };
+        assert_eq!(
+            clients.match_artist(&artist).await.unwrap(),
+            Some((
+                "sp-art-dp".to_string(),
+                REMOTE_NAME_MATCH_CONFIDENCE,
+                "search"
+            ))
+        );
+
+        assert!(clients.existing_albums().await.unwrap().is_empty());
+        assert!(clients.existing_artists().await.unwrap().is_empty());
+        clients.write_album("sp-alb-upc-hit").await.unwrap();
+        clients.write_artist("sp-art-dp").await.unwrap();
+
+        let logged = requests.lock().unwrap();
+        assert!(logged
+            .iter()
+            .any(|line| line.starts_with("PUT /me/albums?ids=sp-alb-upc-hit")));
+        assert!(logged
+            .iter()
+            .any(|line| line.starts_with("PUT /me/following?type=artist&ids=sp-art-dp")));
+    }
+
+    #[tokio::test]
+    async fn destination_clients_qobuz_uses_upc_and_track_count_tie_breaker() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = raw
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+
+                    let body = if target.contains("album/search") {
+                        serde_json::json!({
+                            "albums": {
+                                "items": [
+                                    {
+                                        "id": "qb-std",
+                                        "title": "Discovery",
+                                        "artist": {"id": 1, "name": "Daft Punk"},
+                                        "tracks_count": 10,
+                                        "upc": "0000000000001"
+                                    },
+                                    {
+                                        "id": "qb-deluxe",
+                                        "title": "Discovery (Deluxe)",
+                                        "artist": {"id": 1, "name": "Daft Punk"},
+                                        "tracks_count": 14,
+                                        "upc": "0724384960650"
+                                    },
+                                    {
+                                        "id": "qb-14",
+                                        "title": "Discovery",
+                                        "artist": {"id": 1, "name": "Daft Punk"},
+                                        "tracks_count": 14,
+                                        "upc": "0000000000002"
+                                    }
+                                ],
+                                "total": 3
+                            }
+                        })
+                        .to_string()
+                    } else {
+                        "{}".to_string()
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let clients = DestinationClients {
+            account_id: None,
+            qobuz: Some(
+                crate::services::QobuzClient::new_with_token(
+                    "app-id".to_string(),
+                    "secret".to_string(),
+                    "token".to_string(),
+                )
+                .with_base_url(base),
+            ),
+            tidal: None,
+            spotify: None,
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        };
+
+        let by_upc = MigrationSourceAlbum {
+            external_id: "sp-1".to_string(),
+            title: "Discovery".to_string(),
+            artist: "Daft Punk".to_string(),
+            upc: Some("724384960650".to_string()),
+            total_tracks: Some(14),
+        };
+        assert_eq!(
+            clients.match_album(&by_upc).await.unwrap(),
+            Some(("qb-deluxe".to_string(), REMOTE_UPC_MATCH_CONFIDENCE, "upc"))
+        );
+
+        let by_track_count = MigrationSourceAlbum {
+            external_id: "sp-2".to_string(),
+            title: "Discovery".to_string(),
+            artist: "Daft Punk".to_string(),
+            upc: None,
+            total_tracks: Some(14),
+        };
+        assert_eq!(
+            clients.match_album(&by_track_count).await.unwrap(),
+            Some(("qb-14".to_string(), REMOTE_NAME_MATCH_CONFIDENCE, "search"))
+        );
     }
 }
