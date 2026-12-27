@@ -489,8 +489,6 @@ function resolveServiceName(idOrName?: string | number): string {
 // credential-state description — all four live in the composable.
 const {
   formatAccountLabel,
-  resolveAccountIdentity,
-  pickPrimaryAccount,
   orderedAccounts,
   accountRowEmail,
   storedCredentialState,
