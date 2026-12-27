@@ -52,7 +52,16 @@
       </PageHeader>
     </div>
 
-    <div v-if="migration.migrationAudit.value" class="page-body shrink-0">
+    <div v-if="migration.auditError.value" class="page-body shrink-0" data-testid="schema-audit-error">
+      <ErrorMessage
+        title="Could not check migration database"
+        :message="migration.auditError.value"
+        retry-label="Retry"
+        retry-testid="retry-schema-audit"
+        @retry="runSchemaAudit"
+      />
+    </div>
+    <div v-else-if="migration.migrationAudit.value" class="page-body shrink-0">
       <div class="rounded-xl border fluid-card-pad text-sm" :class="migration.migrationAudit.value.schema_ok ? 'border-ok/30 bg-ok/10 text-ok' : 'border-error/30 bg-error/10 text-error'">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2 font-semibold">
@@ -211,7 +220,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
                 <p class="text-ink-2 mb-8">Your saved library from this service is migrated to the destination you pick next</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in sourceServices"
                     :key="service.id"
@@ -259,7 +268,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
                 <p class="text-ink-2 mb-8">Pick one destination service — the migration engine adds every collection it supports there</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in destinationChoices"
                     :key="service.id"
@@ -376,7 +385,16 @@
                   />
 
                   <!-- Reviewable matches: real items of the last migration on this route -->
-                  <div v-if="reviewJob" class="mb-2">
+                  <div v-if="reviewItemsError" class="mb-6" data-testid="svc-review-items-error">
+                    <ErrorMessage
+                      title="Could not load migration review items"
+                      :message="reviewItemsError"
+                      retry-label="Retry"
+                      retry-testid="retry-svc-review-items"
+                      @retry="retryLoadReviewItems"
+                    />
+                  </div>
+                  <div v-else-if="reviewJob" class="mb-2">
                     <p class="text-xs text-ink-2 mb-2">Matches from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. Attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
                     <div class="flex items-center gap-2 mb-4">
                       <button
@@ -511,6 +529,8 @@
                   @start="startServiceMigration"
                   @cancel="cancelServiceMigration"
                   :breakdown="transferBreakdown"
+                  :breakdown-error="transferBreakdownError"
+                  @retry-breakdown="retryLoadTransferBreakdown"
                   @view-details="openCurrentJobDetails"
                   @reset="resetServiceMode"
                 />
@@ -521,7 +541,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
                 <p class="text-ink-2 mb-8">Choose where to transfer from</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in sourceServices"
                     :key="service.id"
@@ -605,7 +625,7 @@
                 <!-- M-12: hoy solo arranca un destino por transferencia; se dice aquí y no en el último paso. -->
                 <p class="text-sm text-warn mb-8" data-testid="one-destination-note">One transfer writes to one destination at a time: with several selected, preview each one and start them one by one.</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
+                <div class="service-grid fluid-gap">
                   <button
                     v-for="service in destinationChoices"
                     :key="service.id"
@@ -750,24 +770,33 @@
                     </div>
                   </div>
 
-                  <!-- Filter Pills (real counts from the last migration on this route) -->
-                  <div v-if="reviewJob" class="flex items-center gap-2 mb-4">
-                    <button
-                      v-for="filter in matchFilterOptions"
-                      :key="filter.id"
-                      @click="matchFilter = filter.id"
-                      :class="[
-                        'px-4 py-2 rounded-full text-sm font-medium transition-all',
-                        matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
-                      ]"
-                    >
-                      {{ filter.label }}
-                      <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
-                    </button>
+                  <!-- Filter Pills and Match Review List (real items from the last migration on this route) -->
+                  <div v-if="reviewItemsError" class="mb-6" data-testid="review-items-error">
+                    <ErrorMessage
+                      title="Could not load migration review items"
+                      :message="reviewItemsError"
+                      retry-label="Retry"
+                      retry-testid="retry-review-items"
+                      @retry="retryLoadReviewItems"
+                    />
                   </div>
+                  <template v-else-if="reviewJob">
+                    <div class="flex items-center gap-2 mb-4">
+                      <button
+                        v-for="filter in matchFilterOptions"
+                        :key="filter.id"
+                        @click="matchFilter = filter.id"
+                        :class="[
+                          'px-4 py-2 rounded-full text-sm font-medium transition-all',
+                          matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
+                        ]"
+                      >
+                        {{ filter.label }}
+                        <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
+                      </button>
+                    </div>
 
-                  <!-- Match Review List (real items from the last migration on this route) -->
-                  <div v-if="reviewJob" class="mb-2">
+                    <div class="mb-2">
                     <p class="text-xs text-ink-2 mb-2">Unmatched and matched items from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. You can attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
                     <div class="match-preview border border-line rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
                       <div
@@ -824,7 +853,8 @@
                     >
                       Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
                     </button>
-                  </div>
+                    </div>
+                  </template>
 
                   <!-- Honest note when there is no previous migration on this route -->
                   <div v-else class="rounded-xl border border-line bg-elevated p-6 mb-6">
@@ -862,16 +892,16 @@
                 <!-- M-05: «no changes made yet» solo antes de empezar a escribir. -->
                 <div v-if="!transferStarted" class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="transfer-safety-review">
                   <p class="font-semibold">Destination review · no changes made yet</p>
-                  <p class="mt-2">Source: {{ getServiceName(sourceService) }} · account {{ sourceAccount ?? 'service-wide' }}</p>
+                  <p class="mt-2">Source: {{ getServiceName(sourceService) }} · {{ resolveMigrationAccountLabel(sourceAccount, 'service-wide', 'selected account') }}</p>
                   <p v-for="dest in destinationServices" :key="dest" class="mt-1">
-                    Destination: {{ getServiceName(dest) }} · account {{ destinationAccounts[dest] ?? 'default' }}
+                    Destination: {{ getServiceName(dest) }} · {{ resolveMigrationAccountLabel(destinationAccounts[dest], 'default account', 'selected account') }}
                     · {{ previewedPairMatches(dest) ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
                   </p>
                   <p class="mt-2">Content selected: {{ selectedContent.join(', ') }}. Tracks, albums and followed artists are read and matched independently; playlists are mirrored from the transferred tracks. The preview counts tracks only.</p>
                   <p v-if="destinationServices.length !== 1" class="mt-2 font-medium text-warn" data-testid="batch-blocked">Batch writes are disabled: each destination account needs a verified preview and explicit confirmation.</p>
                   <label v-else class="mt-3 flex items-start gap-2 cursor-pointer">
                     <input v-model="transferConfirmed" type="checkbox" data-testid="confirm-transfer" class="mt-1" :disabled="!previewedPairMatches(destinationServices[0])">
-                    <span>I confirm writing to this specific {{ getServiceName(destinationServices[0]) }} destination account {{ destinationAccounts[destinationServices[0]] ?? 'default' }} after reviewing its preview.</span>
+                    <span>I confirm writing to this specific {{ getServiceName(destinationServices[0]) }} destination ({{ resolveMigrationAccountLabel(destinationAccounts[destinationServices[0]], 'default account', 'selected account') }}) after reviewing its preview.</span>
                   </label>
                 </div>
                 <MigrationTransferPanel
@@ -887,6 +917,8 @@
                   @start="startTransfer"
                   @cancel="cancelTransfer"
                   :breakdown="transferBreakdown"
+                  :breakdown-error="transferBreakdownError"
+                  @retry-breakdown="retryLoadTransferBreakdown"
                   @view-details="openCurrentJobDetails"
                   @reset="resetWizard"
                 />
@@ -1163,7 +1195,7 @@
                   <AppBadge v-if="track.kind === 'album' || track.kind === 'artist'" tone="accent" class="ml-1 align-middle" data-testid="item-kind-badge">{{ track.kind }}</AppBadge>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
-                <p class="text-xs text-error mt-1">{{ track.error_message || 'Transfer failed' }}</p>
+                <p class="text-xs text-error mt-1">{{ formatMigrationErrorMessage(track.error_message, 'Transfer failed') }}</p>
               </div>
               <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="btn btn--secondary btn--compact ml-3 shrink-0">
                 Search Manually
@@ -1186,7 +1218,7 @@
                   <AppBadge v-if="track.kind === 'album' || track.kind === 'artist'" tone="accent" class="ml-1 align-middle" data-testid="item-kind-badge">{{ track.kind }}</AppBadge>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
-                <p class="text-xs text-warn mt-1">{{ track.error_message || 'No match found on the destination service' }}</p>
+                <p class="text-xs text-warn mt-1">{{ formatMigrationErrorMessage(track.error_message, 'No match found on the destination service') }}</p>
               </div>
               <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="btn btn--secondary btn--compact ml-3 shrink-0">
                 Search Manually
@@ -1420,10 +1452,11 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
+import { reportActionError } from '../composables/useActionError'
 import { accountsApi } from '../api/accounts'
 import { getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
-import MigrationTransferPanel, { type MigrationActivityEntry, type MigrationProgressDisplay } from '../components/MigrationTransferPanel.vue'
+import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
 import MigrationMultiSourcePanel from '../components/MigrationMultiSourcePanel.vue'
@@ -1538,7 +1571,12 @@ async function runSchemaAudit() {
   try {
     await migration.runAudit()
   } catch (err) {
-    console.error('Migration audit failed:', err)
+    reportActionError({
+      title: 'Could not check migration database',
+      error: err,
+      context: 'Migration audit failed:',
+      retry: () => runSchemaAudit(),
+    })
   }
 }
 
@@ -1609,6 +1647,9 @@ const realProgress = computed(() => {
 
 // M-19: what the finished job added, per collection.
 const transferBreakdown = ref<Record<string, number>>({})
+const transferBreakdownError = ref<string | null>(null)
+const transferBreakdownJobId = ref<string | null>(null)
+let transferBreakdownLoadSeq = 0
 
 // Activity log built from real migration-progress events.
 const activityLog = ref<MigrationActivityEntry[]>([])
@@ -1641,7 +1682,10 @@ watch(() => migration.progress.current_item, () => {
 })
 
 function resetActivityLog(): void {
+  transferBreakdownLoadSeq++
   transferBreakdown.value = {}
+  transferBreakdownError.value = null
+  transferBreakdownJobId.value = null
   activityLog.value = []
   lastProgressCounts.failed = 0
   lastProgressCounts.skipped = 0
@@ -1760,10 +1804,32 @@ function journalCollectionLabel(collection: MigrationJournalCollection): string 
   return JOURNAL_COLLECTION_LABELS[collection] ?? collection
 }
 
+function resolveMigrationAccountLabel(
+  accountId: number | null | undefined,
+  emptyFallback = 'default account',
+  missingFallback = 'removed account',
+): string {
+  if (accountId === null || accountId === undefined) return emptyFallback
+  const account = migrationAccounts.value.find(a => a.id === accountId)
+  return account ? formatAccountLabel(account) : missingFallback
+}
+
+function formatMigrationErrorMessage(message: string | null | undefined, fallback: string): string {
+  const trimmed = message?.trim()
+  if (!trimmed) return fallback
+  return trimmed
+    .replace(/\baccount\s+(?:Some\(\d+\)|None\b)/g, 'account')
+    .replace(/\bSome\(\d+\)/g, 'selected account')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 function journalAccountLabel(entry: MigrationJournalEntry): string {
-  if (entry.destination_account_id === null) return 'account removed — not undoable'
-  const account = migrationAccounts.value.find(a => a.id === entry.destination_account_id)
-  return account ? formatAccountLabel(account) : `account ${entry.destination_account_id}`
+  return resolveMigrationAccountLabel(
+    entry.destination_account_id,
+    'account removed — not undoable',
+    'removed account',
+  )
 }
 
 /** Honest per-item state: a refusal or an unsupported collection is never
@@ -1919,7 +1985,7 @@ async function handleDeleteMigration(jobId: string) {
 const retryingJobId = ref<string | null>(null)
 async function handleRetryMigration(mig: { id: string | number; dest: string; destination_account_id: number | null; failedCount: number; skippedCount: number }) {
   if (retryingJobId.value) return
-  const destination = `${getServiceName(mig.dest)} account ${mig.destination_account_id ?? 'default'}`
+  const destination = `${getServiceName(mig.dest)} (${resolveMigrationAccountLabel(mig.destination_account_id, 'default account', 'removed account')})`
   const confirmed = await confirm(
     `Retry the items of this migration that did not finish on ${destination}? This writes to that account again. Items skipped because no match was found are not searched again.`,
     { title: 'Retry failed items', confirmLabel: 'Retry' }
@@ -2000,8 +2066,14 @@ function setAssistantMode(mode: AssistantMode): void {
     // M-04: la vista previa y la revisión son de un modo y un par; no se
     // muestran en otro. Al volver, el paso de revisión se calcula de nuevo.
     migration.previewResult.value = null
+    reviewItemsLoadSeq++
     reviewJob.value = null
     reviewItems.value = []
+    reviewItemsError.value = null
+    lastReviewTarget.value = null
+    transferBreakdownLoadSeq++
+    transferBreakdownError.value = null
+    transferBreakdownJobId.value = null
     matchFilter.value = 'all'
     previewedPair.value = null
     svcPreviewedPair.value = null
@@ -2575,10 +2647,16 @@ async function loadServicePreview(): Promise<void> {
  */
 const reviewJob = ref<{ id: string; source_service: string; destination_service: string; source_account_id: number | null; destination_account_id: number | null } | null>(null)
 const reviewItems = ref<MigrationItem[]>([])
+const reviewItemsError = ref<string | null>(null)
+const lastReviewTarget = ref<{ source: string; destination: string } | null>(null)
+let reviewItemsLoadSeq = 0
 
 async function loadReviewItems(source: string, destination: string): Promise<void> {
+  const seq = ++reviewItemsLoadSeq
   reviewJob.value = null
   reviewItems.value = []
+  reviewItemsError.value = null
+  lastReviewTarget.value = { source, destination }
   visibleReviewCount.value = 25
   const sourceId = assistantMode.value === 'service' ? svcSourceAccount.value : sourceAccount.value
   const destinationId = assistantMode.value === 'service' ? svcDestinationAccount.value : (destinationAccounts.value[destination] ?? null)
@@ -2589,11 +2667,25 @@ async function loadReviewItems(source: string, destination: string): Promise<voi
   if (!job) return
   try {
     const items = await getMigrationItemsByStatus(job.id)
+    if (seq !== reviewItemsLoadSeq) return
     reviewJob.value = { id: job.id, source_service: job.source_service, destination_service: job.destination_service,
       source_account_id: job.source_account_id, destination_account_id: job.destination_account_id }
     reviewItems.value = items
   } catch (e) {
-    console.error('Failed to load review items:', e)
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = reportActionError({
+      title: 'Could not load migration review items',
+      error: e,
+      context: 'Failed to load review items:',
+      retry: () => loadReviewItems(source, destination),
+    }).message
+  }
+}
+
+function retryLoadReviewItems(): void {
+  const target = lastReviewTarget.value
+  if (target) {
+    void loadReviewItems(target.source, target.destination)
   }
 }
 
@@ -2632,20 +2724,60 @@ const transferComplete = ref(false)
 const transferError = ref<string | null>(null)
 const completedJobIds = ref<string[]>([])
 
-watch(() => [transferComplete.value || svcComplete.value, completedJobIds.value.length] as const, async ([done, count]) => {
-  const jobId = completedJobIds.value[count - 1] ?? migration.progress.job_id
-  if (!done || !jobId) return
+async function loadTransferBreakdown(jobId: string): Promise<void> {
+  const seq = ++transferBreakdownLoadSeq
+  transferBreakdownError.value = null
+  transferBreakdownJobId.value = jobId
   try {
     const added = await getMigrationItemsByStatus(jobId, 'transferred')
+    if (seq !== transferBreakdownLoadSeq) return
     transferBreakdown.value = added.reduce<Record<string, number>>((totals, item) => {
       const kind = item.kind ?? 'track'
       totals[kind] = (totals[kind] ?? 0) + 1
       return totals
     }, {})
   } catch (e) {
-    console.error('Failed to read the migration breakdown:', e)
+    if (seq !== transferBreakdownLoadSeq) return
+    transferBreakdown.value = {}
+    transferBreakdownError.value = reportActionError({
+      title: 'Could not load transfer breakdown',
+      error: e,
+      context: 'Failed to read the migration breakdown:',
+      retry: () => loadTransferBreakdown(jobId),
+    }).message
   }
+}
+
+function retryLoadTransferBreakdown(): void {
+  if (transferBreakdownJobId.value) {
+    void loadTransferBreakdown(transferBreakdownJobId.value)
+  }
+}
+
+watch(() => [transferComplete.value || svcComplete.value, completedJobIds.value.length] as const, async ([done, count]) => {
+  const jobId = completedJobIds.value[count - 1] ?? migration.progress.job_id
+  if (!done || !jobId) return
+  await loadTransferBreakdown(jobId)
 })
+
+watch(
+  () => [
+    assistantMode.value,
+    sourceService.value,
+    sourceAccount.value,
+    destinationServices.value.join(','),
+    svcSource.value,
+    svcSourceAccount.value,
+    svcDestination.value,
+    svcDestinationAccount.value,
+  ] as const,
+  () => {
+    reviewItemsLoadSeq++
+    reviewItemsError.value = null
+    transferBreakdownLoadSeq++
+    transferBreakdownError.value = null
+  },
+)
 
 const readyTrackCount = computed(() => {
   const total = previewSummary.value.total
@@ -2820,8 +2952,11 @@ function resetServiceMode(): void {
   svcError.value = null
   completedJobIds.value = []
   matchFilter.value = 'all'
+  reviewItemsLoadSeq++
   reviewJob.value = null
   reviewItems.value = []
+  reviewItemsError.value = null
+  lastReviewTarget.value = null
   visibleReviewCount.value = 25
   resetActivityLog()
 }
@@ -2841,8 +2976,11 @@ function resetWizard() {
   transferError.value = null
   completedJobIds.value = []
   matchFilter.value = 'all'
+  reviewItemsLoadSeq++
   reviewJob.value = null
   reviewItems.value = []
+  reviewItemsError.value = null
+  lastReviewTarget.value = null
   visibleReviewCount.value = 25
   previewError.value = null
   skipNotFound.value = migration.defaultOptions.skip_unmatched
@@ -3133,6 +3271,34 @@ async function handleDeleteTemplate(templateId: number) {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+/* X-42: service cards and wizard spacing follow #page-content width. */
+.service-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@container page-content (max-width: 959px) {
+  .service-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 559px) {
+  .service-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .assistant-mode,
+  .step-progress {
+    padding-inline: var(--space-4);
+  }
+
+  [data-testid="svc-safety-review"],
+  [data-testid="transfer-safety-review"] {
+    margin-inline: var(--space-4);
+  }
 }
 
 /* Service card hover effect */

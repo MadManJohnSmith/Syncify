@@ -431,3 +431,27 @@ async fn favorites_rows_carry_their_real_origins() {
     let album = albums.iter().find(|a| a.id == 211).unwrap();
     assert_eq!(album.favorite_services, vec!["tidal".to_string()]);
 }
+
+/// C-43 / L-85: `perform_get_favorites_tracks` devuelve `explicit` y `duration_ms`.
+#[tokio::test]
+async fn favorites_tracks_expose_explicit_and_duration() {
+    let db = create_test_db().await;
+    sqlx::query(
+        "INSERT INTO tracks (id, title, is_favorite, explicit, duration_ms) VALUES \
+           (301, 'Explicit Fav', 1, 1, 215000), \
+           (302, 'Clean Fav', 1, 0, 180500)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let tracks = perform_get_favorites_tracks(&db, None, None, None)
+        .await
+        .unwrap();
+    let exp = tracks.iter().find(|t| t.id == 301).unwrap();
+    assert!(exp.explicit);
+    assert_eq!(exp.duration_ms, Some(215_000));
+    let clean = tracks.iter().find(|t| t.id == 302).unwrap();
+    assert!(!clean.explicit);
+    assert_eq!(clean.duration_ms, Some(180_500));
+}

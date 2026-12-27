@@ -6,8 +6,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import DisambiguationRepairReviewModal from '@/components/DisambiguationRepairReviewModal.vue';
+import { useGlobalTasks } from '@/composables/useGlobalTasks';
 import { useToast } from '@/composables/useToast';
-import { mockInvoke, resetMocks } from '../setup';
+import { emitMockEvent, mockInvoke, resetMocks } from '../setup';
 
 // R13: el modal pide la confirmación al diálogo unificado de la app
 // (`@/composables/useToast`), ya no al `confirm` nativo de plugin-dialog.
@@ -132,8 +133,12 @@ describe('DisambiguationRepairReviewModal', () => {
 
   it('executes the plan with explicit confirmation and surfaces the applied result', async () => {
     let executedArgs: Record<string, unknown> | null = null;
+    let planCalls = 0;
     mockInvoke((cmd, args) => {
-      if (cmd === 'plan_disambiguation_repair') return dryRunPlanPayload;
+      if (cmd === 'plan_disambiguation_repair') {
+        planCalls += 1;
+        return dryRunPlanPayload;
+      }
       if (cmd === 'execute_disambiguation_repair') {
         executedArgs = args ?? {};
         return executedPlanPayload;
@@ -146,6 +151,7 @@ describe('DisambiguationRepairReviewModal', () => {
       props: { modelValue: true },
     });
     await flushPromises();
+    expect(planCalls).toBe(1);
 
     const applyButton = wrapper.findAll('button').find((b) => b.text().includes('Apply repair'));
     await applyButton!.trigger('click');
@@ -168,6 +174,110 @@ describe('DisambiguationRepairReviewModal', () => {
 
     const toastTitles = useToast().toasts.value.map((t) => t.title);
     expect(toastTitles.some((title) => title.includes('Repaired 1 of 1 tracks'))).toBe(true);
+
+    // #885: applyRepair must NOT auto-call fetchPlan(), keeping applied_actions and output_hashes visible.
+    expect(planCalls).toBe(1);
+    expect(wrapper.text()).toContain('Renamed audio file');
+    expect(wrapper.text()).toContain('SHA-256 after: abc123hash');
+
+    // Manual Re-run plan refreshes the plan on demand.
+    await wrapper.find('[data-testid="disambiguation-rerun-plan"]').trigger('click');
+    await flushPromises();
+    expect(planCalls).toBe(2);
+  });
+
+  it('#885: reports live plan and execution progress, disables Re-run plan during execution, and supports execution cancel', async () => {
+    let resolvePlan: (value: unknown) => void = () => {};
+    let resolveExec: (value: unknown) => void = () => {};
+    const calls: string[] = [];
+
+    mockInvoke((cmd) => {
+      calls.push(cmd);
+      if (cmd === 'plan_disambiguation_repair') {
+        return new Promise((resolve) => { resolvePlan = resolve; });
+      }
+      if (cmd === 'execute_disambiguation_repair') {
+        return new Promise((resolve) => { resolveExec = resolve; });
+      }
+      if (cmd === 'cancel_disambiguation_repair') {
+        return null;
+      }
+      return null;
+    });
+    unifiedConfirm.mockResolvedValueOnce(true);
+
+    const wrapper = mount(DisambiguationRepairReviewModal, {
+      global: { stubs: { teleport: true } },
+      props: { modelValue: true },
+    });
+    await flushPromises();
+
+    // Emit live plan progress and verify both modal and useGlobalTasks update.
+    emitMockEvent('disambiguation-repair-progress', {
+      phase: 'plan',
+      current: 2,
+      total: 5,
+      cancelled: false,
+    });
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="disambiguation-plan-progress"]').text()).toContain('2 / 5');
+    const planTask = useGlobalTasks().tasks.value.get('disambiguation-repair-plan');
+    expect(planTask?.status).toBe('running');
+    expect(planTask?.current).toBe(2);
+    expect(planTask?.total).toBe(5);
+    expect(planTask?.progress).toBe(40);
+
+    resolvePlan(dryRunPlanPayload);
+    await flushPromises();
+    expect(useGlobalTasks().tasks.value.get('disambiguation-repair-plan')?.status).toBe('completed');
+
+    // Start execution and verify Re-run plan is disabled while executing.
+    const applyButton = wrapper.findAll('button').find((b) => b.text().includes('Apply repair'));
+    await applyButton!.trigger('click');
+    await flushPromises();
+
+    const rerunBtn = wrapper.find('[data-testid="disambiguation-rerun-plan"]').element as HTMLButtonElement;
+    expect(rerunBtn.disabled).toBe(true);
+
+    emitMockEvent('disambiguation-repair-progress', {
+      phase: 'execute',
+      current: 1,
+      total: 2,
+      cancelled: false,
+    });
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="disambiguation-execute-progress"]').text()).toContain('1 / 2');
+    const execTask = useGlobalTasks().tasks.value.get('disambiguation-repair-execute');
+    expect(execTask?.status).toBe('running');
+    expect(execTask?.progress).toBe(50);
+
+    // Click execution Cancel and verify cancel_disambiguation_repair is invoked.
+    await wrapper.find('[data-testid="disambiguation-execute-cancel"]').trigger('click');
+    await flushPromises();
+    expect(calls).toContain('cancel_disambiguation_repair');
+
+    // Resolve with partial cancelled report containing applied_actions and rollback_state.
+    resolveExec({
+      ...executedPlanPayload,
+      cancelled: true,
+      items: [
+        {
+          ...executedPlanPayload.items[0],
+          rollback_state: 'RollbackExecuted: test note',
+        },
+      ],
+    });
+    await flushPromises();
+
+    const rerunBtnAfter = wrapper.find('[data-testid="disambiguation-rerun-plan"]').element as HTMLButtonElement;
+    expect(rerunBtnAfter.disabled).toBe(false);
+    expect(wrapper.find('[data-testid="disambiguation-execute-cancelled"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain('Renamed audio file');
+    expect(wrapper.text()).toContain('RollbackExecuted: test note');
+    // X-31: a user-initiated cancel removes the task instead of marking it failed.
+    expect(useGlobalTasks().tasks.value.get('disambiguation-repair-execute')).toBeUndefined();
   });
 
   it('surfaces backend execution failures without claiming success', async () => {

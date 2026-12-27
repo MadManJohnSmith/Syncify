@@ -3,6 +3,12 @@ name = "syncify-tidal-downloader"
 version = "0.1.0"
 edition = "2021"
 description = "High-fidelity Tidal downloader with OAuth hierarchy, proxy cascades, candidate studio scoring, and audio validation for Syncify"
+# Las pruebas de `tests/` se agrupan en una suite (`tests/suites/tidal_downloader.rs`).
+autotests = false
+
+[[test]]
+name = "tidal_downloader"
+path = "tests/suites/tidal_downloader.rs"
 
 [dependencies]
 reqwest = { version = "0.12", features = ["json", "stream"] }

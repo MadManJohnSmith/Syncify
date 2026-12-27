@@ -79,7 +79,7 @@ withDefaults(
   background: var(--surface-1);
 }
 
-@media (max-width: 1024px) {
+@container page-content (max-width: 820px) {
   .workspace-split {
     flex-direction: column;
   }
