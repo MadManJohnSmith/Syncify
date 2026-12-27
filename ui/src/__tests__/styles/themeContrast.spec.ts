@@ -42,9 +42,9 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
     }
   })
 
-  it.each(CASES.map((c) => [c.label, c] as const))('%s: primary and secondary text ≥ 4.5:1 on background and surfaces', (_label, c) => {
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: primary, secondary, and tertiary text ≥ 4.5:1 on background and surfaces', (_label, c) => {
     const s = resolveSurfaces(c.themeId, c.overrides)
-    for (const token of ['--text-1', '--text-2']) {
+    for (const token of ['--text-1', '--text-2', '--text-3']) {
       const text = resolveColor(c.themeId, token, s.bg, c.overrides)
       for (const [name, bg] of Object.entries(s)) {
         expect(contrastRatio(text, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
@@ -71,15 +71,20 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
     }
   })
 
-  // Eyebrows, chips and status messages are small text.
-  it.each(CASES.map((c) => [c.label, c] as const))('%s: accent ink and status colors as text ≥ 4.5:1', (_label, c) => {
+  // Eyebrows, chips, quality badges and status messages are small text.
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: accent ink, status, and quality colors as text ≥ 4.5:1', (_label, c) => {
     const s = resolveSurfaces(c.themeId, c.overrides)
-    for (const token of ['--accent-ink', '--ok', '--warn', '--error', '--info']) {
+    for (const token of ['--accent-ink', '--ok', '--warn', '--error', '--info', '--quality-gold', '--quality-silver']) {
       for (const [name, bg] of Object.entries(s)) {
         const color = resolveColor(c.themeId, token, bg, c.overrides)
         expect(contrastRatio(color, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
       }
     }
+  })
+
+  it('--color-quality-gray resolves to a theme-aware semantic ink token', () => {
+    const css = readFileSync(resolve(__dirname, '../../styles/main.css'), 'utf8')
+    expect(css).toMatch(/--color-quality-gray:\s*var\(--text-[123]\);/)
   })
 
   // Status chips paint the color over a 10% tint of itself (`text-X bg-X/10`);

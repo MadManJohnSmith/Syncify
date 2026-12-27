@@ -129,7 +129,7 @@
             </div>
             <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value" data-testid="kpi-identified-value">{{ identifiedCount.toLocaleString() }}</p>
-              <span class="text-xs font-medium tabular-nums text-accent truncate" data-testid="kpi-identified-percent">{{ identifiedPercent }}%</span>
+              <span class="text-xs font-medium tabular-nums text-accent-ink truncate" data-testid="kpi-identified-percent">{{ identifiedPercent }}%</span>
             </div>
             <p class="tp-kpi-foot">MusicBrainz IDs · {{ stats.totalAlbums.toLocaleString() }} albums</p>
           </div>
@@ -435,7 +435,7 @@
               <section aria-label="Recently added" class="tp-panel flex flex-col gap-3" data-testid="recently-added">
                 <div class="flex items-center justify-between gap-2">
                   <h2 class="tp-panel-title">Recently added</h2>
-                  <button type="button" class="text-xs text-accent hover:underline" @click="router.push('/library/albums')">Albums</button>
+                  <button type="button" class="text-xs text-accent-ink hover:underline" @click="router.push('/library/albums')">Albums</button>
                 </div>
                 <div v-if="recentAlbums.length > 0" class="grid grid-cols-3 gap-2">
                   <button
@@ -522,7 +522,7 @@
                   <h2 class="tp-panel-title">Providers</h2>
                   <span class="text-xs text-ink-3 tabular-nums">{{ accounts.length }} {{ accounts.length === 1 ? 'account' : 'accounts' }}</span>
                 </div>
-                <button type="button" class="text-xs text-accent hover:underline" @click="goToAccounts">Manage</button>
+                <button type="button" class="text-xs text-accent-ink hover:underline" @click="goToAccounts">Manage</button>
               </div>
               <ErrorMessage
                 v-if="providersError"
@@ -588,7 +588,7 @@
                     </ul>
                     <div v-else class="flex items-center justify-between gap-2 text-xs">
                       <span class="text-ink-3">No accounts linked</span>
-                      <button type="button" class="text-accent hover:underline font-medium" @click="goToAccounts">Connect</button>
+                      <button type="button" class="text-accent-ink hover:underline font-medium" @click="goToAccounts">Connect</button>
                     </div>
                   </div>
                   </div>
