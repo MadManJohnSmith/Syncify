@@ -60,12 +60,11 @@
           <span v-else data-testid="fullscreen-up-next-empty" class="mr-auto text-xs text-ink-3 px-2">End of queue</span>
 
           <!-- Center view selector (Stitch 14 pill tablist) -->
-          <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
+          <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views" @keydown="playerTabs.onKeydown">
             <button
               type="button"
-              role="tab"
               data-testid="tab-lyrics"
-              :aria-selected="activeTab === 'lyrics'"
+              v-bind="playerTabs.getTabAttrs('lyrics')"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'lyrics'
@@ -80,9 +79,8 @@
 
             <button
               type="button"
-              role="tab"
               data-testid="tab-metadata"
-              :aria-selected="activeTab === 'metadata'"
+              v-bind="playerTabs.getTabAttrs('metadata')"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'metadata'
@@ -97,9 +95,8 @@
 
             <button
               type="button"
-              role="tab"
               data-testid="tab-queue"
-              :aria-selected="activeTab === 'queue'"
+              v-bind="playerTabs.getTabAttrs('queue')"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'queue'
@@ -115,9 +112,8 @@
             <button
               v-if="hasBooklet"
               type="button"
-              role="tab"
               data-testid="tab-booklet"
-              :aria-selected="activeTab === 'booklet'"
+              v-bind="playerTabs.getTabAttrs('booklet')"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'booklet'
@@ -312,6 +308,7 @@
           <!-- Side Panel: Track Metadata -->
           <div
             v-if="activeTab === 'metadata'"
+            v-bind="playerTabs.getPanelAttrs('metadata')"
             data-testid="panel-metadata"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -463,6 +460,7 @@
           <!-- Side Panel: Playback Queue (#614 virtualized) -->
           <div
             v-else-if="activeTab === 'queue'"
+            v-bind="playerTabs.getPanelAttrs('queue')"
             data-testid="panel-queue"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -614,6 +612,7 @@
           <!-- Full-width Digital Booklet viewer (PL-05) -->
           <section
             v-else-if="activeTab === 'booklet'"
+            v-bind="playerTabs.getPanelAttrs('booklet')"
             data-testid="panel-booklet"
             class="now-playing-booklet flex flex-col min-h-0 rounded-lg bg-surface border border-line shadow-card overflow-hidden"
           >
@@ -690,6 +689,7 @@
           <!-- Open Immersive Lyrics Stage: same place on every view but the booklet -->
           <section
             v-if="activeTab !== 'booklet'"
+            v-bind="playerTabs.getPanelAttrs('lyrics')"
             data-testid="panel-lyrics"
             class="now-playing-lyrics fullscreen-enter-stage min-w-0 min-h-0 flex flex-col"
           >
@@ -953,6 +953,7 @@ import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import TrackCover from '../TrackCover.vue'
 import { AppBadge, AppIcon, EmptyState, SeekBar, ServiceLogo, ShellBanner } from '../ui'
+import { useTablist } from '../../composables/useTablist'
 import { ICONS } from '../../design/icons'
 import { glideElements, morphSharedElements } from '../../design/motion'
 
@@ -1236,6 +1237,15 @@ const hasBooklet = ref(false)
 const bookletUrl = ref<string | null>(null)
 const bookletPath = ref<string | null>(null)
 const bookletLoadFailed = ref(false)
+
+const playerTabs = useTablist<'lyrics' | 'metadata' | 'queue' | 'booklet'>({
+  tabs: () =>
+    hasBooklet.value
+      ? [{ value: 'lyrics' }, { value: 'metadata' }, { value: 'queue' }, { value: 'booklet' }]
+      : [{ value: 'lyrics' }, { value: 'metadata' }, { value: 'queue' }],
+  active: activeTab,
+  idPrefix: 'fullscreen-player',
+})
 
 // Metadata & Lyrics
 const metadata = ref<TrackMetadataWithSources | null>(null)

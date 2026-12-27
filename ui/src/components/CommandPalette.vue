@@ -16,6 +16,8 @@
         v-model="query"
         type="text"
         data-autofocus
+        aria-label="Command palette search"
+        v-bind="combobox.inputAttrs.value"
         :placeholder="placeholder"
         class="w-full h-16 pl-14 pr-12 bg-transparent text-lg text-ink placeholder:text-ink-3 focus:outline-none"
         @keydown="handleKeydown"
@@ -33,6 +35,12 @@
 
     <!-- Results Panel -->
     <div class="palette-results flex-1 min-h-0 max-h-[500px] overflow-y-auto custom-scrollbar">
+      <div
+        v-if="combobox.isExpanded.value"
+        v-bind="combobox.listboxAttrs.value"
+        aria-label="Command palette results"
+        class="sr-only"
+      ></div>
       <!-- Hint Bar -->
       <div v-if="!query" class="px-5 py-3 border-b border-line flex items-center gap-4 text-xs text-ink-2">
         <span><kbd class="keyboard-key keyboard-key-sm">/</kbd> Actions</span>
@@ -50,6 +58,7 @@
         <div
           v-for="(item, index) in recentSearches"
           :key="'recent-' + index"
+          v-bind="combobox.optionAttrs(index)"
           :class="[
             'result-item recent-search flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             selectedIndex === index ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -81,32 +90,37 @@
           ]"
           @click="selectTrack(track)"
         >
-          <div class="w-10 h-10 rounded-md bg-elevated border border-line shrink-0 flex items-center justify-center">
-            <AppIcon :name="ICONS.media.track" size="md" class="text-accent-ink" />
+          <div
+            v-bind="combobox.optionAttrs(getGlobalIndex('tracks', index))"
+            class="flex items-center gap-3 flex-1 min-w-0"
+          >
+            <div class="w-10 h-10 rounded-md bg-elevated border border-line shrink-0 flex items-center justify-center">
+              <AppIcon :name="ICONS.media.track" size="md" class="text-accent-ink" />
+            </div>
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium text-ink truncate">
+                <template v-for="(seg, sIdx) in highlightSegments(track.title)" :key="sIdx">
+                  <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+              <p class="text-xs text-ink-2 truncate">{{ track.artist }} · {{ track.album }}</p>
+            </div>
+            <div v-if="track.service || track.quality" class="flex items-center gap-2 shrink-0">
+              <AppBadge v-if="track.service" tone="neutral">{{ track.service }}</AppBadge>
+              <AppBadge v-if="track.quality" tone="accent">{{ track.quality }}</AppBadge>
+            </div>
           </div>
-          <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-ink truncate">
-              <template v-for="(seg, sIdx) in highlightSegments(track.title)" :key="sIdx">
-                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
-                <template v-else>{{ seg.text }}</template>
-              </template>
-            </p>
-            <p class="text-xs text-ink-2 truncate">{{ track.artist }} · {{ track.album }}</p>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <AppBadge v-if="track.service" tone="neutral">{{ track.service }}</AppBadge>
-            <AppBadge v-if="track.quality" tone="accent">{{ track.quality }}</AppBadge>
-            <button
-              type="button"
-              class="btn btn--ghost btn--icon target-min"
-              title="Show in Library (Shift+Enter)"
-              aria-label="Show in Library"
-              data-testid="palette-show-in-library"
-              @click.stop="showInLibrary(track)"
-            >
-              <AppIcon :name="ICONS.nav.library" size="md" />
-            </button>
-          </div>
+          <button
+            type="button"
+            class="btn btn--ghost btn--icon target-min shrink-0"
+            title="Show in Library (Shift+Enter)"
+            aria-label="Show in Library"
+            data-testid="palette-show-in-library"
+            @click.stop="showInLibrary(track)"
+          >
+            <AppIcon :name="ICONS.nav.library" size="md" />
+          </button>
         </div>
         <button
           v-if="filteredTracks.length > visibleTrackCount"
@@ -126,6 +140,7 @@
         <div
           v-for="(action, index) in filteredActions"
           :key="'action-' + action.id"
+          v-bind="combobox.optionAttrs(getGlobalIndex('actions', index))"
           :class="[
             'result-item result-action flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             getGlobalIndex('actions', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -156,6 +171,7 @@
         <div
           v-for="(setting, index) in filteredSettings"
           :key="'setting-' + setting.id"
+          v-bind="combobox.optionAttrs(getGlobalIndex('settings', index))"
           :class="[
             'result-item result-setting flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             getGlobalIndex('settings', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -185,6 +201,7 @@
         <div
           v-for="(nav, index) in filteredNav"
           :key="'nav-' + nav.id"
+          v-bind="combobox.optionAttrs(getGlobalIndex('nav', index))"
           :class="[
             'result-item result-nav flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             getGlobalIndex('nav', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -256,6 +273,7 @@ import { escapeRegex } from '@/utils/sanitize'
 import { foldText } from '@/utils/searchText'
 import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
+import { useCombobox } from '@/composables/useCombobox'
 import { AppBadge, AppIcon, BaseModal, EmptyState } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 
@@ -450,7 +468,9 @@ const filteredNav = computed(() => {
 const visibleTracks = computed(() => filteredTracks.value.slice(0, visibleTrackCount.value))
 
 // Number of track entries that participate in the global selection indices.
-const visibleTrackTotal = computed(() => Math.min(filteredTracks.value.length, visibleTrackCount.value))
+const visibleTrackTotal = computed(() =>
+  isSearching.value ? 0 : Math.min(filteredTracks.value.length, visibleTrackCount.value),
+)
 
 const hasResults = computed(() => {
   return filteredTracks.value.length > 0 ||
@@ -498,46 +518,34 @@ function highlightSegments(text: string): Array<{ text: string; hit: boolean }> 
   }))
 }
 
+const combobox = useCombobox({
+  count: totalResults,
+  expanded: () => isOpen.value && totalResults.value > 0,
+  activeIndex: selectedIndex,
+  idPrefix: 'command-palette',
+  loop: true,
+  onBeforeMoveDown: (prev) => {
+    // FE-12: moving down from the last visible track reveals the next
+    // page, so keyboard navigation can reach every result.
+    if (
+      !isSearching.value &&
+      filteredTracks.value.length > visibleTrackCount.value &&
+      prev === visibleTrackTotal.value - 1
+    ) {
+      visibleTrackCount.value += TRACKS_PAGE_SIZE
+    }
+  },
+  onEscape: () => close(),
+})
+
 // Keyboard handler
 function handleKeydown(event: KeyboardEvent) {
-  switch (event.key) {
-    case 'Escape':
-      event.preventDefault()
-      close()
-      break
-    // X-68: Tab is left to the modal's focus trap, so the palette's buttons
-    // are reachable; results are walked with the arrows.
-    case 'ArrowDown':
-      event.preventDefault()
-      {
-        const prev = selectedIndex.value
-        if (prev < totalResults.value - 1) {
-          selectedIndex.value++
-        } else {
-          selectedIndex.value = 0
-        }
-        // FE-12: moving down from the last visible track reveals the next
-        // page, so keyboard navigation can reach every result.
-        if (
-          filteredTracks.value.length > visibleTrackCount.value &&
-          prev === visibleTrackTotal.value - 1
-        ) {
-          visibleTrackCount.value += TRACKS_PAGE_SIZE
-        }
-      }
-      break
-    case 'ArrowUp':
-      event.preventDefault()
-      if (selectedIndex.value > 0) {
-        selectedIndex.value--
-      } else {
-        selectedIndex.value = totalResults.value - 1
-      }
-      break
-    case 'Enter':
-      event.preventDefault()
-      executeSelected(event.shiftKey)
-      break
+  // X-68: Tab is left to the modal's focus trap, so the palette's buttons
+  // are reachable; results are walked with the arrows.
+  if (combobox.onKeydown(event)) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    executeSelected(event.shiftKey)
   }
 }
 

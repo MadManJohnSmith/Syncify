@@ -15,15 +15,12 @@
           </AppBadge>
         </template>
         <template #actions>
-          <div role="tablist" aria-label="Accounts sections" class="view-tabs">
+          <div role="tablist" aria-label="Accounts sections" class="view-tabs" @keydown="sectionTabs.onKeydown">
             <button
               v-for="tab in accountTabs"
-              :id="`accounts-tab-${tab.id}`"
               :key="tab.id"
               type="button"
-              role="tab"
-              :aria-selected="activeSection === tab.id"
-              :aria-controls="`accounts-${tab.id}`"
+              v-bind="sectionTabs.getTabAttrs(tab.id)"
               :data-testid="`accounts-tab-${tab.id}`"
               class="view-tab target-min"
               @click="activeSection = tab.id"
@@ -797,14 +794,13 @@
         </div>
       </template>
       <div>
-        <div class="modal-tabs view-tabs" role="tablist" aria-label="Service settings sections">
+        <div class="modal-tabs view-tabs" role="tablist" aria-label="Service settings sections" @keydown="modalSettingsTabs.onKeydown">
           <button
             v-for="tab in settingsTabs"
             :key="tab.id"
             type="button"
-            role="tab"
             class="view-tab"
-            :aria-selected="activeSettingsTab === tab.id"
+            v-bind="modalSettingsTabs.getTabAttrs(tab.id)"
             @click="activeSettingsTab = tab.id"
           >{{ tab.label }}</button>
         </div>
@@ -812,7 +808,7 @@
             <!-- Tab Content -->
             <div class="pt-5">
               <!-- General Tab (C-09 / Q-01: Manage accounts & add accounts directly from service tab) -->
-              <div v-if="activeSettingsTab === 'general'" class="space-y-6">
+              <div v-if="activeSettingsTab === 'general'" v-bind="modalSettingsTabs.getPanelAttrs('general')" class="space-y-6">
                 <div>
                   <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
                   <div class="p-4 bg-elevated/60 rounded-lg space-y-3 min-w-0 overflow-x-hidden">
@@ -1137,7 +1133,7 @@
               </div>
               
               <!-- Import Tab: Granular Import Preferences (Single source of truth) -->
-              <div v-else-if="activeSettingsTab === 'import'" class="space-y-6">
+              <div v-else-if="activeSettingsTab === 'import'" v-bind="modalSettingsTabs.getPanelAttrs('import')" class="space-y-6">
                 <div v-if="loadingServicePreferences" class="flex items-center justify-center py-8 gap-2 text-ink-2">
                   <span class="material-symbols-outlined animate-spin text-[20px]">progress_activity</span>
                   <span class="text-sm">Loading preferences...</span>
@@ -1608,6 +1604,7 @@ import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useTablist } from '@/composables/useTablist'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -3465,6 +3462,12 @@ const settingsTabs = [
   { id: 'general', label: 'Account' },
 ]
 
+const modalSettingsTabs = useTablist({
+  tabs: () => settingsTabs.map((tab) => ({ value: tab.id })),
+  active: activeSettingsTab,
+  idPrefix: 'accounts-service-settings',
+})
+
 async function openServiceSettings(service: any) {
   selectedService.value = service
   activeSettingsTab.value = 'import'
@@ -3700,6 +3703,13 @@ const accountTabs = computed(() => [
   { id: 'local' as const, label: 'Local Library', count: String(libraryPaths.value.length) },
   { id: 'activity' as const, label: 'Activity', count: String(activityLog.value.length) },
 ])
+
+const sectionTabs = useTablist<AccountsSection>({
+  tabs: () => accountTabs.value.map((tab) => ({ value: tab.id })),
+  active: activeSection,
+  tabId: (id) => `accounts-tab-${id}`,
+  panelId: (id) => `accounts-${id}`,
+})
 
 const selectedServiceId = ref<string | null>(null)
 const selectedServiceCard = computed(() => services.value.find(s => s.id === selectedServiceId.value) ?? null)

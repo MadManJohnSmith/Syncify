@@ -52,6 +52,7 @@ import {
   type EmptyUpcAlbumChoice,
 } from '@/api/emptyUpcAlbums'
 import { TauriError } from '@/api/tauri'
+import { useTablist } from '@/composables/useTablist'
 
 defineOptions({ name: 'IdentityReviewsView' })
 
@@ -128,6 +129,12 @@ const tabs = computed(() => [
   { id: 'album' as const, label: 'Albums', count: albumTotal.value },
   { id: 'quality' as const, label: 'Quality', count: signalTotal.value },
 ])
+
+const reviewTabs = useTablist<ReviewKind>({
+  tabs: () => tabs.value.map((tab) => ({ value: tab.id })),
+  active: kind,
+  idPrefix: 'identity-reviews',
+})
 const showSignals = computed(() => (kind.value === 'all' || kind.value === 'quality') && signals.value.length > 0)
 const showIdentity = computed(() => (kind.value === 'all' || kind.value === 'identity') && reviews.value.length > 0)
 const showDownloads = computed(() => (kind.value === 'all' || kind.value === 'download') && downloadReviews.value.length > 0)
@@ -521,13 +528,12 @@ onMounted(load)
           <AppBadge tone="warn" data-testid="identity-reviews-pending">{{ totalPending }} pending</AppBadge>
         </template>
         <template #actions>
-          <div role="tablist" aria-label="Review types" class="view-tabs">
+          <div role="tablist" aria-label="Review types" class="view-tabs" @keydown="reviewTabs.onKeydown">
             <button
               v-for="tab in tabs"
               :key="tab.id"
               type="button"
-              role="tab"
-              :aria-selected="kind === tab.id"
+              v-bind="reviewTabs.getTabAttrs(tab.id)"
               :data-testid="`reviews-tab-${tab.id}`"
               class="view-tab target-min"
               @click="kind = tab.id"
@@ -549,7 +555,10 @@ onMounted(load)
       </PageHeader>
     </div>
 
-    <div class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+    <div
+      v-bind="reviewTabs.getPanelAttrs(kind)"
+      class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+    >
       <div v-if="resolutionError" data-testid="identity-resolution-error" class="mb-3">
         <ErrorMessage variant="inline" title="The review could not be resolved." :message="resolutionError" />
       </div>

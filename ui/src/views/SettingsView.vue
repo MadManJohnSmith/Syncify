@@ -16,14 +16,12 @@
           </span>
         </template>
         <template #actions>
-          <div role="tablist" aria-label="Settings groups" class="view-tabs" @keydown="onGroupKeydown">
+          <div role="tablist" aria-label="Settings groups" class="view-tabs" @keydown="groupTabs.onKeydown">
             <button
               v-for="grp in categoryGroups"
               :key="grp.id"
               type="button"
-              role="tab"
-              :aria-selected="activeGroup === grp.id"
-              :tabindex="activeGroup === grp.id ? 0 : -1"
+              v-bind="groupTabs.getTabAttrs(grp.id)"
               :data-testid="`settings-group-${grp.id}`"
               class="view-tab"
               @click="selectGroup(grp.id)"
@@ -45,7 +43,7 @@
 
     </div>
 
-  <div class="page-body flex-1 min-h-0 flex fluid-gap">
+  <div v-bind="groupTabs.getPanelAttrs(activeGroup)" class="page-body flex-1 min-h-0 flex fluid-gap">
     <!-- Settings Sidebar: una categoría a la vez (decisión vigente). -->
     <aside class="settings-nav w-64 flex-shrink-0 rounded-xl border border-line bg-surface overflow-y-auto p-2 custom-scrollbar">
       <nav class="space-y-1" aria-label="Settings categories">
@@ -117,6 +115,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS, type IconName } from '@/design/icons'
 import { ref, computed, onMounted, watch } from 'vue'
+import { useTablist } from '@/composables/useTablist'
 import { useRoute } from 'vue-router'
 import { settingsApi } from '@/api/settings'
 import { resetSaveStatus, useSaveStatus } from '@/api/saveStatus'
@@ -235,16 +234,12 @@ function selectGroup(group: CategoryGroup) {
   }
 }
 
-function onGroupKeydown(event: KeyboardEvent) {
-  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
-  if (!step) return
-  event.preventDefault()
-  const ids = categoryGroups.map(g => g.id)
-  const next = ids[(ids.indexOf(activeGroup.value) + step + ids.length) % ids.length]
-  selectGroup(next)
-  const list = event.currentTarget as HTMLElement
-  list.querySelector<HTMLElement>(`[data-testid="settings-group-${next}"]`)?.focus()
-}
+const groupTabs = useTablist<CategoryGroup>({
+  tabs: () => categoryGroups.map((grp) => ({ value: grp.id })),
+  active: activeGroup,
+  onSelect: selectGroup,
+  idPrefix: 'settings-groups',
+})
 
 watch(() => route?.query?.tab || route?.query?.category, (newTab) => {
   if (typeof newTab === 'string' && settingsCategories.some(c => c.id === newTab)) {

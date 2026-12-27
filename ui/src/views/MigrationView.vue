@@ -117,14 +117,12 @@
 
           <!-- Assistant Mode Switch: direct service → service migration or the transfer wizard -->
           <div class="assistant-mode px-4 sm:px-8 pt-6 pb-2">
-            <div role="tablist" aria-label="Assistant mode" class="view-tabs" @keydown="onModeKeydown">
+            <div role="tablist" aria-label="Assistant mode" class="view-tabs" @keydown="modeTabs.onKeydown">
               <button
                 data-testid="mode-service-to-service"
                 @click="setAssistantMode('service')"
                 type="button"
-                role="tab"
-                :aria-selected="assistantMode === 'service'"
-                :tabindex="assistantMode === 'service' ? 0 : -1"
+                v-bind="modeTabs.getTabAttrs('service')"
                 :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
@@ -137,9 +135,7 @@
                 data-testid="mode-transfer"
                 @click="setAssistantMode('transfer')"
                 type="button"
-                role="tab"
-                :aria-selected="assistantMode === 'transfer'"
-                :tabindex="assistantMode === 'transfer' ? 0 : -1"
+                v-bind="modeTabs.getTabAttrs('transfer')"
                 :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
@@ -152,9 +148,7 @@
                 data-testid="mode-multi-source"
                 @click="setAssistantMode('multi')"
                 type="button"
-                role="tab"
-                :aria-selected="assistantMode === 'multi'"
-                :tabindex="assistantMode === 'multi' ? 0 : -1"
+                v-bind="modeTabs.getTabAttrs('multi')"
                 :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
@@ -194,7 +188,7 @@
           </div>
 
           <!-- Wizard Step Content -->
-          <div v-if="assistantMode === 'multi'" class="wizard-content p-8">
+          <div v-if="assistantMode === 'multi'" v-bind="modeTabs.getPanelAttrs('multi')" class="wizard-content p-8">
             <MigrationMultiSourcePanel
               :accounts="migrationAccounts"
               :statuses="serviceStatuses"
@@ -203,7 +197,7 @@
               @completed="migration.loadHistory()"
             />
           </div>
-          <div v-else class="wizard-content p-8">
+          <div v-else v-bind="modeTabs.getPanelAttrs(assistantMode)" class="wizard-content p-8">
             <Transition :name="stepDirection" mode="out-in">
 
               <!-- SERVICE → SERVICE MODE / STEP 1: Source -->
@@ -1416,6 +1410,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useTablist } from '@/composables/useTablist'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
@@ -1982,15 +1977,19 @@ const svcSteps = [
 ]
 
 /** Switch assistant mode; each mode keeps its own selection and progress. */
-function onModeKeydown(event: KeyboardEvent): void {
-  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
-  if (!step) return
-  event.preventDefault()
-  const tabs = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]:not(:disabled)'))
-  const next = tabs[(tabs.indexOf(event.target as HTMLButtonElement) + step + tabs.length) % tabs.length]
-  next?.click()
-  next?.focus()
-}
+const modeTabs = useTablist<AssistantMode>({
+  tabs: () => {
+    const disabled = transferRunning.value || transferStarted.value || svcStarted.value
+    return [
+      { value: 'service', disabled },
+      { value: 'transfer', disabled },
+      { value: 'multi', disabled },
+    ]
+  },
+  active: assistantMode,
+  onSelect: setAssistantMode,
+  idPrefix: 'migration-mode',
+})
 
 function setAssistantMode(mode: AssistantMode): void {
   transferConfirmed.value = false
