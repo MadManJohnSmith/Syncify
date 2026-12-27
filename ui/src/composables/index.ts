@@ -8,4 +8,5 @@ export * from './useToast';
 export * from './useActionError';
 export * from './useKeyboardShortcuts';
 export * from './useLiveAnnouncer';
+export * from './useListReorder';
 export * from './useLogs';

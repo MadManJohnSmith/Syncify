@@ -936,7 +936,19 @@
       <!-- LIST VIEW (Customizable Columns with Drag & Drop) -->
       <template v-else-if="viewMode === 'list' && groupBy === 'none'">
         <!-- Header Row -->
-        <div class="track-list flex items-center gap-2 px-3 h-10 border border-line text-[10px] font-semibold text-ink-3 uppercase tracking-[0.1em] shrink-0 bg-elevated rounded-t-[12px] sticky top-0 z-10 select-none">
+        <div
+          ref="columnsHeaderRef"
+          class="track-list flex items-center gap-2 px-3 h-10 border border-line text-[10px] font-semibold text-ink-3 uppercase tracking-[0.1em] shrink-0 bg-elevated rounded-t-[12px] sticky top-0 z-10 select-none"
+        >
+          <div
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="library-column-reorder-status"
+          >
+            {{ columnReorderStatus }}
+          </div>
           <!-- Selection Checkbox: «todo el filtro», no solo la página cargada -->
           <div class="library-check-col w-10 text-center shrink-0">
             <input
@@ -952,20 +964,24 @@
           <!-- Dynamic Draggable Columns: # | Title | Time | Services | Meta | Lyrics | DL | Quality -->
           <template v-for="(col, colIdx) in columns" :key="col.id">
             <div 
+              :data-col-id="col.id"
+              tabindex="0"
+              aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
               draggable="true"
+              @keydown="onColHeaderKeydown($event, colIdx)"
               @dragstart="onColDragStart(colIdx, $event)"
               @dragover="onColDragOver(colIdx, $event)"
               @drop="onColDrop(colIdx, $event)"
               @dragend="onColDragEnd"
               :class="[
-                'column-header flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all',
+                'column-header relative group flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all rounded outline-none focus-visible:ring-2 focus-visible:ring-accent',
                 col.widthClass,
                 col.hideBreakpoint || '',
                 col.align === 'center' ? 'justify-center text-center' : col.align === 'right' ? 'justify-end text-right' : 'justify-start text-left',
                 dragOverCol === colIdx ? 'border-b-2 border-accent text-accent' : '',
                 draggedCol === colIdx ? 'opacity-40' : ''
               ]"
-              :title="`Drag to reorder column: ${col.label}`"
+              :title="`Drag or use Alt+Left/Right to reorder column: ${col.label}`"
             >
               <!-- Tinta: las columnas con orden en el servidor ordenan al pulsar
                    (otra pulsación invierte el sentido). -->
@@ -986,6 +1002,15 @@
                 >{{ sortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward' }}</span>
               </button>
               <span v-else class="truncate">{{ col.label }}</span>
+              <ReorderControls
+                orientation="horizontal"
+                :item-label="`${col.label} column`"
+                :disable-prev="colIdx === 0"
+                :disable-next="colIdx === columns.length - 1"
+                class="absolute right-0 top-1/2 -translate-y-1/2 z-20 bg-elevated border border-line rounded-md shadow-sm pointer-events-none group-hover:pointer-events-auto focus-within:pointer-events-auto"
+                @move-prev="moveColumn(colIdx, -1, 'prev')"
+                @move-next="moveColumn(colIdx, 1, 'next')"
+              />
             </div>
           </template>
 
@@ -1691,6 +1716,7 @@ import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ReorderControls from '@/components/ui/ReorderControls.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import SelectionBar from '@/components/ui/SelectionBar.vue'
@@ -1699,6 +1725,13 @@ import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
+import {
+  computeAdjacentIndex,
+  moveItemInList,
+  resolveReorderFocusTarget,
+  useListReorder,
+  type ReorderDirection,
+} from '@/composables/useListReorder'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -2138,8 +2171,54 @@ const DEFAULT_COLUMNS: ColumnDef[] = [
 ]
 
 const columns = ref<ColumnDef[]>([...DEFAULT_COLUMNS])
+const columnsHeaderRef = ref<HTMLElement | null>(null)
 const draggedCol = ref<number | null>(null)
 const dragOverCol = ref<number | null>(null)
+const {
+  statusMessage: columnReorderStatus,
+  announceMove: announceColumnMove,
+  restoreFocus: restoreColumnFocus,
+} = useListReorder()
+
+async function moveColumn(
+  fromIndex: number,
+  delta: -1 | 1,
+  focusMode: 'header' | 'sort' | ReorderDirection = delta < 0 ? 'prev' : 'next',
+) {
+  const targetIndex = computeAdjacentIndex(fromIndex, columns.value.length, delta)
+  if (targetIndex === null) return
+  const movedCol = columns.value[fromIndex]
+  if (!movedCol) return
+  columns.value = moveItemInList(columns.value, fromIndex, targetIndex)
+  saveColumnsOrder()
+  announceColumnMove(`${movedCol.label} column`, targetIndex, columns.value.length)
+  await restoreColumnFocus(() => {
+    const headerEl = columnsHeaderRef.value?.querySelector<HTMLElement>(
+      `[data-col-id="${movedCol.id}"]`,
+    )
+    if (!headerEl) return null
+    if (focusMode === 'sort') {
+      return headerEl.querySelector<HTMLElement>(`[data-testid="library-sort-${movedCol.id}"]`) ?? headerEl
+    }
+    if (focusMode === 'header') return headerEl
+    return resolveReorderFocusTarget(headerEl, focusMode)
+  })
+}
+
+function onColHeaderKeydown(event: KeyboardEvent, colIdx: number) {
+  if (!event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  const delta: -1 | 1 = event.key === 'ArrowLeft' ? -1 : 1
+  const target = event.target as HTMLElement | null
+  let focusMode: 'header' | 'sort' | ReorderDirection = 'header'
+  if (target?.closest('button[data-reorder-control]')) {
+    focusMode = delta < 0 ? 'prev' : 'next'
+  } else if (target?.closest('button[data-testid^="library-sort-"]')) {
+    focusMode = 'sort'
+  }
+  void moveColumn(colIdx, delta, focusMode)
+}
 
 function onColDragStart(index: number, e: DragEvent) {
   draggedCol.value = index
@@ -2180,11 +2259,14 @@ function onColDrop(targetIndex: number, e: DragEvent) {
     dragOverCol.value = null
     return
   }
-  const item = columns.value.splice(sourceIndex, 1)[0]
-  columns.value.splice(targetIndex, 0, item)
+  const movedCol = columns.value[sourceIndex]
+  columns.value = moveItemInList(columns.value, sourceIndex, targetIndex)
   draggedCol.value = null
   dragOverCol.value = null
   saveColumnsOrder()
+  if (movedCol) {
+    announceColumnMove(`${movedCol.label} column`, targetIndex, columns.value.length)
+  }
 }
 
 function onColDragEnd() {
