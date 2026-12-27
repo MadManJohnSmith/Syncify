@@ -182,7 +182,7 @@ describe('DownloadsView — WP-12', () => {
     await flushPromises()
 
     const report = wrapper.find('[data-testid="queue-report"]').text().replace(/\s+/g, ' ')
-    for (const figure of ['Audio 7', 'LRC 5', 'Covers 2', 'Booklets 1', 'Already queued or downloaded 3', 'Missing sources 2']) {
+    for (const figure of ['Audio 7', 'Synced lyrics 5', 'Covers 2', 'Booklets 1', 'Already queued or downloaded 3', 'Missing sources 2']) {
       expect(report).toContain(figure)
     }
   })

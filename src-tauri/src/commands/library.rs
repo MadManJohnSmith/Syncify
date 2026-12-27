@@ -2952,16 +2952,21 @@ fn has_disallowed_windows_prefix(path: &std::path::Path) -> bool {
 }
 
 fn has_allowed_sidecar_extension(path: &std::path::Path) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     if !OPENABLE_SIDECAR_EXTENSIONS.contains(&extension.as_str()) {
-        return Err(format!(
-            "Extensión no permitida para abrir externamente: .{}",
-            extension
-        ));
+        return Err(IpcError::new(IpcErrorCode::SidecarExtensionUnsupported)
+            .with_param("ext", &extension)
+            .with_detail(format!(
+                "disallowed sidecar extension '.{extension}' for path {}",
+                path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
     Ok(())
 }
@@ -2975,70 +2980,127 @@ pub(crate) fn validate_safe_sidecar_open_path_with_bases(
     path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     // 1. Reject empty or whitespace-only paths before touching the filesystem.
     if path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty()) {
-        return Err("There is no file to open".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathEmpty)
+            .with_detail("empty sidecar path")
+            .into_ipc_json("open_local_sidecar"));
     }
 
     // 2. Reject Windows UNC and device prefixes before any filesystem I/O
     //    (prevents outbound SMB auth attempts on Windows).
     if has_disallowed_windows_prefix(path) {
-        return Err("Access denied: UNC and device paths are not allowed".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathUnc)
+            .with_detail(format!(
+                "UNC/device sidecar path rejected: {}",
+                path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
 
     // 3. Must be an absolute path.
     if !path.is_absolute() {
-        return Err("Access denied: the path must be absolute".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathNotAbsolute)
+            .with_detail(format!(
+                "relative sidecar path rejected: {}",
+                path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
 
     // 4. Reject path traversal segments (`..`).
     for component in path.components() {
         if matches!(component, std::path::Component::ParentDir) {
-            return Err("Access denied: the path can't contain '..'".to_string());
+            return Err(IpcError::new(IpcErrorCode::SidecarPathTraversal)
+                .with_detail(format!(
+                    "traversal sidecar path rejected: {}",
+                    path.display()
+                ))
+                .into_ipc_json("open_local_sidecar"));
         }
     }
 
     // 5. Reject protected system/credential folders.
     if crate::commands::tools::is_protected_system_path(path) {
-        return Err("Access denied: this is a protected system folder".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathProtected)
+            .with_detail(format!(
+                "protected sidecar path rejected: {}",
+                path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
 
     // 6. Reject hidden filenames starting with `.`.
-    let file_name = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
+    let file_name = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| {
+        IpcError::new(IpcErrorCode::SidecarFileNameInvalid)
+            .with_detail(format!("invalid sidecar file name: {}", path.display()))
+            .into_ipc_json("open_local_sidecar")
+    })?;
     if file_name.starts_with('.') {
-        return Err("Access denied: hidden files can't be opened".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarHiddenFile)
+            .with_detail(format!("hidden sidecar file rejected: {}", path.display()))
+            .into_ipc_json("open_local_sidecar"));
     }
 
     // 7. Enforce sidecar extension allowlist on the requested path.
     has_allowed_sidecar_extension(path)?;
 
     // 8. Canonicalize and verify target is an existing regular file.
-    let canonical_path = std::fs::canonicalize(path)
-        .map_err(|_| format!("El archivo no existe: {}", path.display()))?;
+    let canonical_path = std::fs::canonicalize(path).map_err(|e| {
+        IpcError::new(IpcErrorCode::SidecarFileNotFound)
+            .with_detail(format!(
+                "sidecar file does not exist or cannot be canonicalized ({}): {e}",
+                path.display()
+            ))
+            .into_ipc_json("open_local_sidecar")
+    })?;
     if !canonical_path.is_file() {
-        return Err(format!("El archivo no existe: {}", path.display()));
+        return Err(IpcError::new(IpcErrorCode::SidecarFileNotFound)
+            .with_detail(format!(
+                "sidecar target is not a regular file: {}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
 
     // 9. Re-check protected folders, hidden filename, and extension on the
     //    canonical target (blocks symlinks redirecting to hidden or disallowed files).
     if crate::commands::tools::is_protected_system_path(&canonical_path) {
-        return Err("Access denied: this is a protected system folder".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathProtected)
+            .with_detail(format!(
+                "canonical sidecar path is protected: {}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
     let canonical_name = canonical_path
         .file_name()
         .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
+        .ok_or_else(|| {
+            IpcError::new(IpcErrorCode::SidecarFileNameInvalid)
+                .with_detail(format!(
+                    "canonical sidecar file name is invalid: {}",
+                    canonical_path.display()
+                ))
+                .into_ipc_json("open_local_sidecar")
+        })?;
     if canonical_name.starts_with('.') {
-        return Err("Access denied: hidden files can't be opened".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarHiddenFile)
+            .with_detail(format!(
+                "canonical sidecar file is hidden: {}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
     has_allowed_sidecar_extension(&canonical_path)?;
 
     // 10. Require the canonical path to stay inside at least one canonicalized allowed root.
     if allowed_bases.is_empty() {
-        return Err("Access denied: no allowed directories configured".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathOutsideAllowed)
+            .with_detail("no allowed sidecar directories configured")
+            .into_ipc_json("open_local_sidecar"));
     }
     let canonical_bases: Vec<std::path::PathBuf> = allowed_bases
         .iter()
@@ -3048,9 +3110,12 @@ pub(crate) fn validate_safe_sidecar_open_path_with_bases(
         .iter()
         .any(|base| canonical_path.starts_with(base))
     {
-        return Err(
-            "Access denied: sidecar path is outside allowed library directories".to_string(),
-        );
+        return Err(IpcError::new(IpcErrorCode::SidecarPathOutsideAllowed)
+            .with_detail(format!(
+                "sidecar path is outside allowed library directories: {}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
 
     Ok(canonical_path)
@@ -3132,17 +3197,28 @@ pub(crate) async fn get_allowed_sidecar_open_directories(db: &DbPool) -> Vec<std
 /// a known sidecar extension inside allowed library/download roots are accepted.
 #[tauri::command]
 pub async fn open_local_sidecar(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("There is no file to open".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathEmpty)
+            .with_detail("empty sidecar path")
+            .into_ipc_json("open_local_sidecar"));
     }
 
     let allowed_bases = get_allowed_sidecar_open_directories(&state.db).await;
     let canonical_path =
         validate_safe_sidecar_open_path_with_bases(std::path::Path::new(trimmed), &allowed_bases)?;
 
-    tracing::info!("open_local_sidecar: abriendo {}", canonical_path.display());
-    opener::open(&canonical_path).map_err(|e| format!("No se pudo abrir el archivo: {}", e))
+    tracing::info!("open_local_sidecar: opening {}", canonical_path.display());
+    opener::open(&canonical_path).map_err(|e| {
+        IpcError::new(IpcErrorCode::SidecarOpenFailed)
+            .with_detail(format!(
+                "opener::open failed for {}: {e}",
+                canonical_path.display()
+            ))
+            .into_ipc_json("open_local_sidecar")
+    })
 }
 
 #[cfg(test)]
@@ -4216,7 +4292,7 @@ mod library_tests {
         let err = validate_safe_sidecar_open_path_with_bases(&outside_pdf, &allowed)
             .expect_err("out-of-tree pdf must be rejected");
         assert!(
-            err.contains("outside allowed"),
+            err.contains("SIDECAR_PATH_OUTSIDE_ALLOWED"),
             "unexpected error for out-of-tree pdf: {err}"
         );
     }
@@ -4245,7 +4321,7 @@ mod library_tests {
         let err = validate_safe_sidecar_open_path_with_bases(&traversal, &allowed)
             .expect_err("path with '..' must be rejected");
         assert!(
-            err.contains(".."),
+            err.contains("SIDECAR_PATH_TRAVERSAL"),
             "unexpected error for traversal path: {err}"
         );
     }
@@ -4260,7 +4336,7 @@ mod library_tests {
         let err = validate_safe_sidecar_open_path_with_bases(&hidden, &allowed)
             .expect_err("hidden file must be rejected");
         assert!(
-            err.contains("hidden"),
+            err.contains("SIDECAR_HIDDEN_FILE"),
             "unexpected error for hidden file: {err}"
         );
 
@@ -4294,7 +4370,7 @@ mod library_tests {
                 validate_safe_sidecar_open_path_with_bases(std::path::Path::new(unc), &allowed)
                     .expect_err(&format!("UNC/device path must be rejected: {unc}"));
             assert!(
-                err.contains("UNC"),
+                err.contains("SIDECAR_PATH_UNC"),
                 "unexpected error for UNC/device path {unc}: {err}"
             );
         }
@@ -4317,7 +4393,7 @@ mod library_tests {
         let err = validate_safe_sidecar_open_path_with_bases(&escape_link, &allowed)
             .expect_err("symlink escaping root must be rejected");
         assert!(
-            err.contains("outside allowed"),
+            err.contains("SIDECAR_PATH_OUTSIDE_ALLOWED"),
             "unexpected error for escaping symlink: {err}"
         );
 

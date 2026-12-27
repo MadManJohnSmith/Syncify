@@ -1,0 +1,58 @@
+# Shared path filters for dorny/paths-filter@v3 used by ci.yml and e2e.yml.
+# Single source of truth to prevent filter drift and root-config CI bypasses.
+# Keep syntax compatible with dorny/paths-filter@v3 (plain mappings and glob lists).
+
+rust:
+  - 'src-tauri/**'
+  - 'crates/**'
+  - 'Cargo.toml'
+  - 'Cargo.lock'
+  - 'rust-toolchain.toml'
+  - '.cargo/config.toml'
+  - '.config/nextest.toml'
+  - 'scripts/install_native_deps.sh'
+  - '.github/filters.yml'
+  - '.github/workflows/ci.yml'
+
+frontend:
+  - 'ui/**'
+  - '.github/filters.yml'
+  - '.github/workflows/ci.yml'
+
+python:
+  - 'scripts/**'
+  - 'tools/**'
+  - 'ruff.toml'
+  - '.github/filters.yml'
+  - '.github/workflows/ci.yml'
+
+docs:
+  - 'docs/**'
+  - '**.md'
+  - 'AGENTS.md'
+  - 'GLOSSARY.md'
+  - 'src-tauri/**'
+  - 'crates/**'
+  - 'ui/**'
+  - 'Cargo.toml'
+  - '.github/filters.yml'
+  - '.github/workflows/ci.yml'
+  - '.github/workflows/docs-check.yml'
+
+app:
+  - 'src-tauri/**'
+  - 'crates/**'
+  - 'Cargo.toml'
+  - 'Cargo.lock'
+  - 'rust-toolchain.toml'
+  - '.cargo/config.toml'
+  - 'ui/**'
+  - 'scripts/e2e/**'
+  - 'scripts/ci/e2e_scope.py'
+  - 'scripts/requirements.txt'
+  - 'scripts/services/**'
+  - 'scripts/dependency_manager.py'
+  - 'tools/e2e.sh'
+  - 'scripts/install_native_deps.sh'
+  - '.github/filters.yml'
+  - '.github/workflows/e2e.yml'

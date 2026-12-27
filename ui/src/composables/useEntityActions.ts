@@ -14,6 +14,7 @@ import * as libraryApi from '@/api/library'
 import { playlistsApi } from '@/api/playlists'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { defaultDownloadQuality } from '@/api/settings'
+import { formatUserError } from '@/api/errorCatalog'
 import { openExternal } from '@/utils/openExternal'
 import { ensureFavorite, favoriteState } from './favoriteState'
 import { useFavoriteToggle } from './useFavoriteToggle'
@@ -62,7 +63,7 @@ export function useEntityActions() {
             if (res.enqueued > 0) toast.success('Queued for download')
             else toast.info('Not queued', res.skipReasons[0] ?? 'Already downloaded or queued.')
         } catch (err) {
-            toast.error('Could not queue the download', String(err))
+            toast.error('Could not queue the download', formatUserError(err))
         }
     }
 
@@ -72,7 +73,7 @@ export function useEntityActions() {
             if (summary.succeeded > 0) toast.success('Added to playlist')
             else toast.info('Already in that playlist')
         } catch (err) {
-            toast.error('Could not add to the playlist', String(err))
+            toast.error('Could not add to the playlist', formatUserError(err))
         }
     }
 
@@ -93,7 +94,7 @@ export function useEntityActions() {
                 try {
                     if (!(await player.startRadio?.(pt))) toast.info('No radio yet', 'No other playable tracks to follow this one.')
                 } catch (err) {
-                    toast.error('Could not start the radio', String(err))
+                    toast.error('Could not start the radio', formatUserError(err))
                 }
             } : undefined,
             download: () => download(track.id),
@@ -114,21 +115,21 @@ export function useEntityActions() {
                     playlistCache.value = null
                     await addToPlaylist(track.id, playlist.id)
                 } catch (err) {
-                    toast.error('Could not create the playlist', String(err))
+                    toast.error('Could not create the playlist', formatUserError(err))
                 }
             },
             toggleFavorite: () => favorites.toggle('track', track.id, `"${track.title}"`, track.isFavorite),
             goToAlbum: () => goTo(track.id, 'album', track.albumId, options.before),
             goToArtist: () => goTo(track.id, 'artist', track.artistId, options.before),
             viewOnSpotify: () => openExternal(`https://open.spotify.com/search/${encodeURIComponent(`${track.title} ${track.artist ?? ''}`.trim())}`)
-                .catch(e => toast.error('Could not open Spotify', String(e))),
+                .catch(e => toast.error('Could not open Spotify', formatUserError(e))),
             viewOnQobuz: () => openExternal(`https://www.qobuz.com/search?q=${encodeURIComponent(`${track.title} ${track.artist ?? ''}`.trim())}`)
-                .catch(e => toast.error('Could not open Qobuz', String(e))),
+                .catch(e => toast.error('Could not open Qobuz', formatUserError(e))),
             showMetadata: () => { options.before?.(); void router.push({ path: '/metadata', query: { trackId: String(track.id) } }) },
-            showInFolder: () => libraryApi.showInFolder(track.id).catch(e => toast.error('Cannot show in folder', String(e))),
+            showInFolder: () => libraryApi.showInFolder(track.id).catch(e => toast.error('Cannot show in folder', formatUserError(e))),
             reDownload: () => enqueueDownloads({ target: 'redownload', trackIds: [track.id], priority: 50 })
                 .then(() => toast.success('Re-download queued'))
-                .catch(e => toast.error('Could not re-download', String(e))),
+                .catch(e => toast.error('Could not re-download', formatUserError(e))),
         }
     }
 
@@ -181,7 +182,7 @@ export function useEntityActions() {
             }
             await player.playFrom?.(mode === 'shuffle' ? shuffled(tracks) : tracks)
         } catch (err) {
-            toast.error('Playback error', String(err))
+            toast.error('Playback error', formatUserError(err))
         }
     }
 
@@ -194,7 +195,7 @@ export function useEntityActions() {
             if (refusal) toast.warning('Nothing queued', refusal)
             else toast.success('Queued for download', `${res.enqueued} of ${tracks.length} tracks`)
         } catch (err) {
-            toast.error('Could not queue the download', String(err))
+            toast.error('Could not queue the download', formatUserError(err))
         }
     }
 

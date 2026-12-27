@@ -2294,13 +2294,16 @@ pub fn parse_playlist_file(
     file_name: &str,
     content: &str,
 ) -> Result<Vec<ParsedPlaylistEntry>, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let ext = std::path::Path::new(file_name)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
         .ok_or_else(|| {
-            "Archivo sin extensión: no se puede determinar el formato (m3u, m3u8, csv o txt)"
-                .to_string()
+            IpcError::new(IpcErrorCode::PlaylistExtensionMissing)
+                .with_detail(format!("playlist file without extension: {file_name}"))
+                .into_ipc_json("parse_playlist_file")
         })?;
 
     let entries = match ext.as_str() {
@@ -2308,18 +2311,19 @@ pub fn parse_playlist_file(
         "csv" => parse_csv_content(content),
         "txt" => parse_txt_content(content),
         other => {
-            return Err(format!(
-                "Formato de playlist no soportado: '.{}'. Solo .m3u, .m3u8, .csv y .txt",
-                other
-            ))
+            return Err(IpcError::new(IpcErrorCode::PlaylistFormatUnsupported)
+                .with_param("ext", other)
+                .with_detail(format!(
+                    "unsupported playlist extension '.{other}': {file_name}"
+                ))
+                .into_ipc_json("parse_playlist_file"))
         }
     };
 
     if entries.is_empty() {
-        return Err(
-            "No se encontraron pistas en el archivo: revisa el formato (m3u, m3u8, csv o txt)"
-                .to_string(),
-        );
+        return Err(IpcError::new(IpcErrorCode::PlaylistFileEmpty)
+            .with_detail(format!("no playlist entries found in {file_name}"))
+            .into_ipc_json("parse_playlist_file"));
     }
 
     Ok(entries)
@@ -2461,8 +2465,9 @@ pub async fn import_playlist_from_file_core(
         }
     };
     let target_account_id = resolved_account.map(|(id,)| id).ok_or_else(|| {
-        "No hay ninguna cuenta configurada: conecta un servicio antes de importar una playlist"
-            .to_string()
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::PlaylistAccountRequired)
+            .with_detail("no configured account available for playlist import")
+            .into_ipc_json("import_playlist_from_file_core")
     })?;
 
     // Matching de cada entrada contra la biblioteca local.
@@ -4070,23 +4075,19 @@ mod playlist_import_parser_tests {
             );
         }
 
-        // (fichero, contenido, mensaje de error esperado)
+        // (fichero, contenido, código de error esperado)
         let invalid = [
             (
                 "list.json",
                 "[]",
-                "Formato de playlist no soportado: '.json'. Solo .m3u, .m3u8, .csv y .txt",
+                r#"{"code":"PLAYLIST_FORMAT_UNSUPPORTED","params":{"ext":"json"}}"#,
             ),
             (
                 "list.txt",
                 "   \n# solo comentarios\n",
-                "No se encontraron pistas en el archivo: revisa el formato (m3u, m3u8, csv o txt)",
+                r#"{"code":"PLAYLIST_FILE_EMPTY"}"#,
             ),
-            (
-                "noext",
-                "A - B",
-                "Archivo sin extensión: no se puede determinar el formato (m3u, m3u8, csv o txt)",
-            ),
+            ("noext", "A - B", r#"{"code":"PLAYLIST_EXTENSION_MISSING"}"#),
         ];
         for (file_name, content, expected) in invalid {
             assert_eq!(

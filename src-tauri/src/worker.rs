@@ -310,6 +310,194 @@ fn permanent_failure_class_for(error: &str, taxonomy: &ErrorTaxonomy) -> &'stati
     }
 }
 
+/// Typed category of a structured failure detail persisted on `download_queue.failure_detail`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureDetailKind {
+    DeliveryVerification,
+    DatabaseWrite,
+    InternalError,
+}
+
+/// Structured, plain-language failure cause payload returned on queue items so
+/// the UI can explain verification mismatches, database write failures, and
+/// internal errors inline without parsing raw `error_message` strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureDetail {
+    pub kind: FailureDetailKind,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+fn strip_verification_suffixes(raw: &str) -> &str {
+    let mut text = raw.trim();
+    for marker in [" (rejected file quarantined at ", " (tried "] {
+        if let Some(idx) = text.find(marker) {
+            text = text[..idx].trim();
+        }
+    }
+    text
+}
+
+fn describe_verification_clause(clause: &str) -> Option<String> {
+    let trimmed = strip_verification_suffixes(clause).trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("isrc mismatch") {
+        Some("The track's recording code (ISRC) does not match your library entry.".to_string())
+    } else if lower.starts_with("tag 'isrc' mismatch") {
+        Some(
+            "The recording code (ISRC) embedded in the file does not match the provider's track."
+                .to_string(),
+        )
+    } else if lower.starts_with("duration out of tolerance") {
+        if let Some(rest) = trimmed.strip_prefix("duration out of tolerance:") {
+            let core = rest.split('(').next().unwrap_or(rest).trim();
+            if let Some((phys, catalog)) = core.split_once(" vs ") {
+                let phys = phys.trim().strip_prefix("physical ").unwrap_or(phys.trim());
+                let catalog = catalog
+                    .trim()
+                    .strip_prefix("catalog ")
+                    .unwrap_or(catalog.trim());
+                if !phys.is_empty() && !catalog.is_empty() {
+                    return Some(format!(
+                        "Track duration mismatch (downloaded {phys} vs expected {catalog})."
+                    ));
+                }
+            }
+        }
+        Some("The file length does not match the expected track duration.".to_string())
+    } else if lower.starts_with("tag 'title' mismatch") || lower.contains("title mismatch") {
+        Some("The title tag on the file does not match the track in your library.".to_string())
+    } else if lower.starts_with("tag 'artist' mismatch") || lower.contains("artist mismatch") {
+        Some("The artist tag on the file does not match the track in your library.".to_string())
+    } else if lower.starts_with("tag 'album' mismatch") || lower.contains("album mismatch") {
+        Some("The album tag on the file does not match the expected release.".to_string())
+    } else if lower.starts_with("track number mismatch") {
+        Some("The track number on the file does not match the expected album position.".to_string())
+    } else if lower.starts_with("disc number mismatch") {
+        Some("The disc number on the file does not match the expected album position.".to_string())
+    } else if lower.starts_with("cover art missing or invalid") {
+        Some("The downloaded file is missing valid embedded cover art.".to_string())
+    } else if lower.starts_with("tags unreadable") {
+        Some("The downloaded file's metadata tags could not be read.".to_string())
+    } else if lower.starts_with("file is missing") {
+        Some("The downloaded audio file was missing or empty on disk.".to_string())
+    } else if lower.contains("already rejected by the delivery verification") {
+        Some(
+            "This provider track was already rejected by verification on an earlier attempt and was skipped."
+                .to_string(),
+        )
+    } else if lower.contains("delivery verification task was cancelled") {
+        Some("Delivery verification was cancelled before it finished.".to_string())
+    } else {
+        Some(
+            "The delivered file did not match the expected track metadata or audio checks."
+                .to_string(),
+        )
+    }
+}
+
+/// Builds a typed, plain-language [`FailureDetail`] for failure classes whose
+/// specific cause would otherwise be buried inside raw technical error text.
+pub fn failure_detail_for(failure_class: &str, error: &str) -> Option<FailureDetail> {
+    match failure_class {
+        "delivery_verification_failed" => {
+            let body = error
+                .trim()
+                .strip_prefix("DeliveryVerificationFailed:")
+                .unwrap_or(error)
+                .trim();
+            let body = body
+                .strip_prefix(crate::download::delivery_review::EDITION_VARIANT_PREFIX)
+                .or_else(|| {
+                    body.strip_prefix(crate::download::delivery_review::NEEDS_REVIEW_PREFIX)
+                })
+                .unwrap_or(body);
+            let body = strip_verification_suffixes(body);
+
+            let mut reasons = Vec::new();
+            for clause in body.split(';') {
+                if let Some(reason) = describe_verification_clause(clause) {
+                    if !reasons.contains(&reason) {
+                        reasons.push(reason);
+                    }
+                }
+            }
+
+            if reasons.len() == 1 {
+                Some(FailureDetail {
+                    kind: FailureDetailKind::DeliveryVerification,
+                    summary: reasons.remove(0),
+                    reasons: Vec::new(),
+                })
+            } else if reasons.len() > 1 {
+                Some(FailureDetail {
+                    kind: FailureDetailKind::DeliveryVerification,
+                    summary: "The downloaded file failed multiple verification checks.".to_string(),
+                    reasons,
+                })
+            } else {
+                Some(FailureDetail {
+                    kind: FailureDetailKind::DeliveryVerification,
+                    summary: "The downloaded file did not match the expected track, so it was not added to the library.".to_string(),
+                    reasons: Vec::new(),
+                })
+            }
+        }
+        "database_failed" => {
+            let lower = error.to_ascii_lowercase();
+            let summary = if lower.contains("sqlite_full")
+                || lower.contains("database or disk is full")
+                || lower.contains("no space left")
+            {
+                "Syncify could not save this download to the library database because the disk is full."
+            } else if lower.contains("sqlite_readonly")
+                || lower.contains("readonly")
+                || lower.contains("read-only")
+            {
+                "Syncify could not save this download because the library database is read-only."
+            } else if lower.contains("sqlite_busy")
+                || lower.contains("sqlite_locked")
+                || lower.contains("database is locked")
+            {
+                "Syncify could not save this download because the library database was busy."
+            } else if lower.contains("sqlite_corrupt")
+                || lower.contains("malformed")
+                || lower.contains("disk i/o error")
+            {
+                "Syncify could not save this download because the library database reported a storage error."
+            } else if lower.contains("constraint")
+                || lower.contains("unique")
+                || lower.contains("foreign key")
+            {
+                "Syncify could not save this download because the library entry conflicted with existing data."
+            } else {
+                "The audio file finished downloading, but Syncify could not record it in the library database."
+            };
+            Some(FailureDetail {
+                kind: FailureDetailKind::DatabaseWrite,
+                summary: summary.to_string(),
+                reasons: Vec::new(),
+            })
+        }
+        "internal_error" => Some(FailureDetail {
+            kind: FailureDetailKind::InternalError,
+            summary: "The download worker stopped unexpectedly while processing this track."
+                .to_string(),
+            reasons: Vec::new(),
+        }),
+        _ => None,
+    }
+}
+
+fn serialized_failure_detail(failure_class: &str, error: &str) -> Option<String> {
+    failure_detail_for(failure_class, error).and_then(|detail| serde_json::to_string(&detail).ok())
+}
+
 /// Un fallo permanente por falta de cuenta (`RequiresAuth`, clase
 /// `auth_invalid`) es un estado esperado de la cuenta, no un fallo de la app:
 /// la fila queda `failed` con su motivo y el log lo cuenta como WARN. Las
@@ -2568,13 +2756,16 @@ impl DownloadWorker {
             failure_class
         };
 
+        let failure_detail = serialized_failure_detail(failure_class, error);
+
         match sqlx::query(
-            "UPDATE download_queue SET status = 'failed', error_message = ?, last_error = ?, decision_reason = COALESCE(?, decision_reason), retry_count = retry_count + 1, failure_class = ?, next_attempt_at = ? WHERE id = ? AND status = 'downloading'"
+            "UPDATE download_queue SET status = 'failed', error_message = ?, last_error = ?, decision_reason = COALESCE(?, decision_reason), retry_count = retry_count + 1, failure_class = ?, failure_detail = ?, next_attempt_at = ? WHERE id = ? AND status = 'downloading'"
         )
         .bind(error)
         .bind(error)
         .bind(error)
         .bind(failure_class)
+        .bind(&failure_detail)
         .bind(&next_attempt_at)
         .bind(queue_id)
         .execute(&self.db)
@@ -2766,13 +2957,16 @@ impl DownloadWorker {
             }
         }
 
+        let failure_detail = serialized_failure_detail(failure_class, error);
+
         match sqlx::query(
-            "UPDATE download_queue SET status = ?, error_message = ?, last_error = ?, retry_count = retry_count + 1, failure_class = ?, next_attempt_at = NULL, quality_decision = COALESCE(?, quality_decision), decision_reason = COALESCE(?, decision_reason), effective_service = COALESCE(?, effective_service), effective_service_track_id = COALESCE(?, effective_service_track_id), match_method = COALESCE(?, match_method), effective_release_id = COALESCE(?, effective_release_id), effective_release_title = COALESCE(?, effective_release_title) WHERE id = ? AND status = 'downloading'"
+            "UPDATE download_queue SET status = ?, error_message = ?, last_error = ?, retry_count = retry_count + 1, failure_class = ?, failure_detail = ?, next_attempt_at = NULL, quality_decision = COALESCE(?, quality_decision), decision_reason = COALESCE(?, decision_reason), effective_service = COALESCE(?, effective_service), effective_service_track_id = COALESCE(?, effective_service_track_id), match_method = COALESCE(?, match_method), effective_release_id = COALESCE(?, effective_release_id), effective_release_title = COALESCE(?, effective_release_title) WHERE id = ? AND status = 'downloading'"
         )
         .bind(status)
         .bind(error)
         .bind(error)
         .bind(failure_class)
+        .bind(&failure_detail)
         .bind(q_decision)
         .bind(dec_reason)
         .bind(&route.effective_service)
@@ -5633,7 +5827,7 @@ mod embed_preferences_tests {
     #[tokio::test]
     async fn catalog_only_terminal_queue_does_not_rearm_on_restart() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, quality_decision TEXT, decision_reason TEXT, started_at TEXT, failure_class TEXT, next_attempt_at TEXT, effective_service TEXT, effective_service_track_id TEXT, match_method TEXT, effective_release_id TEXT, effective_release_title TEXT)")
+        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, quality_decision TEXT, decision_reason TEXT, started_at TEXT, failure_class TEXT, failure_detail TEXT, next_attempt_at TEXT, effective_service TEXT, effective_service_track_id TEXT, match_method TEXT, effective_release_id TEXT, effective_release_title TEXT)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO download_queue (id, status) VALUES (7, 'downloading')")
             .execute(&pool)
@@ -5956,7 +6150,7 @@ mod network_exhausted_retry_tests {
         retry_count: i64,
     ) -> (super::DownloadWorker, sqlx::SqlitePool) {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, service_name TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, decision_reason TEXT, failure_class TEXT, next_attempt_at TEXT)")
+        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, service_name TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, decision_reason TEXT, failure_class TEXT, failure_detail TEXT, next_attempt_at TEXT)")
             .execute(&pool)
             .await
             .unwrap();
@@ -6277,6 +6471,96 @@ mod replaced_file_tests {
         assert_eq!(outcome, CompletionOutcome::Completed);
         assert!(new.exists());
         assert!(!old.exists());
+    }
+}
+
+#[cfg(test)]
+mod failure_detail_tests {
+    use super::{failure_detail_for, FailureDetail, FailureDetailKind};
+
+    #[test]
+    fn delivery_verification_single_isrc_mismatch_strips_quarantine_path() {
+        let err = "DeliveryVerificationFailed: isrc mismatch: delivered item 'USRC17607839' vs catalog 'GBAYE0601498' (rejected file quarantined at /home/user/Music/.quarantine/song.flac)";
+        let detail = failure_detail_for("delivery_verification_failed", err).expect("detail");
+        assert_eq!(detail.kind, FailureDetailKind::DeliveryVerification);
+        assert!(detail.summary.contains("ISRC"));
+        assert!(!detail.summary.contains("/home/user"));
+        assert!(detail.reasons.is_empty());
+    }
+
+    #[test]
+    fn delivery_verification_multiple_mismatches_returns_summary_and_reasons() {
+        let err = "DeliveryVerificationFailed: isrc mismatch: delivered item 'A' vs catalog 'B'; duration out of tolerance: physical 180.0s vs catalog 215.5s (allowed ±2.0s); tag 'album' mismatch: file 'Live' vs catalog 'Studio'";
+        let detail = failure_detail_for("delivery_verification_failed", err).expect("detail");
+        assert_eq!(detail.kind, FailureDetailKind::DeliveryVerification);
+        assert_eq!(detail.reasons.len(), 3);
+        assert!(detail.reasons[0].contains("ISRC"));
+        assert!(detail.reasons[1].contains("180.0s"));
+        assert!(detail.reasons[1].contains("215.5s"));
+        assert!(detail.reasons[2].contains("album"));
+    }
+
+    #[test]
+    fn database_write_and_internal_errors_produce_plain_language_details() {
+        let db_full = failure_detail_for(
+            "database_failed",
+            "The file was downloaded but could not be recorded in the library: SQLITE_FULL: database or disk is full",
+        )
+        .expect("db detail");
+        assert_eq!(db_full.kind, FailureDetailKind::DatabaseWrite);
+        assert!(db_full.summary.contains("disk is full"));
+        assert!(!db_full.summary.contains("SQLITE_FULL"));
+
+        let internal = failure_detail_for(
+            "internal_error",
+            "The download stopped because of an internal error: panicked at src/worker.rs:123",
+        )
+        .expect("internal detail");
+        assert_eq!(internal.kind, FailureDetailKind::InternalError);
+        assert!(!internal.summary.contains("worker.rs"));
+
+        assert!(failure_detail_for("timeout", "timed out").is_none());
+    }
+
+    #[tokio::test]
+    async fn queue_query_hydrates_structured_detail_and_preserves_legacy_null_rows() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        sqlx::query(
+            "INSERT INTO tracks (id, title) VALUES (10, 'Modern Track'), (11, 'Legacy Track')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let detail = FailureDetail {
+            kind: FailureDetailKind::DeliveryVerification,
+            summary: "Track duration mismatch (downloaded 30.0s vs expected 210.0s).".to_string(),
+            reasons: Vec::new(),
+        };
+        let detail_json = serde_json::to_string(&detail).unwrap();
+        sqlx::query(
+            "INSERT INTO download_queue (id, track_id, status, failure_class, failure_detail, error_message) \
+             VALUES (100, 10, 'failed', 'delivery_verification_failed', ?, 'DeliveryVerificationFailed: duration out of tolerance'), \
+                    (101, 11, 'failed', 'delivery_verification_failed', NULL, 'DeliveryVerificationFailed: legacy row')",
+        )
+        .bind(&detail_json)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let rows = crate::commands::queue::perform_get_queue(
+            &db,
+            Some("failed".into()),
+            None,
+            None,
+            Some(true),
+        )
+        .await
+        .unwrap();
+        let modern = rows.iter().find(|r| r.id == 100).expect("modern row");
+        assert_eq!(modern.failure_detail.as_ref(), Some(&detail));
+
+        let legacy = rows.iter().find(|r| r.id == 101).expect("legacy row");
+        assert_eq!(legacy.failure_detail, None);
     }
 }
 

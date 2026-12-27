@@ -2,7 +2,7 @@ name: Docs check
 'on':
   push:
     branches:
-    - dev
+    - main
     paths:
     - '**.md'
     - 'docs/**'
@@ -18,7 +18,7 @@ permissions:
 jobs:
   docs:
     name: Docs (consistencia · claims · README)
-    # El camino documentado para los docs es el push directo a dev
+    # El camino documentado para los docs es el push directo a main
     # (docs/agents/wiki/protocolo-pr.md). Antes no arrancaba nada; este
     # workflow corre solo las tres puertas de scripts/tests/, no la suite
     # Python completa ni la matriz Rust/frontend.

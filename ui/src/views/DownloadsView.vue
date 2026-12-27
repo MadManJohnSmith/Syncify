@@ -172,19 +172,19 @@
     />
 
     <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 page-gutter py-2 text-label-sm text-ink-2" data-testid="queue-report">
-      <span>Selected <b>{{ queueStats?.job_selected ?? '—' }}</b></span>
-      <span>Eligible <b>{{ queueStats?.job_eligible ?? '—' }}</b></span>
-      <span>Missing sources <b>{{ queueStats?.missing_sources ?? 0 }}</b></span>
-      <span>Already queued or downloaded <b>{{ queueStats?.deduplicated ?? 0 }}</b></span>
-      <span>Cancelled <b>{{ queueStats?.cancelled ?? 0 }}</b></span>
-      <span>Physical files <b>{{ queueStats?.physical_files ?? queueStats?.downloads_count ?? '—' }}</b></span>
-      <span>Success rate <b>{{ successRate }}%</b></span>
-      <span>Source locked <b>{{ auditReport?.source_locked_count ?? '—' }}</b></span>
-      <span>Stale / 404 <b>{{ auditReport?.stale_source_count ?? '—' }}</b></span>
-      <span>Audio <b>{{ auditReport?.audio_files ?? '—' }}</b></span>
-      <span>LRC <b>{{ auditReport?.lrc_files ?? '—' }}</b></span>
-      <span>Covers <b>{{ auditReport?.cover_files ?? '—' }}</b></span>
-      <span>Booklets <b>{{ auditReport?.booklet_files ?? '—' }}</b></span>
+      <span title="Total tracks included in the current download jobs">Selected <b>{{ queueStats?.job_selected ?? '—' }}</b></span>
+      <span title="Tracks that can be queued for download">Eligible <b>{{ queueStats?.job_eligible ?? '—' }}</b></span>
+      <span title="Tracks with no available download source on your connected services">Missing sources <b>{{ queueStats?.missing_sources ?? 0 }}</b></span>
+      <span title="Tracks skipped because they are already queued or downloaded">Already queued or downloaded <b>{{ queueStats?.deduplicated ?? 0 }}</b></span>
+      <span title="Downloads cancelled before completion">Cancelled <b>{{ queueStats?.cancelled ?? 0 }}</b></span>
+      <span title="Completed audio files currently present on disk">Physical files <b>{{ queueStats?.physical_files ?? queueStats?.downloads_count ?? '—' }}</b></span>
+      <span title="Percentage of finished downloads that succeeded">Success rate <b>{{ successRate }}%</b></span>
+      <span data-testid="report-matched-sources" title="Queued tracks matched to a specific provider track ID">Matched sources <b>{{ auditReport?.source_locked_count ?? '—' }}</b></span>
+      <span data-testid="report-unavailable-sources" title="Failed downloads whose provider track is no longer available or returned not found">Unavailable sources <b>{{ auditReport?.stale_source_count ?? '—' }}</b></span>
+      <span title="Downloaded audio files found on disk">Audio <b>{{ auditReport?.audio_files ?? '—' }}</b></span>
+      <span data-testid="report-synced-lyrics" title="Time-synced lyric sidecar files (.lrc) saved alongside tracks">Synced lyrics <b>{{ auditReport?.lrc_files ?? '—' }}</b></span>
+      <span title="Cover artwork files saved alongside tracks">Covers <b>{{ auditReport?.cover_files ?? '—' }}</b></span>
+      <span title="Digital booklet files saved alongside albums">Booklets <b>{{ auditReport?.booklet_files ?? '—' }}</b></span>
     </div>
 
     <DownloadJobPanel

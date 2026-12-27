@@ -43,7 +43,7 @@ cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 296 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): Vue + @eslint/js + typescript-eslint, tope 770 avisos
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 373 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 422 tests (2 skipped)
 
 ```
 
@@ -106,7 +106,7 @@ otro worktree, y dice qué puertas quedarán solo para CI.
 `tools/lane-setup.sh <worktree>` enlaza `ui/node_modules`, `.venv` y
 `node_modules` desde el checkout principal y construye `ui/dist` si falta;
 `tools/lane-prune.sh` (dry-run por defecto) lista los worktrees ya fusionados
-en `origin/dev` y `--apply` los elimina junto con su target.
+en `origin/main` y `--apply` los elimina junto con su target.
 
 ### Mutation testing
 

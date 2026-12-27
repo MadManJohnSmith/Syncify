@@ -396,7 +396,7 @@ async fn previous_devuelve_la_actual_a_pendientes_y_activa_la_historica() {
     let err = perform_return_to_pending_and_set_current_entry(&pool, &ids[2])
         .await
         .unwrap_err();
-    assert!(err.contains("no está en el historial"), "{err}");
+    assert!(err.contains("QUEUE_ENTRY_NOT_IN_HISTORY"), "{err}");
 }
 
 #[tokio::test]
