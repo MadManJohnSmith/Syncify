@@ -2207,25 +2207,12 @@ impl SpotifyClient {
     ) -> Result<Option<SpotifySearchResult>, String> {
         let query = format!("track:{} artist:{}", title, artist);
         let results = self.search_track(&query, 10).await?;
-
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(&r.title);
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     /// Save tracks to user's library (add to Liked Songs)
