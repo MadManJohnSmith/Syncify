@@ -52,9 +52,7 @@ describe('settings help tooltips (#751)', () => {
     ['SettingsProcessing', SettingsProcessing],
     ['SettingsMetadata', SettingsMetadata],
   ])('%s has no native title on its help icons', (_name, component) => {
-    const wrapper = mount(component as never, {
-      global: { stubs: { TidalRepairReviewModal: true, DisambiguationRepairReviewModal: true, RepairHistoryModal: true } },
-    })
+    const wrapper = mount(component as never)
     const helpIcons = wrapper.findAll('[role="tooltip"]')
     for (const tip of helpIcons) {
       const host = tip.element.parentElement as HTMLElement

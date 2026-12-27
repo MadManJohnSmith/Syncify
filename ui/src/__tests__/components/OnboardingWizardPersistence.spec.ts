@@ -301,22 +301,19 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect(vm.urlImportStatus).toContain('Parsed spotify playlist')
   })
 
-  it('ends the tour (instead of showing a placeholder spotlight) when no target elements exist', async () => {
+  it('completes directly without offering or rendering a spotlight tour overlay', async () => {
     const wrapper = await mountWizard(calls)
     const vm = wrapper.vm as any
 
     vm.currentStep = 5
     await wrapper.vm.$nextTick()
-    const checkboxes = wrapper.findAll('input[type="checkbox"]')
-    await checkboxes[0].setValue(true) // takeTour
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
 
     const startBtn = wrapper.findAll('button').find(b => b.text().includes('Start Using Syncify'))
     await startBtn!.trigger('click')
     await flushPromises()
 
-    // No data-tour elements in the document: the tour cannot point at anything
-    // real, so it must end and emit complete rather than hang on a fake overlay.
-    expect(vm.showTourOverlay).toBe(false)
+    expect(document.querySelector('.app-tour')).toBeNull()
     expect(wrapper.emitted('complete')).toBeTruthy()
   })
 

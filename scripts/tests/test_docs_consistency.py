@@ -415,6 +415,30 @@ class CiNarrativeTests(unittest.TestCase):
                         found.append((path.name, step))
         return found
 
+    def test_docs_workflow_and_local_scripts_target_main(self):
+        """docs-check.yml y los scripts locales deben apuntar a main, no a dev."""
+        docs_workflow = yaml.safe_load(_doc_text(".github/workflows/docs-check.yml"))
+        on_block = docs_workflow.get("on") or docs_workflow.get(True) or {}
+        push_branches = (on_block.get("push") or {}).get("branches") or []
+        self.assertEqual(
+            push_branches,
+            ["main"],
+            ".github/workflows/docs-check.yml debe dispararse en push a main",
+        )
+        for rel_path in ("tools/prepush-check.sh", "tools/lane-prune.sh", "AGENTS.md"):
+            text = _doc_text(rel_path)
+            with self.subTest(path=rel_path):
+                self.assertNotIn(
+                    "origin/dev",
+                    text,
+                    f"{rel_path} aún referencia origin/dev en lugar de origin/main",
+                )
+                self.assertNotIn(
+                    "git fetch origin dev",
+                    text,
+                    f"{rel_path} aún sugiere git fetch origin dev en lugar de origin main",
+                )
+
     def test_docs_path_filter_includes_ui_and_rust_code_paths(self):
         """El filtro `docs` de dorny/paths-filter incluye UI y Rust.
 
@@ -436,7 +460,11 @@ class CiNarrativeTests(unittest.TestCase):
         self.assertIsNotNone(filter_step, "ci.yml debe mantener el paso dorny/paths-filter")
         raw_filters = (filter_step.get("with") or {}).get("filters")
         self.assertIsInstance(raw_filters, str, "dorny/paths-filter debe declarar `with.filters`")
-        parsed_filters = yaml.safe_load(raw_filters)
+        filters_file = REPO_ROOT / raw_filters.strip()
+        if "\n" not in raw_filters and filters_file.is_file():
+            parsed_filters = yaml.safe_load(filters_file.read_text(encoding="utf-8"))
+        else:
+            parsed_filters = yaml.safe_load(raw_filters)
         self.assertIsInstance(parsed_filters, dict)
         docs_patterns = set(parsed_filters.get("docs") or [])
         required = {"ui/**", "src-tauri/**", "crates/**", "Cargo.toml"}

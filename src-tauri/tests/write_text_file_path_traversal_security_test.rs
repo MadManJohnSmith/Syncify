@@ -394,7 +394,9 @@ async fn test_ungranted_arbitrary_paths_rejected_across_all_three_commands() {
     let lyrics_err = lyrics_res
         .expect_err("import_lyrics_file must reject ungranted path outside default allowed dirs");
     assert!(
-        lyrics_err.contains("Acceso denegado") || lyrics_err.contains("Access denied"),
+        lyrics_err.contains("Acceso denegado")
+            || lyrics_err.contains("Access denied")
+            || lyrics_err.contains("LYRICS_PATH_OUTSIDE_ALLOWED"),
         "expected access-rejection error for ungranted import_lyrics_file, got: {lyrics_err}"
     );
 }

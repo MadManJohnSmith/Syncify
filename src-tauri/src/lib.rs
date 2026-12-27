@@ -26,6 +26,7 @@ pub mod e2e_bridge;
 pub mod enrichment_worker;
 pub mod events;
 pub mod import_cache;
+pub mod ipc_error;
 pub mod logs_history;
 #[cfg(target_os = "linux")]
 pub mod migration_splash;

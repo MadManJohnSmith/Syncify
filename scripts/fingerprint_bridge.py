@@ -62,7 +62,7 @@ def get_fingerprint(audio_path: str):
     """Generate fingerprint for an audio file."""
     from services.acoustid_matcher import AcoustIDMatcher
     
-    path = Path(audio_path)
+    path = Path(audio_path).resolve()
     if not path.exists():
         raise BridgeFailure(f"File not found: {audio_path}")
     
@@ -100,7 +100,7 @@ def identify_track(audio_path: str):
     """Identify a track using audio fingerprint."""
     from services.acoustid_matcher import AcoustIDMatcher
     
-    path = Path(audio_path)
+    path = Path(audio_path).resolve()
     if not path.exists():
         raise BridgeFailure(f"File not found: {audio_path}")
     
@@ -159,7 +159,7 @@ def find_duplicates(paths: list[str]):
     audio_files = []
     
     for path_str in paths:
-        path = Path(path_str)
+        path = Path(path_str).resolve()
         if path.is_file():
             if path.suffix.lower() in audio_extensions:
                 audio_files.append(path)
