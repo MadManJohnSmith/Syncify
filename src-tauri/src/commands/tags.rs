@@ -39,7 +39,11 @@ async fn resolve_track_audio_path(
 
     match row {
         Some((path, format)) => Ok((path, format.unwrap_or_else(|| "FLAC".to_string()))),
-        None => Err(format!("Track {} has no downloaded file", track_id)),
+        None => Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::TagFileNotDownloaded,
+        )
+        .with_detail(format!("track {track_id} has no downloaded file"))
+        .into_ipc_json("resolve_track_audio_path")),
     }
 }
 
@@ -62,8 +66,11 @@ pub async fn read_track_tags(
     // metaflac is blocking file IO; keep the async runtime free.
     let snapshot =
         tauri::async_runtime::spawn_blocking(move || -> Result<TrackTagsSnapshot, String> {
-            let tag = metaflac::Tag::read_from_path(&file_path)
-                .map_err(|e| format!("No se pudo leer el archivo FLAC: {}", e))?;
+            let tag = metaflac::Tag::read_from_path(&file_path).map_err(|e| {
+                crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagFlacReadFailed)
+                    .with_detail(format!("metaflac read failed for {file_path}: {e}"))
+                    .into_ipc_json("read_track_tags")
+            })?;
 
             let mut all_tags = BTreeMap::new();
             if let Some(comments) = tag.vorbis_comments() {
@@ -115,18 +122,30 @@ async fn read_tags_via_ffprobe(
         ])
         .output()
         .await
-        .map_err(|e| format!("Could not run ffprobe: {}", e))?;
+        .map_err(|e| {
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagReadFailed)
+                .with_detail(format!("Could not run ffprobe for {file_path}: {e}"))
+                .into_ipc_json("read_tags_via_ffprobe")
+        })?;
 
     if !output.status.success() {
-        return Err(format!(
-            "ffprobe could not read {}: {}",
-            file_path,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagReadFailed)
+                .with_detail(format!(
+                    "ffprobe could not read {file_path}: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ))
+                .into_ipc_json("read_tags_via_ffprobe"),
+        );
     }
 
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("ffprobe returned invalid JSON: {}", e))?;
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagReadFailed)
+            .with_detail(format!(
+                "ffprobe returned invalid JSON for {file_path}: {e}"
+            ))
+            .into_ipc_json("read_tags_via_ffprobe")
+    })?;
 
     let mut all_tags = BTreeMap::new();
     if let Some(tags) = parsed.pointer("/format/tags").and_then(|t| t.as_object()) {
@@ -242,9 +261,11 @@ pub async fn write_track_tags(
     tags: Option<TagEditPayload>,
 ) -> Result<syncify_flac_writer::TagVerification, String> {
     tracing::info!("write_track_tags: track_id={}", track_id);
-    let payload = tags
-        .or(metadata)
-        .ok_or_else(|| "Missing required tags or metadata payload".to_string())?;
+    let payload = tags.or(metadata).ok_or_else(|| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagPayloadMissing)
+            .with_detail("missing required tags or metadata payload")
+            .into_ipc_json("write_track_tags")
+    })?;
     let (file_path, file_format) = resolve_track_audio_path(&state, track_id).await?;
 
     // PL-50: la escritura manual toma el mismo bloqueo por pista que el
@@ -325,8 +346,11 @@ fn first_tag(tags: &BTreeMap<String, Vec<String>>, key: &str) -> Option<String> 
 
 /// Reads the country/region tags of a FLAC file.
 fn read_country_tags(path: &std::path::Path) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let tag = metaflac::Tag::read_from_path(path)
-        .map_err(|e| format!("No se pudo leer el archivo FLAC: {}", e))?;
+    let tag = metaflac::Tag::read_from_path(path).map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagFlacReadFailed)
+            .with_detail(format!("metaflac read failed for {}: {e}", path.display()))
+            .into_ipc_json("read_country_tags")
+    })?;
 
     let mut country_tags = BTreeMap::new();
     if let Some(comments) = tag.vorbis_comments() {
@@ -347,8 +371,11 @@ fn write_country_tags(
     path: &std::path::Path,
     plan: &syncify_metadata_domain::country::TagRepairPlan,
 ) -> Result<(), String> {
-    let mut tag = metaflac::Tag::read_from_path(path)
-        .map_err(|e| format!("No se pudo leer el archivo FLAC: {}", e))?;
+    let mut tag = metaflac::Tag::read_from_path(path).map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagFlacReadFailed)
+            .with_detail(format!("metaflac read failed for {}: {e}", path.display()))
+            .into_ipc_json("write_country_tags")
+    })?;
 
     for key in COUNTRY_TAGS {
         let value = match key {
@@ -361,8 +388,11 @@ fn write_country_tags(
         }
     }
 
-    tag.write_to_path(path)
-        .map_err(|e| format!("No se pudo escribir el archivo FLAC: {}", e))
+    tag.write_to_path(path).map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagFlacWriteFailed)
+            .with_detail(format!("metaflac write failed for {}: {e}", path.display()))
+            .into_ipc_json("write_country_tags")
+    })
 }
 
 /// Shared body of the dry-run and apply variants, on a resolved FLAC path.
@@ -416,22 +446,30 @@ pub fn run_country_tag_repair_on_path(
         match (expected, first_tag(&applied_tags, key)) {
             (None, None) => {}
             (Some(_), None) => {
-                return Err(format!(
-                    "La reparación no pudo escribir {} en {}",
-                    key, file_path
-                ))
+                return Err(crate::ipc_error::IpcError::new(
+                    crate::ipc_error::IpcErrorCode::TagRepairVerificationFailed,
+                )
+                .with_param("tag", key)
+                .with_detail(format!("repair failed to write {key} in {file_path}"))
+                .into_ipc_json("run_country_tag_repair_on_path"))
             }
             (None, Some(_)) => {
-                return Err(format!(
-                    "La reparación no pudo eliminar {} de {}",
-                    key, file_path
-                ))
+                return Err(crate::ipc_error::IpcError::new(
+                    crate::ipc_error::IpcErrorCode::TagRepairVerificationFailed,
+                )
+                .with_param("tag", key)
+                .with_detail(format!("repair failed to remove {key} from {file_path}"))
+                .into_ipc_json("run_country_tag_repair_on_path"))
             }
             (Some(expected), Some(actual)) if expected.trim() != actual.trim() => {
-                return Err(format!(
-                    "La reparación de {} no coincide: se esperaba {:?} y se leyó {:?}",
-                    key, expected, actual
+                return Err(crate::ipc_error::IpcError::new(
+                    crate::ipc_error::IpcErrorCode::TagRepairVerificationFailed,
+                )
+                .with_param("tag", key)
+                .with_detail(format!(
+                    "repair mismatch for {key} in {file_path}: expected {expected:?}, got {actual:?}"
                 ))
+                .into_ipc_json("run_country_tag_repair_on_path"))
             }
             _ => {}
         }
@@ -456,10 +494,14 @@ async fn run_country_tag_repair(
 ) -> Result<CountryTagRepairReport, String> {
     let (file_path, file_format) = resolve_track_audio_path(state, track_id).await?;
     if !file_path.to_lowercase().ends_with(".flac") {
-        return Err(format!(
-            "Country/region repair only supports FLAC (file: {})",
-            file_format
-        ));
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::TagRepairUnsupportedFormat,
+        )
+        .with_param("format", &file_format)
+        .with_detail(format!(
+            "country/region repair only supports FLAC (got {file_format})"
+        ))
+        .into_ipc_json("run_country_tag_repair"));
     }
 
     let owned = file_path.clone();

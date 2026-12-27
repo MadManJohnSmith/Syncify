@@ -55,7 +55,7 @@ describe('StatusBar: background process detail (R18 + BP-02/BP-03)', () => {
     })
 
     const wrapper = await mountBar()
-    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.findAll('[role="progressbar"]').map((el) => el.attributes('aria-label'))).toEqual(['Storage usage'])
     expect(wrapper.find('.sync-status').text()).toContain('10%')
     expect(wrapper.find('.sync-status').text()).not.toContain('80%')
     await wrapper.find('.sync-status').trigger('click')

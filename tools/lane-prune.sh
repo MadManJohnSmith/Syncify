@@ -4,13 +4,13 @@
 #   tools/lane-prune.sh            dry-run: qué se podaría y con qué target
 #   tools/lane-prune.sh --apply    elimina los worktrees y sus targets
 #
-# Solo entran worktrees cuyo HEAD ya es ancestro de origin/dev, que no son el
+# Solo entran worktrees cuyo HEAD ya es ancestro de origin/main, que no son el
 # checkout principal ni el directorio actual y que están limpios (se toleran
 # los symlinks de entorno `.venv`, `node_modules` y `ui/node_modules`). La poda
 # se niega con un `cargo` vivo: sus binarios y el lock del target no son
 # basura. Los worktrees con cambios sin commitear se conservan y se listan.
 #
-# No borra ramas. Haz `git fetch origin dev` antes si el ref local está viejo.
+# No borra ramas. Haz `git fetch origin main` antes si el ref local está viejo.
 set -euo pipefail
 
 usage() {
@@ -29,8 +29,8 @@ done
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
 
-git rev-parse --verify --quiet origin/dev >/dev/null \
-    || { echo "No existe origin/dev: ejecuta git fetch origin dev." >&2; exit 1; }
+git rev-parse --verify --quiet origin/main >/dev/null \
+    || { echo "No existe origin/main: ejecuta git fetch origin main." >&2; exit 1; }
 
 if pgrep -x cargo >/dev/null 2>&1; then
     echo "Hay un cargo vivo: no se poda nada." >&2
@@ -85,7 +85,7 @@ while IFS=$'\t' read -r path head branch; do
     if [ "$path" = "$main_worktree" ] || [ "$path" = "$current" ]; then
         continue
     fi
-    if ! git merge-base --is-ancestor "$head" origin/dev 2>/dev/null; then
+    if ! git merge-base --is-ancestor "$head" origin/main 2>/dev/null; then
         unmerged=$((unmerged + 1))
         continue
     fi
@@ -105,7 +105,7 @@ done < <(
     '
 )
 
-echo "Fusionados en origin/dev y limpios: ${#prune_paths[@]}"
+echo "Fusionados en origin/main y limpios: ${#prune_paths[@]}"
 for index in "${!prune_paths[@]}"; do
     target="${prune_targets[$index]:-}"
     printf '  %s\n' "${prune_paths[$index]}"

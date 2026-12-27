@@ -24,7 +24,9 @@
     <!-- Left Section: Background Processes (BP-02/BP-04).
          It does not announce active downloads: those are checked in DownloadsView. -->
     <button
+      type="button"
       class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors shrink-0"
+      aria-haspopup="dialog"
       :aria-expanded="showSyncPopover"
       @click="toggleSyncPopover"
       :title="syncTooltip"
@@ -76,7 +78,7 @@
           </button>
         </div>
 
-        <div v-if="taskProgressRows.length > 0" class="space-y-2">
+        <div v-if="syncState === 'syncing' && taskProgressRows.length > 0" class="space-y-2">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-info text-lg animate-spin">sync</span>
             <span class="text-ink-2">{{ syncService }}</span>
@@ -95,8 +97,8 @@
             <ProgressBar :value="row.progress" :indeterminate="!row.determinate" tone="info" size="sm" :label="row.name" />
           </div>
           <div v-if="syncETA" class="text-xs text-ink-3">ETA: ~{{ syncETA }}</div>
-          <button v-if="runningSyncTask" @click="goToDownloads" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Manage Sync in Downloads
+          <button v-if="runningSyncTask" @click="goToAccounts" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            Manage Sync in Accounts
           </button>
         </div>
 
@@ -139,8 +141,8 @@
             <span class="material-symbols-outlined">pause_circle</span>
             Background process paused
           </p>
-          <button @click="goToDownloads" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Manage in Downloads
+          <button @click="goToAccounts" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            Open Accounts
           </button>
         </div>
 
@@ -186,8 +188,10 @@ Open Accounts to Sync
           :aria-label="`Network status: ${networkLabel}`"
           aria-haspopup="dialog"
           :aria-expanded="showNetworkPopover"
+          @keydown.enter.prevent="toggleNetworkPopover"
+          @keydown.space.prevent.stop="toggleNetworkPopover"
         >
-          <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']"></span>
+          <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']" aria-hidden="true"></span>
           <span :class="['network-status__label', isOnline ? 'text-ink-2' : 'text-error']" data-testid="status-bar-network-label">{{ networkLabel }}</span>
         </button>
 
@@ -209,7 +213,7 @@ Open Accounts to Sync
             <div class="space-y-3 text-sm">
               <div class="flex items-center justify-between">
                 <span class="text-ink-2">Download Speed</span>
-                <span class="text-ink">{{ downloadSpeed }}</span>
+                <StatusBarDownloadSpeed :speed-source="downloadSpeedSource" />
               </div>
 
               <div class="border-t border-line pt-3 mt-3">
@@ -289,7 +293,7 @@ Open Accounts to Sync
       <button
         type="button"
         @click="openFullscreen"
-        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
+        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
         title="Expand player (Fullscreen)"
         data-testid="status-bar-track-info"
       >
@@ -397,7 +401,6 @@ Open Accounts to Sync
         :key="item.to"
         :href="item.to"
         :data-testid="item.testid"
-        :data-tour="item.tour"
         :aria-current="isUtilityActive(item) ? 'page' : undefined"
         :class="[
           'inline-flex items-center justify-center gap-2 h-8 px-3 rounded-full border text-xs font-semibold tracking-wide whitespace-nowrap transition-colors',
@@ -423,16 +426,20 @@ Open Accounts to Sync
       aria-haspopup="dialog"
       :aria-expanded="showStoragePopover"
       data-testid="status-bar-storage"
+      @keydown.enter.prevent="toggleStoragePopover"
+      @keydown.space.prevent.stop="toggleStoragePopover"
     >
-      <span class="material-symbols-outlined text-ink-2 text-sm">hard_drive_2</span>
+      <span class="material-symbols-outlined text-ink-2 text-sm" aria-hidden="true">hard_drive_2</span>
       <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
       
       <!-- Mini Progress Bar -->
-      <span class="mini-progress-bar block w-10 h-1 bg-elevated rounded-full overflow-hidden">
-        <span
-          :class="['block h-full rounded-full transition-all', storageProgressColor]"
-          :style="{ width: storagePercent + '%' }"
-        ></span>
+      <span class="mini-progress-bar w-10">
+        <ProgressBar
+          :value="storagePercent"
+          :tone="storageProgressTone"
+          size="xs"
+          label="Storage usage"
+        />
       </span>
     </button>
     
@@ -461,12 +468,12 @@ Open Accounts to Sync
             <span class="text-ink">{{ storageAvailable }}</span>
           </div>
           
-          <div class="h-2 bg-elevated rounded-full overflow-hidden">
-            <div 
-              :class="['h-full rounded-full transition-all', storageProgressColor]"
-              :style="{ width: storagePercent + '%' }"
-            ></div>
-          </div>
+          <ProgressBar
+            :value="storagePercent"
+            :tone="storageProgressTone"
+            size="md"
+            label="Storage usage"
+          />
           
           <div class="border-t border-line pt-3 space-y-2">
             <p class="text-ink-2 mb-2">Breakdown</p>
@@ -547,6 +554,7 @@ import { useRouter } from 'vue-router'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '../composables/useEventBus'
 import { useToast } from '../composables/useToast'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { usePlayer } from '../composables/usePlayer'
 import { useNowPlayingPreload } from '../composables/useNowPlayingExtras'
 import {
@@ -562,11 +570,11 @@ import { open } from '@tauri-apps/plugin-dialog'
 import TrackCover from './TrackCover.vue'
 import FavoriteButton from './FavoriteButton.vue'
 import FullscreenPlayer from './player/FullscreenPlayer.vue'
+import StatusBarDownloadSpeed from './StatusBarDownloadSpeed.vue'
 import { MOBILE_TABS, OPEN_BACKGROUND_PROCESSES_EVENT, UTILITY_ITEMS, isItemActive, type NavItem } from './shell/navigation'
 import {
   deriveSyncErrorMessage,
   estimateRemainingMs,
-  formatDownloadSpeed,
   formatRelativeTime,
   formatRemainingDuration,
   isTerminalDownloadStatus,
@@ -675,6 +683,7 @@ const qualityBadge = computed(() => {
   return { service: quality.serviceName || 'Stream', label: quality.qualityLabel }
 })
 const toast = useToast()
+const { announcePolite, announceAssertive, announceProgress, clearProgressKey } = useLiveAnnouncer()
 
 const player = usePlayer()
 useNowPlayingPreload()
@@ -845,7 +854,9 @@ const failedBackgroundTasks = computed(() =>
   backgroundAllTasks.value.filter(t => t.status === 'failed' || t.status === 'requires_auth')
 )
 const retryableFailedTasks = computed(() =>
-  backgroundAllTasks.value.filter(t => t.status === 'failed' && t.type === 'sync')
+  backgroundAllTasks.value
+    .filter(t => t.status === 'failed' && t.type === 'sync')
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
 )
 const hasAuthFailedTask = computed(() =>
   backgroundAllTasks.value.some(t => t.status === 'requires_auth')
@@ -873,9 +884,11 @@ const syncTooltip = computed(() => {
 const isOnline = ref(true)
 // Real download speed from `syncify:download_progress` events (KB/s); null
 // while no download is running so the popover shows an em dash instead of a
-// made-up number.
-const downloadSpeedKBps = ref<number | null>(null)
-const downloadSpeed = computed(() => formatDownloadSpeed(downloadSpeedKBps.value))
+// made-up number. Kept out of StatusBar's reactive render tree: ticks write
+// to a plain variable when closed and to an isolated ref read only by
+// StatusBarDownloadSpeed when the popover is open.
+let latestDownloadSpeedKBps: number | null = null
+const downloadSpeedSource = { kbps: ref<number | null>(null) }
 const services = ref<Array<{ name: string; online: boolean; state: ServiceConnectionState; lastSynced: string | null }>>([])
 
 // Píldora de proveedores (Stitch): cuántos servicios conectados responden.
@@ -916,10 +929,10 @@ function formatBytes(bytes: number, decimals = 2) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
 }
 
-const storageProgressColor = computed(() => {
-  if (storagePercent.value > 90) return 'bg-error'
-  if (storagePercent.value > 70) return 'bg-warn'
-  return 'bg-ok'
+const storageProgressTone = computed<'ok' | 'warn' | 'error'>(() => {
+  if (storagePercent.value > 90) return 'error'
+  if (storagePercent.value > 70) return 'warn'
+  return 'ok'
 })
 
 // Methods
@@ -938,6 +951,7 @@ function toggleNetworkPopover() {
   showSyncPopover.value = false
   showStoragePopover.value = false
   if (showNetworkPopover.value) {
+    downloadSpeedSource.kbps.value = latestDownloadSpeedKBps
     fetchServices()
   }
 }
@@ -1023,8 +1037,7 @@ function syncAll() {
 }
 
 function openAccountsForAuth() {
-  showSyncPopover.value = false
-  router.push('/accounts')
+  goToAccounts()
 }
 
 async function retrySync() {
@@ -1042,7 +1055,10 @@ async function retrySync() {
       const ok = await retryTask(task.id)
       if (!ok) allSucceeded = false
     }
-    if (allSucceeded) showSyncPopover.value = false
+    showSyncPopover.value = false
+    if (!allSucceeded) {
+      router.push('/accounts')
+    }
   } finally {
     isRetryingSync.value = false
   }
@@ -1053,9 +1069,9 @@ function dismissFailedTasks() {
   showSyncPopover.value = false
 }
 
-function goToDownloads() {
+function goToAccounts() {
   showSyncPopover.value = false
-  router.push('/downloads')
+  router.push('/accounts')
 }
 
 // UI-CORR-1 (10-oct-2026): REAL minimum height of the bottom bar, in px.
@@ -1085,13 +1101,18 @@ let statusBarHeightObserver: ResizeObserver | null = null
 function handleDownloadProgress(payload: any) {
   if (!payload) return
   const status = typeof payload.status === 'string' ? payload.status : ''
+  let nextSpeed: number | null
   if (payload.terminal === true || isTerminalDownloadStatus(status)) {
-    downloadSpeedKBps.value = null
-    return
+    nextSpeed = null
+  } else {
+    const instant = Number(payload.instant_kbps)
+    const average = Number(payload.average_kbps)
+    nextSpeed = instant > 0 ? instant : (average > 0 ? average : null)
   }
-  const instant = Number(payload.instant_kbps)
-  const average = Number(payload.average_kbps)
-  downloadSpeedKBps.value = instant > 0 ? instant : (average > 0 ? average : null)
+  latestDownloadSpeedKBps = nextSpeed
+  if (showNetworkPopover.value && downloadSpeedSource.kbps.value !== nextSpeed) {
+    downloadSpeedSource.kbps.value = nextSpeed
+  }
 }
 
 async function changeLocation() {
@@ -1150,10 +1171,53 @@ useEscapeLayer(
   },
 )
 
+watch(syncState, (nextState, prevState) => {
+  if (nextState === prevState) return
+  if (nextState === 'syncing') {
+    const label = backgroundTasks.value.length > 1
+      ? `${backgroundTasks.value.length} background processes started`
+      : `${syncService.value} started`
+    announcePolite(label)
+  } else if (nextState === 'idle' && prevState === 'syncing') {
+    clearProgressKey('status-bar:sync')
+    announcePolite('Background processes complete')
+  } else if (nextState === 'paused') {
+    announcePolite('Background process paused')
+  } else if (nextState === 'error') {
+    clearProgressKey('status-bar:sync')
+    announceAssertive(syncErrorMessage.value)
+  }
+})
+
+watch(syncProgress, (progress) => {
+  if (syncState.value !== 'syncing' || !backgroundHasDeterminateProgress.value) return
+  announceProgress('status-bar:sync', progress, `${syncService.value} ${progress}%`)
+})
+
+let hasInitializedNetwork = false
+watch(isOnline, (online, prev) => {
+  if (!hasInitializedNetwork || online === prev) return
+  if (online) {
+    announcePolite(`Network status: ${networkLabel.value}`)
+  } else {
+    announceAssertive('Network status: Offline')
+  }
+})
+
 // Check online status
 function checkOnline() {
+  hasInitializedNetwork = true
   networkOffline.value = !navigator.onLine
-  isOnline.value = navigator.onLine
+  const nextOnline = navigator.onLine
+  if (isOnline.value === nextOnline) {
+    if (nextOnline) {
+      announcePolite(`Network status: ${networkLabel.value}`)
+    } else {
+      announceAssertive('Network status: Offline')
+    }
+  } else {
+    isOnline.value = nextOnline
+  }
 }
 
 onMounted(async () => {
@@ -1217,6 +1281,7 @@ onMounted(async () => {
     fetchStorage(),
     fetchServices()
   ])
+  hasInitializedNetwork = true
 
   // Periodic refresh
   storageInterval = setInterval(fetchStorage, 60000)
@@ -1249,6 +1314,7 @@ onUnmounted(() => {
     clearTimeout(servicesRefreshTimer)
     servicesRefreshTimer = undefined
   }
+  clearProgressKey('status-bar:sync')
 })
 
 // PL-06: `isCollapsed` is removed from the exposure; the state no longer exists.

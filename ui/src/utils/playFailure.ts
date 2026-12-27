@@ -1,3 +1,10 @@
+import { TauriError } from '@/api/tauri'
+import {
+  extractLegacyErrorCode,
+  formatUserError,
+  parseIpcErrorPayload,
+} from '@/api/errorCatalog'
+
 /**
  * C-44: un solo texto para «no se pudo reproducir», igual en Library, Dashboard,
  * Search y las demás vistas. Muestra la causa real y el siguiente paso.
@@ -10,11 +17,25 @@ export function playFailureToast(
   error: unknown,
   hasLocalFile?: boolean,
 ): { title: string; detail: string } {
-  const message = String((error as { message?: string })?.message || error || 'Unknown error')
+  const rawMessage = String((error as { message?: string })?.message || error || 'Unknown error')
+  const structured =
+    error instanceof TauriError && error.code
+      ? { code: error.code, params: error.params }
+      : parseIpcErrorPayload(error) ?? parseIpcErrorPayload(rawMessage)
+  const detectedCode = structured?.code ?? extractLegacyErrorCode(rawMessage)
+
   // La cascada de fuentes es la misma para reproducir y para descargar: si no
   // encontró fuente, descargar falla igual (C-35: se decide por el código estable).
   const noPlayableSource =
-    message.includes('NoPlayableSource') || message.includes('No se pudo resolver ninguna fuente reproducible')
+    detectedCode === 'NO_PLAYABLE_SOURCE' || detectedCode === 'NoPlayableSource'
+
+  let message: string
+  if (error instanceof TauriError || structured) {
+    message = formatUserError(error)
+  } else {
+    message = rawMessage
+  }
+
   let hint = ''
   if (noPlayableSource) {
     // La cascada solo mira las cuentas conectadas: con Qobuz o Tidal
