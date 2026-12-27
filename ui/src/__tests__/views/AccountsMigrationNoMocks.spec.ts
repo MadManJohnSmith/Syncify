@@ -135,7 +135,7 @@ describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () =>
       await flushPromises()
 
       expect(wrapper.text()).toContain('/real/user/music/library')
-      expect(wrapper.text()).toContain('152 Tracks')
+      expect(wrapper.text()).toContain('152 tracks in library')
       expect(wrapper.find('[data-testid="library-paths-empty"]').exists()).toBe(false)
     })
   })

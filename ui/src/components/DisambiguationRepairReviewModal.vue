@@ -20,6 +20,13 @@
           <span class="material-symbols-outlined text-4xl text-accent animate-spin">progress_activity</span>
           <p class="text-sm font-medium text-ink">Computing disambiguation repair plan...</p>
           <p class="text-xs text-ink-2">Hashing candidate files and correlating duplicate album tracks</p>
+          <p
+            v-if="planProgress.total > 0"
+            class="text-xs text-ink-2 tabular-nums"
+            data-testid="disambiguation-plan-progress"
+          >
+            {{ planProgress.current.toLocaleString() }} / {{ planProgress.total.toLocaleString() }} tracks checked
+          </p>
           <button
             type="button"
             class="btn btn--secondary btn--compact"
@@ -55,6 +62,35 @@
 
         <!-- Plan Summary -->
         <div v-else class="space-y-4">
+          <!-- Execution progress banner (#885) -->
+          <div
+            v-if="isExecuting"
+            class="p-3 rounded-xl bg-accent-tint border border-accent/30 flex items-center justify-between gap-3"
+            data-testid="disambiguation-execute-progress"
+          >
+            <div class="flex items-center gap-2 text-xs text-ink tabular-nums">
+              <span class="material-symbols-outlined text-[16px] text-accent animate-spin">progress_activity</span>
+              <span>
+                {{
+                  isCancellingExecution
+                    ? 'Stopping after the current track…'
+                    : executeProgress.total > 0
+                    ? `Applying repairs: ${executeProgress.current.toLocaleString()} / ${executeProgress.total.toLocaleString()} tracks`
+                    : 'Applying repairs…'
+                }}
+              </span>
+            </div>
+          </div>
+
+          <!-- Execution cancelled notice (#885) -->
+          <div
+            v-else-if="plan?.cancelled"
+            class="p-3 rounded-xl bg-warn/10 border border-warn/30 text-xs text-warn"
+            data-testid="disambiguation-execute-cancelled"
+          >
+            Execution stopped early. Already repaired tracks were preserved; remaining tracks were left untouched. Use Re-run plan to refresh candidates.
+          </div>
+
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div class="p-3 rounded-xl bg-elevated border border-line/60">
               <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Candidates</span>
@@ -162,12 +198,24 @@
         <div class="flex items-center gap-3">
           <button
             @click="fetchPlan"
-            :disabled="isLoading"
+            :disabled="isLoading || isExecuting"
             class="btn btn--secondary btn--compact"
+            data-testid="disambiguation-rerun-plan"
             title="Recalculate disambiguation repair plan"
           >
             <span class="material-symbols-outlined text-[16px]" :class="{ 'animate-spin': isLoading }">sync</span>
             Re-run plan
+          </button>
+
+          <button
+            v-if="isExecuting"
+            type="button"
+            class="btn btn--secondary btn--compact"
+            data-testid="disambiguation-execute-cancel"
+            :disabled="isCancellingExecution"
+            @click="cancelExecution"
+          >
+            {{ isCancellingExecution ? 'Stopping…' : 'Cancel' }}
           </button>
 
           <button
@@ -179,7 +227,13 @@
             <span class="material-symbols-outlined text-[16px]" :class="{ 'animate-spin': isExecuting }">
               {{ isExecuting ? 'progress_activity' : 'build_circle' }}
             </span>
-            {{ isExecuting ? 'Applying repairs...' : 'Apply repair' }}
+            {{
+              isExecuting
+                ? executeProgress.total > 0
+                  ? `Applying ${executeProgress.current}/${executeProgress.total}…`
+                  : 'Applying repairs...'
+                : 'Apply repair'
+            }}
           </button>
         </div>
 
@@ -194,12 +248,30 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ICONS } from '@/design/icons';
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast';
-import { cancelDisambiguationPlan, executeDisambiguationRepair, planDisambiguationRepair } from '@/api/metadata';
+import {
+  cancelDisambiguationPlan,
+  cancelDisambiguationRepair,
+  executeDisambiguationRepair,
+  planDisambiguationRepair,
+} from '@/api/metadata';
+import { TauriEvents } from '@/api/tauri';
+import { useGlobalTasks } from '@/composables/useGlobalTasks';
 import { useToast } from '@/composables/useToast';
 import type { DisambiguationRepairReport } from '@/api/types';
+
+interface DisambiguationRepairProgressPayload {
+  phase: 'plan' | 'execute';
+  current: number;
+  total: number;
+  cancelled: boolean;
+}
+
+const PLAN_TASK_ID = 'disambiguation-repair-plan';
+const EXECUTE_TASK_ID = 'disambiguation-repair-execute';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -210,11 +282,23 @@ const emit = defineEmits<{
 }>();
 
 const toast = useToast();
+const globalTasks = useGlobalTasks();
 
 const plan = ref<DisambiguationRepairReport | null>(null);
 const isLoading = ref(false);
 const isExecuting = ref(false);
 const errorMessage = ref<string | null>(null);
+const planProgress = ref({ current: 0, total: 0 });
+const executeProgress = ref({ current: 0, total: 0 });
+const isCancellingExecution = ref(false);
+const activeUnlisteners = new Set<UnlistenFn>();
+
+onUnmounted(() => {
+  for (const unlisten of activeUnlisteners) {
+    unlisten();
+  }
+  activeUnlisteners.clear();
+});
 
 const items = computed(() => plan.value?.items ?? []);
 
@@ -224,6 +308,7 @@ const items = computed(() => plan.value?.items ?? []);
 const readyCount = computed(() => items.value.filter((item) => item.status === 'ready').length);
 
 function closeModal() {
+  if (isExecuting.value) return;
   // Cerrar mientras se calcula el plan lo para: nadie va a mirar el resultado.
   if (isLoading.value) {
     void cancelPlan();
@@ -275,20 +360,72 @@ async function fetchPlan() {
   isLoading.value = true;
   isCancelling.value = false;
   errorMessage.value = null;
+  planProgress.value = { current: 0, total: 0 };
+  globalTasks.addTask({
+    id: PLAN_TASK_ID,
+    type: 'metadata',
+    name: 'Compute disambiguation repair plan',
+    description: 'Starting…',
+    status: 'running',
+    progress: 0,
+    current: 0,
+    total: 0,
+  });
+
+  let unlisten: UnlistenFn | null = null;
+  let ok = false;
+  let cancelled = false;
+  let errText: string | undefined;
+
   try {
+    unlisten = await listen<DisambiguationRepairProgressPayload>(
+      TauriEvents.DISAMBIGUATION_REPAIR_PROGRESS,
+      (event) => {
+        if (request !== planRequest) return;
+        const p = event.payload;
+        if (p.phase !== 'plan') return;
+        planProgress.value = { current: p.current, total: p.total };
+        const pct = p.total > 0 ? Math.round((p.current / p.total) * 100) : 0;
+        globalTasks.updateTaskProgress(
+          PLAN_TASK_ID,
+          pct,
+          p.current,
+          p.total,
+          `${p.current.toLocaleString()} of ${p.total.toLocaleString()} tracks`
+        );
+      }
+    );
+    activeUnlisteners.add(unlisten);
+
     const result = await planDisambiguationRepair();
     if (request !== planRequest) return;
     plan.value = result;
+    ok = true;
   } catch (err) {
     if (request !== planRequest) return;
     plan.value = null;
     const message = err instanceof Error ? err.message : String(err);
     // #885: una cancelación pedida por el usuario no es un error que mostrar.
-    errorMessage.value = message.startsWith('Cancelled') ? null : message;
+    if (message.startsWith('Cancelled')) {
+      cancelled = true;
+      errorMessage.value = null;
+    } else {
+      errText = message;
+      errorMessage.value = message;
+    }
   } finally {
+    if (unlisten) {
+      activeUnlisteners.delete(unlisten);
+      unlisten();
+    }
     if (request === planRequest) {
       isLoading.value = false;
       isCancelling.value = false;
+      globalTasks.completeTask(
+        PLAN_TASK_ID,
+        ok && !cancelled,
+        cancelled ? 'Cancelled by the user' : ok ? undefined : errText ?? 'Failed to compute plan'
+      );
     }
   }
 }
@@ -305,6 +442,7 @@ async function cancelPlan() {
   plan.value = null;
   wasCancelled.value = true;
   isLoading.value = false;
+  globalTasks.completeTask(PLAN_TASK_ID, false, 'Cancelled by the user');
   try {
     await cancelDisambiguationPlan();
   } catch (err) {
@@ -313,6 +451,22 @@ async function cancelPlan() {
     isCancelling.value = false;
   }
   emit('update:modelValue', false);
+}
+
+/**
+ * #885: stops execution before the next track while keeping already-committed
+ * tracks intact and visible in the report.
+ */
+async function cancelExecution() {
+  if (!isExecuting.value || isCancellingExecution.value) return;
+  isCancellingExecution.value = true;
+  try {
+    await cancelDisambiguationRepair();
+    toast.info('Stopping after the current track…', 'Already repaired tracks will be preserved');
+  } catch (err) {
+    isCancellingExecution.value = false;
+    toast.error('Could not cancel repair', err instanceof Error ? err.message : String(err));
+  }
 }
 
 async function applyRepair() {
@@ -329,10 +483,54 @@ async function applyRepair() {
   if (confirmed !== true) return;
 
   isExecuting.value = true;
+  isCancellingExecution.value = false;
+  executeProgress.value = { current: 0, total: currentPlan.items.length };
+  globalTasks.addTask({
+    id: EXECUTE_TASK_ID,
+    type: 'metadata',
+    name: 'Apply disambiguation repair',
+    description: 'Starting…',
+    status: 'running',
+    progress: 0,
+    current: 0,
+    total: currentPlan.items.length,
+  });
+
+  let unlisten: UnlistenFn | null = null;
+  let ok = false;
+  let cancelled = false;
+  let errText: string | undefined;
+
   try {
+    unlisten = await listen<DisambiguationRepairProgressPayload>(
+      TauriEvents.DISAMBIGUATION_REPAIR_PROGRESS,
+      (event) => {
+        const p = event.payload;
+        if (p.phase !== 'execute') return;
+        executeProgress.value = { current: p.current, total: p.total };
+        const pct = p.total > 0 ? Math.round((p.current / p.total) * 100) : 0;
+        globalTasks.updateTaskProgress(
+          EXECUTE_TASK_ID,
+          pct,
+          p.current,
+          p.total,
+          `${p.current.toLocaleString()} of ${p.total.toLocaleString()} tracks`
+        );
+      }
+    );
+    activeUnlisteners.add(unlisten);
+
     const report = await executeDisambiguationRepair(currentPlan, true);
     plan.value = report;
-    if (report.errors.length > 0) {
+    ok = true;
+    cancelled = report.cancelled === true;
+
+    if (report.cancelled) {
+      toast.info(
+        `Repair stopped: ${report.total_renamed} of ${report.total_candidates} tracks repaired`,
+        `${report.total_skipped} skipped before cancel`
+      );
+    } else if (report.errors.length > 0) {
       toast.warning(
         `Repaired ${report.total_renamed} of ${report.total_candidates} tracks`,
         `${report.total_skipped} skipped · ${report.errors[0]}`
@@ -343,11 +541,21 @@ async function applyRepair() {
         `${report.total_skipped} skipped`
       );
     }
-    await fetchPlan();
   } catch (err) {
-    toast.error('Disambiguation repair failed', typeof err === 'string' ? err : String(err));
+    errText = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
+    toast.error('Disambiguation repair failed', errText);
   } finally {
+    if (unlisten) {
+      activeUnlisteners.delete(unlisten);
+      unlisten();
+    }
     isExecuting.value = false;
+    isCancellingExecution.value = false;
+    globalTasks.completeTask(
+      EXECUTE_TASK_ID,
+      ok && !cancelled,
+      cancelled ? 'Cancelled by the user' : ok ? undefined : errText ?? 'Disambiguation repair failed'
+    );
   }
 }
 

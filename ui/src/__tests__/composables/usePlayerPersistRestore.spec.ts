@@ -195,6 +195,7 @@ describe('usePlayer — persistencia en el backend y restauración (#131)', () =
             artist: 'Artist',
             album: 'Album',
             coverUrl: 'https://cdn.test/a.jpg',
+            durationMs: 200000,
         });
         expect(Object.keys(player.current.value ?? {})).not.toContain('file_path');
         // La identidad de la pista actual es la PERSISTIDA, no una nueva.

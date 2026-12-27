@@ -129,6 +129,16 @@
           <span class="text-sm font-bold text-ink-3">{{ progress.skipped }} items</span>
         </div>
         <p v-if="breakdownText" class="pt-3 mt-1 border-t border-line text-xs text-ink-2" data-testid="complete-breakdown">Added: {{ breakdownText }}</p>
+        <div v-else-if="breakdownError" class="pt-3 mt-1 border-t border-line" data-testid="complete-breakdown-error">
+          <ErrorMessage
+            variant="inline"
+            title="Could not load transfer breakdown"
+            :message="breakdownError"
+            retry-label="Retry"
+            retry-testid="retry-transfer-breakdown"
+            @retry="$emit('retry-breakdown')"
+          />
+        </div>
       </div>
 
       <!-- Action Buttons -->
@@ -151,6 +161,7 @@
  * and completion summary, driven entirely by migration-progress events.
  */
 import { computed, type PropType } from 'vue'
+import ErrorMessage from './ui/ErrorMessage.vue'
 import ProgressBar from './ui/ProgressBar.vue'
 
 /** One activity-log row derived from a migration-progress event. */
@@ -195,6 +206,8 @@ const props = defineProps({
   activityLog: { type: Array as PropType<MigrationActivityEntry[]>, required: true },
   /** Items added per collection kind, read from the finished job. */
   breakdown: { type: Object as PropType<Record<string, number>>, default: () => ({}) },
+  /** Inline error shown if reading the finished job breakdown failed. */
+  breakdownError: { type: String as PropType<string | null>, default: null },
 })
 
 const TONE_CLASSES = {
@@ -244,6 +257,7 @@ defineEmits<{
   (e: 'cancel'): void
   (e: 'view-details', expandFailed: boolean): void
   (e: 'reset'): void
+  (e: 'retry-breakdown'): void
 }>()
 </script>
 

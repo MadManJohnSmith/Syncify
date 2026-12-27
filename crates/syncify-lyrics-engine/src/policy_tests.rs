@@ -63,3 +63,26 @@ fn syllable_target_is_not_satisfied_by_word_timing() {
     assert!(!client.policy_accepts(&response(ENGLISH, "KARAOKE_WORD_SYNCED"), "Song"));
     assert!(client.policy_accepts(&response(ENGLISH, KARAOKE_SYLLABLE_SYNC_FORMAT), "Song"));
 }
+
+/// Una respuesta solo por líneas (Spotify) se juzga con toda la letra, no solo
+/// con la primera línea.
+#[test]
+fn line_only_lyrics_are_judged_by_all_their_lines() {
+    let config = LyricsEngineConfig {
+        preferred_language: "match".into(),
+        ..Default::default()
+    };
+    let title = "Corazón en la niñez";
+    let line = |words: &str| LyricsLine {
+        start_time_ms: 1_000,
+        words: words.into(),
+        end_time_ms: None,
+    };
+    let mut lyrics = response("", "LINE_SYNCED");
+    lyrics.plain_lyrics = None;
+    lyrics.lines = vec![line("Oh"), line(ENGLISH), line(ENGLISH)];
+
+    assert!(!LyricsClient::content_matches_policy(
+        &lyrics, title, &config
+    ));
+}

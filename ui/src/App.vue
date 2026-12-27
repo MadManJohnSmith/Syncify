@@ -406,6 +406,8 @@ function handleKeydown(e: KeyboardEvent) {
   }
   // On narrow screens Escape closes the overlay navigation.
   if (e.key === 'Escape' && sidebarOverlay.value && sidebarOpenOnMobile.value) {
+    // One Escape, one panel: the notifications layer skips a handled key.
+    e.preventDefault()
     sidebarOpenOnMobile.value = false
   }
 }

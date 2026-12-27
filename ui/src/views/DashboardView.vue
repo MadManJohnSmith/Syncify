@@ -59,12 +59,12 @@
 
       <!-- Loading -->
       <div v-if="loading" class="flex flex-col gap-(--tp-gutter)" :class="{ invisible: !showSkeleton }" role="status" aria-busy="true" data-testid="dashboard-loading">
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-(--tp-gutter)">
+        <div class="tp-kpi-grid gap-(--tp-gutter)">
           <div v-for="n in 6" :key="n" class="h-[104px] rounded-[12px] bg-elevated animate-pulse"></div>
         </div>
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-(--tp-gutter)">
-          <div class="lg:col-span-8 h-56 rounded-[12px] bg-elevated animate-pulse"></div>
-          <div class="lg:col-span-4 h-56 rounded-[12px] bg-elevated animate-pulse"></div>
+        <div class="tp-workspace-grid gap-(--tp-gutter)">
+          <div class="tp-workspace-main h-56 rounded-[12px] bg-elevated animate-pulse"></div>
+          <div class="tp-workspace-aside h-56 rounded-[12px] bg-elevated animate-pulse"></div>
         </div>
         <p class="sr-only">Loading dashboard data...</p>
       </div>
@@ -85,7 +85,7 @@
         <!-- L-19: primer arranque, sin cuentas ni pistas. -->
         <section v-if="showSetupChecklist" class="tp-card" aria-labelledby="setup-checklist-title" data-testid="setup-checklist">
           <h2 id="setup-checklist-title" class="text-sm font-semibold text-ink">Set up your library</h2>
-          <ol class="mt-3 grid grid-cols-1 md:grid-cols-3 gap-(--tp-gutter)">
+          <ol class="mt-3 tp-setup-grid gap-(--tp-gutter)">
             <li v-for="(step, index) in SETUP_STEPS" :key="step.id">
               <button
                 type="button"
@@ -101,7 +101,7 @@
         </section>
 
         <!-- KPI strip -->
-        <section aria-label="Library statistics" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-(--tp-gutter)">
+        <section aria-label="Library statistics" class="tp-kpi-grid gap-(--tp-gutter)">
           <!-- Tracks -->
           <div class="stat-card tp-card" data-testid="kpi-tracks">
             <div class="tp-kpi-head">
@@ -231,8 +231,8 @@
         </section>
 
         <!-- Workspace grid -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-(--tp-gutter) items-start">
-          <div class="lg:col-span-8 flex flex-col gap-(--tp-gutter) min-w-0">
+        <div class="tp-workspace-grid gap-(--tp-gutter) items-start">
+          <div class="tp-workspace-main flex flex-col gap-(--tp-gutter) min-w-0">
             <!-- Listening tabs -->
             <section aria-label="Listening" class="tp-panel flex flex-col gap-3" data-testid="listening-panel">
               <div class="flex items-center justify-between gap-2 pb-2 border-b border-line">
@@ -281,6 +281,7 @@
                     class="tp-media-row"
                     data-testid="continue-item"
                     @click="playContinue(item)"
+                    @contextmenu.prevent="openDashboardTrackMenu($event, item.track)"
                   >
                     <div class="tp-media-art relative shrink-0 rounded-[8px] overflow-hidden bg-elevated flex items-center justify-center">
                       <img v-if="item.track.coverUrl" :src="item.track.coverUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -325,6 +326,7 @@
                     class="tp-media-row"
                     data-testid="top-track"
                     @click="playListeningTrack(track)"
+                    @contextmenu.prevent="openDashboardListeningMenu($event, track)"
                   >
                     <span class="w-6 shrink-0 text-xs font-semibold tabular-nums text-ink-3">{{ String(index + 1).padStart(2, '0') }}</span>
                     <div class="tp-media-art shrink-0 rounded-[8px] overflow-hidden bg-elevated">
@@ -369,6 +371,7 @@
                     class="tp-media-row"
                     data-testid="top-artist"
                     @click="openArtist(artist.artist_id, $event)"
+                    @contextmenu.prevent="openDashboardArtistMenu($event, artist.artist_id, artist.name)"
                   >
                     <div class="tp-media-art shrink-0 rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
                       <img v-if="artist.image_url" :src="artist.image_url" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -411,7 +414,7 @@
                     :style="{ width: `${segment.percent}%` }"
                   ></div>
                 </div>
-                <ul class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-1.5">
+                <ul class="tp-storage-legend gap-x-4 gap-y-1.5">
                   <li
                     v-for="segment in storageSegments"
                     :key="segment.format"
@@ -428,7 +431,7 @@
               </template>
               <p v-else class="text-xs text-ink-2">No downloaded files yet. Downloads are grouped by format here.</p>
             </section>
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-(--tp-gutter)" data-testid="discovery">
+            <div class="tp-discovery-grid gap-(--tp-gutter)" data-testid="discovery">
               <section aria-label="Recently added" class="tp-panel flex flex-col gap-3" data-testid="recently-added">
                 <div class="flex items-center justify-between gap-2">
                   <h2 class="tp-panel-title">Recently added</h2>
@@ -442,6 +445,7 @@
                     class="tp-tile"
                     data-testid="recent-album"
                     @click="openAlbum(album.albumId, $event)"
+                    @contextmenu.prevent="openDashboardAlbumMenu($event, album.albumId)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
                       <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -466,6 +470,7 @@
                     class="tp-tile"
                     data-testid="rediscover-track"
                     @click="playListeningTrack(track)"
+                    @contextmenu.prevent="openDashboardListeningMenu($event, track)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                       <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -490,6 +495,7 @@
                     class="tp-tile"
                     data-testid="recent-track"
                     @click="playListeningTrack(track)"
+                    @contextmenu.prevent="openDashboardListeningMenu($event, track)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                       <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -508,7 +514,7 @@
           <!-- Right column: Providers, then the random picks. Each column stacks
                on its own, so a card that grows or shrinks only moves the cards
                under it in its column and never leaves a gap beside the other. -->
-          <div class="lg:col-span-4 min-w-0 flex flex-col gap-(--tp-gutter)">
+          <div class="tp-workspace-aside min-w-0 flex flex-col gap-(--tp-gutter)">
           <aside class="min-w-0" aria-label="Providers">
             <section class="tp-panel flex flex-col gap-2" data-testid="providers-panel">
               <div class="flex items-center justify-between gap-2 pb-2 border-b border-line">
@@ -596,7 +602,7 @@
               </div>
             </section>
           </aside>
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-(--tp-gutter)" data-testid="discovery-random">
+            <div class="tp-random-grid gap-(--tp-gutter)" data-testid="discovery-random">
               <section aria-label="Random artists" class="tp-panel flex flex-col gap-3" data-testid="random-artists">
                 <div class="flex items-center justify-between gap-2">
                   <h2 class="tp-panel-title">Random artists</h2>
@@ -611,7 +617,7 @@
                     <span class="material-symbols-outlined text-[16px]">shuffle</span>
                   </button>
                 </div>
-                <div v-if="randomArtists.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div v-if="randomArtists.length > 0" class="tp-tile-quad gap-2">
                   <button
                     v-for="artist in randomArtists"
                     :key="artist.artistId"
@@ -619,6 +625,7 @@
                     class="tp-tile"
                     data-testid="random-artist"
                     @click="openArtist(artist.artistId, $event)"
+                    @contextmenu.prevent="openDashboardArtistMenu($event, artist.artistId, artist.name)"
                   >
                     <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
                       <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -645,7 +652,7 @@
                     <span class="material-symbols-outlined text-[16px]">shuffle</span>
                   </button>
                 </div>
-                <div v-if="randomAlbums.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div v-if="randomAlbums.length > 0" class="tp-tile-quad gap-2">
                   <button
                     v-for="album in randomAlbums"
                     :key="album.albumId"
@@ -653,6 +660,7 @@
                     class="tp-tile"
                     data-testid="random-album"
                     @click="openAlbum(album.albumId, $event)"
+                    @contextmenu.prevent="openDashboardAlbumMenu($event, album.albumId)"
                   >
                     <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
                       <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
@@ -671,6 +679,14 @@
     </div>
     </div>
     </div>
+    <ContextMenu
+      :open="!!dashboardMenu"
+      :x="dashboardMenu?.x ?? 0"
+      :y="dashboardMenu?.y ?? 0"
+      :items="dashboardMenuItems"
+      testid-prefix="dashboard-context"
+      @close="dashboardMenu = null"
+    />
   </div>
 </template>
 
@@ -698,6 +714,9 @@ import { listMetadataReviews } from '@/api/metadataReviews'
 import { getStorageStats, type StorageStats } from '@/api/storage'
 import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
@@ -709,6 +728,50 @@ import type {
 } from '@/api/types'
 
 const router = useRouter()
+const entityActions = useEntityActions()
+
+const dashboardMenu = ref<
+  | { kind: 'track'; x: number; y: number; track: PlayerTrack }
+  | { kind: 'album'; x: number; y: number; albumId: number }
+  | { kind: 'artist'; x: number; y: number; artistId: number; name: string }
+  | null
+>(null)
+
+function openDashboardTrackMenu(event: MouseEvent, track: PlayerTrack) {
+  dashboardMenu.value = { kind: 'track', x: event.clientX, y: event.clientY, track }
+}
+function openDashboardListeningMenu(event: MouseEvent, track: ListeningTrack) {
+  dashboardMenu.value = {
+    kind: 'track',
+    x: event.clientX,
+    y: event.clientY,
+    track: {
+      id: track.track_id,
+      title: track.title,
+      artist: track.artist_name ?? 'Unknown Artist',
+      album: track.album_title,
+      coverUrl: track.cover_art_url,
+    },
+  }
+}
+function openDashboardAlbumMenu(event: MouseEvent, albumId: number) {
+  dashboardMenu.value = { kind: 'album', x: event.clientX, y: event.clientY, albumId }
+}
+function openDashboardArtistMenu(event: MouseEvent, artistId: number, name: string) {
+  dashboardMenu.value = { kind: 'artist', x: event.clientX, y: event.clientY, artistId, name }
+}
+
+const dashboardMenuItems = computed<MenuItem[]>(() => {
+  const menu = dashboardMenu.value
+  if (!menu) return []
+  if (menu.kind === 'album') return albumMenu(entityActions.albumHandlers({ id: menu.albumId }))
+  if (menu.kind === 'artist') return artistMenu(entityActions.artistHandlers({ id: menu.artistId, name: menu.name }))
+  const t = menu.track
+  return trackMenu(t, {
+    ...entityActions.trackHandlers(t),
+    playNow: () => playWithFeedback(t),
+  })
+})
 
 // La portada de la tarjeta viaja hasta la cabecera del detalle.
 function openAlbum(albumId: number, event: Event) {
@@ -1070,6 +1133,24 @@ function updateChevrons() {
   atEnd.value = !panel || panel.scrollLeft + panel.clientWidth >= panel.scrollWidth - 1
 }
 
+let carouselResizeObserver: ResizeObserver | null = null
+
+function syncCarouselResizeObserver() {
+  carouselResizeObserver?.disconnect()
+  carouselResizeObserver = null
+  if (typeof ResizeObserver === 'undefined') return
+  const panels = [continuePanel.value, tracksPanel.value, artistsPanel.value].filter(
+    (el): el is HTMLElement => el !== null
+  )
+  if (panels.length === 0) return
+  carouselResizeObserver = new ResizeObserver(() => {
+    updateChevrons()
+  })
+  for (const panel of panels) {
+    carouselResizeObserver.observe(panel)
+  }
+}
+
 function scrollActivePanel(direction: 1 | -1) {
   const panel = activeCarousel()
   if (!panel || typeof panel.scrollBy !== 'function') return
@@ -1308,9 +1389,16 @@ async function loadDiscovery(keepPicks: boolean) {
   if (!keepArtists) artistTotal.value = 0
   const results = await Promise.allSettled([
     libraryApi.queryLibraryAlbums({ ...RANDOM_ALBUM_QUERY, sort: 'dateAdded', direction: 'desc', limit: 3 })
-      .then(r => { recentAlbums.value = r.albums }),
+      .then(r => {
+        recentAlbums.value = r.albums
+        // Los elegidos se quedan; el total cuenta igual, para Shuffle.
+        if (keepAlbums) albumTotal.value = r.total
+      }),
     keepAlbums ? Promise.resolve() : loadRandomAlbums(),
-    keepArtists ? Promise.resolve() : loadRandomArtists(),
+    keepArtists
+      ? libraryApi.queryLibraryArtists({ ...RANDOM_ARTIST_QUERY, limit: 1 })
+        .then(r => { artistTotal.value = r.total })
+      : loadRandomArtists(),
   ])
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) discoveryError.value = `Could not load: ${messageOf(failed.reason)}`
@@ -1606,7 +1694,14 @@ onUnmounted(() => {
   queueRefresh.cancel()
   figuresRefresh.cancel()
   window.removeEventListener('resize', updateChevrons)
+  carouselResizeObserver?.disconnect()
+  carouselResizeObserver = null
 })
+
+watch([continuePanel, tracksPanel, artistsPanel], () => {
+  syncCarouselResizeObserver()
+  updateChevrons()
+}, { flush: 'post', immediate: true })
 
 watch([activeTab, continueItems, listening, loading], () => {
   void nextTick(updateChevrons)
@@ -1773,11 +1868,100 @@ onMounted(async () => {
   outline-offset: 2px;
 }
 
+/* X-42: layout grids follow #page-content width, not window width. */
+.tp-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.tp-workspace-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+}
+
+.tp-workspace-main {
+  grid-column: span 8 / span 8;
+}
+
+.tp-workspace-aside {
+  grid-column: span 4 / span 4;
+}
+
+.tp-setup-grid,
+.tp-discovery-grid,
+.tp-storage-legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.tp-random-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tp-tile-quad {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@container page-content (max-width: 959px) {
+  .tp-storage-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 939px) {
+  .tp-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tp-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tp-workspace-main,
+  .tp-workspace-aside {
+    grid-column: auto;
+  }
+}
+
+@container page-content (min-width: 640px) and (max-width: 939px) {
+  .tp-random-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 699px) {
+  .tp-discovery-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container page-content (max-width: 639px) {
+  .tp-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tp-setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container page-content (max-width: 519px) {
+  .tp-storage-legend {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tp-tile-quad {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Filas que se deslizan en horizontal: 3 visibles en escritorio. */
 .tp-carousel {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(240px, calc((100% - 16px) / 3));
+  grid-auto-columns: minmax(min(240px, 100%), calc((100% - 16px) / 3));
   gap: 8px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
