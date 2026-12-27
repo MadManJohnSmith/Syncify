@@ -8,13 +8,13 @@
 # si falta (sin él `tauri::generate_context!` panickea y parece un fallo de
 # clippy) y recuerda los exports del target de Rust de este carril.
 #
-# No toca ficheros versionados. Los symlinks no están cubiertos por los
-# patrones de .gitignore con barra final: haz staging explícito por fichero,
-# nunca `git add -A`.
+# No toca ficheros versionados. `.gitignore` ignora las rutas de entorno
+# enlazadas (tanto symlinks como directorios); igualmente, conviene hacer
+# staging explícito por fichero.
 set -euo pipefail
 
 usage() {
-    sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 if [ "${1:-}" = "" ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -73,8 +73,8 @@ Target de Rust de este carril (fuera de tmpfs, no lo compartas):
   export CARGO_TARGET_DIR="$target"
   export TMPDIR="\$HOME/.cache/tmp"
 
-Staging: añade solo los ficheros del cambio; los symlinks de entorno no están
-versionados.
+Staging: .gitignore ignora los symlinks de entorno enlazados; añade solo los
+ficheros del cambio.
 EOF
 
 exit "$missing"
