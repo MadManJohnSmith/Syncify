@@ -2830,66 +2830,20 @@ impl TidalClient {
         name: &str,
         tidal_id: &str,
     ) -> Result<i64, String> {
-        let clean_name = syncify_core_domain::metadata::sanitize_artist_name(name);
-        // Step 1: Lookup by tidal_id (Authoritative ID)
-        if let Some(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM artists WHERE tidal_id = ?")
-            .bind(tidal_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            return Ok(row.0);
-        }
-
-        // Step 2: Upsert by name, only assign tidal_id if currently NULL
-        // COALESCE(artists.tidal_id, excluded.tidal_id) ensures we don't overwrite existing IDs
-        sqlx::query(
-            "INSERT INTO artists (name, tidal_id) VALUES (?, ?)
-             ON CONFLICT(name) DO UPDATE SET
-               tidal_id = COALESCE(artists.tidal_id, excluded.tidal_id)",
-        )
-        .bind(&clean_name)
-        .bind(tidal_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-
-        // Return the final ID
-        let id: (i64,) =
-            sqlx::query_as("SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1")
-                .bind(&clean_name)
-                .fetch_one(db)
-                .await
-                .map_err(|e| e.to_string())?;
-
-        Ok(id.0)
+        crate::services::catalog_upsert::get_or_create_artist_by_tidal_id(db, name, tidal_id).await
     }
 
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let row: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(row.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let clean_name = syncify_core_domain::metadata::sanitize_artist_name(name);
-        if clean_name.is_empty() {
-            return Err("Cannot create artist with empty name".to_string());
-        }
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO artists (name) VALUES (?)
-             ON CONFLICT(name) DO UPDATE SET id = id
-             RETURNING id",
+        crate::services::catalog_upsert::get_or_create_artist(
+            db,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::TIDAL,
         )
-        .bind(&clean_name)
-        .fetch_one(db)
         .await
-        .map_err(|e| format!("Get/Create artist failed: {}", e))?;
-
-        Ok(id)
     }
 
     /// Search for tracks by query string

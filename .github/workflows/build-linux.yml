@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Checkout del repositorio
         if: ${{ inputs.create_release }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Las tres reglas de la puerta (formato vX.Y.Z -> CI verde para el SHA
       # exacto -> tag no movible) y sus diagnosticos viven en el script.
@@ -60,7 +60,7 @@ jobs:
 
     steps:
       - name: Checkout del repositorio
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # La lista de paquetes es la union del build de release y del job Rust
       # de CI; vive en scripts/install_native_deps.sh (reintentos incluidos),
@@ -76,7 +76,7 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
 
       - name: Cache de paquetes apt descargados
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/cache/apt/archives
           key: apt-v1-build-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
@@ -110,11 +110,25 @@ jobs:
       # cada herramienta viven en la tabla única del proveedor
       # (scripts/dependency_manager.py): un repin es un commit allí, no aquí.
       # Descarga, verificación y colocación con triple es lo que hace el módulo.
+      - id: extbin-cache
+        name: Restaurar caché de binarios externos (bin/)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: bin
+          key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
+
       - name: Descargar y colocar binarios externos (ffmpeg, ffprobe, fpcalc)
         run: |
           set -euo pipefail
           python3 scripts/dependency_manager.py place-external --triple x86_64-unknown-linux-gnu
           ls -la src-tauri/binaries/
+
+      - name: Guardar caché de binarios externos (solo main)
+        if: github.ref == 'refs/heads/main' && steps.extbin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: bin
+          key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
 
       # Mirror de Windows (runtime autónomo + requirements + smoke): un CPython
       # reubicable con las dependencias ya instaladas viaja dentro de cada
@@ -125,11 +139,27 @@ jobs:
       # (scripts/dependency_manager.py): un repin es un commit allí, no aquí.
       # Produce bundle/python, el árbol que consumen la inyección en el
       # AppImage/DEB, el tarball crudo y los smokes del final.
+      - id: pip-cache
+        name: Restaurar caché de pip
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: pip-v1-${{ runner.os }}-ubuntu-22.04-${{ hashFiles('scripts/requirements.txt') }}
+          restore-keys: |
+            pip-v1-${{ runner.os }}-ubuntu-22.04-
+
       - name: Preparar Python autónomo con dependencias
         run: |
           set -euo pipefail
           python3 scripts/dependency_manager.py install-runtime
           du -sh bundle/python
+
+      - name: Guardar caché de pip (solo main)
+        if: github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: pip-v1-${{ runner.os }}-ubuntu-22.04-${{ hashFiles('scripts/requirements.txt') }}
 
       - name: Instalar dependencias de UI
         working-directory: ui
@@ -282,13 +312,13 @@ jobs:
       attestations: write
     steps:
       - name: Descargar Paquetes Linux
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Syncify-Linux-Packages
           path: dist/linux
 
       - name: Generar atestaciones SLSA de procedencia (Linux)
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/linux/*.deb
@@ -296,7 +326,7 @@ jobs:
             dist/linux/Syncify-Linux-x86_64.tar.gz
 
       - name: Crear Release en GitHub (Opcional)
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ inputs.release_tag }}
           # Sin esto la accion crea el tag apuntando a la rama por defecto
