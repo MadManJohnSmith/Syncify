@@ -17,7 +17,6 @@ import hashlib
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
 from dataclasses import dataclass, asdict
 
 # .env is loaded only in development runs (SYNCIFY_ENV=development);
@@ -52,23 +51,23 @@ class TrackInfo:
     file_name: str
     file_size: int
     format: str
-    title: Optional[str] = None
-    artist: Optional[str] = None
-    album: Optional[str] = None
-    album_artist: Optional[str] = None
-    track_number: Optional[int] = None
-    disc_number: Optional[int] = None
-    year: Optional[int] = None
-    genre: Optional[str] = None
-    duration_seconds: Optional[float] = None
-    bitrate: Optional[int] = None
-    sample_rate: Optional[int] = None
-    channels: Optional[int] = None
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    album_artist: str | None = None
+    track_number: int | None = None
+    disc_number: int | None = None
+    year: int | None = None
+    genre: str | None = None
+    duration_seconds: float | None = None
+    bitrate: int | None = None
+    sample_rate: int | None = None
+    channels: int | None = None
     has_cover_art: bool = False
-    isrc: Optional[str] = None
-    bit_depth: Optional[int] = None
-    file_hash: Optional[str] = None
-    audio_source: Optional[str] = None
+    isrc: str | None = None
+    bit_depth: int | None = None
+    file_hash: str | None = None
+    audio_source: str | None = None
 
 
 def compute_sha256(file_path: Path) -> str:
@@ -103,7 +102,7 @@ def resolve_ffprobe_path() -> str:
     return shutil.which("ffprobe") or "ffprobe"
 
 
-def extract_metadata_ffprobe(file_path: Path) -> Optional[TrackInfo]:
+def extract_metadata_ffprobe(file_path: Path) -> TrackInfo | None:
     """Extract metadata using ffprobe if mutagen is missing or fails."""
     try:
         cmd = [
@@ -196,7 +195,7 @@ def extract_metadata_ffprobe(file_path: Path) -> Optional[TrackInfo]:
         return None
 
 
-def extract_metadata(file_path: Path) -> Optional[TrackInfo]:
+def extract_metadata(file_path: Path) -> TrackInfo | None:
     """Extract metadata from an audio file."""
     if not MUTAGEN_AVAILABLE:
         ff_info = extract_metadata_ffprobe(file_path)
@@ -335,7 +334,7 @@ def extract_metadata(file_path: Path) -> Optional[TrackInfo]:
         return None
 
 
-def scan_directory(directory: str, recursive: bool = True, limit: Optional[int] = None,
+def scan_directory(directory: str, recursive: bool = True, limit: int | None = None,
                    min_size_bytes: int = 0):
     """Scan a directory for audio files."""
     dir_path = Path(directory)
@@ -440,7 +439,7 @@ def _handle(args):
         return scan_directory(args.directory, args.recursive, args.limit, args.min_size_bytes)
     elif args.command == "metadata":
         return get_file_metadata(args.audio_file)
-    raise BridgeFailure("Unknown command: %s" % args.command)
+    raise BridgeFailure(f"Unknown command: {args.command}")
 
 
 if __name__ == "__main__":

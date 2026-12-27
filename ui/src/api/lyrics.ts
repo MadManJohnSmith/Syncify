@@ -232,8 +232,16 @@ export async function deleteLyrics(trackId: number, format?: string): Promise<vo
  * S192: associate an external lyrics file (.lrc / .txt) with a track.
  * Format is detected server-side from content; persisted as source=manual_import.
  */
-export async function importLyricsFile(trackId: number, filePath: string): Promise<Lyrics> {
-    return invokeCommand<Lyrics>('import_lyrics_file', { trackId, filePath });
+export async function importLyricsFile(
+    trackId: number,
+    filePath: string,
+    grantToken?: string | null,
+): Promise<Lyrics> {
+    return invokeCommand<Lyrics>('import_lyrics_file', {
+        trackId,
+        filePath,
+        grantToken: grantToken ?? null,
+    });
 }
 
 /**
