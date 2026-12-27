@@ -137,9 +137,35 @@
         <span class="ml-auto font-mono">Average completeness {{ metadataStats.average_completeness.toFixed(1) }}%</span>
       </div>
 
+      <!-- Background refresh error (keeps loaded tracks visible) -->
+      <div v-if="loadError && tracks.length > 0" data-testid="metadata-refresh-error" class="mx-4 mt-3 shrink-0">
+        <ErrorMessage
+          variant="card"
+          title="Could not refresh tracks"
+          :message="loadError"
+          retry-label="Try Again"
+          retry-testid="metadata-load-retry"
+          secondary-label="Dismiss"
+          @retry="loadTracks(true)"
+          @secondary="loadError = null"
+        />
+      </div>
+
       <!-- Loading State (initial only) -->
       <div v-if="(isLoading || isSearchPending) && tracks.length === 0" class="flex-1 min-h-0">
         <SkeletonRows :count="10" label="Loading tracks…" />
+      </div>
+
+      <!-- Error State (initial load failed) -->
+      <div v-else-if="loadError && !isLoading && tracks.length === 0" data-testid="metadata-load-error" class="flex-1 flex items-center justify-center p-6">
+        <ErrorMessage
+          class="max-w-xl w-full"
+          title="Could not load tracks"
+          :message="loadError"
+          retry-label="Try Again"
+          retry-testid="metadata-load-retry"
+          @retry="loadTracks()"
+        />
       </div>
 
       <!-- Empty State -->
@@ -147,7 +173,9 @@
         <EmptyState
           :icon="ICONS.nav.library"
           title="No tracks in library"
-          hint="Import music from streaming services to get started"
+          hint="Import music from streaming services or scan local files to get started"
+          action-label="Connect Services"
+          @action="router?.push('/accounts')"
         />
       </div>
 
@@ -1479,6 +1507,7 @@ import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import SelectionBar from '@/components/ui/SelectionBar.vue'
 import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -1617,6 +1646,7 @@ const browser = useTrackBrowser<LibraryTrack, MetadataTrack>({
   },
 })
 const isLoading = browser.isLoading
+const loadError = browser.loadError
 const isRefreshing = ref(false)
 let loadTracksSeq = 0
 /** PL-11: the row being edited survives a refresh that no longer returns it. */

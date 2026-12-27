@@ -14,6 +14,8 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryArtistsView from '@/views/LibraryArtistsView.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { mockInvoke, resetMocks } from '../setup'
 import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 import type { LibraryArtistRow } from '@/api/types'
@@ -54,6 +56,7 @@ async function mountArtists(query: Record<string, string> = {}) {
         routes: [
             { path: '/library/artists', name: 'LibraryArtists', component: LibraryArtistsView },
             { path: '/artist/:id', name: 'ArtistDetail', component: { template: '<div data-testid="artist-detail-stub" />' } },
+            { path: '/accounts', name: 'Accounts', component: { template: '<div data-testid="accounts-stub" />' } },
         ],
     })
     await router.push({ path: '/library/artists', query })
@@ -112,5 +115,92 @@ describe('LibraryArtistsView — pestaña de artistas (L08 #105)', () => {
         await mountArtists({ sort: 'title', dir: 'desc' });
         expect(queries[0].sort).toBe('name');
         expect(queries[0].direction).toBe('desc');
+    });
+
+    it('renders ErrorMessage on load failure and recovers on retry', async () => {
+        let shouldFail = true;
+        let calls = 0;
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') {
+                calls++;
+                if (shouldFail) throw new Error('artists query failed');
+                return artistsPage([artistRow(1)], 1);
+            }
+            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
+            return null;
+        });
+
+        const { wrapper } = await mountArtists();
+        const errorBox = wrapper.find('[data-testid="artists-error"]');
+        expect(errorBox.exists()).toBe(true);
+        expect(errorBox.findComponent(ErrorMessage).exists()).toBe(true);
+
+        shouldFail = false;
+        await errorBox.find('button.is-primary').trigger('click');
+        await flushPromises();
+        await flushPromises();
+
+        expect(calls).toBe(2);
+        expect(wrapper.find('[data-testid="artists-error"]').exists()).toBe(false);
+        expect(wrapper.findAll('[data-testid="artist-row"]')).toHaveLength(1);
+    });
+
+    it('shows unfiltered empty state routing to /accounts when library has no artists', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') return artistsPage([]);
+            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
+            return null;
+        });
+
+        const { wrapper, router } = await mountArtists();
+        const emptyBox = wrapper.find('[data-testid="artists-empty"]');
+        expect(emptyBox.exists()).toBe(true);
+        const emptyState = emptyBox.findComponent(EmptyState);
+        expect(emptyState.props('kind')).toBe('empty');
+        expect(emptyState.props('actionLabel')).toBe('Connect Services');
+        expect(emptyState.props('hint')).not.toMatch(/filter/i);
+
+        await emptyBox.find('button').trigger('click');
+        await flushPromises();
+        expect(router.currentRoute.value.path).toBe('/accounts');
+    });
+
+    it('shows filtered empty state for dropdown or text filters and clears all filters in one click', async () => {
+        const queries: Array<{ text: string | null; serviceIds: number[] }> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library_artists') {
+                const q = args?.query as { text: string | null; serviceIds: number[] };
+                queries.push(q);
+                if (q.text || q.serviceIds.length > 0) return artistsPage([]);
+                return artistsPage([artistRow(1)], 1);
+            }
+            if (cmd === 'get_accounts') return [];
+            if (cmd === 'get_services') {
+                return [{ id: 1, name: 'spotify', supports_download: 1, max_quality: null }];
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountArtists({ q: 'nonexistent' });
+        await wrapper.find('[data-testid="filter-more"]').trigger('click');
+        await wrapper.find('[data-testid="artists-filter-service"]').setValue('1');
+        await flushPromises();
+        await flushPromises();
+
+        const emptyBox = wrapper.find('[data-testid="artists-empty"]');
+        expect(emptyBox.exists()).toBe(true);
+        const emptyState = emptyBox.findComponent(EmptyState);
+        expect(emptyState.props('kind')).toBe('filtered');
+        expect(emptyState.props('actionLabel')).toBe('Clear filters');
+
+        await emptyBox.find('button').trigger('click');
+        await flushPromises();
+        await flushPromises();
+
+        const lastQuery = queries[queries.length - 1];
+        expect(lastQuery.text).toBeNull();
+        expect(lastQuery.serviceIds).toEqual([]);
+        expect(wrapper.find('[data-testid="artists-empty"]').exists()).toBe(false);
+        expect(wrapper.findAll('[data-testid="artist-row"]')).toHaveLength(1);
     });
 });
