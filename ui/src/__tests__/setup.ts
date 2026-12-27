@@ -5,7 +5,9 @@
 import { afterEach, vi } from 'vitest';
 import { enableAutoUnmount } from '@vue/test-utils';
 
-enableAutoUnmount(afterEach);
+if (typeof window !== 'undefined') {
+    enableAutoUnmount(afterEach);
+}
 
 // Type definitions for mock utilities
 export interface MockInvokeHandler {
@@ -125,10 +127,12 @@ const localStorageMock = (() => {
     };
 })();
 
-Object.defineProperty(window, 'localStorage', {
-    value: localStorageMock,
-    writable: true,
-});
+if (typeof window !== 'undefined') {
+    Object.defineProperty(window, 'localStorage', {
+        value: localStorageMock,
+        writable: true,
+    });
+}
 Object.defineProperty(globalThis, 'localStorage', {
     value: localStorageMock,
     writable: true,
@@ -145,7 +149,8 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 
 // Los corazones (C-39) comparten estado de módulo: cada test empieza sin él.
-afterEach(async () => {
-    const { resetFavoriteStateForTests } = await import('@/composables/favoriteState')
-    resetFavoriteStateForTests()
-})
+// `favoriteState.ts` registra su reset al cargarse en modo test, evitando
+// importar `@/api/tauri` antes de los `vi.mock` por spec o resolverlo en cada test.
+afterEach(() => {
+    (globalThis as { __syncifyResetFavoriteState?: () => void }).__syncifyResetFavoriteState?.();
+});

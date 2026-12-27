@@ -367,8 +367,8 @@ jobs:
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     # ESLint (#259): `@eslint/js` recommended + `typescript-eslint` recommended +
     # `eslint-plugin-vue` `flat/recommended` + reglas locales de `ui/eslint-local`.
-    # `--max-warnings 770` es un ratchet que solo baja (763 avisos JS/TS previos
-    # + 7 sleeps de #258); cualquier error o aviso nuevo rompe el job.
+    # `--max-warnings 763` es un ratchet que solo baja (763 avisos JS/TS previos;
+    # `syncify/no-sleep-in-tests` en error); cualquier error o aviso nuevo rompe el job.
     - name: Lint (eslint, tope de avisos)
       run: npm run lint
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
