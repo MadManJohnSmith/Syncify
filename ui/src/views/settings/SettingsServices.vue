@@ -31,7 +31,7 @@
                type="button"
                class="shrink-0 min-h-8 rounded px-3 py-1 text-xs font-medium text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
                data-testid="settings-login-cancel"
-               @click="cancelActiveLogin"
+               @click="cancelLogin"
              >
                Cancel
              </button>
@@ -252,19 +252,16 @@
 
 <script setup lang="ts">
 import { serviceConnectionLabel } from '@/utils/serviceConnection'
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { confirm as askConfirm, useToast } from '@/composables/useToast'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { useWebviewLoginSession, safeAuthError } from '@/composables/useWebviewLoginSession'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, isValidEmail } from '@/composables/useAccountsStatus'
-import { TauriEvents } from '@/api/tauri'
 import {
   getServices,
   getAccounts,
   getServiceStatuses,
-  startAccountLogin,
-  cancelAccountLogin,
   logoutService,
   deleteAccount,
   setActiveAccount,
@@ -289,63 +286,19 @@ const syncSettings = useSyncSettings()
 
 // ── Login en app por cuenta (issue #84) ────────────────────────────────────
 // El webview reporta el desenlace del intento por eventos; la cuenta guardada
-// llega por `auth-state-updated`. Los listeners viven mientras la vista viva.
+// llega por `auth-state-updated`.
 const toast = useToast()
-type LoginOutcome = 'completed' | 'failed' | 'cancelled'
-let loginOutcomeUnlisteners: UnlistenFn[] = []
-
-function unlistenLoginOutcome() {
-  loginOutcomeUnlisteners.forEach(u => u())
-  loginOutcomeUnlisteners = []
-}
-
-function awaitLoginOutcome(profileKey: string): Promise<LoginOutcome> {
-  return new Promise(resolve => {
-    let settled = false
-    const settle = (outcome: LoginOutcome) => async (event: { payload?: { profile_key?: string } }) => {
-      const payload = event?.payload
-      // Un intento vivo a la vez por diseño (backed): el profile_key filtra
-      // cuando el payload lo trae.
-      if (settled || (payload?.profile_key && payload.profile_key !== profileKey)) return
-      settled = true
-      unlistenLoginOutcome()
-      resolve(outcome)
-    }
-    listen<{ profile_key?: string }>(TauriEvents.ACCOUNT_LOGIN_COMPLETED, settle('completed'))
-      .then(u => loginOutcomeUnlisteners.push(u))
-    listen<{ profile_key?: string }>(TauriEvents.ACCOUNT_LOGIN_FAILED, settle('failed'))
-      .then(u => loginOutcomeUnlisteners.push(u))
-    listen<{ profile_key?: string }>(TauriEvents.ACCOUNT_LOGIN_CANCELLED, settle('cancelled'))
-      .then(u => loginOutcomeUnlisteners.push(u))
-  })
-}
-
-onBeforeUnmount(unlistenLoginOutcome)
-
-/** Intento de login en curso (#800): Tidal necesita pegar la dirección final. */
-const activeLogin = ref<{ service: string; profileKey: string } | null>(null)
-
-/** Lanza el login en app del servicio y espera su desenlace. */
-async function runLogin(name: string): Promise<LoginOutcome> {
-  const started = await startAccountLogin(name)
-  activeLogin.value = { service: name, profileKey: started.profile_key }
-  try {
-    return await awaitLoginOutcome(started.profile_key)
-  } finally {
-    if (activeLogin.value?.profileKey === started.profile_key) activeLogin.value = null
-  }
-}
-
-async function cancelActiveLogin() {
-  const attempt = activeLogin.value
-  if (!attempt) return
-  try {
-    await cancelAccountLogin(attempt.profileKey)
-  } catch (err) {
+const isConnecting = ref(false)
+const {
+  activeLogin,
+  startLogin,
+  cancel: cancelLogin,
+} = useWebviewLoginSession({
+  onCancelError: (err, safeMessage) => {
     console.error('Failed to cancel the login:', err)
-    toast.error('Could not cancel the sign-in', String(err))
-  }
-}
+    toast.error('Could not cancel the sign-in', safeMessage)
+  },
+})
 
 
 const showServiceModal = ref(false)
@@ -536,8 +489,6 @@ function resolveServiceName(idOrName?: string | number): string {
 // credential-state description — all four live in the composable.
 const {
   formatAccountLabel,
-  resolveAccountIdentity,
-  pickPrimaryAccount,
   orderedAccounts,
   accountRowEmail,
   storedCredentialState,
@@ -624,6 +575,8 @@ async function handleConnect(serviceIdOrName?: string | number) {
     showServiceModal.value = true
     return
   }
+  if (isConnecting.value) return
+  isConnecting.value = true
   try {
     if (name === 'spotify') {
       try {
@@ -635,19 +588,24 @@ async function handleConnect(serviceIdOrName?: string | number) {
     // Login dentro de la app (issue #84): la ventana de webview con perfil por
     // intento es la única superficie; el puente ya no abre navegadores en este
     // camino y el desenlace llega por los eventos `account-login-*`.
-    const outcome = await runLogin(name)
-    if (outcome === 'completed') {
+    const { outcome, payload } = await startLogin(name)
+    if (outcome === 'completed' || outcome === 'gone') {
       // La importación de favoritos la lanza el backend al completar el login,
       // según «Auto-import library»; conectar no cambia ese ajuste (#782).
       await loadServicesAndAccounts()
     } else if (outcome === 'failed') {
       // S-31/S-15: un fallo se avisa; cancelar no hace nada. Antes abría el
       // modal viejo «Connect New Service», que usa otro camino de login.
-      toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, 'The sign-in window reported an error. Try again.')
+      const detail = payload.error
+        ? safeAuthError(payload.error)
+        : 'The sign-in window reported an error. Try again.'
+      toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, detail)
     }
   } catch (err) {
     console.error(`Failed to connect ${name}:`, err)
-    toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, String(err))
+    toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, safeAuthError(err))
+  } finally {
+    isConnecting.value = false
   }
 }
 
@@ -719,18 +677,25 @@ async function confirmRemoveAccount(deleteAudio: boolean) {
 async function handleReauth(serviceIdOrName?: string | number) {
   const name = resolveServiceName(serviceIdOrName)
   if (!name) return
+  if (isConnecting.value) return
+  isConnecting.value = true
   try {
     // Reautenticar usa el mismo webview por intento (issue #84): el artefacto
     // reemplaza las credenciales sin tocar la cuenta ni su biblioteca.
-    const outcome = await runLogin(name)
-    if (outcome === 'completed') {
+    const { outcome, payload } = await startLogin(name)
+    if (outcome === 'completed' || outcome === 'gone') {
       await loadServicesAndAccounts()
     } else if (outcome === 'failed') {
-      toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, 'The sign-in window reported an error. Try again.')
+      const detail = payload.error
+        ? safeAuthError(payload.error)
+        : 'The sign-in window reported an error. Try again.'
+      toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, detail)
     }
   } catch (err) {
     console.error(`Failed to re-authenticate ${name}:`, err)
-    toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, String(err))
+    toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, safeAuthError(err))
+  } finally {
+    isConnecting.value = false
   }
 }
 
