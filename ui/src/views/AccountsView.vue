@@ -2053,7 +2053,6 @@ const {
   formatAccountLabel,
   pickPrimaryAccount,
   isOpaqueIdentityString,
-  isValidEmail,
   NO_IDENTITY_LABEL,
   orderedAccounts,
   accountRowEmail,
@@ -2428,12 +2427,7 @@ function formatPauseRetry(value: string | null): string {
 
 function formatAccountUser(service?: any): string {
   if (!service) return NO_IDENTITY_LABEL
-  const acct = pickPrimaryAccount(service.accounts)
-  if (acct) return formatAccountLabel(acct)
-  // No account row: the backend may still expose a status-level email. It is
-  // only used when it is a real, validated email.
-  if (isValidEmail(service.email)) return String(service.email)
-  return NO_IDENTITY_LABEL
+  return service.identityLabel || NO_IDENTITY_LABEL
 }
 
 /**

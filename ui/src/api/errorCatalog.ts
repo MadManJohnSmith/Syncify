@@ -60,6 +60,13 @@ export const IPC_ERROR_CATALOG: Record<string, MessageFormatter> = {
 
     // Local sidecar opening
     SIDECAR_PATH_EMPTY: () => 'There is no file to open.',
+    SIDECAR_PATH_UNC: () => 'Network and device paths cannot be opened.',
+    SIDECAR_PATH_NOT_ABSOLUTE: () => 'The file path must be an absolute path.',
+    SIDECAR_PATH_TRAVERSAL: () => 'That file location cannot be accessed.',
+    SIDECAR_PATH_PROTECTED: () => 'Files in protected system folders cannot be opened.',
+    SIDECAR_FILE_NAME_INVALID: () => 'The file name is not valid.',
+    SIDECAR_HIDDEN_FILE: () => 'Hidden files cannot be opened.',
+    SIDECAR_PATH_OUTSIDE_ALLOWED: () => 'That file is outside your allowed library folders and cannot be opened.',
     SIDECAR_FILE_NOT_FOUND: () => 'The file could not be found on disk.',
     SIDECAR_EXTENSION_UNSUPPORTED: (p) => {
         const ext = param(p, 'ext');

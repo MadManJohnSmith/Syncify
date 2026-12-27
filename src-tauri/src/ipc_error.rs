@@ -38,6 +38,13 @@ pub enum IpcErrorCode {
 
     // Local sidecar opening
     SidecarPathEmpty,
+    SidecarPathUnc,
+    SidecarPathNotAbsolute,
+    SidecarPathTraversal,
+    SidecarPathProtected,
+    SidecarFileNameInvalid,
+    SidecarHiddenFile,
+    SidecarPathOutsideAllowed,
     SidecarFileNotFound,
     SidecarExtensionUnsupported,
     SidecarOpenFailed,
