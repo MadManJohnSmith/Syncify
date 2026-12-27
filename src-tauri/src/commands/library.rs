@@ -5896,16 +5896,30 @@ pub async fn perform_reconcile_library_physical_state(
     }
 
     // 4. Gather download records based on Scope
+    let mut known_file_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     let download_rows: Vec<(i64, Option<i64>, String, Option<i64>, Option<String>)> = match &opts
         .scope
     {
-        ReconciliationScope::All => sqlx::query_as(
-            "SELECT id, track_id, file_path, source_service_id, effective_service FROM downloads",
-        )
-        .fetch_all(db)
-        .await
-        .map_err(|e| format!("Failed to query downloads: {}", e))?,
+        ReconciliationScope::All => {
+            let rows: Vec<(i64, Option<i64>, String, Option<i64>, Option<String>)> = sqlx::query_as(
+                "SELECT id, track_id, file_path, source_service_id, effective_service FROM downloads",
+            )
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Failed to query downloads: {}", e))?;
+            if opts.orphan_policy != OrphanPolicy::Ignore {
+                known_file_paths.extend(rows.iter().map(|r| r.2.clone()));
+            }
+            rows
+        }
         ReconciliationScope::SelectedDownloadIds(ids) => {
+            if opts.orphan_policy != OrphanPolicy::Ignore {
+                let all_paths: Vec<String> = sqlx::query_scalar("SELECT file_path FROM downloads")
+                    .fetch_all(db)
+                    .await
+                    .map_err(|e| format!("Failed to query known download paths: {}", e))?;
+                known_file_paths.extend(all_paths);
+            }
             if ids.is_empty() {
                 Vec::new()
             } else {
@@ -5928,6 +5942,9 @@ pub async fn perform_reconcile_library_physical_state(
             .fetch_all(db)
             .await
             .map_err(|e| format!("Failed to query downloads: {}", e))?;
+            if opts.orphan_policy != OrphanPolicy::Ignore {
+                known_file_paths.extend(all.iter().map(|r| r.2.clone()));
+            }
             let selected_root = std::path::Path::new(root);
             all.into_iter()
                 .filter(|r| std::path::Path::new(&r.2).starts_with(selected_root))
@@ -6031,32 +6048,19 @@ pub async fn perform_reconcile_library_physical_state(
         let file_path_str = file_path_buf.to_string_lossy().to_string();
 
         // Check if already in downloads
-        let existing_dl: Option<(i64, Option<i64>)> =
-            sqlx::query_as("SELECT id, track_id FROM downloads WHERE file_path = ?")
-                .bind(&file_path_str)
-                .fetch_optional(db)
-                .await
-                .unwrap_or(None);
-
-        if existing_dl.is_some() {
+        if known_file_paths.contains(&file_path_str) {
             continue; // Already verified
         }
 
         orphan_files.push(file_path_str.clone());
 
-        let raw_bytes = match std::fs::read(file_path_buf) {
-            Ok(b) => b,
+        let (sha256_hash, file_size_bytes) = match hash_local_audio_file_with_size(file_path_buf) {
+            Ok(result) => result,
             Err(e) => {
                 failures.push(format!("Failed to read file {}: {}", file_path_str, e));
                 continue;
             }
         };
-        let file_size_bytes = raw_bytes.len() as i64;
-
-        use sha2::Digest;
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(&raw_bytes);
-        let sha256_hash = format!("{:x}", hasher.finalize());
 
         let ext_lower = file_path_buf
             .extension()
@@ -7316,8 +7320,9 @@ pub struct LocalSyncReport {
     pub errors: Vec<String>,
 }
 
-/// Hashes an audio file with bounded memory, including files much larger than RAM.
-fn hash_local_audio_file(path: &std::path::Path) -> std::io::Result<String> {
+/// Hashes an audio file with bounded memory (64 KiB streaming reads), returning both
+/// the hex SHA-256 digest and total byte count from a single pass.
+fn hash_local_audio_file_with_size(path: &std::path::Path) -> std::io::Result<(String, i64)> {
     use sha2::Digest;
     use std::io::Read;
 
@@ -7325,14 +7330,27 @@ fn hash_local_audio_file(path: &std::path::Path) -> std::io::Result<String> {
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
     let mut buffer = [0u8; 64 * 1024];
     let mut hasher = sha2::Sha256::new();
+    let mut total_bytes: u64 = 0;
     loop {
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
+        total_bytes += read as u64;
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    let file_size_bytes = i64::try_from(total_bytes).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("File size {} exceeds i64::MAX", total_bytes),
+        )
+    })?;
+    Ok((format!("{:x}", hasher.finalize()), file_size_bytes))
+}
+
+/// Hashes an audio file with bounded memory, including files much larger than RAM.
+fn hash_local_audio_file(path: &std::path::Path) -> std::io::Result<String> {
+    hash_local_audio_file_with_size(path).map(|(hash, _)| hash)
 }
 
 /// Loads the singleton's six persisted scoring weights. Only a missing row uses
