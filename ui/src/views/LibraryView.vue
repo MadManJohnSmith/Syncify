@@ -1184,7 +1184,7 @@
             <div class="library-actions-col track-cell track-actions w-44 shrink-0 flex justify-end items-center gap-0.5">
               <button
                 type="button"
-                class="library-action-extra w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors"
+                class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors"
                 :aria-label="`Show known origins for ${track.title}`"
                 title="Known origins"
                 @click.stop="provenanceTrack = track"
@@ -4968,7 +4968,7 @@ onUnmounted(() => {
 }
 
 /* X-42/X-49: track columns respond to #page-content width, not window width. */
-@container page-content (max-width: 1079px) {
+@container page-content (max-width: 1000px) {
   .library-col--services,
   .library-col--meta,
   .library-col--lyrics {
@@ -4991,11 +4991,16 @@ onUnmounted(() => {
   }
 
   .library-actions-col {
-    width: 2.5rem;
+    width: 4.25rem;
   }
 
   .library-check-col {
     width: 2rem;
+  }
+
+  .track-list,
+  .track-row {
+    padding-inline: var(--space-2);
   }
 }
 

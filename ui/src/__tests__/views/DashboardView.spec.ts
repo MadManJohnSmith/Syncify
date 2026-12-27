@@ -750,4 +750,50 @@ describe('DashboardView.vue — WP-24', () => {
     await panel.trigger('scroll')
     expect(wrapper.get('[data-testid="listening-next"]').attributes('disabled')).toBeUndefined()
   })
+
+  it('refreshes carousel chevrons when ResizeObserver reports a container resize', async () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    const observed: Element[] = []
+    const resizeCallbacks: ResizeObserverCallback[] = []
+    const disconnect = vi.fn()
+
+    class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback)
+      }
+      observe(target: Element) {
+        observed.push(target)
+      }
+      unobserve() {}
+      disconnect() {
+        disconnect()
+      }
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    try {
+      mockInvoke(baseHandler())
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+
+      const panel = wrapper.get('[data-testid="continue-listening"]')
+      expect(observed.includes(panel.element)).toBe(true)
+      expect(wrapper.get('[data-testid="listening-next"]').attributes('disabled')).toBeDefined()
+
+      Object.defineProperty(panel.element, 'scrollWidth', { value: 900, configurable: true })
+      Object.defineProperty(panel.element, 'clientWidth', { value: 300, configurable: true })
+      expect(resizeCallbacks.length).toBeGreaterThan(0)
+      for (const callback of resizeCallbacks) {
+        callback([], {} as ResizeObserver)
+      }
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="listening-next"]').attributes('disabled')).toBeUndefined()
+
+      wrapper.unmount()
+      expect(disconnect).toHaveBeenCalled()
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver
+    }
+  })
 })

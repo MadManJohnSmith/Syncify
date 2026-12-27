@@ -1062,6 +1062,24 @@ function updateChevrons() {
   atEnd.value = !panel || panel.scrollLeft + panel.clientWidth >= panel.scrollWidth - 1
 }
 
+let carouselResizeObserver: ResizeObserver | null = null
+
+function syncCarouselResizeObserver() {
+  carouselResizeObserver?.disconnect()
+  carouselResizeObserver = null
+  if (typeof ResizeObserver === 'undefined') return
+  const panels = [continuePanel.value, tracksPanel.value, artistsPanel.value].filter(
+    (el): el is HTMLElement => el !== null
+  )
+  if (panels.length === 0) return
+  carouselResizeObserver = new ResizeObserver(() => {
+    updateChevrons()
+  })
+  for (const panel of panels) {
+    carouselResizeObserver.observe(panel)
+  }
+}
+
 function scrollActivePanel(direction: 1 | -1) {
   const panel = activeCarousel()
   if (!panel || typeof panel.scrollBy !== 'function') return
@@ -1598,7 +1616,14 @@ onUnmounted(() => {
   queueRefresh.cancel()
   figuresRefresh.cancel()
   window.removeEventListener('resize', updateChevrons)
+  carouselResizeObserver?.disconnect()
+  carouselResizeObserver = null
 })
+
+watch([continuePanel, tracksPanel, artistsPanel], () => {
+  syncCarouselResizeObserver()
+  updateChevrons()
+}, { flush: 'post', immediate: true })
 
 watch([activeTab, continueItems, listening, loading], () => {
   void nextTick(updateChevrons)

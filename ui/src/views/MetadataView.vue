@@ -81,7 +81,7 @@
         </template>
       </FilterBar>
     </div>
-    <div class="metadata-split flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line" :data-has-selection="selectedTracks.length > 0 ? 'true' : 'false'">
+    <div class="metadata-split flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line" :data-detail-open="narrowDetailOpen && (selectedTracks.length > 0 || showAutoFixPanel) ? 'true' : 'false'">
 
     <!-- Left Panel: Track Selector (40%) -->
     <div class="track-selector w-2/5 flex flex-col border-r border-line relative">
@@ -96,7 +96,11 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-sm text-accent font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
               <div class="flex flex-wrap items-center gap-2">
-                <button @click="showAutoFixPanel = !showAutoFixPanel" class="btn btn--compact btn--secondary text-accent-ink">
+                <button type="button" data-testid="metadata-open-detail" @click="narrowDetailOpen = true" class="mobile-batch-edit btn btn--compact btn--primary">
+                  <span class="material-symbols-outlined text-[14px]">edit</span>
+                  Edit
+                </button>
+                <button @click="showAutoFixPanel = !showAutoFixPanel; if (showAutoFixPanel) narrowDetailOpen = true" class="btn btn--compact btn--secondary text-accent-ink">
                   <span class="material-symbols-outlined text-[14px]">auto_fix_high</span>
                   Auto-Fix
                 </button>
@@ -249,13 +253,13 @@
 
     <!-- Right Panel: Metadata Editor (60%) -->
     <div class="metadata-editor w-3/5 flex flex-col overflow-hidden">
-      <div v-if="selectedTracks.length > 0" class="mobile-pane-bar px-3 py-2 border-b border-line bg-shell shrink-0">
+      <div v-if="narrowDetailOpen && (selectedTracks.length > 0 || showAutoFixPanel)" class="mobile-pane-bar px-3 py-2 border-b border-line bg-shell shrink-0">
         <button
           type="button"
           class="btn btn--ghost btn--compact target-min"
           data-testid="metadata-back-to-list"
           aria-label="Back to tracks"
-          @click="clearSelection"
+          @click="narrowDetailOpen = false"
         >
           <AppIcon :name="ICONS.nav.wizardBack" size="sm" />
           <span>Tracks</span>
@@ -1659,6 +1663,7 @@ const selectedTracks = browser.selection.selectedIds
 // UI State - Modals
 const showQualityReport = ref(false)
 const showAutoFixPanel = ref(false)
+const narrowDetailOpen = ref(false)
 const showComparison = ref(false)
 const showAutoFix = ref(false)
 const showArtPicker = ref(false)
@@ -2903,7 +2908,6 @@ const trackSources = ref<TrackSourceAvailability[]>([])
 // Watch for track selection to populate form
 watch(currentTrack, async (track) => {
   if (!track) {
-    formTrackId = null
     trackSources.value = []
     return
   }
@@ -2982,6 +2986,7 @@ const batchFields = reactive({
 // externos se conservan porque el template los consume.
 function selectTrack(track: MetadataTrack) {
   browser.selection.selectOnly(track.id)
+  narrowDetailOpen.value = true
 }
 
 function toggleTrackSelection(trackId: number) {
@@ -3016,6 +3021,8 @@ function handleCheckboxClick(trackId: number, event: MouseEvent) {
 
 function clearSelection() {
   browser.selection.clear()
+  formTrackId = null
+  narrowDetailOpen.value = false
 }
 
 function selectAll() {
@@ -3792,7 +3799,8 @@ function notifyComparisonHint() {
 }
 
 /* X-46: stack on tablet widths and switch to two-step list/editor on narrow panes. */
-.mobile-pane-bar {
+.mobile-pane-bar,
+.mobile-batch-edit {
   display: none;
 }
 
@@ -3821,22 +3829,22 @@ function notifyComparisonHint() {
     flex-direction: column;
   }
 
-  .metadata-split[data-has-selection="false"] .track-selector {
+  .metadata-split[data-detail-open="false"] .track-selector {
     width: 100%;
     flex: 1 1 0%;
     min-height: 0;
     border-right: 0;
   }
 
-  .metadata-split[data-has-selection="false"] .metadata-editor {
+  .metadata-split[data-detail-open="false"] .metadata-editor {
     display: none;
   }
 
-  .metadata-split[data-has-selection="true"] .track-selector {
+  .metadata-split[data-detail-open="true"] .track-selector {
     display: none;
   }
 
-  .metadata-split[data-has-selection="true"] .metadata-editor {
+  .metadata-split[data-detail-open="true"] .metadata-editor {
     width: 100%;
     flex: 1 1 0%;
     min-height: 0;
@@ -3845,6 +3853,10 @@ function notifyComparisonHint() {
   .mobile-pane-bar {
     display: flex;
     align-items: center;
+  }
+
+  .mobile-batch-edit {
+    display: inline-flex;
   }
 
   .metadata-hero {

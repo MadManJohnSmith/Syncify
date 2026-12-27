@@ -15,6 +15,7 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { resetDensityForTests, useDensity } from '@/composables/useDensity'
 import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 import { usePlayer } from '@/composables/usePlayer'
+import { useDialog } from '@/composables/useToast'
 import LibraryView from '@/views/LibraryView.vue'
 import LibraryAlbumsView from '@/views/LibraryAlbumsView.vue'
 import PlaylistView from '@/views/PlaylistView.vue'
@@ -109,11 +110,34 @@ describe('WP-23 responsive CSS and token contracts', () => {
     expect(library).not.toMatch(/hideBreakpoint:\s*'hidden (?:lg|xl):flex'/)
 
     const downloads = read('views/DownloadsView.vue')
-    expect(downloads).toMatch(/@container\s+page-content\s*\(max-width:\s*959px\)\s*\{(?:[^{}]|\{[^}]*\})*\.queue-speed-pill\s*\{\s*min-width:\s*0;/)
+    expect(downloads).toMatch(/\.queue-speed-pill\s*\{\s*min-width:\s*min\(14rem,\s*100%\);/)
+    expect(downloads).toMatch(/@container\s+page-content\s*\(max-width:\s*639px\)\s*\{(?:[^{}]|\{[^}]*\})*\.downloads-kpi-grid\s*>\s*\*\s*\{[^}]*flex:\s*0\s+0\s+12\.5rem;/s)
+    expect(downloads).not.toMatch(/flex:\s*0\s+0\s+auto/)
     expect(downloads).not.toMatch(/@media\s*\(max-width:\s*1439px\)/)
 
     const statusBar = read('components/StatusBar.vue')
     expect(statusBar).toMatch(/class="lg:hidden basis-full grid grid-cols-5/)
+  })
+
+  it('keeps desktop and default-window columns visible and wraps album badges', () => {
+    const library = read('views/LibraryView.vue')
+    expect(library).toMatch(/@container\s+page-content\s*\(max-width:\s*1000px\)\s*\{(?:[^{}]|\{[^}]*\})*\.library-col--services/)
+    expect(library).not.toMatch(/class="[^"]*library-action-extra[^"]*"[^>]*title="Known origins"/)
+
+    const playlists = read('views/PlaylistView.vue')
+    expect(playlists).toMatch(/@container\s+page-content\s*\(max-width:\s*940px\)\s*\{(?:[^{}]|\{[^}]*\})*\.pl-col-added/)
+
+    const albums = read('views/LibraryAlbumsView.vue')
+    expect(albums).toMatch(/@container\s+page-content\s*\(max-width:\s*900px\)\s*\{(?:[^{}]|\{[^}]*\})*\.album-col-accounts/)
+    expect(albums).toMatch(/class="[^"]*flex-wrap[^"]*"[^>]*data-testid="album-download-states"/)
+    expect(albums).not.toMatch(/flex-nowrap\s+overflow-hidden"[^>]*data-testid="album-download-states"/)
+
+    const artists = read('views/LibraryArtistsView.vue')
+    expect(artists).toMatch(/@container\s+page-content\s*\(max-width:\s*900px\)\s*\{(?:[^{}]|\{[^}]*\})*\.artist-col-date/)
+
+    const albumDetail = read('views/AlbumDetailView.vue')
+    expect(albumDetail).toMatch(/@container\s+page-content\s*\(max-width:\s*560px\)\s*\{(?:[^{}]|\{[^}]*\})*\.album-row__badge-wrap\s*\{[^}]*order:\s*10;/)
+    expect(albumDetail).not.toMatch(/\.album-row__badge,\s*\.album-row__num\s*\{\s*display:\s*none;/)
   })
 })
 
@@ -159,6 +183,7 @@ describe('WP-23 mounted responsive DOM contracts', () => {
               artistName: 'Album Artist',
               releaseYear: 2024,
               trackCount: 10,
+              declaredTracks: 12,
               downloadedCount: 2,
               queuedCount: 1,
               downloadingCount: 1,
@@ -200,12 +225,31 @@ describe('WP-23 mounted responsive DOM contracts', () => {
               cover_art_url: null,
               file_path: '/music/test.flac',
             },
+            {
+              id: 302,
+              title: 'Second Track',
+              artist_name: 'Artist',
+              album_name: 'Album',
+              duration_ms: 200000,
+              services: 'qobuz',
+              quality: 'lossless',
+              download_status: 'downloaded',
+              metadata_score: 85,
+              lyrics_type: 'synced',
+              cover_art_url: null,
+              file_path: '/music/test2.flac',
+            },
           ],
-          total: 1,
+          total: 2,
           offset: 0,
           limit: 500,
           has_more: false,
         }
+      }
+      if (cmd === 'get_lyrics') {
+        return args?.trackId === 301
+          ? { id: 1, track_id: 301, format: 'plain', content: 'Original lyrics', sync_level: 'none' }
+          : null
       }
       if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
       if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
@@ -216,6 +260,9 @@ describe('WP-23 mounted responsive DOM contracts', () => {
   })
 
   afterEach(() => {
+    while (useDialog().dialogQueue.value.length > 0) {
+      useDialog().resolveDialog(null)
+    }
     mounted.splice(0).forEach((w) => w.unmount())
     player.stop()
     player.closeFullscreen()
@@ -232,19 +279,23 @@ describe('WP-23 mounted responsive DOM contracts', () => {
     expect(row.find('.flex-row').exists()).toBe(true)
     const titledSpans = row.findAll('span[title]')
     expect(titledSpans.length).toBeGreaterThanOrEqual(2)
+    const knownOriginsBtn = row.get('button[title="Known origins"]')
+    expect(knownOriginsBtn.classes()).not.toContain('library-action-extra')
   })
 
-  it('LibraryAlbumsView prevents vertical clipping and preserves state badges in compact mode', async () => {
+  it('LibraryAlbumsView prevents vertical clipping and wraps state badges cleanly', async () => {
     useDensity().setDensity('compact')
     const wrapper = await mountWithRouter(LibraryAlbumsView, '/library/albums')
     const row = wrapper.get('[data-testid="album-row"]')
     expect(row.classes()).toContain('overflow-hidden')
     const states = row.get('[data-testid="album-download-states"]')
-    expect(states.classes()).toContain('flex-nowrap')
+    expect(states.classes()).toContain('flex-wrap')
+    expect(states.classes()).not.toContain('flex-nowrap')
     expect(states.find('[data-testid="album-state-queued"]').exists()).toBe(true)
     expect(states.find('[data-testid="album-state-downloading"]').exists()).toBe(true)
     expect(states.find('[data-testid="album-state-failed"]').exists()).toBe(true)
     expect(states.find('[data-testid="album-state-not-downloaded"]').exists()).toBe(true)
+    expect(row.get('.album-mobile-meta').text()).toMatch(/10 of 12 tracks/)
   })
 
   it('PlaylistView toggles narrow master/detail state via data-has-selection and back button', async () => {
@@ -272,16 +323,111 @@ describe('WP-23 mounted responsive DOM contracts', () => {
     expect(split.attributes('data-has-selection')).toBe('false')
   })
 
-  it('MetadataView toggles narrow master/detail state via data-has-selection and back button', async () => {
-    const wrapper = await mountWithRouter(MetadataView, '/metadata')
-    const split = wrapper.get('.metadata-split')
-    expect(split.attributes('data-has-selection')).toBe('false')
-    await wrapper.get('.track-row').trigger('click')
+  it('LyricsView confirms before discarding unsaved lyrics on Back', async () => {
+    const { dialogQueue, resolveDialog } = useDialog()
+    const wrapper = await mountWithRouter(LyricsView, '/lyrics')
+    const split = wrapper.get('.lyrics-split')
+
+    await wrapper.get('.lyrics-track-list .cursor-pointer').trigger('click')
     await flushPromises()
     expect(split.attributes('data-has-selection')).toBe('true')
-    await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
+
+    await wrapper.get('button[title="Edit"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('textarea').setValue('Unsaved lyrics draft')
+
+    await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(dialogQueue.value).toHaveLength(1)
+    expect(split.attributes('data-has-selection')).toBe('true')
+
+    resolveDialog(null)
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('true')
+    expect(wrapper.find('textarea').exists()).toBe(true)
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Unsaved lyrics draft')
+
+    await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(dialogQueue.value).toHaveLength(1)
+    resolveDialog('confirm')
     await flushPromises()
     expect(split.attributes('data-has-selection')).toBe('false')
+  })
+
+  it('MetadataView keeps track list visible on checkbox multi-select and opens detail on row click or Edit', async () => {
+    const wrapper = await mountWithRouter(MetadataView, '/metadata')
+    const split = wrapper.get('.metadata-split')
+    expect(split.attributes('data-detail-open')).toBe('false')
+
+    const checkboxes = wrapper.findAll('.track-row input[type="checkbox"]')
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2)
+    await checkboxes[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="batch-selection-overlay"]').exists()).toBe(true)
+    expect(split.attributes('data-detail-open')).toBe('false')
+
+    await checkboxes[1].trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('false')
+    expect(wrapper.findAll('.track-row input[type="checkbox"]').filter((c) => (c.element as HTMLInputElement).checked)).toHaveLength(2)
+
+    await wrapper.get('[data-testid="metadata-open-detail"]').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('true')
+
+    await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('false')
+    expect(wrapper.find('[data-testid="batch-selection-overlay"]').exists()).toBe(true)
+    expect(wrapper.findAll('.track-row input[type="checkbox"]').filter((c) => (c.element as HTMLInputElement).checked)).toHaveLength(2)
+
+    await wrapper.get('.track-row').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('true')
+    await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('false')
+  })
+
+  it('MetadataView preserves unsaved edits when navigating Back and toggling selection', async () => {
+    const wrapper = await mountWithRouter(MetadataView, '/metadata')
+    const split = wrapper.get('.metadata-split')
+    const rows = wrapper.findAll('.track-row')
+    const firstRow = rows.find((row) => row.text().includes('Metadata & Lyrics Track'))!
+    const secondRow = rows.find((row) => row.text().includes('Second Track'))!
+    const secondCheckbox = secondRow.get('input[type="checkbox"]')
+
+    await firstRow.trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('true')
+
+    await wrapper.get('[data-testid="edit-title"]').setValue('Unsaved Draft Title')
+    await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('false')
+
+    await firstRow.trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-detail-open')).toBe('true')
+    expect((wrapper.get('[data-testid="edit-title"]').element as HTMLInputElement).value).toBe('Unsaved Draft Title')
+
+    await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
+    await flushPromises()
+    await secondCheckbox.trigger('click')
+    await flushPromises()
+    await secondCheckbox.trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="metadata-open-detail"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="edit-title"]').element as HTMLInputElement).value).toBe('Unsaved Draft Title')
+
+    await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
+    await flushPromises()
+    await secondRow.trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="edit-title"]').element as HTMLInputElement).value).toBe('Second Track')
   })
 
   it('StatusBar uses lg:hidden for the mobile tab bar and keeps target-min on narrow player controls', async () => {

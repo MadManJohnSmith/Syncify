@@ -112,8 +112,8 @@
           data-testid="queue-speed"
           title="Current speed and estimated time for the whole queue"
         >
-          <span class="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">bolt</span>
-          {{ formattedThroughput }} · ETA {{ formattedEta }}
+          <span class="material-symbols-outlined text-[15px] text-accent shrink-0" aria-hidden="true">bolt</span>
+          <span class="truncate min-w-0">{{ formattedThroughput }} · ETA {{ formattedEta }}</span>
         </div>
         <div v-else class="text-lg font-bold text-ink tabular-nums">{{ formattedThroughput }}</div>
       </div>
@@ -2354,13 +2354,13 @@ onUnmounted(() => {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.queue-speed-pill {
+  min-width: min(14rem, 100%);
+}
+
 @container page-content (max-width: 959px) {
   .downloads-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .queue-speed-pill {
-    min-width: 0;
   }
 }
 
@@ -2374,8 +2374,8 @@ onUnmounted(() => {
   }
 
   .downloads-kpi-grid > * {
-    flex: 0 0 auto;
-    min-width: 148px;
+    flex: 0 0 12.5rem;
+    min-width: 0;
     padding: var(--space-2) var(--space-3);
   }
 }

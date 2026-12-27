@@ -307,7 +307,7 @@
             class="playlist-mobile-back btn btn--ghost btn--compact target-min shrink-0"
             data-testid="playlist-back-to-list"
             aria-label="Back to playlists"
-            @click="selectedPlaylist = null"
+            @click="leaveSelectedPlaylist"
           >
             <AppIcon :name="ICONS.nav.wizardBack" size="sm" />
             <span>Playlists</span>
@@ -1594,6 +1594,17 @@ async function fetchPlaylistPage(playlistId: number, offset: number, limit: numb
   return libraryApi.getPlaylistTracks(playlistId, offset, limit)
 }
 
+function leaveSelectedPlaylist() {
+  playlistLoadSeq += 1
+  refreshAfterLoad = false
+  isLoading.value = false
+  isLoadingMore.value = false
+  isEditingName.value = false
+  isEditingDescription.value = false
+  cancelPendingPlaylistPlayback()
+  selectedPlaylist.value = null
+}
+
 async function selectPlaylist(playlist: any) {
   const seq = ++playlistLoadSeq
   refreshAfterLoad = false
@@ -2296,7 +2307,9 @@ function cancelEditDescription() {
 }
 
 function applyUpdatedPlaylist(updated: Playlist) {
-  selectedPlaylist.value = { ...selectedPlaylist.value, ...updated }
+  if (selectedPlaylist.value?.id === updated.id) {
+    selectedPlaylist.value = { ...selectedPlaylist.value, ...updated }
+  }
   const index = playlists.value.findIndex(p => p.id === updated.id)
   if (index >= 0) playlists.value[index] = { ...playlists.value[index], ...updated }
 }
@@ -3163,13 +3176,13 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
   display: none;
 }
 
-@container page-content (max-width: 1080px) {
+@container page-content (max-width: 940px) {
   .pl-col-added {
     display: none;
   }
 }
 
-@container page-content (min-width: 721px) and (max-width: 960px) {
+@container page-content (min-width: 721px) and (max-width: 940px) {
   .playlist-sidebar {
     width: 15rem;
   }

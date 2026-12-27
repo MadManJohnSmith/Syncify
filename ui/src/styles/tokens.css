@@ -47,7 +47,7 @@
      Canonical `page-content` container-query breakpoints:
        <= 599px  narrow / phone
        <= 859px  tablet / 1024px window with expanded sidebar
-       <= 1079px compact desktop */
+       <= 1000px compact desktop */
   --content-max: 1440px;
   --shell-header-h: 64px;
   --shell-progress-h: 4px;

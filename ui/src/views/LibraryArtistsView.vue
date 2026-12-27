@@ -588,7 +588,7 @@ onDeactivated(() => {
 
 <style scoped>
 /* X-50: progressive column hiding keyed to #page-content width. */
-@container page-content (max-width: 960px) {
+@container page-content (max-width: 900px) {
   .artist-col-date {
     display: none;
   }

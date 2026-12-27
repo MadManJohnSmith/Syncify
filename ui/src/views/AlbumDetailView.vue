@@ -206,7 +206,9 @@
                 <p class="font-medium text-ink truncate">{{ row.title }}</p>
                 <p v-if="row.artist_name" class="text-sm text-ink-2 truncate">{{ row.artist_name }}</p>
               </div>
-              <AppBadge v-if="row.service" class="album-row__badge" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
+              <div v-if="row.service" class="album-row__badge-wrap">
+                <AppBadge class="album-row__badge" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
+              </div>
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
                 type="button"
@@ -278,13 +280,14 @@
                 >{{ row.artist_name }}</button>
               </div>
               <!-- La pista propia vive en otra edición del álbum. -->
-              <AppBadge
-                v-if="row.editionTitle"
-                class="album-row__badge"
-                tone="neutral"
-                data-testid="album-track-edition"
-                :title="`This track is in your library from ${row.editionTitle}`"
-              >{{ row.editionTitle }}</AppBadge>
+              <div v-if="row.editionTitle" class="album-row__badge-wrap">
+                <AppBadge
+                  class="album-row__badge"
+                  tone="neutral"
+                  data-testid="album-track-edition"
+                  :title="`This track is in your library from ${row.editionTitle}`"
+                >{{ row.editionTitle }}</AppBadge>
+              </div>
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
                 type="button"
@@ -820,6 +823,11 @@ onMounted(() => {
 
 <style scoped>
 /* X-48: stack album hero and tighten track rows on narrow panes. */
+.album-row__badge-wrap {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
 @container page-content (max-width: 640px) {
   .album-hero {
     flex-direction: column;
@@ -839,14 +847,25 @@ onMounted(() => {
 
 @container page-content (max-width: 560px) {
   .album-row {
-    gap: var(--space-2);
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
     padding-inline: var(--space-3);
   }
 
   .album-row__cover,
-  .album-row__badge,
   .album-row__num {
     display: none;
+  }
+
+  .album-row__badge-wrap {
+    order: 10;
+    flex: 1 0 100%;
+    padding-left: 2.5rem;
+    min-width: 0;
+  }
+
+  .album-row__badge {
+    max-width: 100%;
   }
 
   .album-row__play {

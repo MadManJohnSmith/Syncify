@@ -265,7 +265,7 @@
               class="mobile-pane-back btn btn--ghost btn--compact target-min shrink-0"
               data-testid="lyrics-back-to-list"
               aria-label="Back to tracks"
-              @click="selectedTrackId = null"
+              @click="leaveSelectedTrack"
             >
               <AppIcon :name="ICONS.nav.wizardBack" size="sm" />
               <span>Tracks</span>
@@ -3592,6 +3592,41 @@ async function saveSyncEditor() {
 // ==============================================
 // SELECTION + HELPERS
 // ==============================================
+
+function hasUnsavedLyricsEdit(): boolean {
+  if (!isEditing.value) return false
+  if (tokenDocument.value && editorMode.value === 'visual') {
+    return tokenDocumentChanged(tokenDocument.value)
+  }
+  return editableLyrics.value !== (currentLyrics.value?.content ?? '')
+}
+
+let confirmingBackToList = false
+
+async function leaveSelectedTrack() {
+  if (confirmingBackToList) return
+  if (hasUnsavedLyricsEdit()) {
+    confirmingBackToList = true
+    try {
+      const ok = await confirm(
+        'Discard unsaved lyrics changes and return to the track list?',
+        {
+          title: 'Unsaved Lyrics Changes',
+          variant: 'warning',
+          confirmLabel: 'Discard',
+        },
+      )
+      if (ok !== true) return
+    } finally {
+      confirmingBackToList = false
+    }
+  }
+  lyricsLoadSeq++
+  isEditing.value = false
+  tokenDocument.value = null
+  validationMessage.value = null
+  selectedTrackId.value = null
+}
 
 // PL-38: nada de la pista anterior sigue abierto ni se puede guardar en la nueva.
 function selectTrack(track: LibraryTrack) {

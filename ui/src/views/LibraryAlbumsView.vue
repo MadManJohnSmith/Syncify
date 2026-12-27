@@ -619,7 +619,7 @@ onDeactivated(() => {
               <p class="text-xs text-ink-2 truncate" :title="album.artistName || 'Unknown artist'">
                 {{ album.artistName || 'Unknown artist' }}
                 <span v-if="album.releaseYear"> · {{ album.releaseYear }}</span>
-                <span class="album-mobile-meta"> · {{ album.trackCount }} tracks · {{ formatCoverage(album.coverage) }}</span>
+                <span class="album-mobile-meta"> · {{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }} · {{ formatCoverage(album.coverage) }}</span>
               </p>
             </div>
             <div class="album-col-stats w-48 text-xs text-ink-2 shrink-0 space-y-0.5 min-w-0">
@@ -631,29 +631,25 @@ onDeactivated(() => {
               <!-- L14 (#109): los mismos cinco estados que el badge de la
                    pista; los contadores salen de la consulta de la página,
                    no de una consulta por álbum. -->
-              <div class="flex items-center gap-1 flex-nowrap overflow-hidden" data-testid="album-download-states">
+              <div class="flex items-center gap-1 flex-wrap" data-testid="album-download-states">
                 <AppBadge
                   v-if="album.queuedCount > 0"
                   tone="warn"
-                  class="shrink-0"
                   data-testid="album-state-queued"
                 >{{ album.queuedCount }} queued</AppBadge>
                 <AppBadge
                   v-if="album.downloadingCount > 0"
                   tone="accent"
-                  class="shrink-0"
                   data-testid="album-state-downloading"
                 >{{ album.downloadingCount }} downloading</AppBadge>
                 <AppBadge
                   v-if="album.failedCount > 0"
                   tone="error"
-                  class="shrink-0"
                   data-testid="album-state-failed"
                 >{{ album.failedCount }} failed</AppBadge>
                 <AppBadge
                   v-if="album.notDownloadedCount > 0"
                   tone="neutral"
-                  class="shrink-0"
                   data-testid="album-state-not-downloaded"
                 >{{ album.notDownloadedCount }} not downloaded</AppBadge>
               </div>
@@ -702,19 +698,19 @@ onDeactivated(() => {
   display: none;
 }
 
-@container page-content (max-width: 1020px) {
+@container page-content (max-width: 900px) {
   .album-col-accounts {
     display: none;
   }
 }
 
-@container page-content (max-width: 860px) {
+@container page-content (max-width: 780px) {
   .album-col-services {
     display: none;
   }
 }
 
-@container page-content (max-width: 680px) {
+@container page-content (max-width: 640px) {
   .album-col-coverage {
     display: none;
   }
