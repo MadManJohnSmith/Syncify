@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 /// Hard cap on parsed entries per query: the history scan must stay bounded
 /// even if retention has not pruned old files yet.
@@ -103,7 +104,7 @@ impl HistoryFilters {
         let query = query
             .map(str::trim)
             .filter(|q| !q.is_empty())
-            .map(str::to_lowercase);
+            .map(fold_text);
 
         Ok(Self {
             from: parse_range_bound(from, false)?,
@@ -131,15 +132,25 @@ impl HistoryFilters {
             }
         }
         if let Some(query) = &self.query {
-            let matches = entry.message.to_lowercase().contains(query)
-                || entry.module.to_lowercase().contains(query)
-                || entry.target.to_lowercase().contains(query);
+            let matches = fold_text(&entry.message).contains(query)
+                || fold_text(&entry.module).contains(query)
+                || fold_text(&entry.target).contains(query);
             if !matches {
                 return false;
             }
         }
         true
     }
+}
+
+/// Misma regla que `foldText` de la vista: sin acentos ni mayúsculas, para que
+/// el historial y la exportación casen lo mismo que se ve en pantalla.
+fn fold_text(value: &str) -> String {
+    value
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 fn line_regex() -> &'static Regex {
@@ -483,6 +494,22 @@ mod tests {
         assert_eq!(entry.message, "Slow download {\"speed_kbps\": 12} 200 OK");
         assert!(entry.fields.is_none());
         assert!(entry.id.starts_with("hist-"));
+    }
+
+    #[test]
+    fn history_search_ignores_accents_like_the_live_view() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("syncify-dev.log"),
+            "[2026-10-05T10:00:00+00:00] [INFO] [System] [syncify] Playing Café del Mar\n",
+        )
+        .unwrap();
+
+        for query in ["cafe", "CAFÉ"] {
+            let filters = HistoryFilters::build(None, None, None, Some(query)).unwrap();
+            let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
+            assert_eq!(page.total, 1, "{query}");
+        }
     }
 
     #[test]

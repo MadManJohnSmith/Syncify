@@ -3,6 +3,8 @@ import { ref, onMounted, onUnmounted, getCurrentInstance, type Ref } from 'vue'
 export type ShortcutHandler = (event: KeyboardEvent) => void
 
 export interface ShortcutBinding {
+    /** Set by the registry: identifies this registration when removing it. */
+    id?: number
     keys: string
     handler: ShortcutHandler
     description?: string
@@ -93,15 +95,18 @@ type BindingRegistry = Map<string, ShortcutBinding[]>
 
 const globalBindings = ref<BindingRegistry>(new Map())
 
+let nextBindingId = 0
+
 function addBinding(registry: BindingRegistry, binding: ShortcutBinding): () => void {
     const stack = registry.get(binding.keys) ?? []
-    stack.push(binding)
+    const id = ++nextBindingId
+    stack.push({ ...binding, id })
     registry.set(binding.keys, stack)
     return () => {
         const current = registry.get(binding.keys)
         if (!current) return
-        // The registry is deeply reactive, so compare the handler, not the proxy.
-        const index = current.findIndex(b => b.handler === binding.handler)
+        // By id: two registrations may share one handler function.
+        const index = current.findIndex(b => b.id === id)
         if (index !== -1) current.splice(index, 1)
         if (current.length === 0) registry.delete(binding.keys)
     }
@@ -393,9 +398,10 @@ export const PLAYBACK_VOLUME_STEP = 0.05
 export const PLAYBACK_SHORTCUTS_BLOCK_SELECTOR = '[data-playback-shortcuts="off"]'
 
 export function isPlaybackShortcutsBlocked(): boolean {
-    // X-32: an open modal dialog owns the keyboard too.
+    // X-32: an open modal dialog owns the keyboard too, except the fullscreen
+    // player itself (which carries data-playback-shortcuts="allow").
     return typeof document !== 'undefined'
-        && document.querySelector(`${PLAYBACK_SHORTCUTS_BLOCK_SELECTOR}, [aria-modal="true"]`) !== null
+        && document.querySelector(`${PLAYBACK_SHORTCUTS_BLOCK_SELECTOR}, [aria-modal="true"]:not([data-playback-shortcuts="allow"])`) !== null
 }
 
 interface PlaybackShortcutDef {

@@ -1,4 +1,4 @@
-import { nextTick, onBeforeUnmount, watch, type Ref } from 'vue'
+import { nextTick, onBeforeUnmount, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 
 const FOCUSABLE = [
     'a[href]',
@@ -21,17 +21,56 @@ function focusables(root: HTMLElement): HTMLElement[] {
  *  opened from inside a modal keeps focus without the modal pulling it back. */
 const openTraps: symbol[] = []
 
+/** Reference count for `#app[inert]` across teleported modals so nested modals
+ *  keep the background inert until the last teleported modal closes. */
+let inertAppCount = 0
+
+export interface UseFocusTrapOptions {
+    /** Trap Tab / Shift+Tab inside `container`. Set false for custom Tab handling. */
+    trapTab?: MaybeRefOrGetter<boolean>
+    /** Optional initial focus target when the dialog opens. */
+    initialFocus?: MaybeRefOrGetter<HTMLElement | null>
+    /** Mark `#app` inert while open if `container` lives outside `#app` (default: true). */
+    inertApp?: boolean
+}
+
 /**
- * Keeps Tab inside `container` while `active` is true, moves focus in when it
- * opens and gives it back to whatever had it before when it closes. Every
- * modal, the command palette and the full-screen player share this one.
+ * Keeps Tab inside `container` while `active` is true, marks `#app` inert for
+ * teleported dialogs (reference-counted across nested modals), moves focus in
+ * when it opens and gives it back to whatever had it before when it closes.
+ * Every modal, the command palette and the full-screen player share this one.
  */
-export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boolean>) {
+export function useFocusTrap(
+    container: Ref<HTMLElement | null>,
+    active: Ref<boolean>,
+    options: UseFocusTrapOptions = {},
+) {
     let previous: HTMLElement | null = null
+    let started = false
+    let inertClaimed = false
     const id = Symbol('focus-trap')
+
+    function claimInert(root: HTMLElement | null) {
+        if (options.inertApp === false || inertClaimed || !root) return
+        const appRoot = document.getElementById('app')
+        if (!appRoot || appRoot.contains(root)) return
+        inertClaimed = true
+        if (inertAppCount === 0) appRoot.setAttribute('inert', '')
+        inertAppCount += 1
+    }
+
+    function releaseInert() {
+        if (!inertClaimed) return
+        inertClaimed = false
+        inertAppCount = Math.max(0, inertAppCount - 1)
+        if (inertAppCount === 0) {
+            document.getElementById('app')?.removeAttribute('inert')
+        }
+    }
 
     function onKeydown(event: KeyboardEvent) {
         if (event.key !== 'Tab' || !container.value) return
+        if (options.trapTab !== undefined && !toValue(options.trapTab)) return
         if (openTraps[openTraps.length - 1] !== id) return
         const items = focusables(container.value)
         if (items.length === 0) {
@@ -52,21 +91,34 @@ export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boo
     }
 
     function start() {
+        if (started) return
+        started = true
         previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
         openTraps.push(id)
         document.addEventListener('keydown', onKeydown, true)
+        claimInert(container.value)
         void nextTick(() => {
+            if (!started) return
             const root = container.value
             if (!root) return
-            const preferred = root.querySelector<HTMLElement>('[data-autofocus]')
+            claimInert(root)
+            const initial = options.initialFocus ? toValue(options.initialFocus) : null
+            const preferred = initial && root.contains(initial)
+                ? initial
+                : root.querySelector<HTMLElement>('[data-autofocus]')
             ;(preferred ?? focusables(root)[0] ?? root).focus()
         })
     }
 
     function stop() {
+        if (!started) return
+        started = false
         document.removeEventListener('keydown', onKeydown, true)
         const index = openTraps.indexOf(id)
         if (index !== -1) openTraps.splice(index, 1)
+        // Release `#app` inert before restoring focus so the trigger inside
+        // `#app` can receive focus in real browsers.
+        releaseInert()
         if (previous && document.contains(previous)) previous.focus()
         previous = null
     }
@@ -76,5 +128,5 @@ export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boo
         else if (!on && was) stop()
     }, { immediate: true })
 
-    onBeforeUnmount(() => { if (active.value) stop() })
+    onBeforeUnmount(() => { if (started) stop() })
 }
