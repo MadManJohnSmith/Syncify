@@ -396,6 +396,10 @@ async function fetchPlan() {
       }
     );
     activeUnlisteners.add(unlisten);
+    if (request !== planRequest || isCancelling.value) {
+      cancelled = true;
+      return;
+    }
 
     const result = await planDisambiguationRepair();
     if (request !== planRequest) return;
@@ -519,6 +523,10 @@ async function applyRepair() {
       }
     );
     activeUnlisteners.add(unlisten);
+    if (isCancellingExecution.value) {
+      cancelled = true;
+      return;
+    }
 
     const report = await executeDisambiguationRepair(currentPlan, true);
     plan.value = report;

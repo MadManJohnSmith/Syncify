@@ -37,7 +37,8 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 HOME = Path.home()
 DEFAULT_DATA_DIR = HOME / ".local/share/com.syncify.app"

@@ -20,7 +20,6 @@ import sys
 import os
 import argparse
 from pathlib import Path
-from typing import List
 
 # Add local services to path (S43: relocated from adjacent_tools/Syncify-test)
 SCRIPTS_DIR = Path(__file__).parent
@@ -151,7 +150,7 @@ def identify_track(audio_path: str):
         raise BridgeFailure(str(e))
 
 
-def find_duplicates(paths: List[str]):
+def find_duplicates(paths: list[str]):
     """Find duplicate audio files based on fingerprints."""
     from services.acoustid_matcher import AcoustIDMatcher
     
