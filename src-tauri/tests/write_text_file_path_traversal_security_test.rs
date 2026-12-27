@@ -16,9 +16,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 use syncify_tauri_lib::commands::{
-    get_allowed_write_directories, import_lyrics_file, validate_safe_lyrics_read_path_with_bases,
-    validate_safe_m3u_write_path_with_bases, validate_safe_write_path_with_bases,
-    write_m3u_to_disk, write_text_file,
+    get_allowed_write_directories, import_lyrics_file, write_m3u_to_disk, write_text_file,
+};
+#[cfg(unix)]
+use syncify_tauri_lib::commands::{
+    validate_safe_lyrics_read_path_with_bases, validate_safe_m3u_write_path_with_bases,
+    validate_safe_write_path_with_bases,
 };
 use syncify_tauri_lib::services::dialog_grants::{DialogGrantOp, DialogGrantState};
 use syncify_tauri_lib::worker::DownloadWorkerState;
