@@ -149,6 +149,7 @@ export function useWebviewLoginSession(options: UseWebviewLoginSessionOptions = 
         .catch((err: unknown) => {
           if (settled) return
           release()
+          void accountsApi.cancelAccountLogin(profileKey).catch(() => {})
           reject(err)
         })
     })

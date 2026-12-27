@@ -84,5 +84,99 @@ describe('useEventBus Composable (TASK-14)', () => {
                 expect(handler).toHaveBeenNthCalledWith(index + 1, payload);
             });
         });
+
+        it('avoids JSON.stringify for distinct concurrent ticks differing by queue_id or item_id within 50ms', async () => {
+            const handler1 = vi.fn();
+            const handler2 = vi.fn();
+            await eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, handler1);
+            await eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, handler2);
+
+            const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+            emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 1,
+                status: 'downloading',
+                progress_percent: 20,
+            });
+            emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 2,
+                status: 'downloading',
+                progress_percent: 20,
+            });
+            emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, {
+                item_id: 'track-a',
+                status: 'downloading',
+                progress_percent: 30,
+            });
+            emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, {
+                item_id: 'track-b',
+                status: 'downloading',
+                progress_percent: 30,
+            });
+
+            expect(stringifySpy).not.toHaveBeenCalled();
+            expect(handler1).toHaveBeenCalledTimes(4);
+            expect(handler2).toHaveBeenCalledTimes(4);
+
+            stringifySpy.mockRestore();
+        });
+    });
+
+    describe('Multiplexed Tauri Listener Bridge', () => {
+        it('invokes Tauri listen() once for multiple DOWNLOAD_PROGRESS handlers and removes bridge only after all unsubscribe', async () => {
+            // Wrap setup.ts listen() mock to observe shared bridge teardown
+            const rawListen = vi.mocked(tauriEventModule.listen);
+            const originalImpl = rawListen.getMockImplementation();
+            const bridgeUnlistenCalls: Array<ReturnType<typeof vi.fn>> = [];
+            rawListen.mockImplementation((eventName, handler) => {
+                const promise = originalImpl ? originalImpl(eventName, handler) : Promise.resolve(() => {});
+                return promise.then((realUnlisten) => {
+                    const spy = vi.fn(() => realUnlisten());
+                    bridgeUnlistenCalls.push(spy);
+                    return spy;
+                });
+            });
+            rawListen.mockClear();
+
+            const busA = useEventBus();
+            const busB = useEventBus();
+            const handler1 = vi.fn();
+            const handler2 = vi.fn();
+            const handler3 = vi.fn();
+
+            const [u1, u2, u3] = await Promise.all([
+                busA.on(TauriEvents.DOWNLOAD_PROGRESS, handler1),
+                busA.on(TauriEvents.DOWNLOAD_PROGRESS, handler2),
+                busB.on(TauriEvents.DOWNLOAD_PROGRESS, handler3),
+            ]);
+
+            expect(rawListen).toHaveBeenCalledTimes(1);
+            expect(rawListen).toHaveBeenCalledWith(TauriEvents.DOWNLOAD_PROGRESS, expect.any(Function));
+            expect(bridgeUnlistenCalls).toHaveLength(1);
+
+            emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, { queue_id: 42, status: 'downloading', progress_percent: 50 });
+            expect(handler1).toHaveBeenCalledTimes(1);
+            expect(handler2).toHaveBeenCalledTimes(1);
+            expect(handler3).toHaveBeenCalledTimes(1);
+
+            // Unsubscribe first two handlers: bridge must stay active for handler3
+            u1();
+            u2();
+            expect(bridgeUnlistenCalls[0]).not.toHaveBeenCalled();
+
+            emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, { queue_id: 43, status: 'downloading', progress_percent: 75 });
+            expect(handler1).toHaveBeenCalledTimes(1);
+            expect(handler2).toHaveBeenCalledTimes(1);
+            expect(handler3).toHaveBeenCalledTimes(2);
+
+            // Unsubscribe last handler: bridge must be torn down now
+            u3();
+            expect(bridgeUnlistenCalls[0]).toHaveBeenCalledTimes(1);
+
+            // Restore original mock implementation
+            if (originalImpl) {
+                rawListen.mockImplementation(originalImpl);
+            }
+        });
     });
 });

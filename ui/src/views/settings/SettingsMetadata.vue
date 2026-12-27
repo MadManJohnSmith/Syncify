@@ -447,78 +447,6 @@
       </div>
     </section>
 
-    <!-- S158: Tidal Metadata & Path Repair Dry-Run Section -->
-    <section class="space-y-4 pt-4 border-t border-line">
-      <div class="flex items-center justify-between gap-4">
-        <div>
-          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
-            <span>Tidal Metadata & Path Repair</span>
-            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Dry-Run</span>
-          </h3>
-          <p class="text-xs text-ink-2">Inspect planned non-mutating fixes for incomplete Tidal downloads, tag corrections, and ghost track cleanups.</p>
-        </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            @click="showRepairHistoryModal = true"
-            class="btn btn--compact btn--secondary"
-          >
-            <span class="material-symbols-outlined text-[16px]">history_edu</span>
-            Repair History
-          </button>
-          <button
-            type="button"
-            @click="showTidalRepairModal = true"
-            class="btn btn--compact btn--primary"
-          >
-            <span class="material-symbols-outlined text-[16px]">build_circle</span>
-            Review Repair Plan
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- S143B/S159: Retroactive Track Version Disambiguation Repair -->
-    <section class="space-y-4 pt-4 border-t border-line">
-      <div class="flex items-center justify-between gap-4">
-        <div>
-          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
-            <span>Track Version Disambiguation Repair</span>
-            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Dry-Run Plan</span>
-          </h3>
-          <p class="text-xs text-ink-2">Detect duplicate album titles saved under identical filenames, then rename audio + LRC sidecars with SHA-256 verification and automatic rollback.</p>
-        </div>
-        <button
-          type="button"
-          @click="showDisambiguationRepairModal = true"
-          class="btn btn--compact btn--primary shrink-0"
-        >
-          <span class="material-symbols-outlined text-[16px]">drive_file_rename_outline</span>
-          Review Renames
-        </button>
-      </div>
-    </section>
-
-    <!-- #716: files renamed to `NN - Title [<uuid>].ext` by the #712 bug -->
-    <section class="space-y-4 pt-4 border-t border-line">
-      <div class="flex items-center justify-between gap-4">
-        <div>
-          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
-            <span>Files Renamed With a MusicBrainz ID</span>
-          </h3>
-          <p class="text-xs text-ink-2">An old bug could rename files to <code>NN - Title [id].ext</code>. Review the proposed names and restore them; nothing changes until you confirm.</p>
-        </div>
-        <button
-          type="button"
-          @click="showUuidRenameRevertModal = true"
-          class="btn btn--compact btn--primary shrink-0"
-        >
-          <span class="material-symbols-outlined text-[16px]">undo</span>
-          Find Renamed Files
-        </button>
-      </div>
-    </section>
-
     <!-- S173: Local BPM & TEMPO Analysis -->
     <section class="space-y-4 pt-4 border-t border-line">
       <div class="flex items-center justify-between">
@@ -610,24 +538,12 @@
         </div>
       </div>
     </section>
-
-    <!-- S158: Tidal Repair Review Modal -->
-    <TidalRepairReviewModal v-model="showTidalRepairModal" />
-
-    <!-- S143B/S159: Track Version Disambiguation Repair Review Modal -->
-    <DisambiguationRepairReviewModal v-model="showDisambiguationRepairModal" />
-
-    <!-- #716: restore files renamed with a MusicBrainz ID -->
-    <UuidRenameRevertModal v-model="showUuidRenameRevertModal" />
-
-    <!-- S163: Applied Repairs History Modal -->
-    <RepairHistoryModal v-model="showRepairHistoryModal" />
   </div>
 </template>
 
 <script setup lang="ts">
 import ProgressBar from '@/components/ui/ProgressBar.vue'
-import { ref, computed, onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useIncrementalEnrichment } from '@/composables/useIncrementalEnrichment'
 import { useTempoAnalysis } from '@/composables/useTempoAnalysis'
@@ -635,15 +551,7 @@ import type { EnrichmentMode } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import AnalyzeBpmOnDownloadToggle from '@/components/settings/AnalyzeBpmOnDownloadToggle.vue'
 import SliderInput from './SliderInput.vue'
-import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
-import DisambiguationRepairReviewModal from '@/components/DisambiguationRepairReviewModal.vue'
-import RepairHistoryModal from '@/components/RepairHistoryModal.vue'
-import UuidRenameRevertModal from '@/components/UuidRenameRevertModal.vue'
 
-const showTidalRepairModal = ref(false)
-const showDisambiguationRepairModal = ref(false)
-const showUuidRenameRevertModal = ref(false)
-const showRepairHistoryModal = ref(false)
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()
 const tempo = useTempoAnalysis()

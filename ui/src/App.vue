@@ -16,6 +16,15 @@
        Cabecera de ancho completo, barra de progreso global de 4px debajo,
        barra lateral agrupada a la izquierda y barra de estado fija abajo. -->
   <div class="bg-base text-ink font-display overflow-hidden h-screen w-full flex flex-col">
+    <a
+      href="#page-content"
+      data-testid="skip-to-main"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-accent focus:text-on-accent focus:font-semibold focus:text-sm focus:shadow-lg"
+      @click.prevent="focusMainContent"
+      @keydown.enter.prevent="focusMainContent"
+    >
+      Skip to main content
+    </a>
     <AppHeader
       :overlay="sidebarOverlay"
       :nav-open="sidebarOpenOnMobile"
@@ -35,30 +44,21 @@
       :title="gpLabel"
       @click="openBackgroundProcesses"
     >
-      <span
-        v-if="gpHasActive && gpIndeterminate"
-        class="absolute inset-y-0 left-0 bg-accent rounded-r-full animate-loading-bar"
-        role="progressbar"
-        aria-label="Background processes"
-        data-testid="global-progress-indeterminate"
-      ></span>
-      <span
-        v-else-if="gpHasActive"
-        class="absolute inset-y-0 left-0 bg-accent rounded-r-full transition-[width] duration-300"
-        role="progressbar"
-        aria-label="Background processes"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        :aria-valuenow="gpProgress"
-        :style="{ width: gpProgress + '%' }"
-        data-testid="global-progress-bar"
-      ></span>
+      <ProgressBar
+        v-if="gpHasActive"
+        class="h-full"
+        :value="gpProgress"
+        :indeterminate="gpIndeterminate"
+        size="xs"
+        label="Background processes"
+        :fill-testid="gpIndeterminate ? 'global-progress-indeterminate' : 'global-progress-bar'"
+      />
     </button>
 
     <div class="flex flex-1 min-h-0 min-w-0 overflow-hidden">
     <!-- X-73: the narrow-window drawer closes on a tap outside. -->
     <button
-      v-if="sidebarOverlay && sidebarOpenOnMobile && !showOnboarding"
+      v-if="sidebarOverlay && sidebarOpenOnMobile"
       type="button"
       class="fixed inset-x-0 bottom-0 top-[68px] z-[170] bg-(--modal-backdrop)"
       aria-label="Close navigation"
@@ -97,6 +97,8 @@
            anchor for computing heights, NOT each view's scroller. -->
       <div
         id="page-content"
+        ref="pageContentRef"
+        tabindex="-1"
         data-testid="view-scroll-host"
         class="flex-1 min-h-0 overflow-hidden relative"
         style="padding-bottom: calc(var(--status-bar-h, 48px) + 8px)"
@@ -125,10 +127,11 @@
       </div>
 
       <!-- Status Bar -->
-      <StatusBar v-if="!isPrototypeRoute" :overlay-active="showOnboarding" @open-nav="openMobileNav" />
+      <StatusBar v-if="!isPrototypeRoute" @open-nav="openMobileNav" />
     </main>
     </div>
     <!-- Global Components -->
+    <LiveAnnouncer />
     <ToastNotifications />
     <CommandPalette v-model="showCommandPalette" @close="showCommandPalette = false" />
     <SearchView
@@ -138,11 +141,6 @@
       @close="closeSearchModal"
     />
     <KeyboardShortcuts @search="openSearchModal" @command-palette="showCommandPalette = true" />
-    <OnboardingWizard
-      v-if="showOnboarding"
-      @complete="closeOnboarding"
-      @skip="closeOnboarding"
-    />
   </div>
 </template>
 
@@ -158,10 +156,11 @@ import AppHeader from './components/shell/AppHeader.vue'
 import AppSidebar from './components/shell/AppSidebar.vue'
 import { OPEN_BACKGROUND_PROCESSES_EVENT } from './components/shell/navigation'
 import ToastNotifications from './components/ToastNotifications.vue'
+import LiveAnnouncer from './components/ui/LiveAnnouncer.vue'
+import ProgressBar from './components/ui/ProgressBar.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import KeyboardShortcuts from './components/KeyboardShortcuts.vue'
 import SearchView from './views/SearchView.vue'
-import OnboardingWizard from './components/OnboardingWizard.vue'
 import { OPEN_SEARCH_EVENT, type OpenSearchRequest } from './utils/searchEvents'
 
 // Composables & APIs
@@ -176,7 +175,13 @@ import { KEEP_ALIVE_INCLUDE, KEEP_ALIVE_MAX } from './keepAliveViews'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { TauriEvents } from './api/tauri'
 import { accountsApi } from './api/accounts'
-import { runHealthCheck, getDownloadSettings } from './api/settings'
+import {
+  runHealthCheck,
+  getDownloadSettings,
+  getDefaultDownloadPath,
+  saveSettingsBatch,
+  type DownloadSettings,
+} from './api/settings'
 import { trayApi } from './api/tray'
 
 const route = useRoute()
@@ -185,6 +190,11 @@ const route = useRoute()
 // tests). Deriving the path here keeps the template from breaking on render.
 const routePath = computed(() => route?.path ?? '')
 const router = useRouter()
+const pageContentRef = ref<HTMLElement | null>(null)
+
+function focusMainContent(): void {
+  pageContentRef.value?.focus()
+}
 
 const LIBRARY_TAB_PATHS = new Set([
   '/library',
@@ -308,16 +318,11 @@ const splashStatusText = ref('Initializing...')
 const splashProgress = ref(15)
 const showCommandPalette = ref(false)
 const showSearchModal = ref(false)
-const showOnboarding = ref(false)
 
 // --- Sidebar (PL-01) ------------------------------------------------
-// During onboarding the sidebar must exist: the tour looks for its targets with
-// `document.querySelector` on `[data-tour]` (`OnboardingWizard.vue`) and,
-// if the element does not exist, skips that step. `sidebarVisible` covers it.
-
 // Classic sidebar: always visible on desktop, collapsible to icons.
-// On narrow screens it mounts as an overlay and starts closed (sidebarOverlay),
-// so during onboarding it is forced visible. The collapsed state is persisted.
+// On narrow screens it mounts as an overlay and starts closed (sidebarOverlay).
+// The collapsed state is persisted.
 const SIDEBAR_COLLAPSED_KEY = 'syncify.sidebarCollapsed.v1'
 // jsdom (vitest) does not implement matchMedia; it is treated as a wide desktop.
 const isNarrowViewport = () => {
@@ -369,7 +374,7 @@ function handleViewportResize() {
 }
 
 const sidebarVisible = computed(() => {
-  if (sidebarOverlay.value) return sidebarOpenOnMobile.value || showOnboarding.value
+  if (sidebarOverlay.value) return sidebarOpenOnMobile.value
   return true
 })
 
@@ -439,16 +444,6 @@ function closeSearchModal() {
   showSearchModal.value = false
 }
 
-const ONBOARDING_COMPLETED_KEY = 'syncify_onboarding_completed'
-/** Older installs may only carry this one: read, never written. */
-const LEGACY_ONBOARDING_KEY = 'syncify_onboarding_complete'
-
-function onboardingDone(): boolean {
-  return [ONBOARDING_COMPLETED_KEY, LEGACY_ONBOARDING_KEY].some(key => localStorage.getItem(key) === 'true')
-}
-
-/** Set while the wizard is open: without it, quitting midway looks like never started (S-75). */
-const ONBOARDING_STARTED_KEY = 'syncify_onboarding_started'
 const ACCOUNT_READ_ATTEMPTS = 3
 const ACCOUNT_READ_RETRY_MS = 300
 
@@ -469,10 +464,9 @@ async function readStartupAccounts(): Promise<unknown[] | null> {
 }
 
 /**
- * ADR-0007 decisión 15, enmienda 2026-12-21: el primer arranque sin cuentas
- * abre el asistente; ya terminado o saltado, se aterriza en la pantalla de
- * cuentas. S-75: un asistente empezado y sin terminar vuelve a abrirse aunque
- * ya haya cuentas, y un recuento ilegible avisa y deja reintentar.
+ * First-run check: lands directly on the Dashboard where the inline setup
+ * checklist guides fresh installs. If the account list could not be read,
+ * notify and offer a retry without overwriting user settings.
  */
 function decideFirstRun(accounts: unknown[] | null) {
   if (accounts === null) {
@@ -487,28 +481,23 @@ function decideFirstRun(accounts: unknown[] | null) {
     )
     return
   }
-  if (onboardingDone()) {
-    // `router` puede faltar al montar el shell sin router (tests).
-    if (accounts.length === 0) void router?.push('/accounts')
-    return
-  }
-  if (accounts.length === 0 || localStorage.getItem(ONBOARDING_STARTED_KEY) === 'true') {
-    localStorage.setItem(ONBOARDING_STARTED_KEY, 'true')
-    showOnboarding.value = true
-  }
 }
 
-/** Finished or skipped: with still no account, land on the accounts screen. */
-async function closeOnboarding() {
-  localStorage.setItem(ONBOARDING_COMPLETED_KEY, 'true')
-  localStorage.removeItem(ONBOARDING_STARTED_KEY)
-  showOnboarding.value = false
+/**
+ * Initializes the OS default download folder on first run when no download path
+ * is saved yet, so URL imports and downloads work immediately without a modal.
+ */
+async function ensureDefaultDownloadPath(downloadSettings: DownloadSettings | null): Promise<void> {
+  if (!downloadSettings) return
+  if (typeof downloadSettings.download_path === 'string' && downloadSettings.download_path.trim()) return
+  if (downloadSettings.download_path && typeof downloadSettings.download_path !== 'string') return
   try {
-    const accounts = await accountsApi.getAccounts()
-    // `router` can be missing when the shell mounts without one (tests).
-    if (accounts.length === 0) void router?.push('/accounts')
-  } catch (error) {
-    console.warn('[App] Could not read the accounts after onboarding:', error)
+    const defaultPath = await getDefaultDownloadPath()
+    const trimmed = typeof defaultPath === 'string' ? defaultPath.trim() : ''
+    if (!trimmed) return
+    await saveSettingsBatch({ dl_download_path: trimmed, download_dir: trimmed })
+  } catch (err) {
+    console.warn('[App] Could not initialize default download path:', err)
   }
 }
 
@@ -562,11 +551,16 @@ async function initializeApp() {
     splashProgress.value = 75
     splashStatusText.value = 'Loading services and configuration...'
 
-    const [startupAccounts] = await Promise.all([
+    const [startupAccounts, downloadSettings] = await Promise.all([
       readStartupAccounts(),
       // A settings failure must not discard the account read (S-75).
-      getDownloadSettings().catch(err => console.warn('[App] Settings load non-fatal note:', err)),
+      getDownloadSettings().catch(err => {
+        console.warn('[App] Settings load non-fatal note:', err)
+        return null
+      }),
     ])
+
+    void ensureDefaultDownloadPath(downloadSettings)
 
     // 4. Finalizing
     splashProgress.value = 100
@@ -655,7 +649,6 @@ defineExpose({
   splashProgress,
   initializeApp,
   retryInitialization,
-  showOnboarding,
 })
 </script>
 

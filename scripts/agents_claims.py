@@ -42,7 +42,7 @@ import sys
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
 AGENTS_MD = "AGENTS.md"

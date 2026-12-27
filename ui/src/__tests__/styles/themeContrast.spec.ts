@@ -42,9 +42,9 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
     }
   })
 
-  it.each(CASES.map((c) => [c.label, c] as const))('%s: primary and secondary text ≥ 4.5:1 on background and surfaces', (_label, c) => {
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: primary, secondary, and tertiary text ≥ 4.5:1 on background and surfaces', (_label, c) => {
     const s = resolveSurfaces(c.themeId, c.overrides)
-    for (const token of ['--text-1', '--text-2']) {
+    for (const token of ['--text-1', '--text-2', '--text-3']) {
       const text = resolveColor(c.themeId, token, s.bg, c.overrides)
       for (const [name, bg] of Object.entries(s)) {
         expect(contrastRatio(text, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
@@ -71,15 +71,20 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
     }
   })
 
-  // Eyebrows, chips and status messages are small text.
-  it.each(CASES.map((c) => [c.label, c] as const))('%s: accent ink and status colors as text ≥ 4.5:1', (_label, c) => {
+  // Eyebrows, chips, quality badges and status messages are small text.
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: accent ink, status, and quality colors as text ≥ 4.5:1', (_label, c) => {
     const s = resolveSurfaces(c.themeId, c.overrides)
-    for (const token of ['--accent-ink', '--ok', '--warn', '--error', '--info']) {
+    for (const token of ['--accent-ink', '--ok', '--warn', '--error', '--info', '--quality-gold', '--quality-silver']) {
       for (const [name, bg] of Object.entries(s)) {
         const color = resolveColor(c.themeId, token, bg, c.overrides)
         expect(contrastRatio(color, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
       }
     }
+  })
+
+  it('--color-quality-gray resolves to a theme-aware semantic ink token', () => {
+    const css = readFileSync(resolve(__dirname, '../../styles/main.css'), 'utf8')
+    expect(css).toMatch(/--color-quality-gray:\s*var\(--text-[123]\);/)
   })
 
   // Status chips paint the color over a 10% tint of itself (`text-X bg-X/10`);
@@ -98,11 +103,11 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
     }
   })
 
-  // WCAG 1.4.11: the favorite heart and the outline of a field are the only cue.
-  it.each(CASES.map((c) => [c.label, c] as const))('%s: heart and field borders ≥ 3:1', (_label, c) => {
+  // WCAG 1.4.11: the favorite heart and interactive control/field boundaries require ≥ 3:1.
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: heart, field and control borders ≥ 3:1', (_label, c) => {
     const s = resolveSurfaces(c.themeId, c.overrides)
     const surfaces = { ...s, lowest: resolveColor(c.themeId, '--surface-lowest', s.bg, c.overrides) }
-    for (const token of ['--heart', '--border-field']) {
+    for (const token of ['--heart', '--border-field', '--border-control']) {
       for (const [name, bg] of Object.entries(surfaces)) {
         const color = resolveColor(c.themeId, token, bg, c.overrides)
         expect(contrastRatio(color, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(LARGE_TEXT_OR_CONTROL)
@@ -113,7 +118,7 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
   // A theme that leaves these to the Chameleon block follows the playing cover.
   it.each(THEMES.filter((t) => t.id !== 'camaleon').map((t) => t.id))('%s declares its own heart, glow and status colors', (id) => {
     const vars = themeVars(id)
-    for (const token of ['--heart', '--glow', '--aura', '--ok', '--warn', '--error', '--info', '--border-field']) {
+    for (const token of ['--heart', '--glow', '--aura', '--ok', '--warn', '--error', '--info', '--border-field', '--border-control']) {
       expect(`${token}: ${vars.get(token)}`).not.toContain('--tint-')
     }
     const resolve = (token: string) => resolveColor(id, token, undefined, { '--tint-h': '0' })
@@ -125,6 +130,71 @@ describe('form fields take the 3:1 outline (forms.css)', () => {
   it('every input, select and textarea draws --border with --border-field', () => {
     const forms = readFileSync(resolve(__dirname, '../../styles/forms.css'), 'utf8')
     expect(forms).toMatch(/textarea\s*\{[^}]*--border:\s*var\(--border-field\)/)
+  })
+})
+
+describe('interactive control boundaries use --border-control (WCAG 2.2 SC 1.4.11)', () => {
+  const mainCss = readFileSync(resolve(__dirname, '../../styles/main.css'), 'utf8')
+  const buttonsCss = readFileSync(resolve(__dirname, '../../styles/buttons.css'), 'utf8')
+  const filtersCss = readFileSync(resolve(__dirname, '../../styles/filters.css'), 'utf8')
+
+  it('main.css exposes --color-line-control in @theme inline and applies --border-control in @layer base', () => {
+    expect(mainCss).toMatch(/@theme\s+inline\s*\{[\s\S]*--color-line-control:\s*var\(--border-control\);/)
+    expect(mainCss).toMatch(/input:not\(\[type="range"\]\),\s*select,\s*textarea\s*\{[^}]*border-color:\s*var\(--border-control\);/)
+  })
+
+  it('html.render-lite rules do not strip control borders', () => {
+    const renderLiteRules = [...mainCss.matchAll(/html\.render-lite[^{]*\{([^}]*)\}/g)].map((m) => m[1]).join('\n')
+    expect(renderLiteRules).not.toMatch(/\bborder(?:-color|-width)?\s*:\s*(?:none|0|transparent)/)
+  })
+
+  it('buttons.css and filters.css apply --border-control to interactive controls while keeping decorative containers on --border', () => {
+    expect(buttonsCss).toMatch(/\.btn--secondary\s*\{[^}]*border-color:\s*var\(--border-control\)/)
+    expect(buttonsCss).toMatch(/\.choice-card\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border-control\)/)
+    expect(filtersCss).toMatch(/\.filter-pill,\s*\.filter-chip\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border-control\)/)
+    expect(filtersCss).toMatch(/\.filter-field\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border-control\)/)
+    // Decorative containers stay quiet on --border.
+    expect(filtersCss).toMatch(/\.filter-card\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border\)/)
+    expect(filtersCss).toMatch(/\.filter-tray\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border\)/)
+    expect(filtersCss).toMatch(/\.view-tabs\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border\)/)
+  })
+
+  it('target views use border-line-control / btn--secondary for interactive controls and keep decorative dividers on border-line', () => {
+    const readView = (rel: string) => readFileSync(resolve(__dirname, '../..', rel), 'utf8')
+    const logs = readView('views/LogsView.vue')
+    const accounts = readView('views/AccountsView.vue')
+    const playlist = readView('views/PlaylistView.vue')
+    const metadata = readView('views/MetadataView.vue')
+    const migration = readView('components/MigrationTransferPanel.vue')
+
+    // Interactive outline/secondary buttons and transparent controls use --border-control via btn--secondary or border-line-control.
+    expect(logs).toContain('btn--secondary')
+    expect(logs).toContain('border border-line bg-surface')
+    expect(accounts).toContain('border-2 border-dashed border-line-control')
+    expect(accounts).toContain('border border-line-control bg-transparent')
+    expect(accounts).toContain('border-b border-line')
+    expect(playlist).toContain('bg-transparent text-ink border border-line-control')
+    expect(playlist).toContain('btn--secondary')
+    expect(metadata).toContain('border border-line-control bg-transparent')
+    expect(metadata).toContain('border border-line-control rounded-lg')
+    expect(metadata).toContain('border-t border-line')
+    expect(migration).toContain('data-testid="view-job-details" class="btn btn--secondary"')
+    expect(migration).toContain('border-b border-line')
+
+    // No interactive <input>, <select>, <textarea>, or <button> in the five target files should rely on low-contrast border-line.
+    for (const [name, src] of [
+      ['LogsView.vue', logs],
+      ['AccountsView.vue', accounts],
+      ['PlaylistView.vue', playlist],
+      ['MetadataView.vue', metadata],
+      ['MigrationTransferPanel.vue', migration],
+    ] as const) {
+      const template = src.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+      const offenders = [...template.matchAll(/<(?:input|select|textarea|button)\b[^>]*>/g)]
+        .map((m) => m[0])
+        .filter((tag) => /\bborder-line(?:\/|\s|"|'|$)/.test(tag))
+      expect(offenders, `${name} interactive controls should use border-line-control instead of border-line`).toEqual([])
+    }
   })
 })
 
@@ -173,5 +243,26 @@ describe('no dark: variant or legacy color aliases in main.css (#893)', () => {
       ...activeValues.flatMap((v) => v.split(/\s+/).filter((t) => /^!?text-white$/.test(t))),
     ]
     expect(offenders).toEqual([])
+  })
+})
+
+describe('global keyboard focus ring and scroll-padding-bottom (main.css)', () => {
+  const css = readFileSync(resolve(__dirname, '../../styles/main.css'), 'utf8')
+  const baseLayerMatch = css.match(/@layer\s+base\s*\{([\s\S]*?)\n\}/)
+
+  it('defines a global :focus-visible rule inside @layer base with two-color outline and shadow', () => {
+    expect(baseLayerMatch).not.toBeNull()
+    const baseLayer = baseLayerMatch![1]
+    const focusRule = baseLayer.match(/:focus-visible\s*\{([^}]*)\}/)
+    expect(focusRule).not.toBeNull()
+    expect(focusRule![1]).toMatch(/outline:\s*2px\s+solid\s+var\(--accent\)/)
+    expect(focusRule![1]).toMatch(/outline-offset:\s*2px/)
+    expect(focusRule![1]).toMatch(/box-shadow:\s*0\s+0\s+0\s+4px\s+var\(--bg-base\)/)
+  })
+
+  it('sets scroll-padding-bottom on #page-content view scroll containers to clear StatusBar', () => {
+    expect(baseLayerMatch).not.toBeNull()
+    const baseLayer = baseLayerMatch![1]
+    expect(baseLayer).toMatch(/#page-content[\s\S]*?scroll-padding-bottom:\s*calc\(var\(--status-bar-h,\s*48px\)\s*\+\s*12px\)/)
   })
 })

@@ -11,6 +11,14 @@ export interface DownloadItem {
     progress_percent: number;
 }
 
+export type FailureDetailKind = 'delivery_verification' | 'database_write' | 'internal_error';
+
+export interface FailureDetail {
+    kind: FailureDetailKind;
+    summary: string;
+    reasons?: string[];
+}
+
 export interface QueueItem {
     id: number;
     track_id: number;
@@ -57,6 +65,8 @@ export interface QueueItem {
     sample_rate?: number | null;
     /** #766: clase estable del fallo; ver `utils/downloadFailure.ts`. */
     failure_class?: string | null;
+    /** Structured plain-language cause emitted by the backend for specific failure classes. */
+    failure_detail?: FailureDetail | null;
     job_id?: number | null;
     /** Reintento automático programado. */
     next_attempt_at?: string | null;

@@ -2,15 +2,13 @@
 //! Manages structured, deduplicated notifications across sync and download operations.
 
 use crate::commands::types::ServiceNotification;
-use lazy_static::lazy_static;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tracing::info;
 
-lazy_static! {
-    static ref NOTIFICATION_CACHE: Mutex<HashMap<String, Instant>> = Mutex::new(HashMap::new());
-}
+static NOTIFICATION_CACHE: LazyLock<Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const DEDUPE_WINDOW: Duration = Duration::from_secs(10);
 

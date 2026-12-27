@@ -1262,41 +1262,28 @@ pub fn validate_safe_m3u_write_path(
     validate_safe_m3u_write_path_with_bases(target_path, &allowed_bases)
 }
 
-/// Carpeta elegida por el usuario en el diálogo nativo como única base
-/// permitida (P-15, decisión del usuario del 22 dic: el M3U se exporta a la
-/// carpeta que elija). Siguen todas las demás defensas: ruta absoluta, sin
-/// `..`, sin ocultos, extensión .m3u/.m3u8, sin carpetas de sistema, sin
-/// sobrescribir enlaces simbólicos ni salir de la carpeta por uno.
-pub fn user_picked_bases(target: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut bases = Vec::new();
-    if let Some(parent) = target.parent() {
-        if let Ok(canon) = std::fs::canonicalize(parent) {
-            bases.push(canon);
-        }
-        bases.push(parent.to_path_buf());
-    }
-    bases
-}
-
-/// Escritura de un M3U en la carpeta que el usuario eligió en el diálogo.
-pub fn write_m3u_to_disk(path: &str, contents: &str) -> Result<u64, String> {
+/// Writes an M3U file validated against the supplied allowed base directories.
+pub fn write_m3u_to_disk_with_bases(
+    path: &str,
+    contents: &str,
+    allowed_bases: &[std::path::PathBuf],
+) -> Result<u64, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("Access denied: the path is empty".to_string());
     }
     let target = std::path::Path::new(trimmed);
-    // Las comprobaciones de ruta van primero, con la base de siempre; la
-    // carpeta del usuario solo sustituye a la lista fija de bases.
-    let bases = if target.is_absolute() {
-        user_picked_bases(target)
-    } else {
-        Vec::new()
-    };
-    let safe_target = validate_safe_m3u_write_path_with_bases(target, &bases)?;
+    let safe_target = validate_safe_m3u_write_path_with_bases(target, allowed_bases)?;
 
     std::fs::write(&safe_target, contents)
         .map_err(|e| format!("Could not write {}: {}", safe_target.display(), e))?;
     Ok(contents.len() as u64)
+}
+
+/// Writes an M3U file strictly confined to the default allowed M3U directories.
+pub fn write_m3u_to_disk(path: &str, contents: &str) -> Result<u64, String> {
+    let allowed_bases = get_allowed_m3u_directories();
+    write_m3u_to_disk_with_bases(path, contents, &allowed_bases)
 }
 
 /// Núcleo testeable del export Modo A: verifica archivos reales y, si se da
@@ -1305,6 +1292,16 @@ pub async fn export_playlist_m3u_core(
     db: &sqlx::SqlitePool,
     playlist_id: i64,
     file_path: Option<String>,
+) -> Result<PlaylistM3uExportResult, String> {
+    let allowed_bases = get_allowed_m3u_directories();
+    export_playlist_m3u_core_with_bases(db, playlist_id, file_path, allowed_bases).await
+}
+
+async fn export_playlist_m3u_core_with_bases(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    file_path: Option<String>,
+    allowed_bases: Vec<std::path::PathBuf>,
 ) -> Result<PlaylistM3uExportResult, String> {
     let name_row: Option<(String,)> = sqlx::query_as("SELECT name FROM playlists WHERE id = ?")
         .bind(playlist_id)
@@ -1341,10 +1338,11 @@ pub async fn export_playlist_m3u_core(
     if let Some(path) = target {
         let path_for_result = path.clone();
         let content_for_write = content.clone();
-        let bytes =
-            tokio::task::spawn_blocking(move || write_m3u_to_disk(&path, &content_for_write))
-                .await
-                .map_err(|e| format!("Error writing M3U file: {}", e))??;
+        let bytes = tokio::task::spawn_blocking(move || {
+            write_m3u_to_disk_with_bases(&path, &content_for_write, &allowed_bases)
+        })
+        .await
+        .map_err(|e| format!("Error writing M3U file: {}", e))??;
         tracing::info!(
             "export_playlist_m3u: {} pistas verificadas -> {} ({} bytes)",
             verified.len(),
@@ -1376,10 +1374,25 @@ pub async fn export_playlist_m3u_core(
 #[tauri::command]
 pub async fn export_playlist_m3u(
     state: State<'_, AppState>,
+    grants: State<'_, crate::services::dialog_grants::DialogGrantState>,
     playlist_id: i64,
     file_path: Option<String>,
+    grant_token: Option<String>,
 ) -> Result<PlaylistM3uExportResult, String> {
-    export_playlist_m3u_core(&state.db, playlist_id, file_path).await
+    let allowed_bases = match file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(path) => grants.resolve_allowed_bases(
+            std::path::Path::new(path),
+            grant_token.as_deref(),
+            crate::services::dialog_grants::DialogGrantOp::Write,
+            get_allowed_m3u_directories,
+        )?,
+        None => get_allowed_m3u_directories(),
+    };
+    export_playlist_m3u_core_with_bases(&state.db, playlist_id, file_path, allowed_bases).await
 }
 
 // ============================================================================
@@ -1974,12 +1987,6 @@ fn looks_like_audio_path(line: &str) -> bool {
         .any(|ext| lowered.rsplit('.').next() == Some(*ext) && lowered.contains('.'))
 }
 
-/// Normaliza un ISRC para comparación (paridad con migration 0064):
-/// mayúsculas sin guiones ni espacios.
-fn normalize_isrc(isrc: &str) -> String {
-    isrc.trim().to_uppercase().replace(['-', ' '], "")
-}
-
 /// Parsea el contenido de un .m3u/.m3u8: cabecera `#EXTM3U`, directivas
 /// `#EXTINF:<segundos>,<Artista - Título>` (+ `# ISRC:` opcional, paridad CLI)
 /// seguidas de la ruta del archivo, o líneas sueltas "Artista - Título"/título.
@@ -2287,13 +2294,16 @@ pub fn parse_playlist_file(
     file_name: &str,
     content: &str,
 ) -> Result<Vec<ParsedPlaylistEntry>, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let ext = std::path::Path::new(file_name)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
         .ok_or_else(|| {
-            "Archivo sin extensión: no se puede determinar el formato (m3u, m3u8, csv o txt)"
-                .to_string()
+            IpcError::new(IpcErrorCode::PlaylistExtensionMissing)
+                .with_detail(format!("playlist file without extension: {file_name}"))
+                .into_ipc_json("parse_playlist_file")
         })?;
 
     let entries = match ext.as_str() {
@@ -2301,18 +2311,19 @@ pub fn parse_playlist_file(
         "csv" => parse_csv_content(content),
         "txt" => parse_txt_content(content),
         other => {
-            return Err(format!(
-                "Formato de playlist no soportado: '.{}'. Solo .m3u, .m3u8, .csv y .txt",
-                other
-            ))
+            return Err(IpcError::new(IpcErrorCode::PlaylistFormatUnsupported)
+                .with_param("ext", other)
+                .with_detail(format!(
+                    "unsupported playlist extension '.{other}': {file_name}"
+                ))
+                .into_ipc_json("parse_playlist_file"))
         }
     };
 
     if entries.is_empty() {
-        return Err(
-            "No se encontraron pistas en el archivo: revisa el formato (m3u, m3u8, csv o txt)"
-                .to_string(),
-        );
+        return Err(IpcError::new(IpcErrorCode::PlaylistFileEmpty)
+            .with_detail(format!("no playlist entries found in {file_name}"))
+            .into_ipc_json("parse_playlist_file"));
     }
 
     Ok(entries)
@@ -2339,7 +2350,7 @@ async fn match_entry_to_track(
 ) -> Result<Option<i64>, String> {
     // 1. ISRC exacto (normalizado: mayúsculas sin guiones).
     if let Some(isrc) = &entry.isrc {
-        let norm = normalize_isrc(isrc);
+        let norm = crate::services::track_identity::normalize_isrc(isrc);
         if !norm.is_empty() {
             let id: Option<(i64,)> = sqlx::query_as(
                 "SELECT id FROM tracks WHERE UPPER(REPLACE(TRIM(isrc), '-', '')) = ? LIMIT 1",
@@ -2454,8 +2465,9 @@ pub async fn import_playlist_from_file_core(
         }
     };
     let target_account_id = resolved_account.map(|(id,)| id).ok_or_else(|| {
-        "No hay ninguna cuenta configurada: conecta un servicio antes de importar una playlist"
-            .to_string()
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::PlaylistAccountRequired)
+            .with_detail("no configured account available for playlist import")
+            .into_ipc_json("import_playlist_from_file_core")
     })?;
 
     // Matching de cada entrada contra la biblioteca local.
@@ -4063,23 +4075,19 @@ mod playlist_import_parser_tests {
             );
         }
 
-        // (fichero, contenido, mensaje de error esperado)
+        // (fichero, contenido, código de error esperado)
         let invalid = [
             (
                 "list.json",
                 "[]",
-                "Formato de playlist no soportado: '.json'. Solo .m3u, .m3u8, .csv y .txt",
+                r#"{"code":"PLAYLIST_FORMAT_UNSUPPORTED","params":{"ext":"json"}}"#,
             ),
             (
                 "list.txt",
                 "   \n# solo comentarios\n",
-                "No se encontraron pistas en el archivo: revisa el formato (m3u, m3u8, csv o txt)",
+                r#"{"code":"PLAYLIST_FILE_EMPTY"}"#,
             ),
-            (
-                "noext",
-                "A - B",
-                "Archivo sin extensión: no se puede determinar el formato (m3u, m3u8, csv o txt)",
-            ),
+            ("noext", "A - B", r#"{"code":"PLAYLIST_EXTENSION_MISSING"}"#),
         ];
         for (file_name, content, expected) in invalid {
             assert_eq!(

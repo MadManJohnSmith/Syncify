@@ -5,7 +5,6 @@ Se salta si SYNCIFY_E2E_LIBRARY_DB no apunta a un fichero; nunca corre en CI."""
 import os
 import re
 import shutil
-import time
 from pathlib import Path
 
 from e2e import client, perf
@@ -41,11 +40,21 @@ def run(session, app):
         timeout=120,
     )}
     app.settle()
+    prev = app.eval(LAST_INDEX)
     seen = []
     for _ in range(8):
         app.eval(SCROLLER + " el.scrollTop = el.scrollHeight; return true")
-        time.sleep(2.0)
-        seen.append(app.eval(LAST_INDEX))
+        try:
+            current = app.wait_for(
+                f"const idx = (() => {{ {LAST_INDEX} }})(); return idx > {prev} ? idx : false;",
+                timeout=5.0,
+                what=f"avance del scroll más allá de {prev}",
+            )
+        except client.StepFailure:
+            app.settle(0.3)
+            current = app.eval(LAST_INDEX)
+        seen.append(current)
+        prev = max(prev, current)
     metrics["library_last_index_after_scroll"] = max(seen)
     perf.record(app.artifacts, metrics)
     app.screenshot("library-after-scroll")

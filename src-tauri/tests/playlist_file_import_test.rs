@@ -307,13 +307,13 @@ async fn test_import_errors_are_honest() {
     let err = import_playlist_from_file_core(&pool, "list.json", "[]", None, None)
         .await
         .unwrap_err();
-    assert!(err.contains("no soportado"), "got: {}", err);
+    assert!(err.contains("PLAYLIST_FORMAT_UNSUPPORTED"), "got: {}", err);
 
     // Archivo sin pistas.
     let err = import_playlist_from_file_core(&pool, "empty.txt", "\n   \n", None, None)
         .await
         .unwrap_err();
-    assert!(err.contains("No se encontraron pistas"), "got: {}", err);
+    assert!(err.contains("PLAYLIST_FILE_EMPTY"), "got: {}", err);
 
     // Cuenta inexistente.
     let err = import_playlist_from_file_core(
@@ -326,7 +326,7 @@ async fn test_import_errors_are_honest() {
     .await
     .unwrap_err();
     assert!(
-        err.contains("No hay ninguna cuenta"),
+        err.contains("PLAYLIST_ACCOUNT_REQUIRED"),
         "debe explicar que no hay cuenta, got: {}",
         err
     );

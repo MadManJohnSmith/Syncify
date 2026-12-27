@@ -17,7 +17,6 @@ export interface NavItem {
   /** Prefijos de ruta que cuentan como esta sección (p. ej. /album/:id en Library). */
   prefixes?: string[]
   testid?: string
-  tour?: string
 }
 
 export interface NavGroup {
@@ -37,7 +36,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'collection',
     label: 'Collection',
     items: [
-      { to: '/library', label: 'Library', icon: ICONS.nav.library, shortcut: 'Ctrl+2', prefixes: ['/library/', '/album/', '/artist/'], tour: 'library' },
+      { to: '/library', label: 'Library', icon: ICONS.nav.library, shortcut: 'Ctrl+2', prefixes: ['/library/', '/album/', '/artist/'] },
       { to: '/playlists', label: 'Playlists', icon: ICONS.nav.playlists, shortcut: 'Ctrl+3' },
       { to: '/favorites', label: 'Favorites', icon: ICONS.nav.favorites, shortcut: 'Ctrl+4', testid: 'nav-sidebar-favorites' },
       { to: '/reviews', label: 'Reviews', icon: ICONS.nav.reviews, shortcut: 'Ctrl+5', testid: 'nav-sidebar-reviews' },
@@ -47,9 +46,9 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'transfer',
     label: 'Sync & Transfer',
     items: [
-      { to: '/downloads', label: 'Downloads', icon: ICONS.nav.downloads, shortcut: 'Ctrl+6', tour: 'downloads' },
+      { to: '/downloads', label: 'Downloads', icon: ICONS.nav.downloads, shortcut: 'Ctrl+6' },
       { to: '/migration', label: 'Migrate', icon: ICONS.nav.migrate, shortcut: 'Ctrl+7' },
-      { to: '/accounts', label: 'Accounts', icon: ICONS.nav.accounts, shortcut: 'Ctrl+8', tour: 'accounts' },
+      { to: '/accounts', label: 'Accounts', icon: ICONS.nav.accounts, shortcut: 'Ctrl+8' },
     ],
   },
   {
@@ -65,7 +64,7 @@ export const NAV_GROUPS: NavGroup[] = [
 /** Destinos de la barra de estado: no están en la barra lateral del diseño. */
 export const UTILITY_ITEMS: NavItem[] = [
   { to: '/logs', label: 'Logs', icon: ICONS.nav.logs, shortcut: 'Ctrl+Shift+L', testid: 'nav-status-logs' },
-  { to: '/settings', label: 'Settings', icon: ICONS.nav.settings, shortcut: 'Ctrl+,', testid: 'nav-sidebar-settings', tour: 'settings' },
+  { to: '/settings', label: 'Settings', icon: ICONS.nav.settings, shortcut: 'Ctrl+,', testid: 'nav-sidebar-settings' },
 ]
 
 /** Single canonical list of all top-level views for CommandPalette and KeyboardShortcuts. */
