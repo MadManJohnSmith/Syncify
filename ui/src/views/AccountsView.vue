@@ -138,7 +138,7 @@
           </div>
         </div>
 
-        <div class="service-cards grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 fluid-gap">
+        <div class="service-cards fluid-gap">
           
           <!-- Service Card Component -->
           <div 
@@ -538,7 +538,7 @@
       <section v-show="activeSection === 'import'" id="accounts-import" role="tabpanel" aria-labelledby="accounts-tab-import" class="import-tools mb-10">
         <h2 class="text-xl font-semibold text-ink mb-4">Import Tools</h2>
         
-        <div class="grid grid-cols-1 md:grid-cols-2 fluid-gap">
+        <div class="accounts-two-col fluid-gap">
           
           <!-- Import from URL (C-03 & C-04) -->
           <div class="import-card url-import fluid-panel-pad rounded-xl border border-line bg-surface">
@@ -3940,6 +3940,30 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* X-42: grid columns follow #page-content width, not window width. */
+.service-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.accounts-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@container page-content (max-width: 959px) {
+  .service-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 619px) {
+  .service-cards,
+  .accounts-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Service card hover effect */
 .service-card:hover {
   transform: translateY(-2px);

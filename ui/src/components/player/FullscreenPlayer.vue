@@ -27,7 +27,7 @@
         </div>
 
         <!-- Top player header bar -->
-        <header class="fullscreen-enter-top relative z-20 min-h-14 py-2 px-4 bg-shell/85 backdrop-blur-md border-b border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <header class="now-playing-header fullscreen-enter-top relative z-20 min-h-14 py-2 px-4 bg-shell/85 backdrop-blur-md border-b border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
           <button
             type="button"
             data-testid="close-fullscreen-player"
@@ -37,7 +37,7 @@
             @click="closeFullscreen"
           >
             <AppIcon :name="ICONS.nav.collapse" size="sm" />
-            <span>Back to Library</span>
+            <span class="now-playing-header__back-label">Back to Library</span>
           </button>
 
           <!-- #35 (pruebas v0.6.6): la siguiente pista de la cola junto a
@@ -47,7 +47,7 @@
             v-if="upNext"
             type="button"
             data-testid="fullscreen-up-next"
-            class="now-playing-upnext mr-auto flex items-center gap-2 min-w-0 max-w-[18rem] rounded-lg px-2 py-1 hover:bg-elevated text-left"
+            class="now-playing-upnext now-playing-upnext-wrap mr-auto flex items-center gap-2 min-w-0 max-w-[18rem] rounded-lg px-2 py-1 hover:bg-elevated text-left"
             :title="`Up next: ${upNext.title}${upNext.artist ? ` · ${upNext.artist}` : ''}`"
             @click="activeTab = 'queue'"
           >
@@ -57,14 +57,16 @@
               <span class="block text-xs text-ink truncate">{{ upNext.title }}<span v-if="upNext.artist" class="text-ink-2"> · {{ upNext.artist }}</span></span>
             </span>
           </button>
-          <span v-else data-testid="fullscreen-up-next-empty" class="mr-auto text-xs text-ink-3 px-2">End of queue</span>
+          <span v-else data-testid="fullscreen-up-next-empty" class="now-playing-upnext-wrap mr-auto text-xs text-ink-3 px-2">End of queue</span>
 
           <!-- Center view selector (Stitch 14 pill tablist) -->
-          <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
+          <div class="now-playing-header__tabs flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
             <button
               type="button"
               role="tab"
               data-testid="tab-lyrics"
+              aria-label="Lyrics Stage"
+              title="Lyrics Stage"
               :aria-selected="activeTab === 'lyrics'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -75,13 +77,15 @@
               @click="activeTab = 'lyrics'"
             >
               <AppIcon :name="ICONS.nav.lyrics" size="xs" />
-              <span>Lyrics Stage</span>
+              <span class="now-playing-header__tab-label">Lyrics Stage</span>
             </button>
 
             <button
               type="button"
               role="tab"
               data-testid="tab-metadata"
+              aria-label="Track Metadata"
+              title="Track Metadata"
               :aria-selected="activeTab === 'metadata'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -92,13 +96,15 @@
               @click="activeTab = 'metadata'"
             >
               <AppIcon :name="ICONS.status.info" size="xs" />
-              <span>Track Metadata</span>
+              <span class="now-playing-header__tab-label">Track Metadata</span>
             </button>
 
             <button
               type="button"
               role="tab"
               data-testid="tab-queue"
+              :aria-label="`Playback Queue (${queue.length})`"
+              :title="`Playback Queue (${queue.length})`"
               :aria-selected="activeTab === 'queue'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -109,7 +115,7 @@
               @click="activeTab = 'queue'"
             >
               <AppIcon :name="ICONS.nav.playlists" size="xs" />
-              <span>Playback Queue ({{ queue.length }})</span>
+              <span class="now-playing-header__tab-label">Playback Queue ({{ queue.length }})</span>
             </button>
 
             <button
@@ -117,6 +123,7 @@
               type="button"
               role="tab"
               data-testid="tab-booklet"
+              aria-label="Booklet"
               :aria-selected="activeTab === 'booklet'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
@@ -128,7 +135,7 @@
               @click="activeTab = 'booklet'"
             >
               <AppIcon :name="ICONS.media.booklet" size="xs" />
-              <span>Booklet</span>
+              <span class="now-playing-header__tab-label">Booklet</span>
               <span class="w-2 h-2 rounded-full bg-accent inline-block" aria-hidden="true"></span>
             </button>
           </div>
@@ -139,11 +146,12 @@
               data-testid="toggle-ambient-backdrop"
               class="btn btn--secondary btn--compact target-min"
               :aria-pressed="animatedBackdrop"
+              :aria-label="animatedBackdrop ? 'Disable ambient backdrop motion' : 'Enable ambient backdrop motion'"
               :title="animatedBackdrop ? 'Disable ambient backdrop motion' : 'Enable ambient backdrop motion'"
               @click="animatedBackdrop = !animatedBackdrop"
             >
               <AppIcon :name="ICONS.library.animatedCover" size="xs" class="text-accent-ink" />
-              <span>{{ animatedBackdrop ? 'Animated' : 'Static HD' }}</span>
+              <span class="now-playing-header__backdrop-label">{{ animatedBackdrop ? 'Animated' : 'Static HD' }}</span>
             </button>
             <button
               type="button"
@@ -1940,6 +1948,37 @@ onUnmounted(() => {
 
 .now-playing-dock__pill {
   width: var(--np-pill);
+}
+
+/* X-53: keep the fullscreen player header compact (1-2 rows) on narrow screens. */
+@media (max-width: 1023px) {
+  .now-playing-upnext-wrap {
+    display: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .now-playing-header {
+    min-height: 48px;
+    padding: var(--space-1) var(--space-2);
+    gap: var(--space-2);
+  }
+
+  .now-playing-header__back-label,
+  .now-playing-header__tab-label,
+  .now-playing-header__backdrop-label {
+    display: none;
+  }
+
+  .now-playing-header__tabs {
+    flex-wrap: nowrap;
+  }
+
+  .now-playing-header__tabs [role="tab"],
+  .now-playing-header [data-testid="close-fullscreen-player"],
+  .now-playing-header [data-testid="toggle-ambient-backdrop"] {
+    padding-inline: var(--space-2);
+  }
 }
 
 @media (min-width: 64rem) {

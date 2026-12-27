@@ -17,8 +17,8 @@ export const DESIGN_SYSTEM_DEFAULT_DENSITY: DensityMode = 'cozy'
 export const TOUCH_TARGET_PX = 44
 
 export const DENSITY_ROW_HEIGHTS = {
-  track: { cozy: 56, compact: 40 },
-  trackGroup: { cozy: 52, compact: 40 },
+  track: { cozy: 56, compact: 38 },
+  trackGroup: { cozy: 52, compact: 38 },
   album: { cozy: 76, compact: 58 },
   artist: { cozy: 76, compact: 58 },
   artistTrack: { cozy: 64, compact: 48 },

@@ -81,7 +81,7 @@
         </template>
       </FilterBar>
     </div>
-    <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
+    <div class="metadata-split flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line" :data-detail-open="narrowDetailOpen && (selectedTracks.length > 0 || showAutoFixPanel) ? 'true' : 'false'">
 
     <!-- Left Panel: Track Selector (40%) -->
     <div class="track-selector w-2/5 flex flex-col border-r border-line relative">
@@ -96,7 +96,11 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-sm text-accent font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
               <div class="flex flex-wrap items-center gap-2">
-                <button @click="showAutoFixPanel = !showAutoFixPanel" class="btn btn--compact btn--secondary text-accent-ink">
+                <button type="button" data-testid="metadata-open-detail" @click="narrowDetailOpen = true" class="mobile-batch-edit btn btn--compact btn--primary">
+                  <span class="material-symbols-outlined text-[14px]">edit</span>
+                  Edit
+                </button>
+                <button @click="showAutoFixPanel = !showAutoFixPanel; if (showAutoFixPanel) narrowDetailOpen = true" class="btn btn--compact btn--secondary text-accent-ink">
                   <span class="material-symbols-outlined text-[14px]">auto_fix_high</span>
                   Auto-Fix
                 </button>
@@ -249,6 +253,18 @@
 
     <!-- Right Panel: Metadata Editor (60%) -->
     <div class="metadata-editor w-3/5 flex flex-col overflow-hidden">
+      <div v-if="narrowDetailOpen && (selectedTracks.length > 0 || showAutoFixPanel)" class="mobile-pane-bar px-3 py-2 border-b border-line bg-shell shrink-0">
+        <button
+          type="button"
+          class="btn btn--ghost btn--compact target-min"
+          data-testid="metadata-back-to-list"
+          aria-label="Back to tracks"
+          @click="narrowDetailOpen = false"
+        >
+          <AppIcon :name="ICONS.nav.wizardBack" size="sm" />
+          <span>Tracks</span>
+        </button>
+      </div>
 
       <!-- Auto-Fix Tools Panel (Collapsible) -->
       <Transition name="slide-down">
@@ -262,7 +278,7 @@
             <span class="material-symbols-outlined text-ink-3">expand_less</span>
           </button>
 
-          <div class="fluid-card-pad grid grid-cols-2 gap-3">
+          <div class="autofix-grid fluid-card-pad grid grid-cols-2 gap-3">
             <!-- MusicBrainz Lookup -->
             <div class="fix-tool-card fluid-card-pad rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
@@ -393,7 +409,7 @@
             </div>
 
             <!-- Fix Common Issues (full width) -->
-            <div class="fix-tool-card col-span-2 fluid-card-pad rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card autofix-span-full col-span-2 fluid-card-pad rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">build</span>
@@ -511,9 +527,9 @@
       <div v-else class="flex-1 overflow-y-auto custom-scrollbar">
         <div class="p-6">
           <!-- Album Art -->
-          <div class="flex items-start gap-6 mb-6">
+          <div class="metadata-hero flex items-start gap-6 mb-6">
             <div class="album-art-picker relative group">
-              <div class="w-48 h-48 rounded-xl bg-lowest border border-line/60 overflow-hidden">
+              <div class="metadata-hero__cover w-48 h-48 rounded-xl bg-lowest border border-line/60 overflow-hidden">
                 <img v-if="currentTrack?.coverUrl" :src="currentTrack.coverUrl" :alt="currentTrack.album" class="w-full h-full object-cover">
                 <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                   <span class="material-symbols-outlined text-6xl text-ink-3">album</span>
@@ -1651,6 +1667,7 @@ const selectedTracks = browser.selection.selectedIds
 // UI State - Modals
 const showQualityReport = ref(false)
 const showAutoFixPanel = ref(false)
+const narrowDetailOpen = ref(false)
 const showComparison = ref(false)
 const showAutoFix = ref(false)
 const showArtPicker = ref(false)
@@ -2919,7 +2936,6 @@ const trackSources = ref<TrackSourceAvailability[]>([])
 // Watch for track selection to populate form
 watch(currentTrack, async (track) => {
   if (!track) {
-    formTrackId = null
     trackSources.value = []
     return
   }
@@ -2998,6 +3014,7 @@ const batchFields = reactive({
 // externos se conservan porque el template los consume.
 function selectTrack(track: MetadataTrack) {
   browser.selection.selectOnly(track.id)
+  narrowDetailOpen.value = true
 }
 
 function toggleTrackSelection(trackId: number) {
@@ -3032,6 +3049,8 @@ function handleCheckboxClick(trackId: number, event: MouseEvent) {
 
 function clearSelection() {
   browser.selection.clear()
+  formTrackId = null
+  narrowDetailOpen.value = false
 }
 
 function selectAll() {
@@ -3805,5 +3824,91 @@ function notifyComparisonHint() {
 /* Track row hover */
 .track-row:hover .metadata-score {
   transform: scale(1.1);
+}
+
+/* X-46: stack on tablet widths and switch to two-step list/editor on narrow panes. */
+.mobile-pane-bar,
+.mobile-batch-edit {
+  display: none;
+}
+
+@container page-content (min-width: 641px) and (max-width: 840px) {
+  .metadata-split {
+    flex-direction: column;
+  }
+
+  .track-selector {
+    width: 100%;
+    flex: 0 0 42%;
+    min-height: 180px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .metadata-editor {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+}
+
+@container page-content (max-width: 640px) {
+  .metadata-split {
+    flex-direction: column;
+  }
+
+  .metadata-split[data-detail-open="false"] .track-selector {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+    border-right: 0;
+  }
+
+  .metadata-split[data-detail-open="false"] .metadata-editor {
+    display: none;
+  }
+
+  .metadata-split[data-detail-open="true"] .track-selector {
+    display: none;
+  }
+
+  .metadata-split[data-detail-open="true"] .metadata-editor {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+
+  .mobile-pane-bar {
+    display: flex;
+    align-items: center;
+  }
+
+  .mobile-batch-edit {
+    display: inline-flex;
+  }
+
+  .metadata-hero {
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .metadata-hero__cover {
+    width: 7rem;
+    height: 7rem;
+  }
+
+  .autofix-panel {
+    max-height: 55%;
+    overflow-y: auto;
+  }
+
+  .autofix-grid,
+  .editor-form .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .autofix-span-full {
+    grid-column: auto;
+  }
 }
 </style>

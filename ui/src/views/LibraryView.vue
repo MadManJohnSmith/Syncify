@@ -936,7 +936,7 @@
         <!-- Header Row -->
         <div class="track-list flex items-center gap-2 px-3 h-10 border border-line text-[10px] font-semibold text-ink-3 uppercase tracking-[0.1em] shrink-0 bg-elevated rounded-t-[12px] sticky top-0 z-10 select-none">
           <!-- Selection Checkbox: «todo el filtro», no solo la página cargada -->
-          <div class="w-10 text-center shrink-0">
+          <div class="library-check-col w-10 text-center shrink-0">
             <input
               type="checkbox"
               :checked="allMatchingSelected"
@@ -988,7 +988,7 @@
           </template>
 
           <!-- Actions Header spacer -->
-          <div class="w-44 shrink-0 text-right pr-1">Actions</div>
+          <div class="library-actions-col w-44 shrink-0 text-right pr-1">Actions</div>
         </div>
 
         <!-- Scrollable List (Virtual Scroller for 23,000+ Items - PR-02) -->
@@ -1012,7 +1012,7 @@
                 :style="{ height: rowHeight + 'px' }"
                 :class="[
                   'track-row flex items-center gap-2 px-3 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
-                  density === 'compact' ? 'py-1' : 'py-2',
+                  density === 'compact' ? 'py-0.5' : 'py-2',
                   isCurrentTrack(track.id) ? 'border-l-4 border-l-accent' : '',
                   isTrackSelected(track.id) ? '' : 'hover:bg-elevated',
                   trackRowBackground({
@@ -1024,7 +1024,7 @@
                 ]"
               >
                 <!-- Checkbox Cell -->
-                <div class="track-cell w-10 flex justify-center shrink-0">
+                <div class="library-check-col track-cell w-10 flex justify-center shrink-0">
                   <input type="checkbox" :checked="isTrackSelected(track.id)" @click.stop="handleCheckboxClick(track.id, $event)" :aria-label="`Select ${track.title}`" class="rounded-[4px] text-accent focus:ring-accent bg-surface border-line-strong cursor-pointer">
                 </div>
 
@@ -1041,19 +1041,25 @@
                   </div>
 
               <!-- Title (Artwork + Title + Artist + Album) -->
-              <div v-else-if="col.id === 'title'" :class="['track-cell flex-1 min-w-[200px] min-w-0 flex items-center gap-3', col.hideBreakpoint || '']">
+              <div v-else-if="col.id === 'title'" :class="['track-cell flex-1 min-w-0 flex items-center gap-3', col.hideBreakpoint || '']">
                 <TrackCover
                   :src="track.coverUrl"
                   :item-id="track.id"
                   :alt="track.album || track.title"
-                  :size-class="density === 'compact' ? 'h-8 w-8 rounded-[8px] border border-line' : 'h-9 w-9 rounded-[8px] border border-line'"
+                  :size-class="density === 'compact' ? 'h-7 w-7 rounded-[8px] border border-line' : 'h-9 w-9 rounded-[8px] border border-line'"
                 />
-                <div class="flex flex-col gap-0.5 overflow-hidden min-w-0">
-                  <span class="font-medium text-ink truncate text-sm group-hover:text-accent transition-colors">{{ track.title }}</span>
+                <div :class="density === 'compact' ? 'flex flex-row items-center gap-2 overflow-hidden min-w-0 flex-1' : 'flex flex-col gap-0.5 overflow-hidden min-w-0'">
+                  <span
+                    :class="[
+                      'font-medium text-ink truncate text-sm group-hover:text-accent transition-colors',
+                      density === 'compact' ? 'shrink-0 max-w-[55%]' : '',
+                    ]"
+                    :title="track.title"
+                  >{{ track.title }}</span>
                   <!-- #491: la fila virtual mide ROW_HEIGHT (dos líneas); «Known origins»
                        vive en track-actions para no desbordar sobre la vecina. -->
-                  <div class="flex items-center gap-2 text-xs text-ink-2 min-w-0">
-                    <span class="truncate">{{ track.artist }} · {{ track.album }}</span>
+                  <div :class="['flex items-center gap-2 text-xs text-ink-2 min-w-0', density === 'compact' ? 'flex-1' : '']">
+                    <span class="truncate" :title="`${track.artist} · ${track.album}`">{{ track.artist }} · {{ track.album }}</span>
                     <span v-if="track.bpm" class="px-2 py-0.5 text-[9px] font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums" :title="'BPM: ' + Math.round(track.bpm)">{{ Math.round(track.bpm) }} BPM</span>
                     <!-- L09 (#457/#466): badge bajo `only`/`include`; en el
                          defecto `exclude` la cuarentena no se lista. -->
@@ -1175,7 +1181,7 @@
             <!-- Actions Cell -->
             <!-- S194: fixed row actions (always visible, dimmed when idle) —
                  the hover-only floating buttons rendered unreliably. -->
-            <div class="track-cell track-actions w-44 shrink-0 flex justify-end items-center gap-0.5">
+            <div class="library-actions-col track-cell track-actions w-44 shrink-0 flex justify-end items-center gap-0.5">
               <button
                 type="button"
                 class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors"
@@ -1183,20 +1189,20 @@
                 title="Known origins"
                 @click.stop="provenanceTrack = track"
               ><span class="material-symbols-outlined text-[18px]" aria-hidden="true">account_tree</span></button>
-              <button @click.stop="openTrackDetail(track.id)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors" title="Track detail" :aria-label="`Track detail for ${track.title}`" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">right_panel_open</span></button>
+              <button @click.stop="openTrackDetail(track.id)" class="library-action-extra w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors" title="Track detail" :aria-label="`Track detail for ${track.title}`" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">right_panel_open</span></button>
               <button
                 @click.stop="handleToggleFavorite(track)"
                 :aria-pressed="!!track.isFavorite"
                 :aria-label="track.isFavorite ? `Remove ${track.title} from favorites` : `Add ${track.title} to favorites`"
                 :class="[
-                  'w-8 h-8 flex items-center justify-center rounded-[8px] transition-colors hover:bg-elevated',
+                  'library-action-extra w-8 h-8 flex items-center justify-center rounded-[8px] transition-colors hover:bg-elevated',
                   track.isFavorite ? 'text-heart' : 'text-ink-3 hover:text-heart'
                 ]"
                 :title="track.isFavorite ? 'Remove from favorites' : 'Add to favorites'"
               >
                 <span :class="['material-symbols-outlined text-[18px]', track.isFavorite ? 'material-symbols-filled' : '']" aria-hidden="true">favorite</span>
               </button>
-              <button v-if="track.downloadStatus !== 'downloaded'" @click.stop="handleDownload(track)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors" title="Download" :aria-label="`Download ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span></button>
+              <button v-if="track.downloadStatus !== 'downloaded'" @click.stop="handleDownload(track)" class="library-action-extra w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors" title="Download" :aria-label="`Download ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span></button>
               <button @click.stop="openContextMenu($event, track)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-ink hover:bg-elevated transition-colors" title="More options" :aria-label="`More options for ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span></button>
             </div>
           </div>
@@ -1388,12 +1394,15 @@
                     :src="row.track.coverUrl"
                     :item-id="row.track.id"
                     :alt="row.track.album || row.track.title"
-                    size-class="w-10 h-10"
+                    :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
                     rounded="rounded"
                   />
-                  <div class="flex-1 min-w-0">
-                    <p class="text-sm font-medium text-ink truncate">{{ row.track.title }}</p>
-                    <p class="text-xs text-ink-2 truncate">{{ row.track.artist }} · {{ row.track.album }}</p>
+                  <div :class="density === 'compact' ? 'flex-1 min-w-0 flex items-center gap-2 overflow-hidden' : 'flex-1 min-w-0'">
+                    <p
+                      :class="['text-sm font-medium text-ink truncate', density === 'compact' ? 'shrink-0 max-w-[55%]' : '']"
+                      :title="row.track.title"
+                    >{{ row.track.title }}</p>
+                    <p class="text-xs text-ink-2 truncate" :title="`${row.track.artist} · ${row.track.album}`">{{ row.track.artist }} · {{ row.track.album }}</p>
                   </div>
                   <span
                     class="shrink-0"
@@ -2107,14 +2116,14 @@ interface ColumnDef {
 }
 
 const DEFAULT_COLUMNS: ColumnDef[] = [
-  { id: 'index', label: '#', widthClass: 'w-10', align: 'center' },
-  { id: 'title', label: 'Title', widthClass: 'flex-1 min-w-[200px]', align: 'left' },
-  { id: 'time', label: 'Time', widthClass: 'w-14', align: 'right' },
-  { id: 'services', label: 'Services', widthClass: 'w-28', align: 'center', hideBreakpoint: 'hidden xl:flex' },
-  { id: 'meta', label: 'Meta', widthClass: 'w-14', align: 'center', hideBreakpoint: 'hidden xl:flex' },
-  { id: 'lyrics', label: 'Lyrics', widthClass: 'w-14', align: 'center', hideBreakpoint: 'hidden xl:flex' },
-  { id: 'dl', label: 'DL', widthClass: 'w-14', align: 'center', hideBreakpoint: 'hidden lg:flex' },
-  { id: 'quality', label: 'Quality', widthClass: 'w-20', align: 'center', hideBreakpoint: 'hidden lg:flex' },
+  { id: 'index', label: '#', widthClass: 'w-10', align: 'center', hideBreakpoint: 'library-col--index' },
+  { id: 'title', label: 'Title', widthClass: 'flex-1 min-w-0', align: 'left' },
+  { id: 'time', label: 'Time', widthClass: 'w-14', align: 'right', hideBreakpoint: 'library-col--time' },
+  { id: 'services', label: 'Services', widthClass: 'w-28', align: 'center', hideBreakpoint: 'library-col--services' },
+  { id: 'meta', label: 'Meta', widthClass: 'w-14', align: 'center', hideBreakpoint: 'library-col--meta' },
+  { id: 'lyrics', label: 'Lyrics', widthClass: 'w-14', align: 'center', hideBreakpoint: 'library-col--lyrics' },
+  { id: 'dl', label: 'DL', widthClass: 'w-14', align: 'center', hideBreakpoint: 'library-col--dl' },
+  { id: 'quality', label: 'Quality', widthClass: 'w-20', align: 'center', hideBreakpoint: 'library-col--quality' },
 ]
 
 const columns = ref<ColumnDef[]>([...DEFAULT_COLUMNS])
@@ -4951,6 +4960,53 @@ onUnmounted(() => {
 .filter-pills,
 .library-state-tray {
   flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* X-42/X-49: track columns respond to #page-content width, not window width. */
+@container page-content (max-width: 1000px) {
+  .library-col--services,
+  .library-col--meta,
+  .library-col--lyrics {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 859px) {
+  .library-col--dl,
+  .library-col--quality {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 599px) {
+  .library-col--index,
+  .library-col--time,
+  .library-action-extra {
+    display: none;
+  }
+
+  .library-actions-col {
+    width: 4.25rem;
+  }
+
+  .library-check-col {
+    width: 2rem;
+  }
+
+  .track-list,
+  .track-row {
+    padding-inline: var(--space-2);
+  }
+}
+
+@media (max-width: 639px) {
+  .batch-bar {
+    inset-inline: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    flex-wrap: wrap;
+  }
 }
 
 .library-filters-panel {

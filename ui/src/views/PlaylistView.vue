@@ -59,7 +59,7 @@
         </template>
       </FilterBar>
     </div>
-    <div class="playlist-view page-body flex flex-1 min-h-0 fluid-gap">
+    <div class="playlist-view page-body flex flex-1 min-h-0 fluid-gap" :data-has-selection="selectedPlaylist ? 'true' : 'false'">
     <!-- Playlist Sidebar (30%) -->
     <div class="playlist-sidebar w-80 shrink-0 rounded-xl border border-line flex flex-col bg-surface overflow-hidden">
       <!-- #410: conflictos de playlist pendientes de revisión -->
@@ -315,6 +315,18 @@
            conflicto y las insignias de servicio siguen aquí. -->
       <div v-else class="playlist-header px-4 py-3 border-b border-line bg-lowest/40">
         <div class="flex flex-wrap gap-x-4 gap-y-3 items-center">
+          <!-- X-44: narrow-width back step to the playlist list -->
+          <button
+            type="button"
+            class="playlist-mobile-back btn btn--ghost btn--compact target-min shrink-0"
+            data-testid="playlist-back-to-list"
+            aria-label="Back to playlists"
+            @click="leaveSelectedPlaylist"
+          >
+            <AppIcon :name="ICONS.nav.wizardBack" size="sm" />
+            <span>Playlists</span>
+          </button>
+
           <!-- Cover Art -->
           <div class="relative group shrink-0">
             <PlaylistCover
@@ -329,7 +341,7 @@
           </div>
 
           <!-- Playlist Info -->
-          <div class="flex-1 min-w-[14rem]">
+          <div class="flex-1 min-w-[min(14rem,100%)]">
             <div class="flex items-center gap-2 min-w-0">
               <h2
                 v-if="!isEditingName"
@@ -704,16 +716,16 @@
       <!-- Track List -->
       <div v-if="selectedPlaylist" class="flex-1 min-h-0 flex flex-col">
         <!-- Track Table Header -->
-        <div class="shrink-0 bg-lowest/60 border-b border-line px-4 py-2 flex items-center text-label-sm font-semibold text-ink-3 uppercase tracking-wider">
-          <div class="w-10">#</div>
-          <div class="w-12"></div>
-          <div class="flex-1">Title</div>
-          <div class="w-40">Album</div>
-          <div class="w-32">Added</div>
-          <div class="w-10"></div>
+        <div class="pl-track-header shrink-0 bg-lowest/60 border-b border-line px-4 py-2 flex items-center text-label-sm font-semibold text-ink-3 uppercase tracking-wider">
+          <div class="pl-col-index w-10">#</div>
+          <div class="pl-col-art w-12"></div>
+          <div class="flex-1 min-w-0">Title</div>
+          <div class="pl-col-album w-40">Album</div>
+          <div class="pl-col-added w-32">Added</div>
+          <div class="pl-col-dl w-10"></div>
           <div class="w-8"></div>
-          <div class="w-20 text-right">Duration</div>
-          <div class="w-10"></div>
+          <div class="pl-col-duration w-20 text-right">Duration</div>
+          <div class="pl-col-actions w-10"></div>
         </div>
 
         <div
@@ -762,15 +774,15 @@
                   @contextmenu.prevent="trackMenuAt = { x: $event.clientX, y: $event.clientY, track }"
                 >
                   <!-- Index / Play -->
-                  <div class="w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
-                  <div class="w-10 hidden group-hover:block">
+                  <div class="pl-col-index pl-row-index w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
+                  <div class="pl-col-index pl-row-play w-10 hidden group-hover:block">
                     <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playTrack(track)">
                       <AppIcon :name="ICONS.media.play" size="sm" />
                     </button>
                   </div>
 
                   <!-- Album Art -->
-                  <div class="w-12 pr-3">
+                  <div class="pl-col-art w-12 pr-3">
                     <TrackCover
                       :src="track.albumArt"
                       :item-id="track.id"
@@ -795,14 +807,14 @@
                   </div>
 
                   <!-- Album -->
-                  <div class="w-40 text-sm text-ink-2 truncate">{{ track.album }}</div>
+                  <div class="pl-col-album w-40 text-sm text-ink-2 truncate">{{ track.album }}</div>
 
                   <!-- Added Date -->
-                  <div class="w-32 text-xs text-ink-2 tabular-nums">{{ track.addedDate }}</div>
+                  <div class="pl-col-added w-32 text-xs text-ink-2 tabular-nums">{{ track.addedDate }}</div>
 
                   <!-- Download status -->
                   <div
-                    class="w-10 flex justify-center"
+                    class="pl-col-dl w-10 flex justify-center"
                     :data-download-status="track.download_status"
                     data-testid="playlist-track-download-status"
                   >
@@ -826,10 +838,10 @@
                   </div>
 
                   <!-- Duration -->
-                  <div class="w-20 text-right font-mono text-xs text-ink-2 tabular-nums">{{ track.duration }}</div>
+                  <div class="pl-col-duration w-20 text-right font-mono text-xs text-ink-2 tabular-nums">{{ track.duration }}</div>
 
                   <!-- Actions (S194: fixed, always visible) -->
-                  <div class="w-10 flex justify-end">
+                  <div class="pl-col-actions w-10 flex justify-end">
                     <button v-if="canMutateSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min p-1 text-error hover:bg-error/10" :aria-label="`Remove ${track.title} from playlist`" title="Remove from playlist" @click.stop="removeTrack(track)">
                       <AppIcon :name="ICONS.action.remove" size="md" />
                     </button>
@@ -1610,6 +1622,17 @@ async function fetchPlaylistPage(playlistId: number, offset: number, limit: numb
   return libraryApi.getPlaylistTracks(playlistId, offset, limit)
 }
 
+function leaveSelectedPlaylist() {
+  playlistLoadSeq += 1
+  refreshAfterLoad = false
+  isLoading.value = false
+  isLoadingMore.value = false
+  isEditingName.value = false
+  isEditingDescription.value = false
+  cancelPendingPlaylistPlayback()
+  selectedPlaylist.value = null
+}
+
 async function selectPlaylist(playlist: any) {
   const seq = ++playlistLoadSeq
   refreshAfterLoad = false
@@ -2347,7 +2370,9 @@ function cancelEditDescription() {
 }
 
 function applyUpdatedPlaylist(updated: Playlist) {
-  selectedPlaylist.value = { ...selectedPlaylist.value, ...updated }
+  if (selectedPlaylist.value?.id === updated.id) {
+    selectedPlaylist.value = { ...selectedPlaylist.value, ...updated }
+  }
   const index = playlists.value.findIndex(p => p.id === updated.id)
   if (index >= 0) playlists.value[index] = { ...playlists.value[index], ...updated }
 }
@@ -3207,5 +3232,96 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background-color: rgba(155, 155, 155, 0.5);
+}
+
+/* X-44: narrow-width master/detail flow and progressive column hiding. */
+.playlist-mobile-back {
+  display: none;
+}
+
+@container page-content (max-width: 940px) {
+  .pl-col-added {
+    display: none;
+  }
+}
+
+@container page-content (min-width: 721px) and (max-width: 940px) {
+  .playlist-sidebar {
+    width: 15rem;
+  }
+}
+
+@container page-content (max-width: 860px) {
+  .pl-col-album {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 720px) {
+  .playlist-view {
+    flex-direction: column;
+  }
+
+  .playlist-view[data-has-selection="false"] .playlist-sidebar {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+
+  .playlist-view[data-has-selection="false"] .playlist-contents {
+    display: none;
+  }
+
+  .playlist-view[data-has-selection="true"] .playlist-sidebar {
+    display: none;
+  }
+
+  .playlist-view[data-has-selection="true"] .playlist-contents {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+
+  .playlist-mobile-back {
+    display: inline-flex;
+  }
+}
+
+@container page-content (max-width: 560px) {
+  .pl-col-dl,
+  .pl-col-duration {
+    display: none;
+  }
+
+  .pl-col-art {
+    width: 2.75rem;
+    padding-right: 0.5rem;
+  }
+
+  .pl-track-header,
+  .track-row {
+    padding-inline: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .pl-row-index {
+    display: none;
+  }
+
+  .pl-row-play {
+    display: flex;
+    align-items: center;
+  }
+}
+
+@media (hover: none) {
+  .pl-row-index {
+    display: none;
+  }
+
+  .pl-row-play {
+    display: flex;
+    align-items: center;
+  }
 }
 </style>

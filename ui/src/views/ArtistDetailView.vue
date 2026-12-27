@@ -2,7 +2,7 @@
   <div class="h-full flex flex-col bg-base overflow-hidden">
     <!-- Header with back navigation -->
     <div class="page-top">
-      <header class="flex items-center gap-4 rounded-lg border border-line bg-surface fluid-card-pad">
+      <header class="flex flex-wrap items-center gap-4 rounded-lg border border-line bg-surface fluid-card-pad">
         <button
           type="button"
           class="btn btn--ghost btn--compact target-min p-2"
@@ -70,14 +70,15 @@
       </div>
 
       <!-- Artist content -->
-      <div v-else-if="artist" class="flex-1 min-h-0 flex flex-col">
-        <div class="page-gutter pt-(--density-gutter) space-y-(--density-gutter) shrink-0">
+      <div v-else-if="artist" class="artist-detail-body flex-1 min-h-0 flex flex-col">
+        <div class="artist-hero-wrap page-gutter pt-(--density-gutter) space-y-(--density-gutter) shrink-0">
           <!-- Artist header -->
-          <div ref="headerEl" class="flex gap-6">
+          <div ref="headerEl" class="artist-hero flex gap-6">
             <TrackCover
               :src="artist.image_url"
               :item-id="artist.id"
               :alt="artist.name"
+              class="artist-hero__cover"
               size-class="w-48 h-48"
               rounded="rounded-full shadow-lg"
               icon="person"
@@ -159,7 +160,7 @@
             <EmptyState :icon="ICONS.media.album" title="No albums found for this artist" />
           </div>
 
-          <div v-else-if="artist.albums?.length" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
+          <div v-else-if="artist.albums?.length" class="artist-albums-grid fluid-gap">
             <div
               v-for="album in artist.albums"
               :key="album.id"
@@ -196,7 +197,7 @@
           </p>
           <template v-if="missingReleases.length > 0">
             <h3 class="mt-6 mb-3 text-lg font-semibold text-ink">Not in your library ({{ missingReleases.length }})</h3>
-            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
+            <div class="artist-albums-grid fluid-gap">
               <div
                 v-for="release in missingReleases"
                 :key="`${release.service}:${release.serviceAlbumId}`"
@@ -276,7 +277,7 @@
                 <span v-if="track.album_artist"> · {{ track.album_artist }}</span>
               </p>
             </div>
-            <span v-if="track.role" class="text-xs text-ink-2 capitalize w-20 shrink-0">{{ track.role }}</span>
+            <span v-if="track.role" class="artist-appears__role text-xs text-ink-2 capitalize w-20 shrink-0">{{ track.role }}</span>
             <FavoriteButton :id="track.id" :name="track.title" size="sm" />
             <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
           </div>
@@ -322,13 +323,13 @@
                   :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
                   :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   :style="{ height: trackRowHeight + 'px' }"
-                  class="page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
+                  class="artist-row page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
                 >
-                  <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</span>
+                  <span class="artist-row__num w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</span>
                   <!-- C-41: reproducir desde esta fila. -->
                   <button
                     type="button"
-                    class="hidden group-hover:inline-flex group-focus-within:inline-flex w-8 justify-center text-ink-2 hover:text-accent-ink"
+                    class="artist-row__play hidden group-hover:inline-flex group-focus-within:inline-flex w-8 justify-center text-ink-2 hover:text-accent-ink"
                     :aria-label="`Play ${track.title}`"
                     title="Play from here"
                     data-testid="artist-track-play"
@@ -353,7 +354,7 @@
                       > · feat. {{ track.collaborators.join(', ') }}</span>
                     </p>
                   </div>
-                  <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="artist-track-sources">
+                  <div class="artist-row__sources flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="artist-track-sources">
                     <AppBadge
                       v-for="source in track.sources"
                       :key="source.serviceId"
@@ -361,7 +362,7 @@
                     >{{ source.serviceName }}</AppBadge>
                   </div>
                   <FavoriteButton :id="track.id" :name="track.title" size="sm" />
-                  <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs) }}</span>
+                  <span class="artist-row__duration text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs) }}</span>
                   <button
                     type="button"
                     class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
@@ -925,3 +926,88 @@ function onArtistTabKeydown(event: KeyboardEvent): void {
   target?.focus()
 }
 </script>
+
+<style scoped>
+/* X-48: responsive artist hero, discography grid, and track rows on #page-content width. */
+.artist-albums-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@container page-content (max-width: 1039px) {
+  .artist-albums-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 779px) {
+  .artist-albums-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 720px) {
+  .artist-row__sources,
+  .artist-appears__role {
+    display: none;
+  }
+}
+
+@container page-content (max-width: 640px) {
+  .artist-detail-body {
+    overflow-y: auto;
+  }
+
+  .artist-hero {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .artist-hero__cover {
+    width: 4.5rem;
+    height: 4.5rem;
+  }
+
+  .artist-hero h2 {
+    font-size: var(--type-headline);
+    margin-bottom: var(--space-1);
+  }
+
+  [data-testid="artist-tracks-scroll"] {
+    min-height: 260px;
+  }
+}
+
+@container page-content (max-width: 559px) {
+  .artist-albums-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 520px) {
+  .artist-row {
+    gap: var(--space-2);
+    padding-inline: var(--space-3);
+  }
+
+  .artist-row__duration,
+  .artist-row__num {
+    display: none;
+  }
+
+  .artist-row__play {
+    display: inline-flex;
+  }
+}
+
+@media (hover: none) {
+  .artist-row__num {
+    display: none;
+  }
+
+  .artist-row__play {
+    display: inline-flex;
+  }
+}
+</style>
