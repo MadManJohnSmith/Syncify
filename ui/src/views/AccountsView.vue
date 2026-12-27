@@ -558,7 +558,7 @@
                   v-model="importUrl"
                   type="text"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
-                  class="w-full px-4 py-3 bg-lowest border border-line rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
+                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
                   :disabled="importUrlLoading"
                   @keyup.enter="handleImportUrl"
                 >
@@ -701,7 +701,7 @@
           
           <!-- Add Path Button -->
           <div class="p-4 bg-lowest/60 border-t border-line space-y-3">
-            <button @click="showScanDialog = true" class="w-full py-4 border-2 border-dashed border-line rounded-xl text-ink-2 hover:border-accent hover:text-accent hover:bg-accent-soft transition-colors flex items-center justify-center gap-2 text-sm font-medium">
+            <button @click="showScanDialog = true" class="w-full py-4 border-2 border-dashed border-line-control rounded-xl text-ink-2 hover:border-accent hover:text-accent hover:bg-accent-soft transition-colors flex items-center justify-center gap-2 text-sm font-medium">
               <span class="material-symbols-outlined text-[20px]">add</span>
               Add Library Path
             </button>
@@ -839,7 +839,7 @@
                             v-model="renameAccountValue"
                             type="text"
                             maxlength="128"
-                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line bg-surface text-ink text-xs focus:outline-none focus:border-accent"
+                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus:outline-none focus:border-accent"
                             placeholder="Account name"
                             :data-testid="`account-rename-input-${acct.id}`"
                             @keyup.enter="saveAccountRename(acct.id)"
@@ -907,7 +907,7 @@
                             <select
                               v-if="!scopedSyncs[acct.id]"
                               :value="''"
-                              class="min-h-8 px-2 py-1 rounded border border-line bg-transparent text-accent font-medium"
+                              class="min-h-8 px-2 py-1 rounded border border-line-control bg-transparent text-accent font-medium"
                               title="Sync this account, or only one of its collections"
                               :data-testid="`sync-scope-select-${acct.id}`"
                               @change="onSyncScopeSelected(acct, $event)"
@@ -1165,7 +1165,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">favorite</span>
                         <span class="text-sm font-medium text-ink-2">Favorite tracks</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_tracks" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
+                      <input type="checkbox" v-model="servicePreferencesData.favorite_tracks" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1173,7 +1173,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">album</span>
                         <span class="text-sm font-medium text-ink-2">Favorite albums</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_albums" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
+                      <input type="checkbox" v-model="servicePreferencesData.favorite_albums" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1181,7 +1181,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">person</span>
                         <span class="text-sm font-medium text-ink-2">Favorite artists</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_artists" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
+                      <input type="checkbox" v-model="servicePreferencesData.favorite_artists" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1189,7 +1189,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">queue_music</span>
                         <span class="text-sm font-medium text-ink-2">Playlists</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.playlists" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
+                      <input type="checkbox" v-model="servicePreferencesData.playlists" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1197,7 +1197,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">shopping_bag</span>
                         <span class="text-sm font-medium text-ink-2">Purchases</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.purchases" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
+                      <input type="checkbox" v-model="servicePreferencesData.purchases" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1205,7 +1205,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">history</span>
                         <span class="text-sm font-medium text-ink-2">History / Library tracks</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.library_history" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
+                      <input type="checkbox" v-model="servicePreferencesData.library_history" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1213,7 +1213,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">visibility</span>
                         <span class="text-sm font-medium text-ink-2">Appearances</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.include_appearances" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
+                      <input type="checkbox" v-model="servicePreferencesData.include_appearances" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
                   </div>
                 </div>
@@ -1608,7 +1608,6 @@ import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter } from 'vue-router'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useWebviewLoginSession, safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
@@ -1634,6 +1633,7 @@ import { useGlobalTasks, formatServiceName } from '@/composables/useGlobalTasks'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, SERVICE_ICON_SYMBOLS, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
 import SpotifyApiConfigCard from '@/components/SpotifyApiConfigCard.vue'
 import AccountSyncProfile from '@/components/AccountSyncProfile.vue'
@@ -1641,7 +1641,6 @@ import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import { syncProfileApi } from '@/api/syncProfile'
 import { libraryRootsApi, type LibraryRoot } from '@/api/libraryRoots'
 
-const router = useRouter()
 const toast = useToast()
 const eventBus = useEventBus()
 
@@ -3607,15 +3606,41 @@ async function loadEnrichmentStatus(): Promise<void> {
   }
 }
 
-onMounted(async () => {
-  void loadEnrichmentStatus()
-  await fetchData()
-  await loadLibraryPaths()
+let initialFetchPromise: Promise<void> | null = null
+let accountsViewMounted = false
 
-  // D-27: «Reconnect» de Descargas llega con el servicio que hay que arreglar.
-  const wanted = router?.currentRoute?.value?.query?.service
-  const linked = services.value.find(service => service.id === wanted)
-  if (linked) void openServiceSettings(linked)
+async function consumeServiceQuery(rawService: string): Promise<boolean> {
+  const normalized = rawService.trim().toLowerCase()
+  if (!normalized) return false
+
+  if (services.value.length === 0) {
+    await (initialFetchPromise ?? fetchData())
+  }
+  if (!accountsViewMounted) return false
+
+  const matched = services.value.find(service => service.id.toLowerCase() === normalized)
+  if (!matched) return false
+
+  activeSection.value = 'services'
+  selectedServiceId.value = matched.id
+  await nextTick()
+  if (!accountsViewMounted) return false
+
+  const card = document.querySelector<HTMLElement>(`[data-testid="service-card-${matched.id}"]`)
+  card?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+  return true
+}
+
+onBeforeUnmount(() => {
+  accountsViewMounted = false
+})
+
+onMounted(async () => {
+  accountsViewMounted = true
+  void loadEnrichmentStatus()
+  initialFetchPromise = fetchData()
+  await initialFetchPromise
+  await loadLibraryPaths()
 
   // S196: rehydrate the backend Spotify credential cache on every view mount
   // so a packaged app (no .env) can connect right after configuring the UI.
@@ -3797,6 +3822,8 @@ onMounted(async () => {
   await eventBus.on(TauriEvents.SYNC_RUN_FINISHED, onSyncRunTerminal)
   await eventBus.on(TauriEvents.SYNC_RUN_ERROR, onSyncRunTerminal)
 })
+
+useRouteQuery('service', consumeServiceQuery, { consume: true })
 </script>
 
 <style scoped>

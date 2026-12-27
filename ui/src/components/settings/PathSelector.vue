@@ -2,12 +2,18 @@
   <div class="space-y-2">
     <div class="flex items-center justify-between">
       <label class="block text-sm font-medium text-ink">{{ label }}</label>
-      <span v-if="isValidating" class="text-xs text-ink-2 flex items-center gap-1" data-testid="path-validating">
-        <span class="material-symbols-outlined text-[14px] animate-spin">sync</span>
-        Validating...
+      <span role="status" aria-live="polite" aria-atomic="true" data-testid="path-status-live">
+        <span v-if="isValidating" class="text-xs text-ink-2 flex items-center gap-1" data-testid="path-validating">
+          <span class="material-symbols-outlined text-[14px] animate-spin" aria-hidden="true">sync</span>
+          Validating...
+        </span>
+        <span v-else-if="validationStatus && validationStatus.valid" class="text-xs flex items-center gap-1 text-ok" data-testid="path-status">
+          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check_circle</span>
+          {{ validationStatus.message }}
+        </span>
       </span>
-      <span v-else-if="validationStatus" :class="['text-xs flex items-center gap-1', validationStatus.valid ? 'text-ok' : 'text-warn']" data-testid="path-status">
-        <span class="material-symbols-outlined text-[14px]">{{ validationStatus.valid ? 'check_circle' : 'warning' }}</span>
+      <span v-if="!isValidating && validationStatus && !validationStatus.valid" class="text-xs flex items-center gap-1 text-warn" aria-hidden="true" data-testid="path-status">
+        <span class="material-symbols-outlined text-[14px]">warning</span>
         {{ validationStatus.message }}
       </span>
     </div>
@@ -54,11 +60,13 @@
     </div>
 
     <!-- Error / validation feedback message -->
-    <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
-      <span class="material-symbols-outlined text-[14px]">error</span>
-      {{ validationStatus.message }}
-    </p>
-    <p v-else-if="subtitle" class="text-xs text-ink-2">{{ subtitle }}</p>
+    <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="path-error-live">
+      <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
+        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">error</span>
+        {{ validationStatus.message }}
+      </p>
+    </div>
+    <p v-if="!(validationStatus && !validationStatus.valid) && subtitle" class="text-xs text-ink-2">{{ subtitle }}</p>
   </div>
 </template>
 

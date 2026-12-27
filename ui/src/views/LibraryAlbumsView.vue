@@ -330,10 +330,24 @@ const activeFilterCount = computed(
   () => (accountId.value === null ? 0 : 1) + (serviceId.value === null ? 0 : 1) + (coverage.value ? 1 : 0),
 )
 
+const hasActiveFilter = computed(
+  () => appliedText.value.length > 0 || activeFilterCount.value > 0,
+)
+
 function clearFilters(): void {
   accountId.value = null
   serviceId.value = null
   coverage.value = ''
+}
+
+function clearAllFilters(): void {
+  if (textTimer) {
+    clearTimeout(textTimer)
+    textTimer = null
+  }
+  text.value = ''
+  appliedText.value = ''
+  clearFilters()
 }
 
 function reconcileQueryFromRoute(): boolean {
@@ -513,10 +527,12 @@ onDeactivated(() => {
 
     <div v-else-if="isEmpty" class="page-body flex-1 flex items-center justify-center" data-testid="albums-empty">
       <EmptyState
-        :kind="text ? 'filtered' : 'empty'"
-        :icon="text ? undefined : ICONS.media.album"
-        title="No albums to show"
-        hint="No albums with live tracks match this filter."
+        :kind="hasActiveFilter ? 'filtered' : 'empty'"
+        :icon="hasActiveFilter ? undefined : ICONS.media.album"
+        :title="hasActiveFilter ? 'No albums match your filters' : 'No albums in library'"
+        :hint="hasActiveFilter ? 'Try adjusting your search or filters.' : 'Import music from streaming services or scan local files to get started.'"
+        :action-label="hasActiveFilter ? 'Clear filters' : 'Connect Services'"
+        @action="hasActiveFilter ? clearAllFilters() : router.push('/accounts')"
       />
     </div>
 

@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { watch } from 'vue'
 import {
     useGlobalTasks,
     resetGlobalTasks,
+    MAX_FAILED_DOWNLOAD_TASKS,
     formatServiceName,
     parseServiceAndPhase,
     generateTaskId
@@ -309,5 +311,161 @@ describe('S128A: Global Tasks & Sync Progress Suite', () => {
         })
         expect(tasks.value.get('metadata-spotify')?.status).toBe('completed')
         expect(activeTasks.value.length).toBe(0)
+    })
+
+    it('coalesces a burst of non-terminal DOWNLOAD_PROGRESS updates into one tasks.value update per frame while flushing terminal transitions immediately', async () => {
+        const rafCallbacks: FrameRequestCallback[] = []
+        const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+            rafCallbacks.push(cb)
+            return rafCallbacks.length
+        })
+        const cafSpy = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {})
+
+        try {
+            const { tasks, activeTasks, initEventListeners } = useGlobalTasks()
+            initEventListeners()
+
+            // Initial creation applies immediately
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 1,
+                title: 'Track 1',
+                status: 'started',
+                progress_percent: 0,
+            })
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 2,
+                title: 'Track 2',
+                status: 'started',
+                progress_percent: 0,
+            })
+            expect(activeTasks.value).toHaveLength(2)
+
+            let mapReplacements = 0
+            const stopWatch = watch(() => tasks.value, () => {
+                mapReplacements += 1
+            }, { flush: 'sync' })
+
+            // Emit a burst of non-terminal progress ticks within one animation frame
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 1,
+                title: 'Track 1',
+                status: 'downloading',
+                progress_percent: 20,
+            })
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 2,
+                title: 'Track 2',
+                status: 'downloading',
+                progress_percent: 35,
+            })
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 1,
+                title: 'Track 1',
+                status: 'downloading',
+                progress_percent: 60,
+            })
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 2,
+                title: 'Track 2',
+                status: 'downloading',
+                progress_percent: 75,
+            })
+
+            // No map replacement yet before frame flush; only one RAF scheduled
+            expect(mapReplacements).toBe(0)
+            expect(rafCallbacks).toHaveLength(1)
+
+            // Flush animation frame: single map replacement with latest progress for both tracks
+            const cb = rafCallbacks.shift()!
+            cb(16)
+            expect(mapReplacements).toBe(1)
+            expect(tasks.value.get('download-1')?.progress).toBe(60)
+            expect(tasks.value.get('download-2')?.progress).toBe(75)
+
+            // Queue another non-terminal tick then immediately send a terminal completion
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 1,
+                title: 'Track 1',
+                status: 'downloading',
+                progress_percent: 90,
+            })
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: 1,
+                title: 'Track 1',
+                status: 'completed',
+                progress_percent: 100,
+            })
+
+            // Terminal transition flushed immediately without waiting for RAF
+            expect(tasks.value.get('download-1')?.status).toBe('completed')
+            expect(tasks.value.get('download-1')?.progress).toBe(100)
+            expect(activeTasks.value.some(t => t.id === 'download-1')).toBe(false)
+
+            // Flushing any remaining RAF must not revert completed task back to 90%
+            while (rafCallbacks.length > 0) {
+                rafCallbacks.shift()!(32)
+            }
+            expect(tasks.value.get('download-1')?.status).toBe('completed')
+            expect(tasks.value.get('download-1')?.progress).toBe(100)
+
+            stopWatch()
+        } finally {
+            rafSpy.mockRestore()
+            cafSpy.mockRestore()
+        }
+    })
+
+    it('bounds failed download retention to MAX_FAILED_DOWNLOAD_TASKS while preserving requires_auth, sync errors, and clearFailed()', async () => {
+        const { tasks, clearFailed, startSyncTask, failSyncTask, initEventListeners } = useGlobalTasks()
+        initEventListeners()
+
+        // Create a sync failure and an auth-required download failure that must be preserved
+        startSyncTask('qobuz')
+        failSyncTask('qobuz', 'Qobuz timeout', false)
+
+        await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+            queue_id: 9999,
+            title: 'Auth Track',
+            status: 'started',
+            progress_percent: 0,
+        })
+        await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+            queue_id: 9999,
+            title: 'Auth Track',
+            status: 'failed',
+            error: 'RequiresAuth: session expired',
+        })
+
+        // Trigger more failed downloads than MAX_FAILED_DOWNLOAD_TASKS
+        const totalFailures = MAX_FAILED_DOWNLOAD_TASKS + 25
+        for (let i = 1; i <= totalFailures; i += 1) {
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: i,
+                title: `Fail Track ${i}`,
+                status: 'started',
+                progress_percent: 0,
+            })
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, {
+                queue_id: i,
+                title: `Fail Track ${i}`,
+                status: 'failed',
+                error: 'Source unavailable',
+            })
+        }
+
+        const failedDownloads = Array.from(tasks.value.values()).filter(
+            t => t.type === 'download' && t.status === 'failed'
+        )
+        expect(failedDownloads).toHaveLength(MAX_FAILED_DOWNLOAD_TASKS)
+        // Oldest failures evicted; newest failure retained
+        expect(tasks.value.has('download-1')).toBe(false)
+        expect(tasks.value.has(`download-${totalFailures}`)).toBe(true)
+        // requires_auth download and sync failure preserved
+        expect(tasks.value.get('download-9999')?.status).toBe('requires_auth')
+        expect(tasks.value.get('sync-qobuz')?.status).toBe('failed')
+
+        // Manual clearFailed() still clears all failed and requires_auth tasks
+        clearFailed()
+        expect(tasks.value.size).toBe(0)
     })
 })
