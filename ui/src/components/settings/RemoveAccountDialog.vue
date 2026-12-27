@@ -5,6 +5,7 @@
     role="alertdialog"
     size="sm"
     :persistent="busy"
+    :hide-close="busy"
     data-testid="settings-remove-account-dialog"
     @close="emit('cancel')"
   >

@@ -166,6 +166,9 @@ pub struct ArtistTrackRow {
     pub album: Option<String>,
     pub album_id: Option<i64>,
     pub duration_ms: Option<i64>,
+    /// L-49: la pista es explícita.
+    #[serde(default)]
+    pub explicit: bool,
     pub collaborators: Vec<String>,
     pub sources: Vec<ArtistTrackSource>,
 }
@@ -480,6 +483,7 @@ struct ArtistTrackBase {
     album: Option<String>,
     album_id: Option<i64>,
     duration_ms: Option<i64>,
+    explicit: bool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -532,7 +536,8 @@ pub async fn query_library_artist_tracks_inner(
         .map_err(|e| format!("query_library_artist_tracks: error contando: {e}"))?;
 
     let page_sql = format!(
-        "SELECT t.id, t.title, al.title AS album, al.id AS album_id, t.duration_ms \
+        "SELECT t.id, t.title, al.title AS album, al.id AS album_id, t.duration_ms, \
+         COALESCE(t.explicit, 0) <> 0 AS explicit \
          FROM tracks t \
          LEFT JOIN albums al ON al.id = t.album_id \
          WHERE ({live_where}) AND {artist_track} \
@@ -556,6 +561,7 @@ pub async fn query_library_artist_tracks_inner(
             album: row.album,
             album_id: row.album_id,
             duration_ms: row.duration_ms,
+            explicit: row.explicit,
             collaborators: Vec::new(),
             sources: Vec::new(),
         })

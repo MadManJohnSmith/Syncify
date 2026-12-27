@@ -152,3 +152,31 @@ async fn test_multidisc_album_canonical_order_e2e() {
     assert_eq!(album_detail.tracks[6].disc_number, Some(2));
     assert_eq!(album_detail.tracks[6].track_number, Some(1));
 }
+
+/// L-49: `get_album` expone el flag `explicit` de cada pista.
+#[tokio::test]
+async fn test_get_album_exposes_explicit_flag() {
+    let pool = setup_test_db().await;
+    let album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, release_date) VALUES ('Explicit LP', '2024-01-01') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (title, album_id, disc_number, track_number, explicit) VALUES \
+           ('Explicit Cut', ?, 1, 1, 1), \
+           ('Clean Cut', ?, 1, 2, 0)",
+    )
+    .bind(album_id)
+    .bind(album_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let detail = syncify_tauri_lib::commands::library::fetch_album(&pool, album_id)
+        .await
+        .expect("fetch_album should succeed");
+    assert!(detail.tracks[0].explicit);
+    assert!(!detail.tracks[1].explicit);
+}
