@@ -147,6 +147,40 @@
       <p v-else class="text-xs text-ink-2">
         No accounts are scheduled yet.
       </p>
+
+      <div v-if="scheduler && scheduler.templates.length" class="space-y-2 pt-2">
+        <p class="text-xs font-medium text-ink-2">Scheduled Playlist Syncs</p>
+        <ul class="space-y-2">
+          <li
+            v-for="template in scheduler.templates"
+            :key="template.template_id"
+            data-testid="scheduler-template"
+            class="flex items-center justify-between gap-4 p-3 rounded-lg border border-line bg-surface"
+          >
+            <div>
+              <p class="text-sm font-medium text-ink">
+                {{ template.name }}
+              </p>
+              <p class="text-xs text-ink-2">
+                {{ formatServiceName(template.source_service) }} → {{ formatServiceName(template.destination_service) }}
+                <span v-if="template.needs_reauth" data-testid="scheduler-template-reauth" class="text-error"> · reconnect required</span>
+                <span v-else-if="template.consecutive_failures > 0"> · retry {{ template.consecutive_failures }}</span>
+              </p>
+            </div>
+            <div class="text-right">
+              <p class="text-xs text-ink-2">Next run</p>
+              <time
+                data-testid="scheduler-template-next-run"
+                :datetime="template.next_run ?? undefined"
+                :title="template.next_run ?? undefined"
+                class="text-sm font-medium text-ink"
+              >
+                {{ formatNextRun(template.next_run) }}
+              </time>
+            </div>
+          </li>
+        </ul>
+      </div>
     </section>
     </template>
   </div>

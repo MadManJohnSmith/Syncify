@@ -9,6 +9,7 @@ import type {
     MigrationJournalEntry,
     MigrationUndoReport,
     MigrationTemplate,
+    MigrationTemplateScheduleInput,
     MigrationOptions,
     MigrationPreviewResult,
     MigrationDestinationCapability,
@@ -475,15 +476,24 @@ export async function saveMigrationTemplate(
     description: string | null,
     sourceService: string,
     destinationService: string,
-    options: MigrationOptions
+    options: MigrationOptions,
+    schedule?: MigrationTemplateScheduleInput
 ): Promise<number> {
-    return invoke('save_migration_template', {
+    const payload: Record<string, unknown> = {
         name,
         description,
         sourceService,
         destinationService,
-        options
-    });
+        options,
+    };
+    if (schedule) {
+        payload.scheduleEnabled = schedule.schedule_enabled ?? false;
+        payload.scheduleIntervalHours = schedule.schedule_interval_hours ?? null;
+        payload.sourceAccountId = schedule.source_account_id ?? null;
+        payload.destinationAccountId = schedule.destination_account_id ?? null;
+        payload.playlistIds = schedule.playlist_ids ?? null;
+    }
+    return invoke('save_migration_template', payload);
 }
 
 export async function deleteMigrationTemplate(templateId: number): Promise<string> {

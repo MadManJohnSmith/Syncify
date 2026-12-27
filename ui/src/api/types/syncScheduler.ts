@@ -30,10 +30,25 @@ export interface SyncSchedulerAccount {
     consecutive_failures: number;
 }
 
+/** Una plantilla de migración programada con su próximo turno, pausa y fallo. */
+export interface SyncSchedulerTemplate {
+    template_id: number;
+    name: string;
+    source_service: string;
+    destination_service: string;
+    next_run: string | null;
+    paused: boolean;
+    pause_cause: SyncSchedulerPauseCause | null;
+    consecutive_failures: number;
+    last_failure: string | null;
+    needs_reauth: boolean;
+}
+
 /** Estado observable del scheduler tal como lo devuelve el IPC. */
 export interface SyncSchedulerState {
     auto_sync_enabled: boolean;
     paused: boolean;
     pause_cause: SyncSchedulerPauseCause | null;
     accounts: SyncSchedulerAccount[];
+    templates: SyncSchedulerTemplate[];
 }

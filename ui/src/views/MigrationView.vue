@@ -1102,7 +1102,16 @@
           >
             <div class="flex items-start justify-between mb-3">
               <div>
-                <h3 class="font-medium text-ink text-sm">{{ template.name }}</h3>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h3 class="font-medium text-ink text-sm">{{ template.name }}</h3>
+                  <AppBadge
+                    v-if="template.schedule_enabled"
+                    data-testid="template-schedule-badge"
+                    variant="accent"
+                  >
+                    {{ formatTemplateScheduleLabel(template.schedule_interval_hours) }}
+                  </AppBadge>
+                </div>
                 <p class="text-xs text-ink-2 mt-0.5">Updated: {{ parseSqliteUtc(template.updated_at)?.toLocaleDateString() ?? '—' }}</p>
               </div>
               <div class="flex gap-1">
@@ -1424,6 +1433,48 @@
         <div>
           <label class="form-label" for="migration-preset-name">Preset Name</label>
           <input id="migration-preset-name" v-model="newTemplateName" type="text" placeholder="My Migration Preset" class="form-field">
+        </div>
+        <div class="rounded-lg border border-line bg-lowest p-3 space-y-3">
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <p class="text-sm font-medium text-ink">Recurring add-only playlist sync</p>
+              <p class="text-xs text-ink-2">Automatically append newly added source tracks to destination playlists without deleting existing tracks.</p>
+            </div>
+            <input
+              v-model="templateScheduleEnabled"
+              data-testid="template-schedule-enabled"
+              type="checkbox"
+              class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent"
+            >
+          </label>
+          <div v-if="templateScheduleEnabled" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label class="form-label" for="migration-preset-cadence">Cadence</label>
+              <select
+                id="migration-preset-cadence"
+                v-model="templateScheduleCadence"
+                data-testid="template-schedule-cadence"
+                class="form-field"
+              >
+                <option value="daily">Daily (every 24h)</option>
+                <option value="weekly">Weekly (every 7 days)</option>
+                <option value="custom">Custom hours</option>
+              </select>
+            </div>
+            <div v-if="templateScheduleCadence === 'custom'">
+              <label class="form-label" for="migration-preset-custom-hours">Interval (hours)</label>
+              <input
+                id="migration-preset-custom-hours"
+                v-model.number="templateScheduleCustomHours"
+                data-testid="template-schedule-custom-hours"
+                type="number"
+                min="1"
+                max="720"
+                step="1"
+                class="form-field"
+              >
+            </div>
+          </div>
         </div>
         <p class="form-hint">Saves the current wizard selection: source {{ sourceService || 'not selected' }}, destination {{ destinationServices[0] || 'not selected' }}, content {{ selectedContent.join(', ') || 'none' }}. Saving with an existing name updates that preset.</p>
       </div>
@@ -3107,6 +3158,26 @@ async function applyManualMatch(result: DestinationTrackMatch): Promise<void> {
 const showSaveTemplateModal = ref(false)
 const newTemplateName = ref('')
 const isSavingTemplate = ref(false)
+const templateScheduleEnabled = ref(false)
+const templateScheduleCadence = ref<'daily' | 'weekly' | 'custom'>('daily')
+const templateScheduleCustomHours = ref(24)
+const templateSchedulePlaylistIds = ref<string[] | null>(null)
+
+function formatTemplateScheduleLabel(hours?: number | null): string {
+  const effective = typeof hours === 'number' && hours >= 1 ? hours : 24
+  if (effective === 24) return 'Daily sync'
+  if (effective === 168) return 'Weekly sync'
+  return `Every ${effective}h`
+}
+
+function resolveTemplateScheduleHours(): number | null {
+  if (!templateScheduleEnabled.value) return null
+  if (templateScheduleCadence.value === 'daily') return 24
+  if (templateScheduleCadence.value === 'weekly') return 168
+  const parsed = Number(templateScheduleCustomHours.value)
+  if (!Number.isFinite(parsed) || parsed < 1) return 1
+  return Math.floor(parsed)
+}
 
 function scrollToTemplates(): void {
   document.getElementById('saved-templates')?.scrollIntoView({ behavior: 'smooth' })
@@ -3114,6 +3185,10 @@ function scrollToTemplates(): void {
 
 function openSaveTemplateModal(): void {
   newTemplateName.value = ''
+  templateScheduleEnabled.value = false
+  templateScheduleCadence.value = 'daily'
+  templateScheduleCustomHours.value = 24
+  templateSchedulePlaylistIds.value = null
   showSaveTemplateModal.value = true
 }
 
@@ -3175,6 +3250,30 @@ function editTemplate(template: MigrationTemplate): void {
   if (transferRunning.value) return
   useTemplate(template)
   newTemplateName.value = template.name
+  templateScheduleEnabled.value = template.schedule_enabled === true
+  const hours = template.schedule_interval_hours ?? 24
+  if (hours === 24) {
+    templateScheduleCadence.value = 'daily'
+    templateScheduleCustomHours.value = 24
+  } else if (hours === 168) {
+    templateScheduleCadence.value = 'weekly'
+    templateScheduleCustomHours.value = 168
+  } else {
+    templateScheduleCadence.value = 'custom'
+    templateScheduleCustomHours.value = hours >= 1 ? hours : 24
+  }
+  if (template.playlist_ids) {
+    try {
+      const parsed = JSON.parse(template.playlist_ids)
+      templateSchedulePlaylistIds.value = Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : null
+    } catch {
+      templateSchedulePlaylistIds.value = null
+    }
+  } else {
+    templateSchedulePlaylistIds.value = null
+  }
   showSaveTemplateModal.value = true
 }
 
@@ -3183,15 +3282,17 @@ async function saveTemplate(): Promise<void> {
     toast.error('Cannot save the template', 'Select a source and a destination service in the wizard first.')
     return
   }
+  const primaryDestination = destinationServices.value[0]
   isSavingTemplate.value = true
   const ok = await migration.saveTemplate(
     newTemplateName.value.trim() || 'New Template',
     `Source: ${sourceService.value}, Content: ${selectedContent.value.join(', ')}`,
     sourceService.value,
-    destinationServices.value[0],
+    primaryDestination,
     {
       ...migration.defaultOptions,
-      create_playlists: selectedContent.value.includes('playlists'),
+      create_playlists: templateScheduleEnabled.value || selectedContent.value.includes('playlists'),
+      merge_existing: templateScheduleEnabled.value || migration.defaultOptions.merge_existing,
       // M-02: el «Skip not found» que el usuario eligió, no el valor por defecto.
       skip_unmatched: skipNotFound.value,
       // Pruebas v0.6.6: el preset guarda la selección entera (qué contenido
@@ -3201,7 +3302,14 @@ async function saveTemplate(): Promise<void> {
       // M-02: las cuentas, para que un preset Qobuz → Qobuz no se invierta.
       source_account_id: sourceAccount.value,
       destination_accounts: { ...destinationAccounts.value },
-    } as MigrationOptions
+    } as MigrationOptions,
+    {
+      schedule_enabled: templateScheduleEnabled.value,
+      schedule_interval_hours: resolveTemplateScheduleHours(),
+      source_account_id: sourceAccount.value,
+      destination_account_id: destinationAccounts.value[primaryDestination] ?? null,
+      playlist_ids: templateSchedulePlaylistIds.value,
+    }
   )
   isSavingTemplate.value = false
   if (ok) {
