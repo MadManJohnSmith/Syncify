@@ -10,11 +10,262 @@ use sqlx::Row;
 // Only import what's specifically needed here
 use sqlx::FromRow;
 
-/// Serializes automatic file writes and deletion across command and download paths.
-/// Hold through the final file mutation, not merely through the SQLite predicate.
-pub(crate) fn lyrics_file_guard() -> &'static tokio::sync::Mutex<()> {
-    static GUARD: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    GUARD.get_or_init(|| tokio::sync::Mutex::new(()))
+/// Default timeout for keyed lyrics/FLAC file lock acquisition.
+const DEFAULT_LYRICS_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Keyed lock scope for lyrics and FLAC file mutations.
+///
+/// Ordered so `Track(id)` always precedes `Path(normalized)` and same-variant
+/// keys sort deterministically. Never acquires any `ConcurrencyManager` scope
+/// at or above `LockHierarchyLevel::DownloadOrRepair`, avoiding lock inversion
+/// inside download workers that hold `LockScope::Download(track_id)`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum LyricsLockKey {
+    Track(i64),
+    Path(String),
+}
+
+impl LyricsLockKey {
+    fn to_redacted_hash(&self) -> String {
+        let (prefix, raw) = match self {
+            LyricsLockKey::Track(tid) => ("LyricsTrack", format!("track:{tid}")),
+            LyricsLockKey::Path(path) => ("LyricsPath", format!("path:{path}")),
+        };
+        let mut hash: u64 = 5381;
+        for byte in raw.bytes() {
+            hash = ((hash << 5).wrapping_add(hash)).wrapping_add(byte as u64);
+        }
+        format!("{prefix}:{hash:016x}")
+    }
+}
+
+fn normalize_lyrics_lock_path(path: &std::path::Path) -> String {
+    let resolved = std::fs::canonicalize(path)
+        .or_else(|_| {
+            let parent = path.parent().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "missing parent")
+            })?;
+            let file_name = path.file_name().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "missing file_name")
+            })?;
+            std::fs::canonicalize(parent).map(|canon_parent| canon_parent.join(file_name))
+        })
+        .unwrap_or_else(|_| {
+            let mut normalized = std::path::PathBuf::new();
+            for component in path.components() {
+                match component {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    other => normalized.push(other.as_os_str()),
+                }
+            }
+            normalized
+        });
+    resolved.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+struct LyricsLockEntry {
+    mutex: std::sync::Arc<tokio::sync::Mutex<()>>,
+    waiters: usize,
+}
+
+/// Per-track / per-path keyed async lock manager with synchronous idle-entry
+/// eviction, bounded acquisition timeouts, and redacted contention telemetry.
+struct LyricsLockManager {
+    entries: std::sync::Mutex<std::collections::HashMap<LyricsLockKey, LyricsLockEntry>>,
+}
+
+impl LyricsLockManager {
+    fn new() -> Self {
+        Self {
+            entries: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn reserve_entry(
+        self: &std::sync::Arc<Self>,
+        key: LyricsLockKey,
+    ) -> (
+        std::sync::Arc<tokio::sync::Mutex<()>>,
+        LyricsLockReservation,
+    ) {
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = map.entry(key.clone()).or_insert_with(|| LyricsLockEntry {
+            mutex: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            waiters: 0,
+        });
+        entry.waiters += 1;
+        let mutex = std::sync::Arc::clone(&entry.mutex);
+        (
+            mutex,
+            LyricsLockReservation {
+                manager: std::sync::Arc::clone(self),
+                key,
+            },
+        )
+    }
+
+    fn release_reservation(&self, key: &LyricsLockKey) {
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = map.get_mut(key) {
+            entry.waiters = entry.waiters.saturating_sub(1);
+            if entry.waiters == 0 {
+                map.remove(key);
+            }
+        }
+    }
+
+    async fn acquire_keys(
+        self: &std::sync::Arc<Self>,
+        mut keys: Vec<LyricsLockKey>,
+        operation_id: &str,
+        timeout: std::time::Duration,
+    ) -> Result<LyricsFileGuard, String> {
+        keys.sort();
+        keys.dedup();
+
+        let start_total = std::time::Instant::now();
+        let mut guards = Vec::with_capacity(keys.len());
+
+        for key in keys {
+            let elapsed = start_total.elapsed();
+            if elapsed >= timeout {
+                let key_hash = key.to_redacted_hash();
+                tracing::warn!(
+                    op_id = operation_id,
+                    key_hash = %key_hash,
+                    timeout_ms = timeout.as_millis() as u64,
+                    "Lyrics file lock acquisition timed out"
+                );
+                return Err(format!(
+                    "Lyrics lock acquisition timed out after {}ms for [{}]",
+                    timeout.as_millis(),
+                    key_hash
+                ));
+            }
+
+            let remaining = timeout.saturating_sub(elapsed);
+            let key_hash = key.to_redacted_hash();
+            let (mutex, reservation) = self.reserve_entry(key);
+            let start_wait = std::time::Instant::now();
+
+            match tokio::time::timeout(remaining, mutex.lock_owned()).await {
+                Ok(owned_guard) => {
+                    let wait_dur = start_wait.elapsed();
+                    let wait_ms = wait_dur.as_millis() as u64;
+                    if wait_dur > std::time::Duration::from_millis(5) {
+                        tracing::debug!(
+                            op_id = operation_id,
+                            key_hash = %key_hash,
+                            wait_ms,
+                            outcome = "contended_acquired",
+                            "Acquired contended lyrics file lock"
+                        );
+                    }
+                    guards.push(SingleLyricsLockGuard {
+                        _mutex_guard: owned_guard,
+                        _reservation: reservation,
+                    });
+                }
+                Err(_) => {
+                    drop(reservation);
+                    tracing::warn!(
+                        op_id = operation_id,
+                        key_hash = %key_hash,
+                        timeout_ms = timeout.as_millis() as u64,
+                        "Lyrics file lock acquisition timed out"
+                    );
+                    return Err(format!(
+                        "Lyrics lock acquisition timed out after {}ms for [{}]",
+                        timeout.as_millis(),
+                        key_hash
+                    ));
+                }
+            }
+        }
+
+        Ok(LyricsFileGuard { _guards: guards })
+    }
+
+    #[cfg(test)]
+    fn active_entry_count(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+struct LyricsLockReservation {
+    manager: std::sync::Arc<LyricsLockManager>,
+    key: LyricsLockKey,
+}
+
+impl Drop for LyricsLockReservation {
+    fn drop(&mut self) {
+        self.manager.release_reservation(&self.key);
+    }
+}
+
+/// Drop order matters: `_mutex_guard` is declared first so Rust releases the
+/// underlying `tokio::sync::Mutex` BEFORE `_reservation` decrements `waiters`
+/// and evicts the idle map entry.
+struct SingleLyricsLockGuard {
+    _mutex_guard: tokio::sync::OwnedMutexGuard<()>,
+    _reservation: LyricsLockReservation,
+}
+
+/// RAII guard serializing lyrics and FLAC file mutations for the acquired
+/// track and/or normalized file-path keys.
+pub(crate) struct LyricsFileGuard {
+    _guards: Vec<SingleLyricsLockGuard>,
+}
+
+fn lyrics_lock_manager() -> &'static std::sync::Arc<LyricsLockManager> {
+    static MANAGER: std::sync::OnceLock<std::sync::Arc<LyricsLockManager>> =
+        std::sync::OnceLock::new();
+    MANAGER.get_or_init(|| std::sync::Arc::new(LyricsLockManager::new()))
+}
+
+/// Serializes automatic file writes, FLAC tagging, and lyrics deletion per
+/// `track_id` and/or normalized file path (acquiring `Track` before `Path` in
+/// fixed order to prevent deadlocks and stay below `LockHierarchyLevel::DownloadOrRepair`).
+pub(crate) async fn acquire_lyrics_file_guard(
+    track_id: Option<i64>,
+    file_path: Option<&std::path::Path>,
+    operation_id: &str,
+) -> Result<LyricsFileGuard, String> {
+    let mut keys = Vec::with_capacity(2);
+    if let Some(tid) = track_id {
+        keys.push(LyricsLockKey::Track(tid));
+    }
+    if let Some(path) = file_path {
+        keys.push(LyricsLockKey::Path(normalize_lyrics_lock_path(path)));
+    }
+    lyrics_lock_manager()
+        .acquire_keys(keys, operation_id, DEFAULT_LYRICS_LOCK_TIMEOUT)
+        .await
+}
+
+async fn acquire_lyrics_path_guards(
+    paths: &[String],
+    operation_id: &str,
+) -> Result<LyricsFileGuard, String> {
+    let keys = paths
+        .iter()
+        .map(|p| LyricsLockKey::Path(normalize_lyrics_lock_path(std::path::Path::new(p))))
+        .collect();
+    lyrics_lock_manager()
+        .acquire_keys(keys, operation_id, DEFAULT_LYRICS_LOCK_TIMEOUT)
+        .await
 }
 
 // ==============================================
@@ -612,7 +863,14 @@ pub async fn process_and_persist_resolution(
     track_id: Option<i64>,
 ) -> Result<LyricsResolutionPayload, String> {
     let mut embedded_in_file = false;
-    let _file_guard = lyrics_file_guard().lock().await;
+    // Read-only configuration query runs outside the per-track/per-path lock.
+    let storage = if file_path.is_some() {
+        Some(load_lyrics_engine_config(db).await.storage_policy())
+    } else {
+        None
+    };
+    let _file_guard =
+        acquire_lyrics_file_guard(track_id, file_path, "process_and_persist_resolution").await?;
 
     // The deletion intent is persistent and takes precedence over both file writes
     // and the later conditional SQLite INSERT.
@@ -646,8 +904,7 @@ pub async fn process_and_persist_resolution(
 
     // Phase 4: File validation and embedding. `storage_format` decides which
     // files an automatic resolution may touch (#761).
-    if let Some(path) = file_path {
-        let storage = load_lyrics_engine_config(db).await.storage_policy();
+    if let (Some(path), Some(storage)) = (file_path, storage) {
         if resolution.status == ResolutionStatus::Resolved {
             // Write sidecar .lrc if synced lyrics are available
             if let Some(lrc) = resolution
@@ -661,7 +918,7 @@ pub async fn process_and_persist_resolution(
             }
 
             let embed_result = if storage.embed_in_tags {
-                crate::download::lyrics::validate_and_embed_flac_lyrics(path, &resolution)
+                crate::download::file_io::embed_flac_lyrics(path, &resolution).await
             } else {
                 Ok(false)
             };
@@ -1775,7 +2032,8 @@ async fn delete_lyrics_with_files(
     track_id: i64,
     format: Option<&str>,
 ) -> Result<(), String> {
-    let _file_guard = lyrics_file_guard().lock().await;
+    let _track_guard =
+        acquire_lyrics_file_guard(Some(track_id), None, "delete_lyrics_with_files").await?;
     delete_lyrics_in_db(db, track_id, format).await?;
     let paths: Vec<(String,)> = sqlx::query_as(
         "SELECT file_path FROM downloads WHERE track_id = ? AND file_path IS NOT NULL",
@@ -1784,8 +2042,13 @@ async fn delete_lyrics_with_files(
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
+    let raw_paths: Vec<String> = paths.into_iter().map(|(p,)| p).collect();
+    // Acquire Path locks in fixed sorted order after Track(track_id) so even
+    // track_id-less writers touching the same FLAC file serialize cleanly.
+    let _path_guards =
+        acquire_lyrics_path_guards(&raw_paths, "delete_lyrics_with_files_paths").await?;
     let mut failures = Vec::new();
-    for (file_path,) in paths {
+    for file_path in raw_paths {
         let path = std::path::Path::new(&file_path);
         if format.is_none() || format == Some("lrc") || format == Some("plain") {
             for sidecar in sidecar_candidates(&file_path)
@@ -1824,27 +2087,31 @@ async fn delete_lyrics_with_files(
                 }
             }
         }
-        if !path.exists() {
+        if !tokio::fs::try_exists(path).await.unwrap_or(false) {
             continue;
         }
-        let result = (|| -> Result<(), String> {
-            let mut tag = metaflac::Tag::read_from_path(path)
+        let flac_path = path.to_path_buf();
+        let format_owned = format.map(str::to_string);
+        let result = crate::download::file_io::run_flac_write_blocking(move || {
+            let mut tag = metaflac::Tag::read_from_path(&flac_path)
                 .map_err(|e| format!("No se pudo leer FLAC para borrar letras: {e}"))?;
             let comments = tag.vorbis_comments_mut();
-            if format.is_none() || format == Some("lrc") {
+            let fmt = format_owned.as_deref();
+            if fmt.is_none() || fmt == Some("lrc") {
                 comments.remove("LYRICS");
             }
-            if format.is_none() || format == Some("plain") {
+            if fmt.is_none() || fmt == Some("plain") {
                 comments.remove("UNSYNCEDLYRICS");
             }
-            if format.is_none()
+            if fmt.is_none()
                 || (comments.get("LYRICS").is_none() && comments.get("UNSYNCEDLYRICS").is_none())
             {
                 comments.remove("SYNCIFY_LYRICS_SOURCE");
             }
-            tag.write_to_path(path)
+            tag.write_to_path(&flac_path)
                 .map_err(|e| format!("No se pudo actualizar FLAC para borrar letras: {e}"))
-        })();
+        })
+        .await;
         if let Err(e) = result {
             failures.push(format!("{}: {e}", path.display()));
         }
@@ -2706,14 +2973,8 @@ async fn write_saved_lyrics_files(
         return;
     }
 
-    let _file_guard = lyrics_file_guard().lock().await;
-    // A deletion may have landed after the database save.
-    if !matches!(lyrics_auto_blocked(db, track_id, format).await, Ok(false)) {
-        return;
-    }
-
     if storage.write_sidecar {
-        // The "generate .lrc" download setting also rules this sidecar.
+        // Read-only setting lookup runs outside the per-track lock.
         let generate: Option<String> =
             sqlx::query_scalar("SELECT value FROM settings WHERE key = 'dl_generate_lyrics_lrc'")
                 .fetch_optional(db)
@@ -2722,6 +2983,35 @@ async fn write_saved_lyrics_files(
         if format != "lrc" || matches!(generate.as_deref(), Some("false" | "0")) {
             return;
         }
+    } else {
+        let is_flac = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("flac"));
+        if !is_flac {
+            return;
+        }
+    }
+
+    let _file_guard = match acquire_lyrics_file_guard(
+        Some(track_id),
+        Some(&path),
+        "write_saved_lyrics_files",
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(error) => {
+            tracing::warn!(track_id, error = %error, "lyrics file write skipped: lock acquisition failed");
+            return;
+        }
+    };
+    // A deletion may have landed after the database save.
+    if !matches!(lyrics_auto_blocked(db, track_id, format).await, Ok(false)) {
+        return;
+    }
+
+    if storage.write_sidecar {
         let sidecar = path.with_extension("lrc");
         if !replace && sidecar.exists() {
             return;
@@ -2732,15 +3022,25 @@ async fn write_saved_lyrics_files(
         return;
     }
 
-    let is_flac = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("flac"));
-    if !is_flac || (!replace && read_embedded_flac_lyrics(&path).is_some()) {
-        return;
-    }
-    if let Err(error) = write_flac_lyrics_tags(&path, format, content) {
-        tracing::warn!(track_id, error = %error, "failed to embed saved lyrics");
+    let flac_path = path.clone();
+    let format_owned = format.to_string();
+    let content_owned = content.to_string();
+    let embedded = match crate::download::file_io::run_flac_write_blocking(move || {
+        if !replace && read_embedded_flac_lyrics(&flac_path).is_some() {
+            return Ok(false);
+        }
+        write_flac_lyrics_tags(&flac_path, &format_owned, &content_owned)?;
+        Ok(true)
+    })
+    .await
+    {
+        Ok(wrote) => wrote,
+        Err(error) => {
+            tracing::warn!(track_id, error = %error, "failed to embed saved lyrics");
+            return;
+        }
+    };
+    if !embedded {
         return;
     }
     if let Err(error) =
@@ -2840,7 +3140,14 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
             extension
         ));
     }
-    write_flac_lyrics_tags(path, &lyrics.format, &lyrics.content)?;
+    let _file_guard = acquire_lyrics_file_guard(Some(track_id), Some(path), "embed_lyrics").await?;
+    let flac_path = path.to_path_buf();
+    let format_owned = lyrics.format.clone();
+    let content_owned = lyrics.content.clone();
+    crate::download::file_io::run_flac_write_blocking(move || {
+        write_flac_lyrics_tags(&flac_path, &format_owned, &content_owned)
+    })
+    .await?;
 
     // Update database to mark as embedded, in the store the version lives in.
     let update = match active.origin {
@@ -4068,8 +4375,10 @@ mod durable_deletion_tests {
             false,
             "synthetic",
         );
-        // A synthetic barrier holds the same guard at the last interleaving point.
-        let guard = lyrics_file_guard().lock().await;
+        // A synthetic barrier holds the per-track guard at the last interleaving point.
+        let guard = acquire_lyrics_file_guard(Some(1), None, "test_deletion_barrier")
+            .await
+            .unwrap();
         let db_writer = db.clone();
         let path = flac.path.clone();
         let writer = tokio::spawn(async move {
@@ -5977,6 +6286,486 @@ mod lyrics_source_credentials_tests {
         assert_ne!(
             after_clear_res.provider, "SeedProvider",
             "clearing a credential must evict the in-memory LYRICS_CACHE entry"
+        );
+    }
+}
+
+#[cfg(test)]
+mod per_track_lock_and_blocking_io_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    async fn setup_parallel_lyrics_db(track_ids: &[i64], storage_format: &str) -> crate::DbPool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect("sqlite::memory:")
+            .await
+            .expect("create in-memory sqlite pool");
+        sqlx::query(
+            r#"
+            CREATE TABLE tracks (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+            CREATE TABLE downloads (track_id INTEGER NOT NULL, file_path TEXT NOT NULL);
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE lyrics_config (
+                id INTEGER PRIMARY KEY,
+                min_sync_level TEXT,
+                preferred_language TEXT,
+                storage_format TEXT,
+                auto_fetch_on_import INTEGER,
+                retry_failed INTEGER,
+                retry_frequency TEXT,
+                tidal_native_enabled INTEGER
+            );
+            CREATE TABLE lyrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                sync_level TEXT,
+                source TEXT,
+                content TEXT NOT NULL,
+                language TEXT,
+                embedded_in_file INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(track_id, format)
+            );
+            CREATE TABLE lyrics_deletion_marks (
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                PRIMARY KEY(track_id, format)
+            );
+            CREATE TABLE lyrics_restored_formats (
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                PRIMARY KEY(track_id, format)
+            );
+            CREATE TABLE lyrics_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                source_kind TEXT NOT NULL,
+                provider_id TEXT,
+                language TEXT,
+                format TEXT NOT NULL,
+                sync_level TEXT,
+                content TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                is_user_pinned INTEGER NOT NULL DEFAULT 0,
+                embedded_in_file INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(track_id, source_kind, provider_id, format, content_hash)
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create schema");
+
+        sqlx::query(
+            "INSERT INTO lyrics_config (id, min_sync_level, preferred_language, storage_format, auto_fetch_on_import, retry_failed, retry_frequency, tidal_native_enabled) \
+             VALUES (1, 'plain', 'any', ?, 0, 0, 'never', 0)",
+        )
+        .bind(storage_format)
+        .execute(&pool)
+        .await
+        .expect("insert storage format");
+
+        for &tid in track_ids {
+            sqlx::query("INSERT INTO tracks (id, title) VALUES (?, ?)")
+                .bind(tid)
+                .bind(format!("Track {tid}"))
+                .execute(&pool)
+                .await
+                .expect("insert track");
+        }
+        pool
+    }
+
+    fn make_resolution(line: &str) -> syncify_lyrics_domain::LyricsResolution {
+        syncify_lyrics_domain::LyricsResolution::new_resolved(
+            "synthetic",
+            "synthetic",
+            LyricsSyncType::LineSynced,
+            Some(line.to_string()),
+            Some(line.to_string()),
+            vec![],
+            false,
+            "synthetic",
+        )
+    }
+
+    #[tokio::test]
+    async fn distinct_tracks_acquire_locks_and_tag_in_parallel() {
+        let db = setup_parallel_lyrics_db(&[101, 102, 103], "embedded").await;
+        let flac_a = super::lyrics_commands_tests::create_valid_test_flac();
+        let flac_b = super::lyrics_commands_tests::create_valid_test_flac();
+        let flac_c = super::lyrics_commands_tests::create_valid_test_flac();
+
+        // 1. Holding the lock for track 101 must NOT block track 102's full
+        //    process_and_persist_resolution (including FLAC embedding).
+        let held_101 = acquire_lyrics_file_guard(Some(101), Some(&flac_a.path), "test_hold_101")
+            .await
+            .expect("acquire track 101");
+
+        let res_102 = tokio::time::timeout(
+            Duration::from_secs(5),
+            process_and_persist_resolution(
+                &db,
+                make_resolution("[00:01.00]parallel track 102"),
+                0,
+                Some(&flac_b.path),
+                Some(102),
+            ),
+        )
+        .await
+        .expect("track 102 must not block behind track 101")
+        .expect("persist track 102");
+        assert!(res_102.embedded_in_file);
+        drop(held_101);
+
+        // 2. Three distinct tracks enter their keyed lock critical sections simultaneously.
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let paths = [
+            (101_i64, flac_a.path.clone()),
+            (102_i64, flac_b.path.clone()),
+            (103_i64, flac_c.path.clone()),
+        ];
+        let mut handles = Vec::new();
+        for (tid, path) in paths {
+            let b = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                let _guard = acquire_lyrics_file_guard(Some(tid), Some(&path), "test_3way")
+                    .await
+                    .expect("acquire distinct track lock");
+                tokio::time::timeout(Duration::from_secs(2), b.wait())
+                    .await
+                    .expect("all 3 distinct tracks must enter critical section concurrently");
+            }));
+        }
+        for handle in handles {
+            handle.await.expect("join parallel task");
+        }
+    }
+
+    #[tokio::test]
+    async fn same_track_delete_and_persist_never_resurrect_deleted_lyrics() {
+        let db = setup_parallel_lyrics_db(&[1], "embedded").await;
+        let flac = super::lyrics_commands_tests::create_valid_test_flac();
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
+            .bind(flac.path.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // Seed initial lyrics so delete has real tags & DB rows to remove.
+        process_and_persist_resolution(
+            &db,
+            make_resolution("[00:01.00]initial"),
+            0,
+            Some(&flac.path),
+            Some(1),
+        )
+        .await
+        .unwrap();
+
+        // Race delete_lyrics_with_files against process_and_persist_resolution on the same track.
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let db_del = db.clone();
+        let b_del = Arc::clone(&barrier);
+        let deleter = tokio::spawn(async move {
+            b_del.wait().await;
+            delete_lyrics_with_files(&db_del, 1, None).await
+        });
+
+        let db_write = db.clone();
+        let path_write = flac.path.clone();
+        let b_write = Arc::clone(&barrier);
+        let writer = tokio::spawn(async move {
+            b_write.wait().await;
+            process_and_persist_resolution(
+                &db_write,
+                make_resolution("[00:02.00]raced write"),
+                0,
+                Some(&path_write),
+                Some(1),
+            )
+            .await
+        });
+
+        deleter.await.unwrap().expect("delete must succeed");
+        writer.await.unwrap().expect("persist must not error");
+
+        // After both complete, deletion precedence guarantees the track stays deleted:
+        // whether writer ran before or after deleter, deleter's cleanup + deletion mark win.
+        assert!(lyrics_auto_blocked(&db, 1, "lrc").await.unwrap());
+        let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM lyrics WHERE track_id = 1")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            row_count, 0,
+            "deleted lyrics must never be resurrected in DB"
+        );
+        assert!(
+            !flac.path.with_extension("lrc").exists(),
+            "deleted .lrc sidecar must not reappear"
+        );
+        assert!(
+            read_embedded_flac_lyrics(&flac.path).is_none(),
+            "deleted FLAC LYRICS tag must not reappear"
+        );
+    }
+
+    #[tokio::test]
+    async fn same_file_path_serializes_when_track_id_is_omitted() {
+        let flac = super::lyrics_commands_tests::create_valid_test_flac();
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let guard_with_tid =
+            acquire_lyrics_file_guard(Some(501), Some(&flac.path), "test_with_tid")
+                .await
+                .expect("acquire track+path");
+
+        let path_clone = flac.path.clone();
+        let order_clone = Arc::clone(&order);
+        let waiter = tokio::spawn(async move {
+            let _guard = acquire_lyrics_file_guard(None, Some(&path_clone), "test_path_only")
+                .await
+                .expect("acquire path-only");
+            order_clone.lock().unwrap().push("path_only");
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            order.lock().unwrap().is_empty(),
+            "path-only caller must wait while track+path caller holds the same file"
+        );
+        order.lock().unwrap().push("with_tid");
+        drop(guard_with_tid);
+
+        waiter.await.expect("join path-only waiter");
+        assert_eq!(*order.lock().unwrap(), vec!["with_tid", "path_only"]);
+    }
+
+    #[tokio::test]
+    async fn idle_lock_entries_are_evicted_on_drop_and_timeout() {
+        let mgr = Arc::new(LyricsLockManager::new());
+        assert_eq!(mgr.active_entry_count(), 0);
+
+        let guard = mgr
+            .acquire_keys(
+                vec![
+                    LyricsLockKey::Path("/tmp/evict_test.flac".into()),
+                    LyricsLockKey::Track(77),
+                ],
+                "test_hold",
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("acquire keys");
+        assert_eq!(mgr.active_entry_count(), 2);
+
+        // Contended acquisition past timeout fails cleanly and does not leak waiters.
+        let timeout_err = mgr
+            .acquire_keys(
+                vec![LyricsLockKey::Track(77)],
+                "test_timeout",
+                Duration::from_millis(25),
+            )
+            .await
+            .err()
+            .expect("expected timeout error");
+        assert!(
+            timeout_err.contains("timed out"),
+            "unexpected timeout error: {timeout_err}"
+        );
+        assert_eq!(mgr.active_entry_count(), 2);
+
+        drop(guard);
+        assert_eq!(
+            mgr.active_entry_count(),
+            0,
+            "all idle lock entries must be evicted once no holder/waiter remains"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_flac_writes_outperform_sequential_on_distinct_tracks() {
+        // Create 3 distinct valid FLAC files padded to ~4 MB each so metaflac full-file
+        // rewrites perform real I/O work and parallel execution measurably beats sequential.
+        let mut flacs = Vec::new();
+        for _ in 0..3 {
+            let flac = super::lyrics_commands_tests::create_valid_test_flac();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&flac.path)
+                .unwrap();
+            use std::io::Write;
+            let chunk = vec![0u8; 64 * 1024];
+            for _ in 0..64 {
+                file.write_all(&chunk).unwrap();
+            }
+            file.flush().unwrap();
+            flacs.push(flac);
+        }
+
+        let db = setup_parallel_lyrics_db(&[201, 202, 203], "embedded").await;
+        for (idx, flac) in flacs.iter().enumerate() {
+            let tid = 201 + idx as i64;
+            sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+                .bind(tid)
+                .bind(flac.path.to_string_lossy().as_ref())
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES (?, 'lrc', 'line', 'bench', ?)",
+            )
+            .bind(tid)
+            .bind(format!("[00:01.00]initial track {tid}"))
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        // Sequential baseline: 3 tracks x 4 rewrites each.
+        let seq_start = Instant::now();
+        for round in 0..4 {
+            for tid in [201_i64, 202, 203] {
+                let content = format!("[00:0{round}.00]seq round {round} track {tid}");
+                write_saved_lyrics_files(&db, tid, "lrc", &content, true).await;
+            }
+        }
+        let seq_elapsed = seq_start.elapsed();
+
+        // Parallel execution across the 3 distinct tracks.
+        let par_start = Instant::now();
+        let mut handles = Vec::new();
+        for tid in [201_i64, 202, 203] {
+            let db_clone = db.clone();
+            handles.push(tokio::spawn(async move {
+                for round in 0..4 {
+                    let content = format!("[00:1{round}.00]par round {round} track {tid}");
+                    write_saved_lyrics_files(&db_clone, tid, "lrc", &content, true).await;
+                }
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap();
+        }
+        let par_elapsed = par_start.elapsed();
+
+        // Verify all 3 FLAC files contain the final embedded lyrics.
+        for (idx, flac) in flacs.iter().enumerate() {
+            let tid = 201 + idx as i64;
+            let embedded = read_embedded_flac_lyrics(&flac.path).expect("lyrics embedded");
+            assert!(
+                embedded.0.contains(&format!("par round 3 track {tid}")),
+                "expected final lyrics for track {tid}, got: {}",
+                embedded.0
+            );
+        }
+
+        if std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            >= 2
+        {
+            eprintln!(
+                "[bench] 3x4 FLAC writes: sequential={seq_elapsed:?}, parallel={par_elapsed:?}"
+            );
+            assert!(
+                par_elapsed < seq_elapsed,
+                "parallel FLAC writes ({par_elapsed:?}) should be faster than sequential ({seq_elapsed:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn tokio_runtime_stays_responsive_during_blocking_flac_writes() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("build 1-worker tokio runtime");
+
+        rt.block_on(async {
+            let flac = super::lyrics_commands_tests::create_valid_test_flac();
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let ticks_bg = Arc::clone(&ticks);
+
+            let timer = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_millis(5));
+                for _ in 0..20 {
+                    interval.tick().await;
+                    ticks_bg.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+
+            // Simulate a slow synchronous FLAC rewrite on the blocking pool.
+            let flac_path = flac.path.clone();
+            let writer = tokio::spawn(async move {
+                crate::download::file_io::run_flac_write_blocking(move || {
+                    std::thread::sleep(Duration::from_millis(80));
+                    write_flac_lyrics_tags(&flac_path, "lrc", "[00:01.00]responsive runtime")
+                })
+                .await
+            });
+
+            // Wait for the blocking write to finish, then check timer progress.
+            writer
+                .await
+                .expect("join blocking writer")
+                .expect("write flac lyrics");
+            let ticks_during_write = ticks.load(Ordering::Relaxed);
+            timer.await.expect("join timer");
+
+            assert!(
+                ticks_during_write >= 6,
+                "1-worker Tokio runtime should keep ticking while FLAC write runs in spawn_blocking (observed {ticks_during_write} ticks)"
+            );
+            assert!(read_embedded_flac_lyrics(&flac.path).is_some());
+        });
+    }
+
+    #[tokio::test]
+    async fn bounded_flac_write_semaphore_caps_peak_concurrency() {
+        let limit = crate::download::file_io::flac_write_concurrency_limit();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..(limit * 3) {
+            let in_flight = Arc::clone(&in_flight);
+            let peak = Arc::clone(&peak);
+            handles.push(tokio::spawn(async move {
+                crate::download::file_io::run_flac_write_blocking(move || {
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(current, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await
+                .expect("blocking write task")
+            }));
+        }
+
+        for handle in handles {
+            handle.await.expect("join semaphore task");
+        }
+
+        let observed_peak = peak.load(Ordering::SeqCst);
+        assert!(
+            observed_peak <= limit,
+            "peak in-flight FLAC writes ({observed_peak}) must not exceed semaphore limit ({limit})"
+        );
+        assert!(
+            observed_peak >= 2,
+            "bounded semaphore should still permit parallel FLAC writes (observed peak {observed_peak})"
         );
     }
 }

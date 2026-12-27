@@ -28,9 +28,7 @@ use crate::services::repair_guardrail::{
     validate_repair_baseline,
 };
 pub use syncify_core_domain::metadata::TidalTrack;
-pub use syncify_flac_writer::{
-    apply_and_verify_flac_tags_with_options, audit_flac_stage, FlacMetadata,
-};
+pub use syncify_flac_writer::{audit_flac_stage, FlacMetadata};
 pub use syncify_tidal_downloader::{PipelineError, TidalDownloader, TidalGuiCredentials};
 
 /// Resolves the folder and file naming template configuration from SQLite `folder_settings`.
@@ -5167,7 +5165,9 @@ pub async fn reenrich_download_file_with_baseline(
         let tag_prefs = crate::services::tag_writer::load_tag_policy(db).await;
         crate::services::tag_writer::apply_tag_policy(&mut flac_meta, &tag_prefs);
         let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
-        apply_and_verify_flac_tags_with_options(&current_path, &flac_meta, &tag_opts).is_ok()
+        file_io::tag_flac(&current_path, flac_meta, tag_opts)
+            .await
+            .is_ok()
     } else {
         let mp4_meta = Mp4Metadata {
             title: final_title.clone(),
