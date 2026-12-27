@@ -92,6 +92,8 @@ export interface PlayerTrack {
     artist: string;
     album?: string | null;
     coverUrl?: string | null;
+    /** Corazón al cargar la pista; manda `favoriteState` en cuanto contesta. */
+    isFavorite?: boolean;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one'
@@ -172,6 +174,7 @@ export function projectMetadata(meta: TrackMetadataWithSources): PlayerTrack {
         artist: meta.artist_name ?? 'Unknown Artist',
         album: meta.album_name ?? null,
         coverUrl: meta.cover_art_url ?? null,
+        isFavorite: meta.is_favorite,
     };
 }
 

@@ -261,6 +261,8 @@ Open Accounts to Sync
         <span class="text-ink-2 truncate text-[11px]">{{ current.artist }}</span>
       </button>
 
+      <FavoriteButton v-if="current" class="shrink-0" size="sm" :id="current.id" :name="current.title" :initial="current.isFavorite" />
+
       <!-- Mini transport: prev, play/pause, next -->
       <div class="flex items-center gap-0.5 shrink-0 lg:hidden">
         <button
@@ -508,6 +510,7 @@ import { getServiceStatuses } from '../api/accounts'
 import { saveSetting } from '../api/settings'
 import { open } from '@tauri-apps/plugin-dialog'
 import TrackCover from './TrackCover.vue'
+import FavoriteButton from './FavoriteButton.vue'
 import FullscreenPlayer from './player/FullscreenPlayer.vue'
 import { MOBILE_TABS, OPEN_BACKGROUND_PROCESSES_EVENT, UTILITY_ITEMS, isItemActive, type NavItem } from './shell/navigation'
 import {

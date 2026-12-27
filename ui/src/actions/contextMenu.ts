@@ -11,6 +11,8 @@
  * Para cambiar el menú en toda la app se edita este archivo.
  */
 
+import { favoriteState } from '@/composables/favoriteState'
+
 export interface MenuItem {
     id: string
     label: string
@@ -84,6 +86,7 @@ function compact(items: Array<MenuItem | null | false | undefined>): MenuItem[] 
 /** Menú de una pista. */
 export function trackMenu(track: TrackMenuSubject, h: TrackMenuHandlers): MenuItem[] {
     const downloaded = track.downloadStatus === 'downloaded'
+    const favorite = favoriteState('track', track.id) ?? !!track.isFavorite
     const downloadChildren = compact([
         item('download-best', 'Best Quality', h.download),
         h.downloadFrom && has(track, 'qobuz') && item('download-qobuz', 'From Qobuz (Hi-Res)', () => h.downloadFrom!('qobuz')),
@@ -127,9 +130,9 @@ export function trackMenu(track: TrackMenuSubject, h: TrackMenuHandlers): MenuIt
             children: downloadChildren.length > 1 ? downloadChildren : undefined,
         },
         playlistChildren.length > 0 && { id: 'add-to-playlist', label: 'Add to Playlist', icon: 'playlist_add', separatorBefore: true, children: playlistChildren },
-        item('favorite', track.isFavorite ? 'Remove from Local Favorites' : 'Add to Local Favorites', h.toggleFavorite, {
-            icon: track.isFavorite ? 'favorite' : 'favorite_border',
-            iconFilled: !!track.isFavorite,
+        item('favorite', favorite ? 'Remove from Favorites' : 'Add to Favorites', h.toggleFavorite, {
+            icon: favorite ? 'favorite' : 'favorite_border',
+            iconFilled: favorite,
             shortcut: 'F',
         }),
         item('go-to-album', 'Go to Album', h.goToAlbum, { icon: 'album', separatorBefore: true }),

@@ -347,6 +347,7 @@
                 <option value="">Automatic</option>
                 <option v-for="version in row.versions" :key="version.trackId" :value="String(version.trackId)">{{ versionLabel(version) }}</option>
               </select>
+              <FavoriteButton v-if="row.ownId" :id="row.ownId" :name="row.title" />
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
                 type="button"
@@ -411,6 +412,8 @@ import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { AppBadge, AppIcon, EmptyState, ErrorMessage } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
+import { favoriteState } from '@/composables/favoriteState'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { AlbumDetail } from '@/api/types'
 
 const route = useRoute()
@@ -791,6 +794,13 @@ async function downloadTrack(trackId: number, title: string) {
     }
   }
 }
+
+// El corazón de la cabecera sigue los cambios hechos en otro sitio.
+watch(() => favoriteState('album', albumIdRef.value), (value) => {
+  if (value === undefined || value === isFavorite.value) return
+  isFavorite.value = value
+  if (!value) isLocalFavorite.value = false
+})
 
 async function handleToggleFavorite() {
   const previousState = isFavorite.value

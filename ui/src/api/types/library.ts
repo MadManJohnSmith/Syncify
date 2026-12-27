@@ -504,6 +504,15 @@ export interface LibraryActionSummary {
     errors: LibraryActionBlockError[];
     /** `true` si el servidor recalculó porque la biblioteca cambió. */
     recalculated: boolean;
+    /** Corazón masivo: cuántas pistas llegaron a sus servicios. */
+    favoriteSync?: FavoritePushTally | null;
+}
+
+export interface FavoritePushTally {
+    pushed: number;
+    failed: number;
+    localOnly: number;
+    errors: string[];
 }
 
 export interface LibraryActionProgress {

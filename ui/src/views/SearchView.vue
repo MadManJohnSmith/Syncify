@@ -140,6 +140,8 @@
                     </div>
                   </div>
 
+                  <FavoriteButton :id="track.id" :name="track.title" size="sm" />
+
                   <!-- Duration -->
                   <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
 
@@ -287,6 +289,7 @@ import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import TrackCover from '@/components/TrackCover.vue'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import { AppIcon, BaseModal, EmptyState, SegmentedTabs, ShellBanner, type SegmentedTabItem } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'

@@ -116,6 +116,10 @@ pub struct TrackMetadata {
     pub release_date: Option<String>,
     #[sqlx(default)]
     pub total_tracks: Option<i32>,
+    /// Corazón de la pista, para el reproductor.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub is_favorite: bool,
     #[sqlx(default)]
     pub total_discs: Option<i32>,
     #[sqlx(default)]
@@ -200,7 +204,8 @@ pub(crate) async fn fetch_track_metadata(
             d.bit_depth,
             d.sample_rate,
             d.downloaded_at,
-            al.animated_cover_path
+            al.animated_cover_path,
+            COALESCE(t.is_favorite, 0) <> 0 as is_favorite
         FROM tracks t
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN downloads d ON d.track_id = t.id

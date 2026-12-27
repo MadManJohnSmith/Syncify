@@ -218,13 +218,16 @@
 
             <!-- Track Identity -->
             <div class="now-playing-hero__identity space-y-1 min-w-0">
-              <h2
-                data-testid="fullscreen-title"
-                class="text-headline text-ink"
-                :title="current?.title"
-              >
-                <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
-              </h2>
+              <div class="now-playing-hero__title-row flex items-center gap-2 min-w-0">
+                <h2
+                  data-testid="fullscreen-title"
+                  class="text-headline text-ink min-w-0"
+                  :title="current?.title"
+                >
+                  <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
+                </h2>
+                <FavoriteButton v-if="current" class="shrink-0" data-glide :id="current.id" :name="current.title" :initial="current.isFavorite" />
+              </div>
               <div class="now-playing-hero__credit text-title-md font-medium">
                 <p data-testid="fullscreen-artist" class="min-w-0 text-ink-2">
                   <button
@@ -810,6 +813,7 @@
               >
                 {{ qualityBadge }}
               </AppBadge>
+              <FavoriteButton v-if="current" class="shrink-0" :id="current.id" :name="current.title" :initial="current.isFavorite" />
             </div>
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
@@ -952,6 +956,7 @@ import { useEntityActions } from '../../composables/useEntityActions'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import TrackCover from '../TrackCover.vue'
+import FavoriteButton from '../FavoriteButton.vue'
 import { AppBadge, AppIcon, EmptyState, SeekBar, ServiceLogo, ShellBanner } from '../ui'
 import { ICONS } from '../../design/icons'
 import { glideElements, morphSharedElements } from '../../design/motion'
@@ -1873,6 +1878,10 @@ onUnmounted(() => {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.now-playing-hero__title-row {
+  justify-content: center;
+}
+
 .now-playing-hero__credit {
   display: flex;
   justify-content: center;
@@ -1914,6 +1923,7 @@ onUnmounted(() => {
   font-size: var(--type-headline);
 }
 
+.now-playing[data-docked='true'] .now-playing-hero__title-row,
 .now-playing[data-docked='true'] .now-playing-hero__credit,
 .now-playing[data-docked='true'] .now-playing-hero__quality {
   justify-content: flex-start;
