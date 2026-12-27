@@ -5616,6 +5616,7 @@ mod tests {
     /// y escribe el APIC que el gate D05 exigirá.
     #[tokio::test]
     async fn d16_embed_artwork_fetches_and_writes_apic() {
+        let _loopback_covers = crate::download::cover_art::allow_loopback_covers_for_test();
         let png = b"\x89PNG\r\n\x1a\nportada-de-prueba".to_vec();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
@@ -5664,6 +5665,7 @@ mod tests {
     /// corto inyectado la omite y el MP3 se etiqueta igualmente.
     #[tokio::test]
     async fn d16_cover_download_timeout_still_delivers() {
+        let _loopback_covers = crate::download::cover_art::allow_loopback_covers_for_test();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
         tokio::spawn(async move {

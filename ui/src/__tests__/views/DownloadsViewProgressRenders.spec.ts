@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, ref } from 'vue'
 import DownloadsView from '../../views/DownloadsView.vue'
+import * as downloadRowModule from '@/utils/downloadRow'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 
 const row = (id: number, status: string) => ({
@@ -142,5 +143,38 @@ describe('DownloadsView: renders por aviso de progreso (#753)', () => {
 
     expect(wrapper.findAll('.download-item').length).toBeLessThanOrEqual(2)
     expect(wrapper.find('.failed-item').exists()).toBe(true)
+  })
+
+  it('los eventos de progreso en régimen no recalculan filtros estructurales de la cola', async () => {
+    const wrapper = await mountView()
+    // Cambiar a la pestaña Queued (vacía): visibleItems queda vacío, así que
+    // cualquier llamada a rowStatus durante eventos de progreso en régimen solo
+    // podría venir de computeds estructurales (activeDownloads, queuedItemsRaw,
+    // completedItemsRaw, failedItemsRaw, cancelledItemsRaw, listItems).
+    await wrapper.find('[data-testid="tab-queued"]').trigger('click')
+    await flushPromises()
+
+    const rowStatusSpy = vi.spyOn(downloadRowModule, 'rowStatus')
+    rowStatusSpy.mockClear()
+
+    await oneSecondOfProgress(15)
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+
+    // Cero recálculos estructurales durante progreso en régimen.
+    expect(rowStatusSpy).toHaveBeenCalledTimes(0)
+
+    // Al llegar una transición de estado terminal, structureTick dispara inmediatamente.
+    emitMockEvent('syncify:download_progress', {
+      queue_id: 1,
+      status: 'completed',
+      percent: 100,
+      terminal: true,
+    })
+    await flushPromises()
+
+    expect(rowStatusSpy.mock.calls.length).toBeGreaterThan(0)
+    rowStatusSpy.mockRestore()
+    wrapper.unmount()
   })
 })

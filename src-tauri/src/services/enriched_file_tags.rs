@@ -600,22 +600,30 @@ pub(crate) fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
     Ok(compute_bytes_sha256(audio))
 }
 
+/// Tamaño y hash SHA-256 de un fichero tras reescribir sus etiquetas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileFingerprint {
+    pub size_bytes: i64,
+    pub sha256: String,
+}
+
 /// Escribe `apply` sobre una copia del fichero y la intercambia por el original solo si
 /// el audio salió idéntico. El original nunca queda a medias.
 fn replace_atomically(
     path: &Path,
     apply: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<FileFingerprint, String> {
     replace_atomically_checking(path, extract_audio_content_hash_from_bytes, apply)
 }
 
 /// Igual que [`replace_atomically`], con el hash de audio que entienda el
-/// contenedor.
+/// contenedor. Devuelve el tamaño y SHA-256 completos del fichero resultante
+/// calculados en memoria antes del renombrado para evitar una tercera lectura.
 pub(crate) fn replace_atomically_checking(
     path: &Path,
     audio_hash: impl Fn(&[u8]) -> Result<String, String>,
     apply: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<FileFingerprint, String> {
     let before = std::fs::read(path).map_err(|e| format!("Failed to read {path:?}: {e}"))?;
     let audio_before = audio_hash(&before)?;
     drop(before);
@@ -633,7 +641,13 @@ pub(crate) fn replace_atomically_checking(
         if audio_hash(&after)? != audio_before {
             return Err("the audio payload changed while tagging; discarded".to_string());
         }
-        std::fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {path:?}: {e}"))
+        let fingerprint = FileFingerprint {
+            size_bytes: after.len() as i64,
+            sha256: compute_bytes_sha256(&after),
+        };
+        drop(after);
+        std::fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {path:?}: {e}"))?;
+        Ok(fingerprint)
     })();
     if outcome.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -641,25 +655,60 @@ pub(crate) fn replace_atomically_checking(
     outcome
 }
 
-/// Tras escribir, el ledger describe el fichero nuevo (tamaño y hash).
-pub(crate) async fn refresh_file_fingerprint(db: &SqlitePool, download_id: i64, path: &Path) {
-    let Ok(bytes) = tokio::fs::read(path).await else {
-        return;
-    };
-    let hash = compute_bytes_sha256(&bytes);
+/// Persiste en el ledger el tamaño y hash ya calculados del fichero reescrito.
+pub(crate) async fn persist_file_fingerprint(
+    db: &SqlitePool,
+    download_id: i64,
+    fingerprint: &FileFingerprint,
+) {
     let result = sqlx::query(
         "UPDATE downloads SET file_size_bytes = ?,
              file_hash = CASE WHEN file_hash IS NULL OR file_hash = '' THEN file_hash ELSE ? END
          WHERE id = ?",
     )
-    .bind(bytes.len() as i64)
-    .bind(&hash)
+    .bind(fingerprint.size_bytes)
+    .bind(&fingerprint.sha256)
     .bind(download_id)
     .execute(db)
     .await;
     if let Err(error) = result {
         warn!(download_id, %error, "Could not refresh the ledger after retagging");
     }
+}
+
+fn compute_file_fingerprint_streaming(path: &Path) -> std::io::Result<FileFingerprint> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+        total += read as u64;
+    }
+    Ok(FileFingerprint {
+        size_bytes: total as i64,
+        sha256: format!("{:x}", hasher.finalize()),
+    })
+}
+
+/// Tras escribir, el ledger describe el fichero nuevo (tamaño y hash).
+/// Calcula el SHA-256 en streaming dentro de `spawn_blocking` para no bloquear
+/// hilos del ejecutor Tokio ni cargar el fichero entero en memoria.
+pub(crate) async fn refresh_file_fingerprint(db: &SqlitePool, download_id: i64, path: &Path) {
+    let path = path.to_path_buf();
+    let Ok(Ok(fingerprint)) =
+        tokio::task::spawn_blocking(move || compute_file_fingerprint_streaming(&path)).await
+    else {
+        return;
+    };
+    persist_file_fingerprint(db, download_id, &fingerprint).await;
 }
 
 /// Reescribe en el fichero de `track_id` lo que la BD sabe y el fichero no.
@@ -932,5 +981,75 @@ mod tests {
         assert_eq!(container_of(Path::new("a/b.m4a")), Some(Container::Mp4));
         assert_eq!(container_of(Path::new("a/b.mp3")), Some(Container::Mp3));
         assert_eq!(container_of(Path::new("a/b.ogg")), None);
+    }
+
+    #[test]
+    fn replace_atomically_checking_returns_post_rewrite_fingerprint() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("fp.mp3");
+        let audio = [0xFFu8, 0xFB, 0x90, 0x00, 1, 2, 3, 4];
+        std::fs::write(&path, audio).unwrap();
+
+        let tags = Mp3Tags {
+            genre: Some("Electronic".into()),
+            ..Default::default()
+        };
+        let fingerprint = replace_atomically_checking(&path, mp3_audio_hash, |tmp| {
+            patch_and_verify_mp3_tags(tmp, &tags)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        let disk_bytes = std::fs::read(&path).unwrap();
+        assert_eq!(fingerprint.size_bytes, disk_bytes.len() as i64);
+        assert_eq!(fingerprint.sha256, compute_bytes_sha256(&disk_bytes));
+    }
+
+    #[tokio::test]
+    async fn refresh_file_fingerprint_updates_ledger_via_streaming_hash() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE downloads (
+                id INTEGER PRIMARY KEY,
+                file_size_bytes INTEGER,
+                file_hash TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO downloads (id, file_size_bytes, file_hash) VALUES (1, 0, 'old'), (2, 0, '')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("payload.bin");
+        let payload = vec![0xABu8; 150_000]; // larger than 64 KiB chunk size
+        std::fs::write(&path, &payload).unwrap();
+        let expected_hash = compute_bytes_sha256(&payload);
+
+        refresh_file_fingerprint(&pool, 1, &path).await;
+        refresh_file_fingerprint(&pool, 2, &path).await;
+
+        let (size1, hash1): (i64, String) =
+            sqlx::query_as("SELECT file_size_bytes, file_hash FROM downloads WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(size1, payload.len() as i64);
+        assert_eq!(hash1, expected_hash);
+
+        let (size2, hash2): (i64, String) =
+            sqlx::query_as("SELECT file_size_bytes, file_hash FROM downloads WHERE id = 2")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(size2, payload.len() as i64);
+        assert_eq!(hash2, "");
     }
 }
