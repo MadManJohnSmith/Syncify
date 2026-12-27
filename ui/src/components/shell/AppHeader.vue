@@ -10,18 +10,16 @@
     <div class="flex items-center gap-3 min-w-0 flex-1">
       <!-- Ventana estrecha: la barra lateral es un panel superpuesto y este es
            su botón. En escritorio el plegado vive en la propia barra lateral. -->
-      <button
+      <IconButton
         v-if="overlay"
-        type="button"
         data-testid="nav-drawer-toggle"
-        :aria-label="navOpen ? 'Close menu' : 'Open menu'"
+        :label="navOpen ? 'Close menu' : 'Open menu'"
         :aria-expanded="navOpen"
         aria-controls="app-nav-drawer"
+        icon="menu"
         class="target-min w-9 h-9 -ml-1 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
         @click="emit('toggle-nav')"
-      >
-        <span class="material-symbols-outlined">menu</span>
-      </button>
+      />
 
       <router-link to="/dashboard" class="flex items-center gap-2 shrink-0" aria-label="Syncify, go to Dashboard">
         <BrandMark :size="28" />
@@ -30,28 +28,24 @@
       <span class="h-5 w-px bg-line hidden md:block shrink-0"></span>
 
       <div class="hidden md:flex items-center gap-1 shrink-0" role="group" aria-label="History">
-        <button
-          type="button"
+        <IconButton
           data-testid="header-nav-back"
           class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
           :disabled="!canGoBack"
-          aria-label="Back"
-          title="Back"
+          label="Back"
+          icon="chevron_left"
+          icon-class="text-[20px]"
           @click="goBack"
-        >
-          <span class="material-symbols-outlined text-[20px]">chevron_left</span>
-        </button>
-        <button
-          type="button"
+        />
+        <IconButton
           data-testid="header-nav-forward"
           class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
           :disabled="!canGoForward"
-          aria-label="Forward"
-          title="Forward"
+          label="Forward"
+          icon="chevron_right"
+          icon-class="text-[20px]"
           @click="goForward"
-        >
-          <span class="material-symbols-outlined text-[20px]">chevron_right</span>
-        </button>
+        />
       </div>
 
       <nav
@@ -61,7 +55,7 @@
         data-testid="header-breadcrumb"
       >
         <template v-for="(crumb, index) in crumbs" :key="`${index}-${crumb.label}`">
-          <span v-if="index > 0" class="material-symbols-outlined text-[14px] text-ink-2 shrink-0" aria-hidden="true">chevron_right</span>
+          <AppIcon v-if="index > 0" name="chevron_right" class="text-[14px] text-ink-2 shrink-0" />
           <span
             v-if="index === crumbs.length - 1"
             aria-current="page"
@@ -89,7 +83,7 @@
         aria-keyshortcuts="Control+F Meta+F"
         @click="emit('open-search')"
       >
-        <span class="material-symbols-outlined text-[20px]">search</span>
+        <AppIcon name="search" class="text-[20px]" />
         <span class="hidden md:inline flex-1 text-left text-[13px] text-ink-2 truncate">Search tracks, artists, albums…</span>
         <kbd class="hidden md:inline px-2 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">{{ searchHint }}</kbd>
       </button>
@@ -120,23 +114,22 @@
       </div>
 
       <div class="relative">
-        <button
+        <IconButton
           ref="notificationTrigger"
-          type="button"
           class="target-min notification-button notification-bell-btn relative w-9 h-9 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
-          title="Notifications"
-          aria-label="Notifications"
+          label="Notifications"
+          icon="notifications"
           :aria-expanded="showNotifications"
+          aria-haspopup="true"
           @click="showNotifications = !showNotifications"
         >
-          <span class="material-symbols-outlined">notifications</span>
           <span
             v-if="unreadCount > 0"
             class="notification-badge absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] bg-error rounded-full text-[10px] font-bold flex items-center justify-center text-on-accent px-1"
           >
             {{ unreadCount > 99 ? '99+' : unreadCount }}
           </span>
-        </button>
+        </IconButton>
 
         <Transition name="dropdown">
           <div
@@ -173,7 +166,7 @@
 
             <div class="max-h-80 overflow-y-auto custom-scrollbar">
               <div v-if="filteredNotifications.length === 0" class="p-6 text-center">
-                <span class="material-symbols-outlined text-3xl text-ink-3 mb-1 block">notifications_off</span>
+                <AppIcon name="notifications_off" class="text-3xl text-ink-3 mb-1 block" />
                 <p class="text-xs text-ink-2">No notifications</p>
               </div>
 
@@ -196,11 +189,12 @@
                         : 'bg-info/20 text-info',
                     ]"
                   >
-                    <span class="material-symbols-outlined text-[16px]">
-                      {{ notification.type === 'success' ? 'check_circle'
+                    <AppIcon
+                      class="text-[16px]"
+                      :name="notification.type === 'success' ? 'check_circle'
                         : notification.type === 'error' ? 'error'
-                        : notification.type === 'warning' ? 'warning' : 'info' }}
-                    </span>
+                        : notification.type === 'warning' ? 'warning' : 'info'"
+                    />
                   </div>
                   <div class="flex-1 min-w-0">
                     <p class="text-xs text-ink font-medium truncate">{{ notification.title }}</p>
@@ -229,6 +223,8 @@
 
 <script setup lang="ts">
 import BrandMark from '@/components/ui/BrandMark.vue'
+import AppIcon from '@/components/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from '../../composables/useToast'
@@ -290,7 +286,7 @@ function handleOutsideClick(e: MouseEvent) {
 
 // X-68: Escape closes the notifications panel. Focus goes back to the bell only
 // if closing would drop it; a keyboard user who moved elsewhere stays there.
-const notificationTrigger = ref<HTMLButtonElement | null>(null)
+const notificationTrigger = ref<InstanceType<typeof IconButton> | null>(null)
 useEscapeLayer(() => showNotifications.value, () => {
   const focused = document.activeElement
   showNotifications.value = false

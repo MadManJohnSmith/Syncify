@@ -482,6 +482,33 @@ html.render-lite .logo-container {
   animation: none !important;
 }
 
+/* WCAG 2.2 C39 (SC 2.2.2 & SC 2.3.3): respect OS prefers-reduced-motion
+   globally across all views. Disables the 10 infinite animation classes and
+   collapses component keyframes and transition durations. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-spin,
+  .animate-bounce,
+  .animate-ping,
+  .animate-spin-slow,
+  .animate-shine,
+  .animate-shimmer,
+  .animate-loading-bar,
+  .progress-shine,
+  .logo-container {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Official service marks: the two black wordmarks (Tidal, Discogs) turn white
    on every dark theme and stay dark on the light Riso paper. */
 .service-logo--mono-dark {
@@ -489,4 +516,16 @@ html.render-lite .logo-container {
 }
 [data-theme="riso"] .service-logo--mono-dark {
   filter: none;
+}
+
+/* WCAG 2.2 SC 2.5.8 (Technique C42): guarantee a 24x24 CSS px pointer target
+   for compact icon buttons while keeping visual icons 14px-18px. */
+@layer components {
+  .icon-btn-target {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+  }
 }

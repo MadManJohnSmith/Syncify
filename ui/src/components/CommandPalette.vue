@@ -16,6 +16,8 @@
         v-model="query"
         type="text"
         data-autofocus
+        aria-label="Search commands, tracks, and settings"
+        v-bind="combobox.inputAttrs.value"
         :placeholder="placeholder"
         class="w-full h-16 pl-14 pr-12 bg-transparent text-lg text-ink placeholder:text-ink-3 focus-visible:-outline-offset-2"
         @keydown="handleKeydown"
@@ -33,6 +35,12 @@
 
     <!-- Results Panel -->
     <div class="palette-results flex-1 min-h-0 max-h-[500px] overflow-y-auto custom-scrollbar">
+      <div
+        v-if="combobox.isExpanded.value"
+        v-bind="combobox.listboxAttrs.value"
+        aria-label="Command palette results"
+        class="sr-only"
+      ></div>
       <!-- Hint Bar -->
       <div v-if="!query" class="px-5 py-3 border-b border-line flex items-center gap-4 text-xs text-ink-2">
         <span><kbd class="keyboard-key keyboard-key-sm">/</kbd> Actions</span>
@@ -50,6 +58,7 @@
         <div
           v-for="(item, index) in recentSearches"
           :key="'recent-' + index"
+          v-bind="combobox.optionAttrs(index)"
           :class="[
             'result-item recent-search flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             selectedIndex === index ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -81,32 +90,37 @@
           ]"
           @click="selectTrack(track)"
         >
-          <div class="w-10 h-10 rounded-md bg-elevated border border-line shrink-0 flex items-center justify-center">
-            <AppIcon :name="ICONS.media.track" size="md" class="text-accent-ink" />
+          <div
+            v-bind="combobox.optionAttrs(getGlobalIndex('tracks', index))"
+            class="flex items-center gap-3 flex-1 min-w-0"
+          >
+            <div class="w-10 h-10 rounded-md bg-elevated border border-line shrink-0 flex items-center justify-center">
+              <AppIcon :name="ICONS.media.track" size="md" class="text-accent-ink" />
+            </div>
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium text-ink truncate">
+                <template v-for="(seg, sIdx) in highlightSegments(track.title)" :key="sIdx">
+                  <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+              <p class="text-xs text-ink-2 truncate">{{ track.artist }} · {{ track.album }}</p>
+            </div>
+            <div v-if="track.service || track.quality" class="flex items-center gap-2 shrink-0">
+              <AppBadge v-if="track.service" tone="neutral">{{ track.service }}</AppBadge>
+              <AppBadge v-if="track.quality" tone="accent">{{ track.quality }}</AppBadge>
+            </div>
           </div>
-          <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-ink truncate">
-              <template v-for="(seg, sIdx) in highlightSegments(track.title)" :key="sIdx">
-                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
-                <template v-else>{{ seg.text }}</template>
-              </template>
-            </p>
-            <p class="text-xs text-ink-2 truncate">{{ track.artist }} · {{ track.album }}</p>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <AppBadge v-if="track.service" tone="neutral">{{ track.service }}</AppBadge>
-            <AppBadge v-if="track.quality" tone="accent">{{ track.quality }}</AppBadge>
-            <button
-              type="button"
-              class="btn btn--ghost btn--icon target-min"
-              title="Show in Library (Shift+Enter)"
-              aria-label="Show in Library"
-              data-testid="palette-show-in-library"
-              @click.stop="showInLibrary(track)"
-            >
-              <AppIcon :name="ICONS.nav.library" size="md" />
-            </button>
-          </div>
+          <button
+            type="button"
+            class="btn btn--ghost btn--icon target-min shrink-0"
+            title="Show in Library (Shift+Enter)"
+            aria-label="Show in Library"
+            data-testid="palette-show-in-library"
+            @click.stop="showInLibrary(track)"
+          >
+            <AppIcon :name="ICONS.nav.library" size="md" />
+          </button>
         </div>
         <button
           v-if="filteredTracks.length > visibleTrackCount"
@@ -126,6 +140,7 @@
         <div
           v-for="(action, index) in filteredActions"
           :key="'action-' + action.id"
+          v-bind="combobox.optionAttrs(getGlobalIndex('actions', index))"
           :class="[
             'result-item result-action flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             getGlobalIndex('actions', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -156,6 +171,7 @@
         <div
           v-for="(setting, index) in filteredSettings"
           :key="'setting-' + setting.id"
+          v-bind="combobox.optionAttrs(getGlobalIndex('settings', index))"
           :class="[
             'result-item result-setting flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             getGlobalIndex('settings', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -163,7 +179,7 @@
           @click="openSetting(setting)"
         >
           <div class="w-8 h-8 rounded-md bg-elevated text-ink-2 flex items-center justify-center shrink-0">
-            <AppIcon :name="ICONS.nav.settings" size="md" />
+            <AppIcon :name="setting.icon" size="md" />
           </div>
           <div class="flex-1 min-w-0">
             <p class="text-sm font-medium text-ink">
@@ -185,6 +201,7 @@
         <div
           v-for="(nav, index) in filteredNav"
           :key="'nav-' + nav.id"
+          v-bind="combobox.optionAttrs(getGlobalIndex('nav', index))"
           :class="[
             'result-item result-nav flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
             getGlobalIndex('nav', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
@@ -245,17 +262,20 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { searchTracks, getFavoriteTracks, exportLibrary } from '@/api/library'
-import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
-import { syncService } from '@/api/accounts'
+import { searchTracks } from '@/api/library'
+import { getServiceStatuses } from '@/api/accounts'
 import { clearQueue, retryAllFailed } from '@/api/queue'
-import { fetchMissingLyrics } from '@/api/lyrics'
 import { useToast } from '@/composables/useToast'
 import type { LibraryTrack } from '@/api/types'
 import { escapeRegex } from '@/utils/sanitize'
 import { foldText } from '@/utils/searchText'
 import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
+import { useCombobox } from '@/composables/useCombobox'
+import { formatServiceName, parseServiceAndPhase } from '@/composables/useGlobalTasks'
+import { usePaletteCommandRunner } from '@/composables/usePaletteCommandRunner'
+import { ALL_NAV_ITEMS } from '@/components/shell/navigation'
+import { SETTINGS_CATEGORIES } from '@/views/settings/settingsCategories'
 import { AppBadge, AppIcon, BaseModal, EmptyState } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 
@@ -277,6 +297,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const toast = useToast()
 const player = usePlayer()
+const commandRunner = usePaletteCommandRunner()
 
 // State
 const internalOpen = ref(false)
@@ -370,36 +391,102 @@ async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
   }
 }
 
-const actions = ref([
-  { id: 1, name: 'Download all favorites', description: 'Download your favorited tracks', icon: 'download' },
-  { id: 2, name: 'Sync Spotify', description: 'Refresh your Spotify library', icon: 'sync' },
-  { id: 3, name: 'Clear download queue', description: 'Remove all pending downloads', icon: 'delete_sweep' },
-  { id: 4, name: 'Retry failed downloads', description: 'Retry all failed downloads', icon: 'refresh' },
-  { id: 5, name: 'Fetch lyrics for all tracks', description: 'Search and download lyrics', icon: 'lyrics' },
-  { id: 6, name: 'Export library', description: 'Export your library to file', icon: 'upload_file' },
+interface PaletteAction {
+  id: string
+  kind: 'download-favorites' | 'sync' | 'clear-queue' | 'retry-failed' | 'fetch-lyrics' | 'export-library'
+  name: string
+  description: string
+  icon: string
+  service?: string
+}
+
+const connectedServices = ref<Array<{ id: string; label: string }>>([])
+
+async function refreshConnectedServices() {
+  try {
+    const statuses = await getServiceStatuses()
+    const seen = new Set<string>()
+    const next: Array<{ id: string; label: string }> = []
+    for (const status of statuses) {
+      if (!status?.connected) continue
+      const { rootService, formattedName } = parseServiceAndPhase(status.name)
+      if (!rootService || seen.has(rootService)) continue
+      seen.add(rootService)
+      next.push({
+        id: rootService,
+        label: formattedName || formatServiceName(rootService) || status.name,
+      })
+    }
+    connectedServices.value = next
+  } catch {
+    // Keep existing service list if statuses cannot be queried
+  }
+}
+
+const actions = computed<PaletteAction[]>(() => [
+  {
+    id: 'download-favorites',
+    kind: 'download-favorites',
+    name: 'Download all favorites',
+    description: 'Download your favorited tracks',
+    icon: ICONS.nav.downloads,
+  },
+  ...connectedServices.value.map((svc): PaletteAction => ({
+    id: `sync:${svc.id}`,
+    kind: 'sync',
+    service: svc.id,
+    name: `Sync ${svc.label}`,
+    description: `Refresh your ${svc.label} library`,
+    icon: ICONS.sync.sync,
+  })),
+  {
+    id: 'clear-queue',
+    kind: 'clear-queue',
+    name: 'Clear download queue',
+    description: 'Remove all pending downloads',
+    icon: 'delete_sweep',
+  },
+  {
+    id: 'retry-failed',
+    kind: 'retry-failed',
+    name: 'Retry failed downloads',
+    description: 'Retry all failed downloads',
+    icon: 'refresh',
+  },
+  {
+    id: 'fetch-lyrics',
+    kind: 'fetch-lyrics',
+    name: 'Fetch lyrics for all tracks',
+    description: 'Search and download lyrics',
+    icon: ICONS.nav.lyrics,
+  },
+  {
+    id: 'export-library',
+    kind: 'export-library',
+    name: 'Export library',
+    description: 'Export your library to file',
+    icon: ICONS.sync.importFile,
+  },
 ])
 
-const settings = ref([
-  // Item 47: each entry carries the Settings sub-tab (`?tab=`) it must
-  // open; the ids match those of `settingsCategories` in SettingsView.
-  { id: 1, name: 'Download location', path: 'Settings → Storage', tab: 'general' },
-  { id: 2, name: 'Audio quality preferences', path: 'Settings → Audio Quality', tab: 'quality' },
-  { id: 3, name: 'Lyrics providers', path: 'Settings → Lyrics', tab: 'lyrics' },
-  { id: 4, name: 'Folder structure', path: 'Settings → Organization', tab: 'folders' },
-  { id: 5, name: 'Connected accounts', path: 'Settings → Accounts', tab: 'services' },
-  { id: 6, name: 'Metadata templates', path: 'Settings → Metadata', tab: 'metadata' },
-])
+const settings = SETTINGS_CATEGORIES.map((category) => ({
+  id: category.id,
+  name: category.name,
+  path: `Settings → ${category.name}`,
+  desc: category.desc,
+  keywords: category.keywords,
+  icon: category.icon,
+  tab: category.id,
+}))
 
-const navigation = ref([
-  { id: 1, name: 'Go to Library', route: '/library', icon: 'library_music', shortcut: 'Ctrl+1' },
-  { id: 2, name: 'Go to Downloads', route: '/downloads', icon: 'download', shortcut: 'Ctrl+2' },
-  { id: 3, name: 'Go to Metadata', route: '/metadata', icon: 'edit_note', shortcut: 'Ctrl+3' },
-  { id: 4, name: 'Go to Lyrics', route: '/lyrics', icon: 'lyrics', shortcut: 'Ctrl+4' },
-  { id: 5, name: 'Go to Accounts', route: '/accounts', icon: 'account_circle', shortcut: 'Ctrl+5' },
-  { id: 6, name: 'Go to Migration', route: '/migration', icon: 'swap_horiz', shortcut: 'Ctrl+6' },
-  { id: 7, name: 'Go to Queue', route: '/queue', icon: 'queue_music', shortcut: 'Ctrl+7' },
-  { id: 8, name: 'Go to Settings', route: '/settings', icon: 'settings', shortcut: 'Ctrl+8' },
-])
+const navigation = ALL_NAV_ITEMS.map((item) => ({
+  id: item.to,
+  name: `Go to ${item.label}`,
+  label: item.label,
+  route: item.to,
+  icon: item.icon,
+  shortcut: item.shortcut,
+}))
 
 // Fuzzy search helper
 function fuzzyMatch(text: string, query: string): boolean {
@@ -446,19 +533,27 @@ const filteredSettings = computed(() => {
   let searchQuery = query.value
   if (searchQuery.startsWith('>')) searchQuery = searchQuery.slice(1)
   else if (searchQuery.startsWith('/') || searchQuery.startsWith('@') || searchQuery.startsWith('#')) return []
-  return settings.value.filter(s => fuzzyMatch(s.name, searchQuery) || fuzzyMatch(s.path, searchQuery))
+  return settings.filter(
+    s =>
+      fuzzyMatch(s.name, searchQuery) ||
+      fuzzyMatch(s.path, searchQuery) ||
+      fuzzyMatch(s.desc, searchQuery) ||
+      s.keywords.some(k => fuzzyMatch(k, searchQuery)),
+  )
 })
 
 const filteredNav = computed(() => {
   if (!query.value) return []
-  if (query.value.startsWith('/') || query.value.startsWith('>') || query.value.startsWith('@')) return []
-  return navigation.value.filter(n => fuzzyMatch(n.name, query.value))
+  if (query.value.startsWith('/') || query.value.startsWith('>') || query.value.startsWith('@') || query.value.startsWith('#')) return []
+  return navigation.filter(n => fuzzyMatch(n.name, query.value) || fuzzyMatch(n.label, query.value))
 })
 
 const visibleTracks = computed(() => filteredTracks.value.slice(0, visibleTrackCount.value))
 
 // Number of track entries that participate in the global selection indices.
-const visibleTrackTotal = computed(() => Math.min(filteredTracks.value.length, visibleTrackCount.value))
+const visibleTrackTotal = computed(() =>
+  isSearching.value ? 0 : Math.min(filteredTracks.value.length, visibleTrackCount.value),
+)
 
 const hasResults = computed(() => {
   return filteredTracks.value.length > 0 ||
@@ -506,46 +601,34 @@ function highlightSegments(text: string): Array<{ text: string; hit: boolean }> 
   }))
 }
 
+const combobox = useCombobox({
+  count: totalResults,
+  expanded: () => isOpen.value && totalResults.value > 0,
+  activeIndex: selectedIndex,
+  idPrefix: 'command-palette',
+  loop: true,
+  onBeforeMoveDown: (prev) => {
+    // FE-12: moving down from the last visible track reveals the next
+    // page, so keyboard navigation can reach every result.
+    if (
+      !isSearching.value &&
+      filteredTracks.value.length > visibleTrackCount.value &&
+      prev === visibleTrackTotal.value - 1
+    ) {
+      visibleTrackCount.value += TRACKS_PAGE_SIZE
+    }
+  },
+  onEscape: () => close(),
+})
+
 // Keyboard handler
 function handleKeydown(event: KeyboardEvent) {
-  switch (event.key) {
-    case 'Escape':
-      event.preventDefault()
-      close()
-      break
-    // X-68: Tab is left to the modal's focus trap, so the palette's buttons
-    // are reachable; results are walked with the arrows.
-    case 'ArrowDown':
-      event.preventDefault()
-      {
-        const prev = selectedIndex.value
-        if (prev < totalResults.value - 1) {
-          selectedIndex.value++
-        } else {
-          selectedIndex.value = 0
-        }
-        // FE-12: moving down from the last visible track reveals the next
-        // page, so keyboard navigation can reach every result.
-        if (
-          filteredTracks.value.length > visibleTrackCount.value &&
-          prev === visibleTrackTotal.value - 1
-        ) {
-          visibleTrackCount.value += TRACKS_PAGE_SIZE
-        }
-      }
-      break
-    case 'ArrowUp':
-      event.preventDefault()
-      if (selectedIndex.value > 0) {
-        selectedIndex.value--
-      } else {
-        selectedIndex.value = totalResults.value - 1
-      }
-      break
-    case 'Enter':
-      event.preventDefault()
-      executeSelected(event.shiftKey)
-      break
+  // X-68: Tab is left to the modal's focus trap, so the palette's buttons
+  // are reachable; results are walked with the arrows.
+  if (combobox.onKeydown(event)) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    executeSelected(event.shiftKey)
   }
 }
 
@@ -628,60 +711,25 @@ function showInLibrary(track: any) {
   router.push({ path: '/library', query: { track: track.id } })
 }
 
-function executeAction(action: any) {
+function executeAction(action: PaletteAction) {
   addToRecent(action.name)
   close()
   emit('action', action)
   void runAction(action)
 }
 
-const FAVORITES_PAGE_SIZE = 200
-
-async function collectFavoriteTrackIds(): Promise<number[]> {
-  const ids: number[] = []
-  let offset = 0
-  // getFavoriteTracks paginates: the enqueue needs the ids at once,
-  // so the whole list is walked before enqueuing anything.
-  for (;;) {
-    const page = await getFavoriteTracks(offset, FAVORITES_PAGE_SIZE)
-    ids.push(...page.tracks.map(t => t.id))
-    if (!page.has_more || page.tracks.length === 0) break
-    offset += page.tracks.length
-  }
-  // Route 2: the expanded favorites list can repeat a canonical track once per
-  // favorited release; enqueue each track exactly once.
-  return [...new Set(ids)]
-}
-
-async function runAction(action: any) {
+async function runAction(action: PaletteAction) {
   try {
-    switch (action.id) {
-      case 1: {
-        const ids = await collectFavoriteTrackIds()
-        if (ids.length === 0) {
-          toast.info('No favorites to download', 'Mark tracks as favorite first.')
-          return
-        }
-        const res = await enqueueDownloads({ target: 'tracks', trackIds: ids, priority: 50, allowFallback: true })
-        const refusal = enqueueRefusal(res)
-        if (refusal) toast.info('Nothing queued', refusal)
-        else toast.success('Favorites queued', `${res.enqueued} track(s) added to the download queue.`)
+    switch (action.kind) {
+      case 'download-favorites':
+        await commandRunner.runDownloadFavorites()
         return
-      }
-      case 2: {
-        const result = await syncService('spotify')
-        if (result.success) {
-          const imported = result.imported_tracks_total ?? result.importedTracksTotal
-          toast.success(
-            'Spotify sync finished',
-            typeof imported === 'number' ? `${imported} track(s) imported.` : result.message
-          )
-        } else {
-          toast.error('Spotify sync failed', result.message)
+      case 'sync':
+        if (action.service) {
+          await commandRunner.runServiceSync(action.service)
         }
         return
-      }
-      case 3: {
+      case 'clear-queue': {
         const confirmed = await toast.confirm('Clear the whole download queue?', {
           title: 'Clear download queue',
           message: 'Pending and in-progress downloads will be removed. This cannot be undone.',
@@ -694,28 +742,18 @@ async function runAction(action: any) {
         else toast.success('Download queue cleared', `${removed} item(s) removed.`)
         return
       }
-      case 4: {
+      case 'retry-failed': {
         const retried = await retryAllFailed()
         if (retried === 0) toast.info('Nothing to retry', 'No failed download needs to be queued again.')
         else toast.success('Failed downloads queued again', `${retried} item(s) queued.`)
         return
       }
-      case 5: {
-        const result = await fetchMissingLyrics()
-        toast.success(
-          'Lyrics fetch finished',
-          `${result.fetched} fetched, ${result.failed} failed, ${result.skipped} skipped.`
-        )
+      case 'fetch-lyrics':
+        await commandRunner.runBatchFetchLyrics()
         return
-      }
-      case 6: {
-        const result = await exportLibrary()
-        toast.success(
-          'Library exported',
-          `${result.tracks_count} track(s) written to ${result.file_path}`
-        )
+      case 'export-library':
+        await commandRunner.runExportLibrary()
         return
-      }
       default:
         toast.warning('That action is not wired up yet', action.name)
     }
@@ -763,6 +801,7 @@ function open() {
   query.value = ''
   selectedIndex.value = 0
   visibleTrackCount.value = TRACKS_PAGE_SIZE
+  void refreshConnectedServices()
   nextTick(() => {
     searchInput.value?.focus()
   })
@@ -784,6 +823,7 @@ watch(isOpen, (newVal) => {
     query.value = ''
     selectedIndex.value = 0
     visibleTrackCount.value = TRACKS_PAGE_SIZE
+    void refreshConnectedServices()
     nextTick(() => {
       searchInput.value?.focus()
     })
@@ -822,6 +862,7 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   document.addEventListener('keydown', handleGlobalKeydown)
+  void refreshConnectedServices()
   const stored = localStorage.getItem('syncify_recent_searches')
   if (stored) {
     try {

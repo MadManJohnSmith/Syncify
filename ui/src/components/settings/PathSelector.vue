@@ -1,19 +1,19 @@
 <template>
   <div class="space-y-2">
     <div class="flex items-center justify-between">
-      <label class="block text-sm font-medium text-ink">{{ label }}</label>
+      <label :for="inputId" class="block text-sm font-medium text-ink">{{ label }}</label>
       <span role="status" aria-live="polite" aria-atomic="true" data-testid="path-status-live">
         <span v-if="isValidating" class="text-xs text-ink-2 flex items-center gap-1" data-testid="path-validating">
-          <span class="material-symbols-outlined text-[14px] animate-spin" aria-hidden="true">sync</span>
+          <AppIcon name="sync" class="text-[14px] animate-spin" />
           Validating...
         </span>
         <span v-else-if="validationStatus && validationStatus.valid" class="text-xs flex items-center gap-1 text-ok" data-testid="path-status">
-          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check_circle</span>
+          <AppIcon name="check_circle" class="text-[14px]" />
           {{ validationStatus.message }}
         </span>
       </span>
       <span v-if="!isValidating && validationStatus && !validationStatus.valid" class="text-xs flex items-center gap-1 text-warn" aria-hidden="true" data-testid="path-status">
-        <span class="material-symbols-outlined text-[14px]">warning</span>
+        <AppIcon name="warning" class="text-[14px]" />
         {{ validationStatus.message }}
       </span>
     </div>
@@ -21,8 +21,11 @@
     <div class="flex gap-2">
       <div class="relative flex-1">
         <input 
+          :id="inputId"
           type="text"
           :value="currentValue"
+          :aria-invalid="isInvalid"
+          :aria-describedby="describedBy"
           @input="handleInput"
           @blur="handleBlur"
           :placeholder="placeholder || 'Select directory...'"
@@ -42,31 +45,29 @@
         :disabled="disabled || isBrowsing"
         class="min-h-8 px-4 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0"
       >
-        <span class="material-symbols-outlined text-[18px]">folder_open</span>
+        <AppIcon name="folder_open" class="text-[18px]" />
         <span>{{ isBrowsing ? 'Selecting...' : 'Browse...' }}</span>
       </button>
 
-      <button 
-        v-if="hasReset" 
-        type="button"
+      <IconButton
+        v-if="hasReset"
         @click="handleReset"
         :disabled="disabled"
         class="min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
-        title="Reset to Default Path"
-        aria-label="Reset to Default Path"
-      >
-        <span class="material-symbols-outlined text-[20px]">restart_alt</span>
-      </button>
+        label="Reset to Default Path"
+        icon="restart_alt"
+        icon-class="text-[20px]"
+      />
     </div>
 
-    <!-- Error / validation feedback message -->
+    <!-- Error / validation feedback message (persistent assertive live region) -->
     <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="path-error-live">
-      <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
-        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">error</span>
+      <p v-if="validationStatus && !validationStatus.valid" :id="errorId" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
+        <AppIcon name="error" class="text-[14px]" />
         {{ validationStatus.message }}
       </p>
     </div>
-    <p v-if="!(validationStatus && !validationStatus.valid) && subtitle" class="text-xs text-ink-2">{{ subtitle }}</p>
+    <p v-if="!(validationStatus && !validationStatus.valid) && subtitle" :id="subtitleId" class="text-xs text-ink-2">{{ subtitle }}</p>
   </div>
 </template>
 
@@ -74,8 +75,12 @@
 import { ref, computed, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { validateDirectoryPath } from '@/api/settings'
+import AppIcon from '@/components/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
+import { nextFormId } from '@/utils/formId'
 
 const props = defineProps<{
+  id?: string
   label: string
   modelValue?: string
   defaultPath?: string
@@ -84,6 +89,11 @@ const props = defineProps<{
   hasReset?: boolean
   disabled?: boolean
 }>()
+
+const fallbackId = nextFormId('path-selector')
+const inputId = computed(() => props.id?.trim() || fallbackId)
+const errorId = computed(() => `${inputId.value}-error`)
+const subtitleId = computed(() => `${inputId.value}-subtitle`)
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
@@ -95,6 +105,12 @@ const isBrowsing = ref(false)
 const isValidating = ref(false)
 const localValue = ref('')
 const validationStatus = ref<{ valid: boolean; message: string } | null>(null)
+const isInvalid = computed(() => Boolean(validationStatus.value && !validationStatus.value.valid))
+const describedBy = computed(() => {
+  if (isInvalid.value) return errorId.value
+  if (props.subtitle) return subtitleId.value
+  return undefined
+})
 
 const currentValue = computed(() => {
   if (props.modelValue !== undefined && props.modelValue !== '') {

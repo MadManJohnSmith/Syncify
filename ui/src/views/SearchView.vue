@@ -20,6 +20,7 @@
             v-model="searchQuery"
             type="text"
             aria-label="Search tracks, artists, albums"
+            v-bind="combobox.inputAttrs.value"
             placeholder="Search tracks, artists, albums..."
             class="flex-1 bg-transparent text-lg text-ink placeholder:text-ink-3 rounded-md"
             data-testid="search-modal-input"
@@ -50,6 +51,7 @@
             :model-value="activeTab"
             :items="searchScopeTabs"
             label="Search scope"
+            id-prefix="search-scope"
             variant="pill"
             @update:model-value="switchTab($event as SearchTab)"
           />
@@ -57,7 +59,12 @@
 
         <!-- Body -->
         <div class="page-body flex-1 min-h-0 overflow-y-auto" @scroll="onResultsScroll">
-          <div v-if="activeTab === 'library'">
+          <div
+            v-if="activeTab === 'library'"
+            :id="segmentedPanelId('search-scope', 'library')"
+            role="tabpanel"
+            :aria-labelledby="segmentedTabId('search-scope', 'library')"
+          >
             <!-- Initial state -->
             <EmptyState
               v-if="!searchQuery && tracks.length === 0"
@@ -106,55 +113,66 @@
                 </h2>
               </div>
 
+              <div
+                v-if="combobox.isExpanded.value"
+                v-bind="combobox.listboxAttrs.value"
+                aria-label="Track search results"
+                class="sr-only"
+              ></div>
+
               <div class="rounded-lg border border-line bg-surface overflow-hidden">
                 <div
                   v-for="(track, index) in tracks"
                   :key="track.id"
                   :class="[
-                    'row-height flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
+                    'row-height relative flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
                     density === 'compact' ? 'py-0.5' : 'py-2',
                     { 'bg-accent-tint': index === selectedIndex },
                   ]"
                   data-testid="search-result-row"
-                  :aria-current="index === selectedIndex ? 'true' : undefined"
                   @click="playTrack(track)"
                   @contextmenu.prevent="openSearchTrackMenu($event, track)"
                 >
-                  <!-- Index / Play icon -->
-                  <div class="w-8 flex justify-center shrink-0">
-                    <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ index + 1 }}</span>
-                    <AppIcon :name="ICONS.media.play" size="lg" class="text-accent hidden group-hover:block" />
+                  <div
+                    v-bind="combobox.optionAttrs(index)"
+                    class="flex items-center gap-4 flex-1 min-w-0"
+                  >
+                    <!-- Index / Play icon -->
+                    <div class="w-8 flex justify-center shrink-0">
+                      <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ index + 1 }}</span>
+                      <AppIcon :name="ICONS.media.play" size="lg" class="text-accent hidden group-hover:block" />
+                    </div>
+
+                    <!-- Art -->
+                    <TrackCover
+                      :src="track.cover_art_url"
+                      :item-id="track.id"
+                      :alt="track.album_name || track.title"
+                      :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
+                    />
+
+                    <!-- Info -->
+                    <div class="flex-1 min-w-0">
+                      <div class="flex items-center gap-1 min-w-0">
+                        <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                        <ExplicitBadge :explicit="track.explicit" />
+                      </div>
+                      <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
+                        <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
+                        <span>•</span>
+                        <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
+                      </div>
+                    </div>
                   </div>
 
-                  <!-- Art -->
-                  <TrackCover
-                    :src="track.cover_art_url"
-                    :item-id="track.id"
-                    :alt="track.album_name || track.title"
-                    :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
-                  />
-
-                  <!-- Info -->
-                  <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-1 min-w-0">
-                      <p class="font-medium text-ink truncate">{{ track.title }}</p>
-                      <ExplicitBadge :explicit="track.explicit" />
-                    </div>
-                    <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
-                      <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
-                      <span>•</span>
-                      <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
-                    </div>
-                  </div>
-
-                  <FavoriteButton :id="track.id" :name="track.title" size="sm" />
+                  <FavoriteButton :id="track.id" :name="track.title" size="sm" class="relative z-10" />
 
                   <!-- Duration -->
                   <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
 
                   <button
                     type="button"
-                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                     title="Show in Library"
                     aria-label="Show in Library"
                     data-testid="search-show-in-library"
@@ -166,7 +184,7 @@
                   <!-- Download button -->
                   <button
                     type="button"
-                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                     title="Download Track"
                     aria-label="Download Track"
                     @click.stop="downloadTrack(track)"
@@ -189,7 +207,12 @@
             </div>
           </div>
 
-          <div v-else>
+          <div
+            v-else
+            :id="segmentedPanelId('search-scope', 'providers')"
+            role="tabpanel"
+            :aria-labelledby="segmentedTabId('search-scope', 'providers')"
+          >
             <!-- Job de descarga creado desde esta búsqueda (P17, #148) -->
             <DownloadJobStatusList
               v-if="catalogJobs.length"
@@ -303,9 +326,10 @@ import { useToast } from '@/composables/useToast'
 import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
+import { useCombobox } from '@/composables/useCombobox'
 import TrackCover from '@/components/TrackCover.vue'
 import FavoriteButton from '@/components/FavoriteButton.vue'
-import { AppIcon, BaseModal, EmptyState, ExplicitBadge, SegmentedTabs, ShellBanner, type SegmentedTabItem } from '@/components/ui'
+import { AppIcon, BaseModal, EmptyState, ExplicitBadge, SegmentedTabs, ShellBanner, segmentedPanelId, segmentedTabId, type SegmentedTabItem } from '@/components/ui'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
@@ -1009,12 +1033,10 @@ function goToAlbum(track: LibraryTrack) {
 const selectedIndex = ref(0)
 
 function clampSelection(index: number) {
-  selectedIndex.value = Math.max(0, Math.min(index, tracks.value.length - 1))
+  selectedIndex.value = tracks.value.length === 0 ? -1 : Math.max(0, Math.min(index, tracks.value.length - 1))
 }
 
-/** Keyboard moves only: the one case where the list follows the selection. */
-function select(index: number) {
-  clampSelection(index)
+function scrollSelectedRowIntoView() {
   void nextTick(() => {
     document
       .querySelectorAll('[data-testid="search-result-row"]')
@@ -1022,20 +1044,27 @@ function select(index: number) {
   })
 }
 
+const combobox = useCombobox({
+  count: () => (activeTab.value === 'library' ? tracks.value.length : 0),
+  expanded: () => activeTab.value === 'library' && tracks.value.length > 0,
+  activeIndex: selectedIndex,
+  idPrefix: 'search-modal',
+  loop: false,
+  onBeforeMoveDown: (current) => {
+    if (current >= tracks.value.length - 1) void loadMoreTracks()
+  },
+  onMove: scrollSelectedRowIntoView,
+})
+
 function onResultsKeydown(event: KeyboardEvent) {
   if (activeTab.value !== 'library' || event.isComposing) return
   // Buttons and tabs keep their own Enter and arrows.
   const target = event.target
   if (target instanceof Element && target !== searchInput.value && target.closest('button, a, input, [role="tab"]')) return
 
-  if (event.key === 'ArrowDown') {
-    event.preventDefault()
-    if (selectedIndex.value >= tracks.value.length - 1) void loadMoreTracks()
-    select(selectedIndex.value + 1)
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault()
-    select(selectedIndex.value - 1)
-  } else if (event.key === 'Enter') {
+  if (combobox.onKeydown(event)) return
+
+  if (event.key === 'Enter') {
     event.preventDefault()
     const query = searchQuery.value.trim()
     // The list still belongs to an earlier query: search now, do not play it.

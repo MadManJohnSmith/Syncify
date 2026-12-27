@@ -123,6 +123,7 @@
               v-model="searchQuery"
               data-testid="review-search-input"
               type="text"
+              :aria-label="`Search ${destinationService} for this track`"
               class="flex-1 min-w-0 min-h-8 rounded-lg border border-line bg-surface text-ink px-3 py-2 text-sm"
               :placeholder="`Search ${destinationService} for this track...`"
               @keyup.enter="runSearch"

@@ -48,6 +48,8 @@ const props = withDefaults(
     cardTestid?: string
     /** Extra class on the card itself, for screens whose tests already name it. */
     cardClass?: string
+    /** Optional explicit id for the modal title heading (e.g. for aria-labelledby). */
+    titleId?: string
     role?: 'dialog' | 'alertdialog'
     /** `dialog` stacks above toasts and other modals (the app-wide confirm queue). */
     layer?: 'modal' | 'dialog'
@@ -70,7 +72,7 @@ const props = withDefaults(
 )
 
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; dismissAttempt: [] }>()
 
 const card = ref<HTMLElement | null>(null)
 useFocusTrap(card, toRef(() => open.value), { trapTab: () => props.trapTab })
@@ -87,7 +89,8 @@ function releaseLevel() {
 watch(open, (on) => (on ? claimLevel() : releaseLevel()), { immediate: true })
 onBeforeUnmount(releaseLevel)
 
-const titleId = useId()
+const generatedTitleId = useId()
+const titleId = computed(() => props.titleId?.trim() || generatedTitleId)
 const subtitleId = useId()
 const describedBy = computed(() => (props.subtitle ? subtitleId : undefined))
 
@@ -97,11 +100,20 @@ function close() {
 }
 
 function onBackdrop() {
-  if (!props.persistent && !props.staticBackdrop) close()
+  if (props.staticBackdrop) return
+  if (props.persistent) {
+    emit('dismissAttempt')
+    return
+  }
+  close()
 }
 
 useEscapeLayer(() => open.value, () => {
-  if (!props.persistent) close()
+  if (props.persistent) {
+    emit('dismissAttempt')
+    return
+  }
+  close()
 })
 </script>
 

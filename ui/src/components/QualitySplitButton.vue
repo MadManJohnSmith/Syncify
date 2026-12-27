@@ -12,27 +12,30 @@
       <slot />
     </button>
     <button
+      ref="triggerRef"
       type="button"
       :data-testid="testid ? `${testid}-quality` : 'quality-menu-toggle'"
       :disabled="disabled"
-      aria-haspopup="menu"
-      :aria-expanded="open"
+      v-bind="triggerAttrs"
       aria-label="Choose the quality for this download"
       title="Choose the quality for this download"
       :class="[buttonClass, 'rounded-l-none px-1 ml-px']"
       @click="toggle"
+      @keydown="onTriggerKeydown"
     >
       <AppIcon :name="ICONS.nav.expand" size="sm" />
     </button>
 
     <div
       v-if="open"
-      role="menu"
+      ref="menuRef"
+      v-bind="menuAttrs"
       data-testid="quality-menu"
       :class="[
         'absolute right-0 z-40 w-64 rounded-xl border border-line bg-elevated p-2 text-left font-normal whitespace-normal shadow-xl',
         opensUp ? 'bottom-full mb-1' : 'top-full mt-1',
       ]"
+      @keydown="onMenuKeydown"
     >
       <p class="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-2">Quality for this download</p>
       <button
@@ -70,10 +73,11 @@
  * #767: botón partido de descarga. El botón usa la calidad de Ajustes
  * (`choose` sin valor); la flecha deja pedir otra para ese trabajo.
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { AppIcon } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import { getGlobalMaxQuality } from '@/api/settings'
+import { useMenuButton } from '@/composables/useMenuButton'
 import { JOB_QUALITY_OPTIONS, isAboveCeiling, qualityName, type JobQuality } from '@/utils/downloadQuality'
 
 const props = withDefaults(
@@ -95,11 +99,32 @@ const emit = defineEmits<{
 }>()
 
 const root = ref<HTMLElement | null>(null)
-const open = ref(false)
 const ceiling = ref<string>('any')
 const opensUp = ref(props.placement === 'up')
 /** Alto aproximado del menú: con menos sitio encima, se abre hacia abajo. */
 const MENU_HEIGHT = 360
+
+const {
+  isOpen: open,
+  triggerRef,
+  menuRef,
+  triggerAttrs,
+  menuAttrs,
+  close,
+  toggle,
+  onTriggerKeydown,
+  onMenuKeydown,
+} = useMenuButton({
+  rootRef: root,
+  onOpen: () => {
+    opensUp.value = props.placement === 'up'
+      || (props.placement === 'auto' && (root.value?.getBoundingClientRect().top ?? 0) > MENU_HEIGHT)
+    // Se lee al abrir: el tope puede haber cambiado en Ajustes.
+    void getGlobalMaxQuality().then((value) => {
+      ceiling.value = value || 'any'
+    })
+  },
+})
 
 const options = computed(() =>
   JOB_QUALITY_OPTIONS.map((option) => {
@@ -112,38 +137,8 @@ const options = computed(() =>
   }),
 )
 
-function onOutside(event: Event) {
-  if (event instanceof KeyboardEvent) {
-    if (event.key === 'Escape') close()
-  } else if (!root.value?.contains(event.target as Node)) {
-    close()
-  }
-}
-
-function close() {
-  open.value = false
-  document.removeEventListener('click', onOutside, true)
-  document.removeEventListener('keydown', onOutside, true)
-}
-
-async function toggle() {
-  if (open.value) {
-    close()
-    return
-  }
-  opensUp.value = props.placement === 'up'
-    || (props.placement === 'auto' && (root.value?.getBoundingClientRect().top ?? 0) > MENU_HEIGHT)
-  open.value = true
-  document.addEventListener('click', onOutside, true)
-  document.addEventListener('keydown', onOutside, true)
-  // Se lee al abrir: el tope puede haber cambiado en Ajustes.
-  ceiling.value = (await getGlobalMaxQuality()) || 'any'
-}
-
 function choose(quality: JobQuality | undefined) {
-  close()
+  close({ restoreFocus: true })
   emit('choose', quality)
 }
-
-onBeforeUnmount(close)
 </script>

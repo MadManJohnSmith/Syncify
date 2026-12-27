@@ -64,14 +64,13 @@
           <span v-else data-testid="fullscreen-up-next-empty" class="now-playing-upnext-wrap mr-auto text-xs text-ink-3 px-2">End of queue</span>
 
           <!-- Center view selector (Stitch 14 pill tablist) -->
-          <div class="now-playing-header__tabs flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
+          <div class="now-playing-header__tabs flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views" @keydown="playerTabs.onKeydown">
             <button
               type="button"
-              role="tab"
               data-testid="tab-lyrics"
+              v-bind="playerTabs.getTabAttrs('lyrics')"
               aria-label="Lyrics Stage"
               title="Lyrics Stage"
-              :aria-selected="activeTab === 'lyrics'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'lyrics'
@@ -86,11 +85,10 @@
 
             <button
               type="button"
-              role="tab"
               data-testid="tab-metadata"
+              v-bind="playerTabs.getTabAttrs('metadata')"
               aria-label="Track Metadata"
               title="Track Metadata"
-              :aria-selected="activeTab === 'metadata'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'metadata'
@@ -105,11 +103,10 @@
 
             <button
               type="button"
-              role="tab"
               data-testid="tab-queue"
+              v-bind="playerTabs.getTabAttrs('queue')"
               :aria-label="`Playback Queue (${queue.length})`"
               :title="`Playback Queue (${queue.length})`"
-              :aria-selected="activeTab === 'queue'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'queue'
@@ -125,10 +122,9 @@
             <button
               v-if="hasBooklet"
               type="button"
-              role="tab"
               data-testid="tab-booklet"
+              v-bind="playerTabs.getTabAttrs('booklet')"
               aria-label="Booklet"
-              :aria-selected="activeTab === 'booklet'"
               :class="[
                 'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
                 activeTab === 'booklet'
@@ -196,18 +192,33 @@
                 class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                 @error="onAnimatedCoverError()"
               />
-              <video
-                v-else-if="hasAnimatedCover && coverViewMode === 'animated'"
-                :src="animatedCoverUrl!"
-                data-testid="animated-cover-video"
-                class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                autoplay
-                loop
-                muted
-                playsinline
-                preload="metadata"
-                @error="onAnimatedCoverError"
-              ></video>
+              <template v-else-if="hasAnimatedCover && coverViewMode === 'animated'">
+                <video
+                  ref="animatedCoverVideoRef"
+                  :src="animatedCoverUrl!"
+                  data-testid="animated-cover-video"
+                  class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  :autoplay="!reducedMotion"
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  @play="animatedCoverPaused = false"
+                  @pause="animatedCoverPaused = true"
+                  @error="onAnimatedCoverError"
+                ></video>
+                <button
+                  type="button"
+                  data-testid="toggle-animated-cover-playback"
+                  class="btn btn--secondary btn--icon target-min absolute bottom-2 right-2 z-10 rounded-full bg-shell/85 backdrop-blur-sm"
+                  :aria-label="animatedCoverPaused ? 'Play animated cover' : 'Pause animated cover'"
+                  :aria-pressed="animatedCoverPaused"
+                  :title="animatedCoverPaused ? 'Play animated cover' : 'Pause animated cover'"
+                  @click="toggleAnimatedCoverPlayback"
+                >
+                  <AppIcon :name="animatedCoverPaused ? ICONS.media.play : ICONS.media.pause" size="sm" />
+                </button>
+              </template>
               <template v-else>
                 <img
                   v-if="hdCoverUrl"
@@ -327,6 +338,7 @@
           <!-- Side Panel: Track Metadata -->
           <div
             v-if="activeTab === 'metadata'"
+            v-bind="playerTabs.getPanelAttrs('metadata')"
             data-testid="panel-metadata"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -478,6 +490,7 @@
           <!-- Side Panel: Playback Queue (#614 virtualized) -->
           <div
             v-else-if="activeTab === 'queue'"
+            v-bind="playerTabs.getPanelAttrs('queue')"
             data-testid="panel-queue"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -650,6 +663,7 @@
           <!-- Full-width Digital Booklet viewer (PL-05) -->
           <section
             v-else-if="activeTab === 'booklet'"
+            v-bind="playerTabs.getPanelAttrs('booklet')"
             data-testid="panel-booklet"
             class="now-playing-booklet flex flex-col min-h-0 rounded-lg bg-surface border border-line shadow-card overflow-hidden"
           >
@@ -726,6 +740,7 @@
           <!-- Open Immersive Lyrics Stage: same place on every view but the booklet -->
           <section
             v-if="activeTab !== 'booklet'"
+            v-bind="playerTabs.getPanelAttrs('lyrics')"
             data-testid="panel-lyrics"
             class="now-playing-lyrics fullscreen-enter-stage min-w-0 min-h-0 flex flex-col"
           >
@@ -934,7 +949,7 @@
                 type="button"
                 class="btn btn--ghost btn--icon target-min rounded-full"
                 :title="muted ? 'Unmute' : 'Mute'"
-                aria-label="Mute"
+                :aria-label="muted ? 'Unmute' : 'Mute'"
                 :aria-pressed="muted"
                 data-testid="fullscreen-mute"
                 @click="setMuted(!muted)"
@@ -992,9 +1007,11 @@ import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
+import { useReducedMotion } from '../../composables/useReducedMotion'
 import TrackCover from '../TrackCover.vue'
 import FavoriteButton from '../FavoriteButton.vue'
 import { AppBadge, AppIcon, EmptyState, ExplicitBadge, SeekBar, SelectionBar, ServiceLogo, ShellBanner } from '../ui'
+import { useTablist } from '../../composables/useTablist'
 import { ICONS } from '../../design/icons'
 import { glideElements, morphSharedElements } from '../../design/motion'
 
@@ -1286,20 +1303,60 @@ watch(heroDocked, () => {
   void glideElements(Array.from(overlay.querySelectorAll<HTMLElement>('[data-glide]')), nextTick())
 }, { flush: 'pre' })
 
-// Cover modes: animated vs hd
-const animatedBackdrop = ref(true)
-const coverViewMode = ref<'animated' | 'hd'>('animated')
+// Cover modes: animated vs hd (respects OS prefers-reduced-motion)
+const reducedMotion = useReducedMotion()
+const animatedBackdrop = ref(!reducedMotion.value)
+const coverViewMode = ref<'animated' | 'hd'>(reducedMotion.value ? 'hd' : 'animated')
 const hasAnimatedCover = ref(false)
 const animatedCoverUrl = ref<string | null>(null)
 const animatedCoverIsVideo = ref(false)
+const animatedCoverVideoRef = ref<HTMLVideoElement | null>(null)
+const animatedCoverPaused = ref(reducedMotion.value)
 const hdCoverUrl = ref<string | null>(null)
 const backdropArtUrl = computed(() => hdCoverUrl.value || current.value?.coverUrl || null)
+
+watch(reducedMotion, (reduced) => {
+  if (reduced) {
+    coverViewMode.value = 'hd'
+    animatedBackdrop.value = false
+    animatedCoverPaused.value = true
+  }
+})
+
+watch(coverViewMode, (mode) => {
+  if (mode === 'animated') {
+    animatedCoverPaused.value = reducedMotion.value
+  }
+})
+
+function toggleAnimatedCoverPlayback() {
+  const video = animatedCoverVideoRef.value
+  if (!video) return
+  if (animatedCoverPaused.value || video.paused) {
+    animatedCoverPaused.value = false
+    void video.play()?.catch?.(() => {
+      animatedCoverPaused.value = true
+    })
+  } else {
+    video.pause()
+    animatedCoverPaused.value = true
+  }
+}
 
 // Booklet
 const hasBooklet = ref(false)
 const bookletUrl = ref<string | null>(null)
 const bookletPath = ref<string | null>(null)
 const bookletLoadFailed = ref(false)
+
+const playerTabs = useTablist<'lyrics' | 'metadata' | 'queue' | 'booklet'>({
+  tabs: () =>
+    hasBooklet.value
+      ? [{ value: 'lyrics' }, { value: 'metadata' }, { value: 'queue' }, { value: 'booklet' }]
+      : [{ value: 'lyrics' }, { value: 'metadata' }, { value: 'queue' }],
+  active: activeTab,
+  idPrefix: 'fullscreen-player',
+})
 
 // Metadata & Lyrics
 const metadata = ref<TrackMetadataWithSources | null>(null)
@@ -1594,7 +1651,8 @@ async function showAnimatedCover(source: string | Promise<string | null>, isStal
   animatedCoverUrl.value = url
   animatedCoverIsVideo.value = isVideoPath(path)
   hasAnimatedCover.value = true
-  coverViewMode.value = 'animated'
+  coverViewMode.value = reducedMotion.value ? 'hd' : 'animated'
+  animatedCoverPaused.value = reducedMotion.value
 }
 
 /** Sidecar local primero; si no, la URL remota o la que ya traía la cola. */

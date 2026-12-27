@@ -29,32 +29,20 @@
     </span>
     <div class="flex items-center gap-2">
       <slot name="actions" />
-      <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
-        <button
-          type="button"
-          :disabled="index === 1"
-          :aria-label="`Move ${text} up`"
-          class="inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated disabled:opacity-30 disabled:hover:text-ink-2"
-          @click.stop="$emit('move-up')"
-        >
-          <span class="material-symbols-outlined text-[16px]">keyboard_arrow_up</span>
-        </button>
-        <button
-          type="button"
-          :disabled="index === total"
-          :aria-label="`Move ${text} down`"
-          class="inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated disabled:opacity-30 disabled:hover:text-ink-2"
-          @click.stop="$emit('move-down')"
-        >
-          <span class="material-symbols-outlined text-[16px]">keyboard_arrow_down</span>
-        </button>
-      </div>
+      <ReorderControls
+        :item-label="text"
+        :disable-prev="index === 1"
+        :disable-next="index === total"
+        @move-prev="$emit('move-up')"
+        @move-next="$emit('move-down')"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import ReorderControls from '@/components/ui/ReorderControls.vue'
 
 const props = withDefaults(
   defineProps<{

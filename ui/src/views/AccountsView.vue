@@ -15,15 +15,12 @@
           </AppBadge>
         </template>
         <template #actions>
-          <div role="tablist" aria-label="Accounts sections" class="view-tabs">
+          <div role="tablist" aria-label="Accounts sections" class="view-tabs" @keydown="sectionTabs.onKeydown">
             <button
               v-for="tab in accountTabs"
-              :id="`accounts-tab-${tab.id}`"
               :key="tab.id"
               type="button"
-              role="tab"
-              :aria-selected="activeSection === tab.id"
-              :aria-controls="`accounts-${tab.id}`"
+              v-bind="sectionTabs.getTabAttrs(tab.id)"
               :data-testid="`accounts-tab-${tab.id}`"
               class="view-tab target-min"
               @click="activeSection = tab.id"
@@ -145,11 +142,8 @@
             v-for="service in services" 
             :key="service.id"
             :data-testid="`service-card-${service.id}`"
-            tabindex="0"
             :aria-current="selectedServiceId === service.id ? 'true' : undefined"
             @click="selectedServiceId = service.id"
-            @keydown.enter.self="selectedServiceId = service.id"
-            @keydown.space.self.prevent="selectedServiceId = service.id"
             :class="[
               'service-card group relative rounded-xl border bg-surface fluid-panel-pad transition-colors',
               selectedServiceId === service.id ? 'ring-2 ring-accent/60' : '',
@@ -158,19 +152,26 @@
               'border-dashed border-line'
             ]"
           >
+            <StretchedButton
+              :label="`Select ${service.name} service`"
+              :pressed="selectedServiceId === service.id"
+              rounded-class="rounded-xl"
+            />
             <!-- Spotify API Key button (C-02) -->
             <button
               v-if="service.id === 'spotify'"
-              @click="showSpotifyApiModal = true"
-              class="absolute top-4 right-12 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
+              type="button"
+              @click.stop="showSpotifyApiModal = true"
+              class="absolute top-4 right-12 z-10 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-accent transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
               title="Spotify API credentials"
+              aria-label="Spotify API credentials"
             >
-              <span class="material-symbols-outlined text-[18px]">key</span>
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">key</span>
             </button>
 
             <!-- Settings gear icon -->
-            <button v-if="service.status !== 'disconnected'" @click="openServiceSettings(service)" title="Service settings" aria-label="Service settings" class="absolute top-4 right-4 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-ink transition-colors opacity-0 group-hover:opacity-100">
-              <span class="material-symbols-outlined text-[18px]">settings</span>
+            <button v-if="service.status !== 'disconnected'" type="button" @click.stop="openServiceSettings(service)" title="Service settings" aria-label="Service settings" class="absolute top-4 right-4 z-10 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-ink transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
             </button>
 
             <!-- Service Header -->
@@ -227,12 +228,12 @@
                   <span class="material-symbols-outlined text-[15px] shrink-0 mt-0.5">info</span>
                   <div>
                     <span>Apple Music sync requires enabling "Sync Library" in your Music or iTunes app.</span>
-                    <a
-                      href="https://support.apple.com/HT204926"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="inline-flex items-center gap-0.5 text-xs text-accent-ink hover:underline font-medium ml-1"
-                    >
+                      <a
+                        href="https://support.apple.com/HT204926"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="relative z-10 inline-flex items-center gap-0.5 text-xs text-accent-ink hover:underline font-medium ml-1"
+                      >
                       Official Apple guide <span class="material-symbols-outlined text-[12px]">open_in_new</span>
                     </a>
                   </div>
@@ -258,10 +259,10 @@
                          stores raw provider strings that may embed credentials or cookies.
                          Only a safe classification plus the reconnect CTA is shown here. -->
                     <p class="text-xs text-ink-2 mt-1">The linked account can no longer access {{ service.name }}. Reconnect to keep syncing.</p>
-                    <div class="mt-2">
+                    <div class="mt-2 relative z-10">
                       <button
                         type="button"
-                        @click="reconnectService(service.id)"
+                        @click.stop="reconnectService(service.id)"
                         :disabled="authLoading !== null"
                         class="min-h-8 px-2.5 py-1 rounded-md bg-error/10 text-error text-xs font-medium hover:bg-error/20 transition-colors"
                       >
@@ -278,14 +279,14 @@
                  avisos largos y acciones viven en el modal de detalles. -->
             <div
               v-if="service.accounts.length"
-              class="mb-4 space-y-2"
+              class="relative z-10 mb-4 space-y-2"
               :data-testid="`account-list-${service.id}`"
             >
               <div
                 v-for="account in orderedAccounts(service.accounts)"
                 :key="account.id"
                 :class="[
-                  'flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-sm transition-colors hover:border-accent/40',
+                  'relative flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-sm transition-colors hover:border-accent/40',
                   account.is_active
                     ? 'border-accent/40 bg-accent-soft'
                     : 'border-transparent bg-elevated',
@@ -299,6 +300,10 @@
                 :data-no-streaming="account.streaming_entitled === false ? 'true' : 'false'"
                 @click="openAccountDetails(service.id, account.id)"
               >
+                <StretchedButton
+                  :label="`Open details for ${formatAccountLabel(account)}`"
+                  rounded-class="rounded-lg"
+                />
                 <span
                   role="img"
                   :title="accountStatusIndicator(account).label"
@@ -314,7 +319,7 @@
                   ]"
                 >{{ accountStatusIndicator(account).icon }}</span>
                 <div class="min-w-0 flex-1 truncate font-medium text-ink">
-                  <span class="max-w-full" @click.stop><AccountEmail :text="formatAccountLabel(account)" :account="account" /></span>
+                  <span class="relative z-10 max-w-full" @click.stop><AccountEmail :text="formatAccountLabel(account)" :account="account" /></span>
                   <span v-if="accountLabelCollision(service.accounts, account)" class="ml-1 text-xs text-ink-2">(account {{ account.id }})</span>
                 </div>
                 <div class="flex shrink-0 items-center gap-2">
@@ -345,7 +350,7 @@
                   >Reauth</AppBadge>
                   <button
                     type="button"
-                    class="flex min-h-8 items-center gap-1 rounded px-2 py-1 text-xs text-ink-2 hover:bg-elevated hover:text-accent transition-colors"
+                    class="relative z-10 flex min-h-8 items-center gap-1 rounded px-2 py-1 text-xs text-ink-2 hover:bg-elevated hover:text-accent transition-colors"
                     :data-testid="`account-details-${account.id}`"
                     :aria-label="`Details for ${formatAccountLabel(account)}`"
                     title="Account details"
@@ -362,7 +367,7 @@
             <p v-else class="mb-4 text-xs text-ink-2">No account connected yet.</p>
 
             <!-- Actions -->
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="relative z-10 flex flex-wrap items-center gap-2">
               <template v-if="service.status === 'connected'">
                 <button
                   @click="importFromService(service.id)"
@@ -557,6 +562,7 @@
                 <input
                   v-model="importUrl"
                   type="text"
+                  aria-label="Streaming track URL"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
                   class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
                   :disabled="importUrlLoading"
@@ -612,13 +618,18 @@
               @dragleave="isDragging = false"
               @drop.prevent="handleFileDrop"
               :class="[
-                'drag-drop-area p-6 border-2 border-dashed rounded-xl bg-lowest text-center cursor-pointer transition-colors',
+                'drag-drop-area relative p-6 border-2 border-dashed rounded-xl bg-lowest text-center cursor-pointer transition-colors',
                 isDragging ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent/50'
               ]"
               @click="triggerFileInput"
             >
-              <input ref="fileInput" type="file" accept=".csv,.m3u,.m3u8,.txt" class="hidden" @change="handleFileSelect">
-              <span class="material-symbols-outlined text-[32px] text-ink-3 mb-2">cloud_upload</span>
+              <StretchedButton
+                label="Import playlist file: drag file here or click to browse"
+                rounded-class="rounded-xl"
+                @click.stop="triggerFileInput"
+              />
+              <input ref="fileInput" type="file" aria-label="Import playlist file" accept=".csv,.m3u,.m3u8,.txt" class="hidden" @change="handleFileSelect">
+              <span class="material-symbols-outlined text-[32px] text-ink-3 mb-2" aria-hidden="true">cloud_upload</span>
               <p class="text-sm text-ink-2 mb-1">Drag file here or click to browse</p>
               <p class="text-xs text-ink-2">M3U, M3U8, CSV, TXT (up to 10MB)</p>
             </div>
@@ -797,14 +808,13 @@
         </div>
       </template>
       <div>
-        <div class="modal-tabs view-tabs" role="tablist" aria-label="Service settings sections">
+        <div class="modal-tabs view-tabs" role="tablist" aria-label="Service settings sections" @keydown="modalSettingsTabs.onKeydown">
           <button
             v-for="tab in settingsTabs"
             :key="tab.id"
             type="button"
-            role="tab"
             class="view-tab"
-            :aria-selected="activeSettingsTab === tab.id"
+            v-bind="modalSettingsTabs.getTabAttrs(tab.id)"
             @click="activeSettingsTab = tab.id"
           >{{ tab.label }}</button>
         </div>
@@ -812,7 +822,7 @@
             <!-- Tab Content -->
             <div class="pt-5">
               <!-- General Tab (C-09 / Q-01: Manage accounts & add accounts directly from service tab) -->
-              <div v-if="activeSettingsTab === 'general'" class="space-y-6">
+              <div v-if="activeSettingsTab === 'general'" v-bind="modalSettingsTabs.getPanelAttrs('general')" class="space-y-6">
                 <div>
                   <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
                   <div class="p-4 bg-elevated/60 rounded-lg space-y-3 min-w-0 overflow-x-hidden">
@@ -838,6 +848,7 @@
                           <input
                             v-model="renameAccountValue"
                             type="text"
+                            aria-label="Account name"
                             maxlength="128"
                             class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus:outline-none focus:border-accent"
                             placeholder="Account name"
@@ -907,6 +918,7 @@
                             <select
                               v-if="!scopedSyncs[acct.id]"
                               :value="''"
+                              :aria-label="`Sync scope for ${formatAccountLabel(acct)}`"
                               class="min-h-8 px-2 py-1 rounded border border-line-control bg-transparent text-accent font-medium"
                               title="Sync this account, or only one of its collections"
                               :data-testid="`sync-scope-select-${acct.id}`"
@@ -1137,7 +1149,7 @@
               </div>
               
               <!-- Import Tab: Granular Import Preferences (Single source of truth) -->
-              <div v-else-if="activeSettingsTab === 'import'" class="space-y-6">
+              <div v-else-if="activeSettingsTab === 'import'" v-bind="modalSettingsTabs.getPanelAttrs('import')" class="space-y-6">
                 <div v-if="loadingServicePreferences" class="flex items-center justify-center py-8 gap-2 text-ink-2">
                   <span class="material-symbols-outlined animate-spin text-[20px]">progress_activity</span>
                   <span class="text-sm">Loading preferences...</span>
@@ -1607,7 +1619,10 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useTablist } from '@/composables/useTablist'
+import { useRouter } from 'vue-router'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useWebviewLoginSession, safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
@@ -3325,6 +3340,12 @@ const settingsTabs = [
   { id: 'general', label: 'Account' },
 ]
 
+const modalSettingsTabs = useTablist({
+  tabs: () => settingsTabs.map((tab) => ({ value: tab.id })),
+  active: activeSettingsTab,
+  idPrefix: 'accounts-service-settings',
+})
+
 async function openServiceSettings(service: any) {
   selectedService.value = service
   activeSettingsTab.value = 'import'
@@ -3560,6 +3581,13 @@ const accountTabs = computed(() => [
   { id: 'local' as const, label: 'Local Library', count: String(libraryPaths.value.length) },
   { id: 'activity' as const, label: 'Activity', count: String(activityLog.value.length) },
 ])
+
+const sectionTabs = useTablist<AccountsSection>({
+  tabs: () => accountTabs.value.map((tab) => ({ value: tab.id })),
+  active: activeSection,
+  tabId: (id) => `accounts-tab-${id}`,
+  panelId: (id) => `accounts-${id}`,
+})
 
 const selectedServiceId = ref<string | null>(null)
 const selectedServiceCard = computed(() => services.value.find(s => s.id === selectedServiceId.value) ?? null)

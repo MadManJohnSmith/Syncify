@@ -478,10 +478,28 @@ class A11yTest(unittest.TestCase):
         self.assertEqual(merged["color-contrast"]["nodes"], 2)
         self.assertEqual(merged["label"]["nodes"], 1)
 
-    def test_accessibility_views_evaluates_default_and_riso_themes(self):
+    def test_tags_include_wcag22aa_and_run_axe_supports_context(self):
+        self.assertIn("wcag22aa", a11y.TAGS)
+        calls = []
+
+        class FakeApp:
+            def eval(self, body, timeout=30.0):
+                del timeout
+                calls.append(body)
+                if body == "return !!window.axe":
+                    return True
+                return []
+
+        a11y.run_axe(FakeApp(), context="[data-testid='fullscreen-player']", tags=a11y.OVERLAY_TAGS)
+        self.assertTrue(any('"wcag22aa"' in c and "fullscreen-player" in c for c in calls))
+        self.assertTrue(any('"wcag2a"' not in c and "fullscreen-player" in c for c in calls))
+
+    def test_accessibility_views_evaluates_default_and_riso_themes_and_overlays(self):
+        from unittest import mock
         from e2e.scenarios import accessibility_views
 
         themes_seen: list[tuple[str, str | None]] = []
+        scanned_calls: list[tuple[str | None, list[str] | None]] = []
 
         class FakeApp:
             def __init__(self, artifacts: Path):
@@ -497,27 +515,42 @@ class A11yTest(unittest.TestCase):
             def goto(self, href: str):
                 self.current = href
 
+            def exists(self, selector=None, text=None, exact=False):
+                del selector, text, exact
+                return True
+
+            def click(self, text=None, selector=None, exact=False, within=None, timeout=10.0):
+                del text, selector, exact, within, timeout
+                return {}
+
+            def wait_for(self, body, timeout=15.0, interval=0.2, what=None):
+                del body, timeout, interval, what
+                return True
+
+            def settle(self, seconds=0.5):
+                del seconds
+
+            def eval(self, body, timeout=30.0):
+                del body, timeout
+                return True
+
+        def fake_run(a, theme=None, context=None, tags=None):
+            if context is None:
+                themes_seen.append((a.current, theme))
+            scanned_calls.append((context, tags))
+            return self._found(**{"color-contrast": 2}) if theme == "riso" else {}
+
         with tempfile.TemporaryDirectory() as tmp:
             app = FakeApp(Path(tmp))
-            orig_load = a11y.load_baseline
-            orig_run = a11y.run_axe
-            a11y.load_baseline = lambda: {"/dashboard": {"color-contrast": 1}}
-
-            def fake_run(a, theme=None):
-                themes_seen.append((a.current, theme))
-                return self._found(**{"color-contrast": 2}) if theme == "riso" else {}
-
-            a11y.run_axe = fake_run
-            try:
+            with mock.patch.object(a11y, "load_baseline", return_value={"/dashboard": {"color-contrast": 1}}), \
+                    mock.patch.object(a11y, "run_axe", side_effect=fake_run):
                 with self.assertRaises(AssertionError) as ctx:
                     accessibility_views.run(None, app)
-            finally:
-                a11y.load_baseline = orig_load
-                a11y.run_axe = orig_run
-
             self.assertEqual(themes_seen, [("/dashboard", None), ("/dashboard", "riso")])
             self.assertIn("/dashboard [riso]: color-contrast", str(ctx.exception))
             self.assertTrue((Path(tmp) / "a11y-riso.json").is_file())
+            self.assertIn((".status-popover", a11y.OVERLAY_TAGS), scanned_calls)
+            self.assertIn(("[data-testid='fullscreen-player']", a11y.OVERLAY_TAGS), scanned_calls)
 
 class PerfTest(unittest.TestCase):
     def test_over_budget_reports_excess_and_missing(self):

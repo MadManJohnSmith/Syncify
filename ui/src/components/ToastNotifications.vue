@@ -20,11 +20,11 @@
         @focusout="onFocusOut(toast.id, $event)"
       >
         <div class="toast-body">
-          <span
-            class="toast-icon material-symbols-outlined"
+          <AppIcon
+            :name="iconFor(toast.type)"
+            class="toast-icon"
             :class="{ 'animate-spin': toast.type === 'progress' }"
-            aria-hidden="true"
-          >{{ iconFor(toast.type) }}</span>
+          />
 
           <div class="toast-message">
             <p class="toast-title select-text">{{ toast.title }}</p>
@@ -51,14 +51,12 @@
             </div>
           </div>
 
-          <button
-            type="button"
+          <IconButton
             class="toast-close"
-            aria-label="Close notification"
+            label="Dismiss notification"
+            icon="close"
             @click="dismissToast(toast.id)"
-          >
-            <span class="material-symbols-outlined" aria-hidden="true">close</span>
-          </button>
+          />
         </div>
 
         <div v-if="hasFooter(toast)" class="toast-actions">
@@ -77,7 +75,7 @@
             class="toast-link"
             @click="copyToast(toast)"
           >
-            <span class="material-symbols-outlined" aria-hidden="true">{{ copiedId === toast.id ? 'check' : 'content_copy' }}</span>
+            <AppIcon :name="copiedId === toast.id ? 'check' : 'content_copy'" />
             {{ copiedId === toast.id ? 'Copied' : 'Copy full message' }}
           </button>
           <span class="toast-actions-spacer"></span>
@@ -114,6 +112,7 @@
   <ConfirmDialog
     :open="!!activeDialog"
     :title="activeDialog?.title ?? ''"
+    :title-id="dialogTitleId"
     :message="activeDialog?.message || undefined"
     :tone="dialogTone"
     :confirm-label="activeDialog?.confirmLabel"
@@ -129,6 +128,7 @@
       v-model="dialogValue"
       type="text"
       data-autofocus
+      :aria-labelledby="dialogTitleId"
       :placeholder="activeDialog.placeholder"
       class="dialog-input"
       @keydown.enter.prevent="acceptDialog"
@@ -142,8 +142,13 @@ import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast } from '@/composabl
 import { useCopy, fullMessage } from '@/composables/useCopy'
 import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { TOAST_POLICY } from '@/design/system'
+import AppIcon from '@/components/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
+import { nextFormId } from '@/utils/formId'
+
+const dialogTitleId = nextFormId('confirm-dialog-title')
 
 const { toasts, dismiss, pauseToast, resumeToast } = useToast()
 const { activeDialog, dialogValue, resolveDialog } = useDialog()
@@ -389,7 +394,7 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   color: var(--text-2);
 }
 .toast-close:hover { background: var(--surface-2); color: var(--text-1); }
-.toast-close .material-symbols-outlined { font-size: var(--icon-size-sm, 16px); }
+.toast-close :deep(.material-symbols-outlined) { font-size: var(--icon-size-sm, 16px); }
 
 .toast-actions {
   display: flex;

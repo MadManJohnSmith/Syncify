@@ -33,7 +33,7 @@
       aria-label="Background Processes"
     >
       <template v-if="syncState === 'syncing'">
-        <span class="material-symbols-outlined text-info text-sm animate-spin">sync</span>
+        <AppIcon name="sync" class="text-info text-sm animate-spin" />
         <span class="sync-status__label text-info">
           <template v-if="backgroundTasks.length > 1">{{ backgroundTasks.length }} background processes</template>
           <template v-else>{{ syncService }}...</template>
@@ -42,17 +42,17 @@
       </template>
 
       <template v-else-if="syncState === 'idle'">
-        <span class="material-symbols-outlined text-ok text-sm">check_circle</span>
+        <AppIcon name="check_circle" class="text-ok text-sm" />
         <span class="sync-status__label text-ink-2">Background Processes</span>
       </template>
 
       <template v-else-if="syncState === 'error'">
-        <span class="material-symbols-outlined text-error text-sm">warning</span>
+        <AppIcon name="warning" class="text-error text-sm" />
         <span class="sync-status__label text-error">Background process failed</span>
       </template>
 
       <template v-else-if="syncState === 'paused'">
-        <span class="material-symbols-outlined text-warn text-sm">pause_circle</span>
+        <AppIcon name="pause_circle" class="text-warn text-sm" />
         <span class="sync-status__label text-warn">Background process paused</span>
       </template>
     </button>
@@ -68,14 +68,18 @@
       <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-64 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Background Processes</span>
-          <button @click="showSyncPopover = false" class="p-1 hover:bg-elevated rounded">
-            <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
-          </button>
+          <IconButton
+            label="Close background processes"
+            icon="close"
+            icon-class="text-ink-2 text-sm"
+            class="icon-btn-target p-1 hover:bg-elevated rounded"
+            @click="showSyncPopover = false"
+          />
         </div>
 
         <div v-if="syncState === 'syncing' && taskProgressRows.length > 0" class="space-y-2">
           <div class="flex items-center gap-2">
-            <span class="material-symbols-outlined text-info text-lg animate-spin">sync</span>
+            <AppIcon name="sync" class="text-info text-lg animate-spin" />
             <span class="text-ink-2">{{ syncService }}</span>
           </div>
           <div v-if="taskProgressRows.length > 1" class="text-xs text-ink-3">
@@ -84,10 +88,23 @@
           <div v-for="row in taskProgressRows" :key="row.id" class="space-y-1">
             <div class="flex items-center justify-between gap-2">
               <span class="text-ink-2 text-xs truncate">{{ row.name }}</span>
-              <span class="text-ink-2 text-[11px] font-mono shrink-0">
-                <template v-if="row.determinate">{{ row.detail }} · {{ Math.round(row.progress) }}%</template>
-                <template v-else>{{ row.detail }}</template>
-              </span>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="text-ink-2 text-xs font-mono shrink-0">
+                  <template v-if="row.determinate">{{ row.detail }} · {{ Math.round(row.progress) }}%</template>
+                  <template v-else>{{ row.detail }}</template>
+                </span>
+                <button
+                  v-if="row.cancellable"
+                  type="button"
+                  :disabled="row.cancelling"
+                  :aria-label="`Cancel ${row.name}`"
+                  :data-testid="`cancel-task-${row.id}`"
+                  class="btn btn--ghost btn--compact target-min text-xs text-error"
+                  @click="cancelTask(row.id)"
+                >
+                  {{ row.cancelling ? 'Cancelling…' : 'Cancel' }}
+                </button>
+              </div>
             </div>
             <ProgressBar :value="row.progress" :indeterminate="!row.determinate" tone="info" size="sm" :label="row.name" />
           </div>
@@ -133,7 +150,7 @@
 
         <div v-else-if="syncState === 'paused'" class="text-sm">
           <p class="text-warn mb-2 flex items-center gap-2">
-            <span class="material-symbols-outlined">pause_circle</span>
+            <AppIcon name="pause_circle" />
             Background process paused
           </p>
           <button @click="goToAccounts" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
@@ -176,15 +193,13 @@ Open Accounts to Sync
       <div class="relative">
         <button
           type="button"
-          class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors"
+          class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors appearance-none bg-transparent text-left"
           @click="toggleNetworkPopover"
           data-testid="status-bar-network"
           title="Network status"
           :aria-label="`Network status: ${networkLabel}`"
           aria-haspopup="dialog"
           :aria-expanded="showNetworkPopover"
-          @keydown.enter.prevent="toggleNetworkPopover"
-          @keydown.space.prevent.stop="toggleNetworkPopover"
         >
           <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']" aria-hidden="true"></span>
           <span :class="['network-status__label', isOnline ? 'text-ink-2' : 'text-error']" data-testid="status-bar-network-label">{{ networkLabel }}</span>
@@ -195,9 +210,13 @@ Open Accounts to Sync
           <div v-if="showNetworkPopover" :style="networkPopoverStyle()" class="status-popover absolute z-[160] w-72 max-w-[calc(100vw-1.5rem)] bg-surface border border-line rounded-xl shadow-xl p-4">
             <div class="flex items-center justify-between mb-3">
               <span class="font-medium text-ink">Network Status</span>
-              <button @click="showNetworkPopover = false" class="p-1 hover:bg-elevated rounded">
-                <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
-              </button>
+              <IconButton
+                label="Close network status"
+                icon="close"
+                icon-class="text-ink-2 text-sm"
+                class="icon-btn-target p-1 hover:bg-elevated rounded"
+                @click="showNetworkPopover = false"
+              />
             </div>
 
             <div class="space-y-3 text-sm">
@@ -212,15 +231,15 @@ Open Accounts to Sync
                   <div v-for="service in services" :key="service.name" class="flex items-center justify-between">
                     <span class="text-ink-2">{{ formatServiceName(service.name) }}</span>
                     <span v-if="service.state === 'connected'" class="text-ok flex items-center gap-1">
-                      <span class="material-symbols-outlined text-sm">check</span>
+                      <AppIcon name="check" class="text-sm" />
                       {{ SERVICE_CONNECTION_LABELS.connected }}
                     </span>
                     <span v-else-if="service.state === 'reconnect'" class="text-warn flex items-center gap-1">
-                      <span class="material-symbols-outlined text-sm">key</span>
+                      <AppIcon name="key" class="text-sm" />
                       {{ SERVICE_CONNECTION_LABELS.reconnect }}
                     </span>
                     <span v-else class="text-error flex items-center gap-1">
-                      <span class="material-symbols-outlined text-sm">close</span>
+                      <AppIcon name="close" class="text-sm" />
                       {{ SERVICE_CONNECTION_LABELS.disconnected }}
                     </span>
                   </div>
@@ -275,14 +294,15 @@ Open Accounts to Sync
           class="absolute inset-0 bg-shell/80 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-ink"
           data-testid="cover-expand-hint"
         >
-          <span class="material-symbols-outlined text-[14px]">open_in_full</span>
+          <AppIcon name="open_in_full" class="text-[14px]" />
         </div>
       </button>
 
       <!-- Title and artist (clickable to expand) -->
       <button
+        type="button"
         @click="openFullscreen"
-        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded lg:hidden"
+        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
         title="Expand player (Fullscreen)"
         data-testid="status-bar-track-info"
       >
@@ -295,18 +315,18 @@ Open Accounts to Sync
 
       <!-- Mini transport: prev, play/pause, next -->
       <div class="flex items-center gap-0.5 shrink-0 lg:hidden">
-        <button
+        <IconButton
           @click="previous"
-          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
-          title="Previous track"
-          aria-label="Previous track"
+          class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          label="Previous track"
+          icon="skip_previous"
+          icon-class="text-[18px]"
           data-testid="status-bar-prev"
-        >
-          <span class="material-symbols-outlined text-[18px]">skip_previous</span>
-        </button>
+        />
         <button
+          type="button"
           @click="toggle"
-          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
+          class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
           :title="statusView.label"
           :aria-label="statusView.label"
           :data-status="playbackStatus"
@@ -318,22 +338,22 @@ Open Accounts to Sync
             :data-testid="playbackStatus === 'loading' ? 'status-bar-loading' : 'status-bar-buffering'"
             aria-hidden="true"
           ></span>
-          <span
+          <AppIcon
             v-else
-            class="material-symbols-outlined text-[20px]"
+            :name="statusView.icon ?? undefined"
+            class="text-[20px]"
             :class="{ 'text-warn': playbackStatus === 'error' || playbackStatus === 'unavailable' }"
             data-testid="status-bar-status-icon"
-          >{{ statusView.icon }}</span>
+          />
         </button>
-        <button
+        <IconButton
           @click="next"
-          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
-          title="Next track"
-          aria-label="Next track"
+          class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          label="Next track"
+          icon="skip_next"
+          icon-class="text-[18px]"
           data-testid="status-bar-next"
-        >
-          <span class="material-symbols-outlined text-[18px]">skip_next</span>
-        </button>
+        />
       </div>
 
       <!-- Elapsed / total time -->
@@ -350,26 +370,25 @@ Open Accounts to Sync
       <button
         type="button"
         @click="toggleSilence"
-        class="status-bar-btn target-min inline-flex items-center justify-center gap-1 rounded hover:bg-elevated transition-colors shrink-0"
+        class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center gap-1 rounded hover:bg-elevated transition-colors shrink-0"
         :class="isSilent ? 'text-warn' : 'text-ink-2 hover:text-ink'"
         :title="isSilent ? 'No sound: click to restore it' : 'Mute'"
         :aria-label="isSilent ? 'Restore sound' : 'Mute'"
         data-testid="status-bar-volume"
       >
-        <span class="material-symbols-outlined text-[18px]">{{ isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up' }}</span>
+        <AppIcon :name="isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up'" class="text-[18px]" />
         <span class="status-bar-volume__label font-mono text-[10px] tabular-nums">{{ isSilent ? 'Muted' : `${volumePercent}%` }}</span>
       </button>
 
       <!-- Explicit button to expand to fullscreen -->
-      <button
+      <IconButton
         @click="openFullscreen"
-        class="status-bar-btn status-bar-expand target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
-        title="Fullscreen"
-        aria-label="Fullscreen"
+        class="icon-btn-target status-bar-btn status-bar-expand target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
+        label="Fullscreen"
+        icon="open_in_full"
+        icon-class="text-[18px]"
         data-testid="status-bar-expand-btn"
-      >
-        <span class="material-symbols-outlined text-[18px]">open_in_full</span>
-      </button>
+      />
     </div>
     <!-- Keep the center free when nothing is playing -->
     <div v-else class="flex-1"></div>
@@ -399,7 +418,7 @@ Open Accounts to Sync
         ]"
         @click.prevent="goTo(item.to)"
       >
-        <span class="material-symbols-outlined text-[14px] md:hidden" aria-hidden="true">{{ item.icon }}</span>
+        <AppIcon :name="item.icon" class="text-[14px] md:hidden" />
         <span class="hidden md:inline">{{ item.label }}</span>
         <span class="md:hidden sr-only">{{ item.label }}</span>
       </a>
@@ -409,16 +428,14 @@ Open Accounts to Sync
          right-3. -->
     <button
       type="button"
-      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0"
+      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0 appearance-none text-left"
       @click="toggleStoragePopover"
       title="Storage usage"
       aria-haspopup="dialog"
       :aria-expanded="showStoragePopover"
       data-testid="status-bar-storage"
-      @keydown.enter.prevent="toggleStoragePopover"
-      @keydown.space.prevent.stop="toggleStoragePopover"
     >
-      <span class="material-symbols-outlined text-ink-2 text-sm" aria-hidden="true">hard_drive_2</span>
+      <AppIcon name="hard_drive_2" class="text-ink-2 text-sm" />
       <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
       
       <!-- Mini Progress Bar -->
@@ -437,9 +454,13 @@ Open Accounts to Sync
       <div v-if="showStoragePopover" :class="['status-popover absolute z-[160] right-3 w-72 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Storage Details</span>
-          <button type="button" @click="showStoragePopover = false" class="p-1 hover:bg-elevated rounded">
-            <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
-          </button>
+          <IconButton
+            label="Close storage details"
+            icon="close"
+            icon-class="text-ink-2 text-sm"
+            class="icon-btn-target p-1 hover:bg-elevated rounded"
+            @click="showStoragePopover = false"
+          />
         </div>
         
         <div class="space-y-3 text-sm">
@@ -496,7 +517,7 @@ Open Accounts to Sync
         ]"
         @click.prevent="goTo(tab.to)"
       >
-        <span class="material-symbols-outlined text-[20px]" :class="isTabActive(tab) ? 'material-symbols-filled' : ''">{{ tab.icon }}</span>
+        <AppIcon :name="tab.icon" :filled="isTabActive(tab)" class="text-[20px]" />
         <span>{{ tab.label }}</span>
       </a>
       <button
@@ -506,7 +527,7 @@ Open Accounts to Sync
         data-testid="mobile-tab-more"
         @click="emit('open-nav')"
       >
-        <span class="material-symbols-outlined text-[20px]">menu</span>
+        <AppIcon name="menu" class="text-[20px]" />
         <span>More</span>
       </button>
     </nav>
@@ -527,15 +548,16 @@ Open Accounts to Sync
 
 <script setup lang="ts">
 import { useEscapeLayer } from '@/composables/useEscapeLayer'
+import AppIcon from '@/components/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { serviceConnectionState, SERVICE_CONNECTION_LABELS, type ServiceConnectionState } from '@/utils/serviceConnection'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName, BACKGROUND_TASK_TYPES, useGlobalTasks } from '@/composables/useGlobalTasks'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { useGlobalTasks } from '../composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '../composables/useEventBus'
 import { useToast } from '../composables/useToast'
 import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
@@ -630,7 +652,7 @@ function networkPopoverStyle(): Record<string, string> {
 }
 
 // Global Tasks Integration
-const { activeTasks, allTasks, retryTask, clearFailed } = useGlobalTasks()
+const { activeTasks, allTasks, cancelTask, retryTask, clearFailed } = useGlobalTasks()
 const entityActions = useEntityActions()
 const isRetryingSync = ref(false)
 const miniTrackMenuAt = ref<{ x: number; y: number } | null>(null)
@@ -743,7 +765,6 @@ const isRefreshing = ref(false)
 // finish) and synchronous `import`. The types are those of `GlobalTask.type`
 // (`useGlobalTasks.ts:15`); `sync`, `metadata`, `lyrics` are indeed tasks that
 // continue through backend events.
-const BACKGROUND_TASK_TYPES = new Set(['sync', 'metadata', 'lyrics'])
 // #753: cada aviso de descarga rehace la lista global de tareas. Si las de fondo
 // son las mismas, se devuelve la lista anterior y la barra no se repinta.
 function backgroundOnly(source: typeof allTasks) {
@@ -801,6 +822,8 @@ interface TaskProgressRow {
   detail: string
   progress: number
   determinate: boolean
+  cancellable: boolean
+  cancelling: boolean
 }
 
 const taskProgressRows = computed<TaskProgressRow[]>(() =>
@@ -811,7 +834,9 @@ const taskProgressRows = computed<TaskProgressRow[]>(() =>
       ? `${task.current ?? 0} / ${task.total}`
       : task.description || task.phase || 'In progress',
     progress: Math.min(100, Math.max(0, task.progress ?? 0)),
-    determinate: (task.total ?? 0) > 0
+    determinate: (task.total ?? 0) > 0,
+    cancellable: task.cancellable === true,
+    cancelling: task.cancelling === true,
   }))
 )
 

@@ -12,9 +12,24 @@ import { syncService } from '@/api/accounts'
 import { queueApi } from '@/api/queue'
 
 // Types
+export type GlobalTaskType = 'download' | 'sync' | 'import' | 'scan' | 'metadata' | 'lyrics' | 'batch' | 'export'
+
+/**
+ * Task types surfaced in the header global progress bar and the StatusBar
+ * Background Processes panel. Foreground downloads, scans, and synchronous
+ * imports stay excluded (BP-02).
+ */
+export const BACKGROUND_TASK_TYPES: ReadonlySet<GlobalTaskType> = new Set<GlobalTaskType>([
+    'sync',
+    'metadata',
+    'lyrics',
+    'batch',
+    'export',
+])
+
 export interface GlobalTask {
     id: string
-    type: 'download' | 'sync' | 'import' | 'scan' | 'metadata' | 'lyrics'
+    type: GlobalTaskType
     name: string
     description?: string
     status: 'running' | 'paused' | 'completed' | 'failed' | 'requires_auth'
@@ -30,6 +45,10 @@ export interface GlobalTask {
     startedAt: number
     error?: string
     requiresAuth?: boolean
+    /** Whether the user can cancel this running task from Background Processes. */
+    cancellable?: boolean
+    /** True while a cancellation request is in flight. */
+    cancelling?: boolean
     /**
      * Who started the task. `'auto'` marks tasks created by autonomous
      * backend loops (the background enrichment worker); the header progress
@@ -48,6 +67,7 @@ interface PendingDownloadProgress {
 
 // Global state (singleton pattern)
 const tasks = ref<Map<string, GlobalTask>>(new Map())
+const cancelHandlers = new Map<string, () => void | Promise<void>>()
 const initialized = ref(false)
 let unlistenFns: Array<() => void> = []
 /** Pending auto-removals of finished tasks. */
@@ -222,6 +242,7 @@ export function resetGlobalTasks(): void {
     removalTimers.forEach(clearTimeout)
     removalTimers.clear()
     tasks.value = new Map()
+    cancelHandlers.clear()
     unlistenFns.forEach(fn => fn())
     unlistenFns = []
     initialized.value = false
@@ -304,9 +325,19 @@ export function useGlobalTasks() {
     }
 
     // Actions
-    function addTask(task: Omit<GlobalTask, 'startedAt'>): string {
+    function addTask(
+        task: Omit<GlobalTask, 'startedAt'>,
+        options?: { onCancel?: () => void | Promise<void> }
+    ): string {
+        const hasCancel = typeof options?.onCancel === 'function'
+        if (hasCancel && options?.onCancel) {
+            cancelHandlers.set(task.id, options.onCancel)
+        } else {
+            cancelHandlers.delete(task.id)
+        }
         const fullTask: GlobalTask = {
             ...task,
+            ...(hasCancel && { cancellable: true, cancelling: false }),
             startedAt: Date.now()
         }
         const next = new Map(tasks.value)
@@ -314,6 +345,22 @@ export function useGlobalTasks() {
         tasks.value = next
         syncTrayDownloadState()
         return task.id
+    }
+
+    async function cancelTask(id: string): Promise<boolean> {
+        const task = tasks.value.get(id)
+        const handler = cancelHandlers.get(id)
+        if (!task || !handler || task.cancelling || (task.status !== 'running' && task.status !== 'paused')) {
+            return false
+        }
+        updateTask(id, { cancelling: true, description: 'Cancelling...' })
+        try {
+            await handler()
+            return true
+        } catch (error) {
+            updateTask(id, { cancelling: false, error: errorText(error) })
+            return false
+        }
     }
 
     function updateTask(id: string, updates: Partial<GlobalTask>): void {
@@ -359,6 +406,7 @@ export function useGlobalTasks() {
         }
     ): void {
         const task = tasks.value.get(id)
+        cancelHandlers.delete(id)
         // X-31: a cancel is the user's choice, not a failure.
         if (task && !success && /^cancell?ed\b/i.test(error ?? '')) {
             removeTask(id)
@@ -427,6 +475,7 @@ export function useGlobalTasks() {
 
     function removeTask(id: string): void {
         pendingDownloadProgress.delete(id)
+        cancelHandlers.delete(id)
         const next = new Map(tasks.value)
         next.delete(id)
         tasks.value = next
@@ -954,6 +1003,7 @@ export function useGlobalTasks() {
         updateTaskProgress,
         completeTask,
         removeTask,
+        cancelTask,
         pauseTask,
         resumeTask,
         clearCompleted,

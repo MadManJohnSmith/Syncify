@@ -61,7 +61,7 @@
 
       <div class="max-w-md">
         <div class="flex items-center gap-2 mb-2">
-          <label class="block text-sm font-medium text-ink">Multi-value separator</label>
+          <label :for="separatorSelectId" class="block text-sm font-medium text-ink">Multi-value separator</label>
           <span
             class="relative group/sep-tip inline-flex items-center"
           >
@@ -72,6 +72,7 @@
           </span>
         </div>
         <select
+          :id="separatorSelectId"
           aria-describedby="multi-value-separator-tip"
           v-model="metadataSettings.settings.multi_value_separator"
           @change="metadataSettings.saveSettings()"
@@ -551,6 +552,9 @@ import type { EnrichmentMode } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import AnalyzeBpmOnDownloadToggle from '@/components/settings/AnalyzeBpmOnDownloadToggle.vue'
 import SliderInput from './SliderInput.vue'
+import { nextFormId } from '@/utils/formId'
+
+const separatorSelectId = nextFormId('settings-metadata-separator')
 
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()

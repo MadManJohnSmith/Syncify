@@ -107,6 +107,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
+import { ALL_NAV_ITEMS } from '@/components/shell/navigation'
 import { escapeRegExp, highlightMatch as safeHighlightMatch } from '@/utils/sanitize'
 import { useKeyboardShortcuts, registerShortcut, formatKeys, PLAYBACK_SHORTCUTS } from '@/composables/useKeyboardShortcuts'
 
@@ -156,16 +157,13 @@ function externalShortcut(section: string, action: string, combo: string): Short
   return { section, action, combo, keys: formatKeys(combo), external: true, run: () => {} }
 }
 
-const tabRoutes: Array<{ keys: string[]; combo: string; route: string; action: string }> = [
-  { keys: ['Ctrl', '1'], combo: 'Ctrl+1', route: '/library', action: 'Go to Library' },
-  { keys: ['Ctrl', '2'], combo: 'Ctrl+2', route: '/downloads', action: 'Go to Downloads' },
-  { keys: ['Ctrl', '3'], combo: 'Ctrl+3', route: '/metadata', action: 'Go to Metadata' },
-  { keys: ['Ctrl', '4'], combo: 'Ctrl+4', route: '/lyrics', action: 'Go to Lyrics' },
-  { keys: ['Ctrl', '5'], combo: 'Ctrl+5', route: '/accounts', action: 'Go to Accounts' },
-  { keys: ['Ctrl', '6'], combo: 'Ctrl+6', route: '/migration', action: 'Go to Migration' },
-  { keys: ['Ctrl', '7'], combo: 'Ctrl+7', route: '/queue', action: 'Go to Downloads / Queue' },
-  { keys: ['Ctrl', '8'], combo: 'Ctrl+8', route: '/settings', action: 'Go to Settings' },
-]
+const navShortcuts: ShortcutDef[] = ALL_NAV_ITEMS.map((item): ShortcutDef => ({
+  section: 'Navigation',
+  action: `Go to ${item.label}`,
+  keys: formatKeys(item.shortcut),
+  combo: item.shortcut,
+  run: () => router.push(item.to),
+}))
 
 const shortcutDefs: ShortcutDef[] = [
   {
@@ -182,13 +180,6 @@ const shortcutDefs: ShortcutDef[] = [
     combo: 'Ctrl+K',
     external: true,
     run: () => {}
-  },
-  {
-    section: 'Global',
-    action: 'Open Settings',
-    keys: ['Ctrl', ','],
-    combo: 'Ctrl+,',
-    run: () => router.push('/settings')
   },
   {
     section: 'Global',
@@ -220,13 +211,7 @@ const shortcutDefs: ShortcutDef[] = [
     ignoreWhenTyping: true,
     run: () => router.go(0)
   },
-  ...tabRoutes.map((entry): ShortcutDef => ({
-    section: 'Navigation',
-    action: entry.action,
-    keys: entry.keys,
-    combo: entry.combo,
-    run: () => router.push(entry.route)
-  })),
+  ...navShortcuts,
   externalShortcut('Global', 'Search your library', 'Ctrl+F'),
   ...PLAYBACK_SHORTCUTS.map(entry => externalShortcut('Playback', entry.description, entry.keys)),
   externalShortcut('Library tracks', 'Download the selected tracks', 'D'),

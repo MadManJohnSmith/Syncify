@@ -1,16 +1,28 @@
-"""Teclado: Ctrl+1…8 llevan a su vista, «?» abre y Escape cierra la ayuda de atajos, Ctrl+K abre la búsqueda con el foco en el campo."""
+"""Teclado: los atajos de navegación llevan a su vista, «?» abre y Escape cierra la ayuda de atajos, Ctrl+K abre la búsqueda con el foco en el campo."""
 
 TAGS = {"smoke", "a11y"}
-ROUTES = {"1": "/library", "2": "/downloads", "3": "/metadata", "4": "/lyrics",
-          "5": "/accounts", "6": "/migration", "7": "/downloads", "8": "/settings"}
+ROUTES = [
+    ("1", False, "/dashboard"),
+    ("2", False, "/library"),
+    ("3", False, "/playlists"),
+    ("4", False, "/favorites"),
+    ("5", False, "/reviews"),
+    ("6", False, "/downloads"),
+    ("7", False, "/migration"),
+    ("8", False, "/accounts"),
+    ("9", False, "/metadata"),
+    ("0", False, "/lyrics"),
+    ("l", True, "/logs"),
+    (",", False, "/settings"),
+]
 
 
 def run(session, app):
     app.dismiss_hints()
     app.goto("/dashboard")
-    for key, route in ROUTES.items():
-        app.goto("/dashboard")
-        app.press(key, selector="body", ctrl=True)
+    for key, shift, route in ROUTES:
+        app.goto("/library" if route == "/dashboard" else "/dashboard")
+        app.press(key, selector="body", ctrl=True, shift=shift)
         app.wait_route(route, timeout=5)
 
     app.press("?", selector="body")

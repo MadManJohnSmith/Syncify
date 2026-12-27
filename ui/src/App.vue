@@ -164,7 +164,7 @@ import SearchView from './views/SearchView.vue'
 import { OPEN_SEARCH_EVENT, type OpenSearchRequest } from './utils/searchEvents'
 
 // Composables & APIs
-import { useGlobalTasks } from './composables/useGlobalTasks'
+import { useGlobalTasks, BACKGROUND_TASK_TYPES } from './composables/useGlobalTasks'
 import { useToast } from './composables/useToast'
 import { useNotificationListener, NAVIGATE_EVENT } from './composables/useNotificationListener'
 import { useLogs } from './composables/useLogs'
@@ -262,10 +262,9 @@ watch(
 let unlistenPythonDeps: UnlistenFn | null = null
 let unlistenTrayOpenSettings: UnlistenFn | null = null
 
-// BP-02: the top bar is ONLY for background processes. The
-// `useGlobalProgressBar` composable sums ALL tasks (`:107-108`), and it is
-// not in this lane's files; the weighted progress of
-// background tasks is derived here without including downloads or synchronous operations.
+// BP-02: the top bar is ONLY for background processes; the weighted progress of
+// background tasks is derived directly from `useGlobalTasks` here without
+// including downloads or synchronous operations.
 // `scan` starts/awaits in AccountsView.vue:1359-1396, and `import` is also
 // created from UI calls (`useGlobalTasks.ts:461-470`): neither is a
 // background process of the shell. This type policy matches
@@ -278,7 +277,6 @@ let unlistenTrayOpenSettings: UnlistenFn | null = null
 // `useGlobalTasks` and must not paint the bar. The bottom panel/indicator in
 // `StatusBar.vue` still lists every background process, automatic ones too.
 const { activeTasks, initEventListeners } = useGlobalTasks()
-const BACKGROUND_TASK_TYPES = new Set(['sync', 'metadata', 'lyrics'])
 const backgroundTasks = computed(() =>
   activeTasks.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type) && t.origin !== 'auto')
 )

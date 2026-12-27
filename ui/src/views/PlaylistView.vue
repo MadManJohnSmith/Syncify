@@ -79,20 +79,21 @@
       <!-- Playlist Categories -->
       <div class="flex-1 overflow-y-auto custom-scrollbar">
         <!-- Favorites (System) -->
-        <div
+        <button
           v-if="(playlistKind === 'all' || playlistKind === 'local') && matchesSearch('Favorites')"
-          class="playlist-item p-3 mx-2 mt-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 border"
-          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
+          type="button"
+          class="playlist-item w-[calc(100%-1rem)] text-left appearance-none p-3 mx-2 mt-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 border focus-visible:outline-2 focus-visible:outline-accent"
+          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated bg-transparent'"
           @click="selectPlaylist(favoritesPlaylist)"
         >
-          <div class="w-10 h-10 rounded-lg bg-heart flex items-center justify-center shrink-0">
+          <span class="w-10 h-10 rounded-lg bg-heart flex items-center justify-center shrink-0" aria-hidden="true">
             <AppIcon :name="ICONS.nav.favorites" size="md" active class="text-on-accent" />
-          </div>
-          <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-ink truncate">Favorites</p>
-            <p class="text-xs text-ink-2">{{ favoritesPlaylist.track_count }} tracks</p>
-          </div>
-        </div>
+          </span>
+          <span class="flex-1 min-w-0 block">
+            <span class="block text-sm font-medium text-ink truncate">Favorites</span>
+            <span class="block text-xs text-ink-2">{{ favoritesPlaylist.track_count }} tracks</span>
+          </span>
+        </button>
         
         <div v-if="playlistsLoadError" class="px-2 mt-4" data-testid="playlists-load-error">
           <ErrorMessage
@@ -128,7 +129,7 @@
               <template v-for="playlist in filteredMyPlaylists" :key="playlist.id">
               <div
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                class="playlist-item relative p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
@@ -137,6 +138,7 @@
                 @dragover="onSidebarDragOver"
                 @drop="onSidebarDrop($event, playlist)"
               >
+                <StretchedButton :label="playlist.name" rounded-class="rounded-xl" />
                 <PlaylistCover
                   :src="playlist.coverImageUrl"
                   :tiles="playlist.mosaicTiles"
@@ -150,7 +152,7 @@
                   <p class="text-sm font-medium text-ink truncate" :title="playlist.name">{{ playlist.name }}</p>
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks</p>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="relative z-10 flex items-center gap-1">
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
                     <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
@@ -189,13 +191,14 @@
               <template v-for="playlist in service.playlists" :key="playlist.id">
               <div
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                class="playlist-item relative p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
                 @dragover="onSidebarDragOver"
                 @drop="onSidebarDrop($event, playlist)"
               >
+                <StretchedButton :label="playlist.name" rounded-class="rounded-xl" />
                 <PlaylistCover
                   :src="playlist.coverImageUrl"
                   :tiles="playlist.mosaicTiles"
@@ -222,7 +225,7 @@
                     </span>
                   </div>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="relative z-10 flex items-center gap-1">
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
                     <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
@@ -264,11 +267,12 @@
                 v-for="playlist in filteredSmartPlaylists"
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                class="playlist-item relative p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
               >
+                <StretchedButton :label="playlist.name" rounded-class="rounded-xl" />
                 <PlaylistCover
                   :tiles="playlist.mosaicTiles"
                   :item-id="playlist.id"
@@ -281,7 +285,7 @@
                   <p class="text-sm font-medium text-ink truncate" :title="playlist.name">{{ playlist.name }}</p>
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks · Auto-updates</p>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="relative z-10 flex items-center gap-1">
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
                     <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
@@ -346,16 +350,24 @@
               <h2
                 v-if="!isEditingName"
                 data-testid="playlist-name-heading"
-                class="text-xl font-bold text-ink truncate cursor-pointer hover:text-accent-ink"
+                class="text-xl font-bold text-ink truncate"
                 :title="selectedPlaylist.name"
                 @click="startEditName"
               >
-                {{ selectedPlaylist.name }}
+                <button
+                  type="button"
+                  class="max-w-full truncate text-left appearance-none bg-transparent border-0 p-0 font-inherit text-inherit cursor-pointer hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent rounded"
+                  :aria-label="`Edit playlist name: ${selectedPlaylist.name}`"
+                  @click.stop="startEditName"
+                >
+                  {{ selectedPlaylist.name }}
+                </button>
               </h2>
               <input
                 v-else
                 ref="nameInput"
                 v-model="editingName"
+                aria-label="Playlist name"
                 data-testid="playlist-name-input"
                 class="text-xl font-bold bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
                 @blur="saveName"
@@ -421,18 +433,20 @@
               </template>
             </div>
 
-            <p
+            <button
               v-if="!isEditingDescription"
-              class="mt-1 text-xs text-ink-3 truncate cursor-pointer hover:text-accent-ink"
+              type="button"
+              class="mt-1 block max-w-full text-left appearance-none bg-transparent border-0 p-0 text-xs text-ink-3 truncate cursor-pointer hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent rounded"
               :title="selectedPlaylist.description || undefined"
               @click="startEditDescription"
             >
               {{ selectedPlaylist.description || 'Add description...' }}
-            </p>
+            </button>
             <textarea
               v-else
               ref="descriptionInput"
               v-model="editingDescription"
+              aria-label="Playlist description"
               rows="2"
               class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
               @blur="saveDescription"
@@ -625,7 +639,7 @@
                 </div>
                 <label
                   v-if="selectedPushState.is_remote && !selectedPushState.read_only"
-                  class="flex items-center gap-2 text-xs text-ink shrink-0 cursor-pointer"
+                  class="flex items-center gap-2 min-h-6 text-xs text-ink shrink-0 cursor-pointer"
                   title="Marks the accounts that don't have your latest changes. It never sends them."
                 >
                   <input
@@ -684,7 +698,7 @@
                   <div class="flex items-center gap-3 shrink-0">
                     <label
                       v-if="source.linked && !selectedPushState.read_only"
-                      class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer"
+                      class="flex items-center gap-2 min-h-6 text-xs text-ink-2 cursor-pointer"
                       title="Flag unsent changes for this account"
                     >
                       <input
@@ -754,7 +768,16 @@
           <div class="pl-col-dl w-10"></div>
           <div class="w-8"></div>
           <div class="pl-col-duration w-20 text-right">Duration</div>
-          <div class="pl-col-actions w-10"></div>
+          <div :class="['pl-col-actions', canMutateSelectedPlaylist ? 'w-28' : 'w-10']"></div>
+        </div>
+        <div
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="playlist-reorder-status"
+        >
+          {{ playlistReorderStatus }}
         </div>
 
         <div
@@ -792,11 +815,15 @@
                   v-for="(track, index) in visiblePlaylistTracks"
                   :key="track.rowKey"
                   :data-track-id="track.id"
+                  :data-row-key="track.rowKey"
                   :style="{ height: playlistRowHeight + 'px' }"
-                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60"
+                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                   :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60', { 'is-now-playing': player.current?.value?.id === track.id }]"
                   :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
+                  :aria-keyshortcuts="canMutateSelectedPlaylist ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
+                  tabindex="0"
                   draggable="true"
+                  @keydown="onTrackRowKeydown($event, virtualStartIndex + index)"
                   @click="handleTrackRowClick(track, $event)"
                   @dblclick="playFromTrack(track)"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
@@ -866,7 +893,16 @@
                   <div class="pl-col-duration w-20 text-right font-mono text-xs text-ink-2 tabular-nums">{{ track.duration }}</div>
 
                   <!-- Actions (S194: fixed, always visible) -->
-                  <div class="pl-col-actions w-10 flex justify-end">
+                  <div :class="['pl-col-actions flex items-center justify-end gap-1', canMutateSelectedPlaylist ? 'w-28' : 'w-10']">
+                    <ReorderControls
+                      v-if="canMutateSelectedPlaylist"
+                      :item-label="track.title"
+                      :disable-prev="virtualStartIndex + index === 0"
+                      :disable-next="virtualStartIndex + index >= Math.max(playlistTotal, playlistTracks.length) - 1"
+                      :disabled="isReorderingTracks"
+                      @move-prev="moveTrackByDelta(virtualStartIndex + index, -1, 'prev')"
+                      @move-next="moveTrackByDelta(virtualStartIndex + index, 1, 'next')"
+                    />
                     <button v-if="canMutateSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min p-1 text-error hover:bg-error/10" :aria-label="`Remove ${track.title} from playlist`" title="Remove from playlist" @click.stop="removeTrack(track)">
                       <AppIcon :name="ICONS.action.remove" size="md" />
                     </button>
@@ -941,8 +977,9 @@
       subtitle="Groups combine with AND/OR. The preview evaluates exactly the rules that get saved."
       size="xl"
       close-label="Close"
-      :persistent="isSavingSmartPlaylist"
+      :persistent="isSavingSmartPlaylist || isSmartPlaylistDirty"
       @close="closeSmartBuilder"
+      @dismiss-attempt="closeSmartBuilder"
     >
       <div class="space-y-4">
         <div>
@@ -961,6 +998,14 @@
         <SmartPlaylistBuilder v-model="smartRulesDocument" />
       </div>
       <template #footer>
+        <span
+          v-if="isSmartPlaylistDirty"
+          data-testid="smart-playlist-unsaved-indicator"
+          class="inline-flex items-center gap-2 text-xs font-medium text-warn mr-auto"
+        >
+          <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+          Unsaved changes
+        </span>
         <button type="button" class="btn btn--secondary" @click="closeSmartBuilder">Cancel</button>
         <button
           type="button"
@@ -1146,8 +1191,11 @@ import ShellBanner from '@/components/ui/ShellBanner.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ReorderControls from '@/components/ui/ReorderControls.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ref, computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, onUnmounted, watch } from 'vue'
+import { normalizeText, useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { libraryApi } from '@/api/library'
 import { toolsApi } from '@/api/tools'
@@ -1181,6 +1229,13 @@ import { usePlayer } from '@/composables/usePlayer'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
+import {
+  computeAdjacentIndex,
+  moveItemInList,
+  resolveReorderFocusTarget,
+  useListReorder,
+  type ReorderDirection,
+} from '@/composables/useListReorder'
 import { DENSITY_ROW_HEIGHTS, TOUCH_TARGET_PX } from '@/design/system'
 import { vOnVisible } from '@/directives/onVisible'
 import TrackCover from '@/components/TrackCover.vue'
@@ -1300,7 +1355,19 @@ const newPlaylist = ref({
 const smartEditingPlaylist = ref<Playlist | null>(null)
 const smartPlaylistName = ref('')
 const smartRulesDocument = ref<SmartPlaylistRulesDocument>(emptySmartPlaylistRules())
+const smartBaselineName = ref('')
+const smartBaselineRulesJson = ref('')
 const isSavingSmartPlaylist = ref(false)
+
+const isSmartPlaylistDirty = computed(() => {
+  if (!showSmartModal.value) return false
+  if (normalizeText(smartPlaylistName.value) !== normalizeText(smartBaselineName.value)) {
+    return true
+  }
+  return serializeSmartPlaylistRules(smartRulesDocument.value) !== smartBaselineRulesJson.value
+})
+
+const { confirmDiscard: confirmSmartDiscard } = useUnsavedChangesGuard(isSmartPlaylistDirty)
 
 // Import
 const importUrl = ref('')
@@ -1489,6 +1556,7 @@ const {
   offsetY: virtualOffsetY,
   visibleItems: visiblePlaylistTracks,
   handleScroll: handlePlaylistTracksScroll,
+  scrollToOffset: scrollPlaylistTracksToOffset,
   reset: resetPlaylistVirtualScroll,
 } = useVirtualWindow(playlistTracks, {
   rowHeight: playlistRowHeight,
@@ -2630,11 +2698,17 @@ function openSmartBuilder(playlist?: Playlist | null) {
   smartEditingPlaylist.value = target ?? null
   smartPlaylistName.value = target?.name ?? ''
   smartRulesDocument.value = parseSmartPlaylistRules(target?.rules_json ?? null)
+  smartBaselineName.value = smartPlaylistName.value
+  smartBaselineRulesJson.value = serializeSmartPlaylistRules(smartRulesDocument.value)
   showSmartModal.value = true
 }
 
-function closeSmartBuilder() {
+async function closeSmartBuilder() {
   if (isSavingSmartPlaylist.value) return
+  if (isSmartPlaylistDirty.value) {
+    const confirmed = await confirmSmartDiscard()
+    if (!confirmed) return
+  }
   showSmartModal.value = false
 }
 
@@ -3251,13 +3325,35 @@ async function onSidebarDrop(event: DragEvent, playlist: any) {
   await addTracks([track.id], playlist)
 }
 
-async function onTrackDrop(event: DragEvent, newIndex: number) {
-  const data = event.dataTransfer?.getData('track')
-  if (!data || !canMutateSelectedPlaylist.value) return
+const isReorderingTracks = ref(false)
+const {
+  statusMessage: playlistReorderStatus,
+  announceMove: announcePlaylistTrackMove,
+  restoreFocus: restorePlaylistTrackFocus,
+} = useListReorder()
+
+function scrollPlaylistRowIntoView(index: number) {
+  const container = playlistTracksContainer.value
+  if (!container) return
+  const rowTop = index * playlistRowHeight.value
+  const viewHeight = container.clientHeight || 600
+  if (rowTop < container.scrollTop) {
+    scrollPlaylistTracksToOffset(rowTop)
+  } else if (rowTop + playlistRowHeight.value > container.scrollTop + viewHeight) {
+    scrollPlaylistTracksToOffset(rowTop + playlistRowHeight.value - viewHeight)
+  }
+}
+
+async function reorderPlaylistTrack(
+  oldIndex: number,
+  newIndex: number,
+  focusMode?: 'row' | ReorderDirection,
+) {
+  if (!canMutateSelectedPlaylist.value || isReorderingTracks.value) return
+  if (oldIndex < 0 || oldIndex >= playlistTracks.value.length) return
   // #367: el backend exige el orden completo (una entrada por ocurrencia);
   // con páginas pendientes el payload sería parcial y se rechazaría. Mejor
   // avisar que mandar un reorden que no representa la playlist entera.
-  const { track, index: oldIndex } = JSON.parse(data)
   // P-12: con páginas pendientes se cargan antes; el reorden las necesita todas.
   if (hasMoreTracks.value || playlistTracks.value.length < playlistTotal.value) {
     const seqBefore = playlistLoadSeq
@@ -3271,15 +3367,19 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
       return
     }
   }
+  if (newIndex < 0 || newIndex >= playlistTracks.value.length || oldIndex === newIndex) return
   if (!(await ensureConflictModeBeforeEdit())) return
+
   const previous = [...playlistTracks.value]
-  const tracks = [...previous]
-  tracks.splice(oldIndex, 1)
-  tracks.splice(newIndex, 0, track)
+  const movedTrack = previous[oldIndex]
+  if (!movedTrack) return
+  const tracks = moveItemInList(previous, oldIndex, newIndex)
   playlistTracks.value = tracks
   const seq = playlistLoadSeq
   const playlistId = selectedPlaylist.value.id
   const stillShowing = () => seq === playlistLoadSeq && selectedPlaylist.value?.id === playlistId
+
+  isReorderingTracks.value = true
   try {
     // PL02 (#155): el payload es el orden completo y cada entrada mueve UNA
     // ocurrencia; con repeticiones, el trackId se repite y el backend consume
@@ -3298,10 +3398,59 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
       rowKey: `${item.id}:p${index}`,
     }))
     updateLoadedPlaylistMosaic()
+    announcePlaylistTrackMove(movedTrack.title, newIndex, playlistTracks.value.length)
+    isReorderingTracks.value = false
+    if (focusMode) {
+      const movedRowKey = `${movedTrack.id}:p${newIndex}`
+      await restorePlaylistTrackFocus(
+        () => {
+          const rowEl = playlistTracksContainer.value?.querySelector<HTMLElement>(
+            `[data-row-key="${movedRowKey}"]`,
+          )
+          return focusMode === 'row'
+            ? rowEl
+            : resolveReorderFocusTarget(rowEl, focusMode)
+        },
+        { scrollIntoView: () => scrollPlaylistRowIntoView(newIndex) },
+      )
+    }
   } catch (error) {
     if (stillShowing()) playlistTracks.value = previous
     toast.error('Failed to reorder playlist tracks', String(error))
+  } finally {
+    isReorderingTracks.value = false
   }
+}
+
+async function moveTrackByDelta(
+  index: number,
+  delta: -1 | 1,
+  focusMode: 'row' | ReorderDirection = delta < 0 ? 'prev' : 'next',
+) {
+  const total = Math.max(playlistTotal.value, playlistTracks.value.length)
+  const targetIndex = computeAdjacentIndex(index, total, delta)
+  if (targetIndex === null) return
+  await reorderPlaylistTrack(index, targetIndex, focusMode)
+}
+
+function onTrackRowKeydown(event: KeyboardEvent, index: number) {
+  if (!canMutateSelectedPlaylist.value) return
+  if (!event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+  event.preventDefault()
+  const delta: -1 | 1 = event.key === 'ArrowUp' ? -1 : 1
+  const fromButton = (event.target as HTMLElement | null)?.closest('button[data-reorder-control]')
+  const focusMode: 'row' | ReorderDirection = fromButton
+    ? (delta < 0 ? 'prev' : 'next')
+    : 'row'
+  void moveTrackByDelta(index, delta, focusMode)
+}
+
+async function onTrackDrop(event: DragEvent, newIndex: number) {
+  const data = event.dataTransfer?.getData('track')
+  if (!data || !canMutateSelectedPlaylist.value) return
+  const { index: oldIndex } = JSON.parse(data)
+  await reorderPlaylistTrack(oldIndex, newIndex)
 }
 </script>
 

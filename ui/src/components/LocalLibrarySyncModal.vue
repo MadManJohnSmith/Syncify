@@ -18,11 +18,12 @@
       <div class="flex flex-col gap-5">
         <!-- Directory path input -->
         <div class="flex flex-col gap-2">
-          <label class="form-label">
+          <label :for="directoryInputId" class="form-label">
             Music Folder Path
           </label>
           <div class="flex items-center gap-2">
             <input
+              :id="directoryInputId"
               v-model="directoryPath"
               type="text"
               placeholder="Choose a folder or paste its path"
@@ -117,6 +118,9 @@ import { ICONS } from '@/design/icons';
 import { ref } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { syncLocalLibrary, type LocalSyncReport } from '../api/library';
+import { nextFormId } from '@/utils/formId';
+
+const directoryInputId = nextFormId('local-library-path');
 
 const props = defineProps<{
   modelValue: boolean;

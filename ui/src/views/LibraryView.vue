@@ -688,6 +688,7 @@
               <select
                 v-if="field.input === 'boolean'"
                 v-model="metadataEditValues[field.key]"
+                :aria-label="`New value for ${field.label}`"
                 :disabled="!metadataEditEnabled[field.key]"
                 :data-testid="`metadata-edit-value-${field.key}`"
                 class="form-field"
@@ -699,6 +700,7 @@
                 v-else
                 v-model="metadataEditValues[field.key]"
                 :type="field.input === 'number' ? 'number' : 'text'"
+                :aria-label="`New value for ${field.label}`"
                 :min="field.min"
                 :max="field.max"
                 step="1"
@@ -936,7 +938,19 @@
       <!-- LIST VIEW (Customizable Columns with Drag & Drop) -->
       <template v-else-if="viewMode === 'list' && groupBy === 'none'">
         <!-- Header Row -->
-        <div class="track-list flex items-center gap-2 px-3 h-10 border border-line text-[10px] font-semibold text-ink-3 uppercase tracking-[0.1em] shrink-0 bg-elevated rounded-t-[12px] sticky top-0 z-10 select-none">
+        <div
+          ref="columnsHeaderRef"
+          class="track-list flex items-center gap-2 px-3 h-10 border border-line text-[10px] font-semibold text-ink-3 uppercase tracking-[0.1em] shrink-0 bg-elevated rounded-t-[12px] sticky top-0 z-10 select-none"
+        >
+          <div
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="library-column-reorder-status"
+          >
+            {{ columnReorderStatus }}
+          </div>
           <!-- Selection Checkbox: «todo el filtro», no solo la página cargada -->
           <div class="library-check-col w-10 text-center shrink-0">
             <input
@@ -952,20 +966,24 @@
           <!-- Dynamic Draggable Columns: # | Title | Time | Services | Meta | Lyrics | DL | Quality -->
           <template v-for="(col, colIdx) in columns" :key="col.id">
             <div 
+              :data-col-id="col.id"
+              tabindex="0"
+              aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
               draggable="true"
+              @keydown="onColHeaderKeydown($event, colIdx)"
               @dragstart="onColDragStart(colIdx, $event)"
               @dragover="onColDragOver(colIdx, $event)"
               @drop="onColDrop(colIdx, $event)"
               @dragend="onColDragEnd"
               :class="[
-                'column-header flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all',
+                'column-header relative group flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all rounded outline-none focus-visible:ring-2 focus-visible:ring-accent',
                 col.widthClass,
                 col.hideBreakpoint || '',
                 col.align === 'center' ? 'justify-center text-center' : col.align === 'right' ? 'justify-end text-right' : 'justify-start text-left',
                 dragOverCol === colIdx ? 'border-b-2 border-accent text-accent' : '',
                 draggedCol === colIdx ? 'opacity-40' : ''
               ]"
-              :title="`Drag to reorder column: ${col.label}`"
+              :title="`Drag or use Alt+Left/Right to reorder column: ${col.label}`"
             >
               <!-- Tinta: las columnas con orden en el servidor ordenan al pulsar
                    (otra pulsación invierte el sentido). -->
@@ -986,6 +1004,15 @@
                 >{{ sortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward' }}</span>
               </button>
               <span v-else class="truncate">{{ col.label }}</span>
+              <ReorderControls
+                orientation="horizontal"
+                :item-label="`${col.label} column`"
+                :disable-prev="colIdx === 0"
+                :disable-next="colIdx === columns.length - 1"
+                class="absolute right-0 top-1/2 -translate-y-1/2 z-20 bg-elevated border border-line rounded-md shadow-sm pointer-events-none group-hover:pointer-events-auto focus-within:pointer-events-auto"
+                @move-prev="moveColumn(colIdx, -1, 'prev')"
+                @move-next="moveColumn(colIdx, 1, 'next')"
+              />
             </div>
           </template>
 
@@ -1013,7 +1040,7 @@
                 @contextmenu.prevent="openContextMenu($event, track)"
                 :style="{ height: rowHeight + 'px' }"
                 :class="[
-                  'track-row flex items-center gap-2 px-3 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
+                  'track-row relative flex items-center gap-2 px-3 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
                   density === 'compact' ? 'py-0.5' : 'py-2',
                   isCurrentTrack(track.id) ? 'border-l-4 border-l-accent' : '',
                   isTrackSelected(track.id) ? '' : 'hover:bg-elevated',
@@ -1025,8 +1052,12 @@
                   })
                 ]"
               >
+                <StretchedButton
+                  :label="`Select ${track.title} by ${track.artist}`"
+                  @dblclick.stop="handleTrackPlay(track)"
+                />
                 <!-- Checkbox Cell -->
-                <div class="library-check-col track-cell w-10 flex justify-center shrink-0">
+                <div class="library-check-col track-cell relative z-10 w-10 flex justify-center shrink-0">
                   <input type="checkbox" :checked="isTrackSelected(track.id)" @click.stop="handleCheckboxClick(track.id, $event)" :aria-label="`Select ${track.title}`" class="rounded-[4px] text-accent focus:ring-accent bg-surface border-line-strong cursor-pointer">
                 </div>
 
@@ -1073,7 +1104,7 @@
                     <button
                       v-if="track.playlistCount > 0"
                       type="button"
-                      class="track-meta-badge inline-flex items-center gap-1 px-1 text-xs font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums cursor-pointer hover:text-accent hover:border-accent/40"
+                      class="track-meta-badge relative z-10 inline-flex items-center gap-1 px-1 text-xs font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums cursor-pointer hover:text-accent hover:border-accent/40"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
                       :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} · click to see which`"
@@ -1180,7 +1211,7 @@
             <!-- Actions Cell -->
             <!-- S194: fixed row actions (always visible, dimmed when idle) —
                  the hover-only floating buttons rendered unreliably. -->
-            <div class="library-actions-col track-cell track-actions w-44 shrink-0 flex justify-end items-center gap-0.5">
+            <div class="library-actions-col track-cell track-actions relative z-10 w-44 shrink-0 flex justify-end items-center gap-0.5">
               <button
                 type="button"
                 class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors"
@@ -1246,11 +1277,15 @@
                   @click="handleAlbumClick(album.albumId || album.id)"
                   @contextmenu.prevent="openGridAlbumMenu($event, album)"
                   :class="[
-                    'grid-tile group bg-elevated border border-line rounded-[12px] overflow-hidden hover:border-line-strong transition-colors cursor-pointer shrink-0',
+                    'grid-tile relative group bg-elevated border border-line rounded-[12px] overflow-hidden hover:border-line-strong transition-colors cursor-pointer shrink-0',
                     album.isSelected ? 'ring-2 ring-accent' : ''
                   ]"
                   :style="{ width: gridTileSize + 'px', height: (gridTileSize + GRID_INFO_PX) + 'px' }"
                 >
+                  <StretchedButton
+                    :label="`Open album ${album.title} by ${album.artist}`"
+                    rounded-class="rounded-[12px]"
+                  />
                   <!-- Image Area -->
                   <div class="tile-image relative overflow-hidden bg-surface" :style="{ height: gridTileSize + 'px' }">
                     <img v-if="album.coverUrl" :src="album.coverUrl" :alt="album.title" class="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
@@ -1279,9 +1314,9 @@
                     </div>
 
                     <!-- Hover Overlay -->
-                    <div class="tile-overlay absolute inset-0 bg-shell/0 group-hover:bg-shell/75 transition-all duration-300 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100">
-                      <button @click.stop="handleAlbumPlay(album)" class="w-12 h-12 rounded-full bg-accent text-on-accent flex items-center justify-center shadow-xl transform scale-75 group-hover:scale-100 transition-transform duration-300" title="Play album" :aria-label="`Play ${album.title}`">
-                        <span class="material-symbols-outlined text-[28px]">play_arrow</span>
+                    <div class="tile-overlay absolute inset-0 bg-shell/0 group-hover:bg-shell/75 transition-all duration-300 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 pointer-events-none">
+                      <button type="button" @click.stop="handleAlbumPlay(album)" class="relative z-10 pointer-events-auto w-12 h-12 rounded-full bg-accent text-on-accent flex items-center justify-center shadow-xl transform scale-75 group-hover:scale-100 transition-transform duration-300" title="Play album" :aria-label="`Play ${album.title}`">
+                        <span class="material-symbols-outlined text-[28px]" aria-hidden="true">play_arrow</span>
                       </button>
                       <span class="absolute bottom-3 text-ink text-xs font-medium">{{ album.trackCount }} track{{ album.trackCount !== 1 ? 's' : '' }}</span>
                     </div>
@@ -1328,13 +1363,12 @@
                 <div
                   v-if="row.rowType === 'header' && row.header"
                   @click="toggleGroupExpand(row.groupKey)"
-                  class="group-header h-full flex items-center gap-4 px-4 border-b border-line bg-elevated cursor-pointer hover:bg-highest transition-colors"
-                  role="button"
-                  tabindex="0"
-                  :aria-expanded="expandedGroups.includes(row.groupKey)"
-                  @keydown.enter.prevent="toggleGroupExpand(row.groupKey)"
-                  @keydown.space.prevent="toggleGroupExpand(row.groupKey)"
+                  class="group-header relative h-full flex items-center gap-4 px-4 border-b border-line bg-elevated cursor-pointer hover:bg-highest transition-colors"
                 >
+                  <StretchedButton
+                    :label="`Toggle ${row.header.label} group`"
+                    :expanded="expandedGroups.includes(row.groupKey)"
+                  />
                   <template v-if="row.groupKind === 'artist'">
                     <div class="w-11 h-11 rounded-full bg-accent-soft border border-accent/30 flex items-center justify-center text-accent font-bold text-lg shrink-0" aria-hidden="true">
                       {{ row.header.label.charAt(0) }}
@@ -1361,8 +1395,9 @@
                       <h3 class="text-sm font-semibold text-ink truncate">{{ row.header.label }}</h3>
                       <button
                         v-if="row.groupKind === 'album' && row.header.album?.albumId"
+                        type="button"
                         @click.stop="handleAlbumClick(row.header.album?.albumId)"
-                        class="h-8 px-2 rounded-[4px] bg-accent-soft hover:bg-accent/20 text-accent text-xs font-medium flex items-center gap-1 transition-colors"
+                        class="relative z-10 h-8 px-2 rounded-[4px] bg-accent-soft hover:bg-accent/20 text-accent text-xs font-medium flex items-center gap-1 transition-colors"
                         title="View Album Details"
                       >
                         <span>View Album</span>
@@ -1381,10 +1416,11 @@
                 </div>
 
                 <!-- Track row inside an expanded group -->
-                <div
+                <button
                   v-else-if="row.track"
+                  type="button"
                   :data-track-id="row.track.id"
-                  :class="['group-track h-full flex items-center gap-3 px-4 border-b border-line/60 hover:bg-elevated cursor-pointer group', highlightedTrackId === row.track.id ? 'bg-accent-soft' : '']"
+                  :class="['group-track w-full text-left appearance-none bg-transparent border-0 h-full flex items-center gap-3 px-4 border-b border-line/60 hover:bg-elevated cursor-pointer group focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent', highlightedTrackId === row.track.id ? 'bg-accent-soft' : '']"
                   @click="handleTrackClick(row.track)"
                   @contextmenu.prevent="openContextMenu($event, row.track)"
                 >
@@ -1397,27 +1433,27 @@
                     :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
                     rounded="rounded"
                   />
-                  <div :class="density === 'compact' ? 'flex-1 min-w-0 flex items-center gap-2 overflow-hidden' : 'flex-1 min-w-0'">
-                    <div :class="['flex items-center gap-1 min-w-0', density === 'compact' ? 'shrink-0 max-w-[55%]' : '']">
-                      <p class="text-sm font-medium text-ink truncate" :title="row.track.title">{{ row.track.title }}</p>
+                  <span :class="density === 'compact' ? 'flex-1 min-w-0 flex items-center gap-2 overflow-hidden' : 'flex-1 min-w-0 block'">
+                    <span :class="['flex items-center gap-1 min-w-0', density === 'compact' ? 'shrink-0 max-w-[55%]' : '']">
+                      <span class="block text-sm font-medium text-ink truncate" :title="row.track.title">{{ row.track.title }}</span>
                       <ExplicitBadge :explicit="row.track.explicit" />
-                    </div>
-                    <p class="text-xs text-ink-2 truncate" :title="`${row.track.artist} · ${row.track.album}`">{{ row.track.artist }} · {{ row.track.album }}</p>
-                  </div>
+                    </span>
+                    <span class="block text-xs text-ink-2 truncate" :title="`${row.track.artist} · ${row.track.album}`">{{ row.track.artist }} · {{ row.track.album }}</span>
+                  </span>
                   <span
                     class="shrink-0"
                     data-testid="track-download-badge"
                     :data-download-status="row.track.downloadStatus"
                     :title="downloadStatusLabel(row.track.downloadStatus)"
                   >
-                    <span v-if="row.track.downloadStatus === 'downloaded'" class="material-symbols-outlined text-[16px] text-ok">check_circle</span>
-                    <span v-else-if="row.track.downloadStatus === 'downloading'" class="material-symbols-outlined text-[16px] text-info animate-spin">progress_activity</span>
-                    <span v-else-if="row.track.downloadStatus === 'queued'" class="material-symbols-outlined text-[16px] text-warn">schedule</span>
-                    <span v-else-if="row.track.downloadStatus === 'failed'" class="material-symbols-outlined text-[16px] text-error">error</span>
+                    <span v-if="row.track.downloadStatus === 'downloaded'" class="material-symbols-outlined text-[16px] text-ok" aria-hidden="true">check_circle</span>
+                    <span v-else-if="row.track.downloadStatus === 'downloading'" class="material-symbols-outlined text-[16px] text-info animate-spin" aria-hidden="true">progress_activity</span>
+                    <span v-else-if="row.track.downloadStatus === 'queued'" class="material-symbols-outlined text-[16px] text-warn" aria-hidden="true">schedule</span>
+                    <span v-else-if="row.track.downloadStatus === 'failed'" class="material-symbols-outlined text-[16px] text-error" aria-hidden="true">error</span>
                     <span v-else class="text-xs text-ink-3">—</span>
                   </span>
                   <span class="text-xs text-ink-2 tabular-nums">{{ row.track.duration }}</span>
-                </div>
+                </button>
               </div>
             </div>
           </div>
@@ -1660,7 +1696,7 @@
                 </button>
               </div>
               <div class="flex items-center gap-2">
-                <select v-model="detailPlaylistChoice" class="filter-field flex-1 min-w-0 target-min text-xs" data-testid="track-detail-playlist-select">
+                <select v-model="detailPlaylistChoice" aria-label="Add track to playlist" class="filter-field flex-1 min-w-0 target-min text-xs" data-testid="track-detail-playlist-select">
                   <option :value="null" disabled>Add to playlist…</option>
                   <option v-for="playlist in playlists" :key="playlist.id" :value="playlist.id">{{ playlist.name }}</option>
                 </select>
@@ -1691,6 +1727,8 @@ import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ReorderControls from '@/components/ui/ReorderControls.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import SelectionBar from '@/components/ui/SelectionBar.vue'
@@ -1699,6 +1737,13 @@ import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
+import {
+  computeAdjacentIndex,
+  moveItemInList,
+  resolveReorderFocusTarget,
+  useListReorder,
+  type ReorderDirection,
+} from '@/composables/useListReorder'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -2138,8 +2183,54 @@ const DEFAULT_COLUMNS: ColumnDef[] = [
 ]
 
 const columns = ref<ColumnDef[]>([...DEFAULT_COLUMNS])
+const columnsHeaderRef = ref<HTMLElement | null>(null)
 const draggedCol = ref<number | null>(null)
 const dragOverCol = ref<number | null>(null)
+const {
+  statusMessage: columnReorderStatus,
+  announceMove: announceColumnMove,
+  restoreFocus: restoreColumnFocus,
+} = useListReorder()
+
+async function moveColumn(
+  fromIndex: number,
+  delta: -1 | 1,
+  focusMode: 'header' | 'sort' | ReorderDirection = delta < 0 ? 'prev' : 'next',
+) {
+  const targetIndex = computeAdjacentIndex(fromIndex, columns.value.length, delta)
+  if (targetIndex === null) return
+  const movedCol = columns.value[fromIndex]
+  if (!movedCol) return
+  columns.value = moveItemInList(columns.value, fromIndex, targetIndex)
+  saveColumnsOrder()
+  announceColumnMove(`${movedCol.label} column`, targetIndex, columns.value.length)
+  await restoreColumnFocus(() => {
+    const headerEl = columnsHeaderRef.value?.querySelector<HTMLElement>(
+      `[data-col-id="${movedCol.id}"]`,
+    )
+    if (!headerEl) return null
+    if (focusMode === 'sort') {
+      return headerEl.querySelector<HTMLElement>(`[data-testid="library-sort-${movedCol.id}"]`) ?? headerEl
+    }
+    if (focusMode === 'header') return headerEl
+    return resolveReorderFocusTarget(headerEl, focusMode)
+  })
+}
+
+function onColHeaderKeydown(event: KeyboardEvent, colIdx: number) {
+  if (!event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  const delta: -1 | 1 = event.key === 'ArrowLeft' ? -1 : 1
+  const target = event.target as HTMLElement | null
+  let focusMode: 'header' | 'sort' | ReorderDirection = 'header'
+  if (target?.closest('button[data-reorder-control]')) {
+    focusMode = delta < 0 ? 'prev' : 'next'
+  } else if (target?.closest('button[data-testid^="library-sort-"]')) {
+    focusMode = 'sort'
+  }
+  void moveColumn(colIdx, delta, focusMode)
+}
 
 function onColDragStart(index: number, e: DragEvent) {
   draggedCol.value = index
@@ -2180,11 +2271,14 @@ function onColDrop(targetIndex: number, e: DragEvent) {
     dragOverCol.value = null
     return
   }
-  const item = columns.value.splice(sourceIndex, 1)[0]
-  columns.value.splice(targetIndex, 0, item)
+  const movedCol = columns.value[sourceIndex]
+  columns.value = moveItemInList(columns.value, sourceIndex, targetIndex)
   draggedCol.value = null
   dragOverCol.value = null
   saveColumnsOrder()
+  if (movedCol) {
+    announceColumnMove(`${movedCol.label} column`, targetIndex, columns.value.length)
+  }
 }
 
 function onColDragEnd() {

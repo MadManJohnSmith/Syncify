@@ -224,19 +224,23 @@
               :style="{ height: trackRowHeight + 'px' }"
               @click="handleRowClick(track, $event)"
               :class="[
-                'flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
+                'relative flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
                 density === 'compact' ? 'py-0.5' : 'py-3',
                 selectedTrackId === track.id ? 'bg-accent-soft border-l-accent' :
                 (!track.lyrics_type || track.lyrics_type === 'none') ? 'border-l-error/50 hover:bg-elevated' :
                 'border-l-transparent hover:bg-elevated'
               ]"
             >
+              <StretchedButton
+                :label="`Select ${track.title} by ${track.artist_name || 'Unknown Artist'}`"
+              />
               <!-- Checkbox -->
               <input
                 type="checkbox"
                 :checked="selectedTracks.includes(track.id)"
+                :aria-label="`Select ${track.title} for batch action`"
                 @click.stop="handleCheckboxClick(track.id, $event)"
-                class="w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0"
+                class="relative z-10 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0"
               >
 
               <!-- Album Art -->
@@ -454,6 +458,14 @@
             </div>
 
             <div class="flex-1"></div>
+            <span
+              v-if="isEditDirty"
+              data-testid="lyrics-unsaved-indicator"
+              class="inline-flex items-center gap-2 text-xs font-medium text-warn"
+            >
+              <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+              Unsaved changes
+            </span>
             <button @click="cancelLyricsEdit" class="px-4 py-2 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Cancel
             </button>
@@ -494,6 +506,7 @@
                   v-model="line.label"
                   @input="updateFromVisualLines"
                   type="text"
+                  :aria-label="`Line ${idx + 1} timestamp`"
                   placeholder="00:00.00"
                   class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
                 />
@@ -525,6 +538,7 @@
                   v-model="line.text"
                   @input="updateFromVisualLines"
                   type="text"
+                  :aria-label="`Line ${idx + 1} lyrics text`"
                   placeholder="Verse text..."
                   class="flex-1 px-3 py-1 bg-surface border border-line rounded text-sm text-ink focus:outline-none focus:ring-1 focus:ring-accent"
                 />
@@ -563,6 +577,7 @@
           <div v-show="editorMode === 'text'" class="flex-1 fluid-panel-pad pb-3 flex flex-col overflow-hidden">
             <textarea
               v-model="editableLyrics"
+              aria-label="Lyrics text"
               @input="onTextareaInput"
               class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus:outline-none focus:ring-2 focus:ring-accent/50"
               placeholder="Enter lyrics here... (use [mm:ss.xx] for synced lyrics — Ctrl+S saves)"
@@ -608,14 +623,15 @@
           <!-- Synced Lyrics Display -->
           <div v-else-if="currentTrack?.lyricsStatus === 'synced'" class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad" data-testid="synced-lyrics-container">
             <div class="space-y-1 max-w-2xl mx-auto">
-              <div
+              <button
                 v-for="(line, index) in syncedLyrics"
                 :key="index"
+                type="button"
                 :data-line-index="index"
                 :ref="el => setLineRef(el, index)"
                 :dir="textDirection(line.text)"
                 :class="[
-                  'synced-line flex items-start gap-4 py-2 px-4 rounded-lg transition-colors cursor-pointer',
+                  'synced-line w-full text-left flex items-start gap-4 py-2 px-4 rounded-lg transition-colors cursor-pointer appearance-none border-0 bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                   isActiveLine(index) ? 'bg-accent-soft' : 'hover:bg-elevated'
                 ]"
                 @click="seekToLine(index)"
@@ -626,7 +642,7 @@
                   'text-lg transition-colors',
                   isActiveLine(index) ? 'text-accent font-medium' : 'text-ink-2'
                 ]">{{ line.text || '…' }}</p>
-              </div>
+              </button>
             </div>
           </div>
           
@@ -644,7 +660,7 @@
                 <span class="material-symbols-outlined text-[20px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
               </button>
               <div class="flex-1">
-                <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-accent cursor-pointer">
+                <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-accent cursor-pointer">
               </div>
               <span class="text-sm font-mono text-ink-2 w-28 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
               <button @click="autoScroll = !autoScroll" :class="[
@@ -943,26 +959,26 @@
           <h5 class="text-sm font-medium text-ink mb-3">Preferences</h5>
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="form-label">Preferred language</label>
-              <select v-model="providerForm.preferred_language" class="form-field">
+              <label :for="`${formId}-preferred-language`" class="form-label">Preferred language</label>
+              <select :id="`${formId}-preferred-language`" v-model="providerForm.preferred_language" class="form-field">
                 <option v-for="opt in lyricsSettingsOptions.languageOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
-              <label class="form-label">Minimum sync level</label>
-              <select v-model="providerForm.min_sync_level" class="form-field">
+              <label :for="`${formId}-min-sync-level`" class="form-label">Minimum sync level</label>
+              <select :id="`${formId}-min-sync-level`" v-model="providerForm.min_sync_level" class="form-field">
                 <option v-for="opt in lyricsSettingsOptions.syncLevelOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
-              <label class="form-label">Storage format</label>
-              <select v-model="providerForm.storage_format" class="form-field">
+              <label :for="`${formId}-storage-format`" class="form-label">Storage format</label>
+              <select :id="`${formId}-storage-format`" v-model="providerForm.storage_format" class="form-field">
                 <option v-for="opt in lyricsSettingsOptions.storageFormatOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
-              <label class="form-label">Retry failures</label>
-              <select v-model="providerForm.retry_frequency" class="form-field" :disabled="!providerForm.retry_failed">
+              <label :for="`${formId}-retry-frequency`" class="form-label">Retry failures</label>
+              <select :id="`${formId}-retry-frequency`" v-model="providerForm.retry_frequency" class="form-field" :disabled="!providerForm.retry_failed">
                 <option v-for="opt in lyricsSettingsOptions.retryFrequencyOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
@@ -1017,7 +1033,15 @@
               <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
-              <button @click="showSyncEditor = false" class="px-4 py-2 text-ink-2 hover:bg-elevated rounded-lg font-medium transition-colors">
+              <span
+                v-if="isSyncDirty"
+                data-testid="sync-unsaved-indicator"
+                class="inline-flex items-center gap-2 text-xs font-medium text-warn mr-2"
+              >
+                <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+                Unsaved changes
+              </span>
+              <button @click="cancelSyncEditor" class="px-4 py-2 text-ink-2 hover:bg-elevated rounded-lg font-medium transition-colors">
                 Cancel
               </button>
               <button @click="saveSyncEditor" :disabled="isSavingSync" class="px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
@@ -1028,7 +1052,19 @@
           </div>
           
           <!-- Timeline: las barras son decorativas, no la onda del audio (PL-69). -->
-          <div class="waveform-display h-32 bg-shell border-b border-line relative cursor-pointer" title="Click to seek. The bars are decorative, not the audio waveform." @click="seekFromWaveform($event)">
+          <div
+            class="waveform-display h-32 bg-shell border-b border-line relative cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+            role="slider"
+            tabindex="0"
+            aria-label="Seek audio position"
+            aria-valuemin="0"
+            :aria-valuemax="Math.max(0, Math.round(effectiveDurationSec))"
+            :aria-valuenow="Math.round(playbackPosition)"
+            :aria-valuetext="`${formatClock(playbackPosition)} of ${formatClock(effectiveDurationSec)}`"
+            title="Click or use arrow keys to seek. The bars are decorative, not the audio waveform."
+            @click="seekFromWaveform($event)"
+            @keydown="handleWaveformKeydown"
+          >
             <div aria-hidden="true" class="absolute inset-x-0 top-0 bottom-6 flex items-end gap-0.5 px-2">
               <div v-for="(h, i) in waveformBars" :key="i" class="flex-1 bg-accent/40 rounded-t pointer-events-none" :style="{ height: h + '%' }"></div>
             </div>
@@ -1056,25 +1092,31 @@
                   v-for="(line, index) in syncLines" 
                   :key="index"
                   @click="syncSelectedIdx = index"
-                  :class="['flex items-center gap-3 p-3 rounded-lg transition-colors group cursor-pointer', syncSelectedIdx === index ? 'bg-accent-soft ring-1 ring-accent/40' : 'hover:bg-elevated']"
+                  :class="['relative flex items-center gap-3 p-3 rounded-lg transition-colors group cursor-pointer', syncSelectedIdx === index ? 'bg-accent-soft ring-1 ring-accent/40' : 'hover:bg-elevated']"
                 >
+                  <StretchedButton
+                    :label="`Select sync line ${index + 1}`"
+                    rounded-class="rounded-lg"
+                  />
                   <span class="w-6 text-center text-xs text-ink-2">{{ index + 1 }}</span>
                   <input 
                     type="text" 
                     :value="line.t !== null ? formatClock(line.t) : '—'"
+                    :aria-label="`Timestamp for line ${index + 1}`"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
-                    class="w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="relative z-10 w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
                   >
                   <input 
                     type="text" 
                     v-model="line.text"
-                    class="flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    :aria-label="`Lyric text for line ${index + 1}`"
+                    class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
                   >
-                  <button @click.stop="markLineAtPlayhead(index)" class="p-2 text-ink-2 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Mark at current position (Space)">
-                    <span class="material-symbols-outlined text-[18px]">play_arrow</span>
+                  <button type="button" @click.stop="markLineAtPlayhead(index)" class="relative z-10 p-2 text-ink-2 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100" title="Mark at current position (Space)" :aria-label="`Mark line ${index + 1} at current position`">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">play_arrow</span>
                   </button>
-                  <button @click.stop="clearLineTimestamp(index)" class="p-2 text-ink-2 hover:text-error hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Remove timestamp">
-                    <span class="material-symbols-outlined text-[18px]">delete</span>
+                  <button type="button" @click.stop="clearLineTimestamp(index)" class="relative z-10 p-2 text-ink-2 hover:text-error hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100" title="Remove timestamp" :aria-label="`Remove timestamp for line ${index + 1}`">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
                   </button>
                 </div>
                 <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
@@ -1089,7 +1131,7 @@
               <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
-                  <input v-model.number="shiftSeconds" type="number" step="0.1" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
                   <button @click="shiftAllTimestamps" class="flex-1 flex items-center gap-2 px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-sm font-medium transition-colors">
                     <span class="material-symbols-outlined text-[18px]">schedule</span>
                     Shift all
@@ -1145,7 +1187,7 @@
               <span class="material-symbols-outlined text-[24px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
             </button>
             <div class="flex-1">
-              <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
+              <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
             </div>
             <span class="text-sm font-mono text-ink-2 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
             <div class="flex items-center gap-2">
@@ -1322,6 +1364,9 @@
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('lyrics-view')
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useDensity } from '@/composables/useDensity'
 import { useFocusTrap } from '@/composables/useFocusTrap'
@@ -1335,6 +1380,7 @@ import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
@@ -1359,6 +1405,11 @@ import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDire
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
+import {
+  normalizeMultilineText,
+  normalizeText,
+  useUnsavedChangesGuard,
+} from '@/composables/useUnsavedChangesGuard'
 import { reportActionError } from '@/composables/useActionError'
 
 // ==============================================
@@ -2521,10 +2572,38 @@ function addVisualLine() {
 }
 
 const editorFormat = computed<'lrc' | 'plain' | 'ttml'>(() => detectFormat(editableLyrics.value))
+const editBaselineLyrics = ref('')
+const syncBaselineSnapshot = ref('')
+
+function serializeSyncLinesState(lines: readonly SyncLine[]): string {
+  return JSON.stringify(
+    lines.map((line) => ({
+      t: line.t === null || !Number.isFinite(line.t) ? null : Math.round(line.t * 1000) / 1000,
+      text: normalizeText(line.text),
+    })),
+  )
+}
+
+const isEditDirty = computed(() => {
+  if (!isEditing.value) return false
+  if (tokenDocument.value && editorMode.value === 'visual' && tokenDocumentChanged(tokenDocument.value)) {
+    return true
+  }
+  return normalizeMultilineText(editableLyrics.value) !== normalizeMultilineText(editBaselineLyrics.value)
+})
+
+const isSyncDirty = computed(() => {
+  if (!showSyncEditor.value) return false
+  return serializeSyncLinesState(syncLines.value) !== syncBaselineSnapshot.value
+})
+
+const isDirty = computed(() => isEditDirty.value || isSyncDirty.value)
+const { confirmDiscard } = useUnsavedChangesGuard(isDirty)
 
 function startEditing() {
   validationMessage.value = null
   editableLyrics.value = currentLyrics.value?.content ?? ''
+  editBaselineLyrics.value = editableLyrics.value
   const level = currentLyrics.value?.sync_level
   tokenDocument.value = level === 'word' || level === 'syllable'
     ? parseTokenDocument(editableLyrics.value, level) : null
@@ -2537,8 +2616,13 @@ function startEditing() {
   isEditing.value = true
 }
 
-function cancelLyricsEdit() {
+async function cancelLyricsEdit() {
+  if (isEditDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return
+  }
   editableLyrics.value = currentLyrics.value?.content ?? ''
+  editBaselineLyrics.value = editableLyrics.value
   tokenDocument.value = null
   validationMessage.value = null
   isEditing.value = false
@@ -2597,7 +2681,11 @@ async function saveLyricsEdit() {
       source: previous && previous.content === content ? previous.source ?? 'manual' : 'manual',
       language: previous?.language ?? undefined,
     })
-    if (showSavedLyrics(trackId, result)) isEditing.value = false
+    if (showSavedLyrics(trackId, result)) {
+      editBaselineLyrics.value = content
+      tokenDocument.value = null
+      isEditing.value = false
+    }
     await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics saved', 'success')
   } catch (err) {
@@ -3477,9 +3565,18 @@ function openSyncEditor() {
   const source = editableLyrics.value.trim() ? editableLyrics.value : activeLyrics.value?.content ?? ''
   syncLines.value = readSyncLines(source)
   if (syncLines.value.length === 0) syncLines.value = [{ t: null, text: '' }]
+  syncBaselineSnapshot.value = serializeSyncLinesState(syncLines.value)
   syncTrackId = selectedTrackId.value
   syncSelectedIdx.value = 0
   showSyncEditor.value = true
+}
+
+async function cancelSyncEditor() {
+  if (isSyncDirty.value) {
+    const confirmed = await confirmDiscard()
+    if (!confirmed) return
+  }
+  showSyncEditor.value = false
 }
 
 function addSyncLine() {
@@ -3597,6 +3694,32 @@ function seekFromWaveform(e: MouseEvent) {
   onSeekPercent(ratio * 100)
 }
 
+function handleWaveformKeydown(e: KeyboardEvent) {
+  const dur = effectiveDurationSec.value
+  if (dur <= 0) return
+  const stepSec = 5
+  const largeStepSec = 15
+  let nextSec: number | null = null
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+    nextSec = Math.max(0, playbackPosition.value - stepSec)
+  } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+    nextSec = Math.min(dur, playbackPosition.value + stepSec)
+  } else if (e.key === 'PageDown') {
+    nextSec = Math.max(0, playbackPosition.value - largeStepSec)
+  } else if (e.key === 'PageUp') {
+    nextSec = Math.min(dur, playbackPosition.value + largeStepSec)
+  } else if (e.key === 'Home') {
+    nextSec = 0
+  } else if (e.key === 'End') {
+    nextSec = dur
+  }
+  if (nextSec !== null) {
+    e.preventDefault()
+    e.stopPropagation()
+    onSeekPercent((nextSec / dur) * 100)
+  }
+}
+
 /** Stored form of the editor rows: unmarked ones keep their place, without a stamp. */
 function buildSyncContent(): string {
   // Marked lines go in time order into the marked slots.
@@ -3639,6 +3762,9 @@ async function saveSyncEditor() {
       language: previous?.language ?? undefined,
     })
     if (showSavedLyrics(trackId, result)) {
+      editBaselineLyrics.value = content
+      syncBaselineSnapshot.value = serializeSyncLinesState(syncLines.value)
+      tokenDocument.value = null
       showSyncEditor.value = false
       isEditing.value = false
     }
@@ -3702,7 +3828,7 @@ async function leaveSelectedTrack() {
 }
 
 // PL-38: nada de la pista anterior sigue abierto ni se puede guardar en la nueva.
-function selectTrack(track: LibraryTrack) {
+function applyTrackSelection(track: LibraryTrack) {
   if (selectedTrackId.value !== track.id) {
     selectedTrackId.value = track.id
     tokenDocument.value = null
@@ -3719,6 +3845,19 @@ function selectTrack(track: LibraryTrack) {
   selectedRow.value = track
   isEditing.value = false
   void loadTrackLyrics(track.id)
+}
+
+function selectTrack(track: LibraryTrack) {
+  if (selectedTrackId.value === track.id && (isEditing.value || showSyncEditor.value)) {
+    return
+  }
+  if (!isDirty.value) {
+    applyTrackSelection(track)
+    return
+  }
+  void confirmDiscard().then((confirmed) => {
+    if (confirmed) applyTrackSelection(track)
+  })
 }
 
 function toggleTrackSelection(trackId: number) {
