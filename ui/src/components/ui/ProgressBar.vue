@@ -11,9 +11,11 @@ const props = withDefaults(
     value?: number
     indeterminate?: boolean
     tone?: 'accent' | 'ok' | 'warn' | 'error' | 'info'
-    size?: 'sm' | 'md'
+    size?: 'xs' | 'sm' | 'md'
     label?: string
     showPercent?: boolean
+    trackTestid?: string
+    fillTestid?: string
   }>(),
   {
     value: 0,
@@ -22,18 +24,22 @@ const props = withDefaults(
     size: 'md',
     label: undefined,
     showPercent: false,
+    trackTestid: undefined,
+    fillTestid: undefined,
   },
 )
 
-const clampedValue = computed(() => {
+const clampedRawValue = computed(() => {
   const numeric = Number.isFinite(props.value) ? props.value : 0
-  return Math.min(100, Math.max(0, Math.round(numeric)))
+  return Math.min(100, Math.max(0, numeric))
 })
+
+const clampedValue = computed(() => Math.round(clampedRawValue.value))
 </script>
 
 <template>
-  <div class="progress-wrap">
-    <div
+  <span class="progress-wrap">
+    <span
       class="progress-track"
       :class="[`is-${size}`, `is-${tone}`]"
       role="progressbar"
@@ -41,17 +47,19 @@ const clampedValue = computed(() => {
       aria-valuemax="100"
       :aria-valuenow="indeterminate ? undefined : clampedValue"
       :aria-label="label"
+      :data-testid="trackTestid"
     >
-      <div
+      <span
         class="progress-fill"
         :class="{ 'is-indeterminate': indeterminate }"
-        :style="indeterminate ? undefined : { width: `${clampedValue}%` }"
+        :style="indeterminate ? undefined : { width: `${clampedRawValue}%` }"
+        :data-testid="fillTestid"
       />
-    </div>
+    </span>
     <span v-if="showPercent && !indeterminate" class="progress-percent">
       {{ clampedValue }}%
     </span>
-  </div>
+  </span>
 </template>
 
 <style scoped>
@@ -64,6 +72,7 @@ const clampedValue = computed(() => {
 
 .progress-track {
   position: relative;
+  display: block;
   flex: 1;
   min-width: 0;
   height: var(--progress-track-h);
@@ -71,6 +80,10 @@ const clampedValue = computed(() => {
   background: var(--surface-lowest);
   overflow: hidden;
   --progress-color: var(--accent);
+}
+
+.progress-track.is-xs {
+  height: 4px;
 }
 
 .progress-track.is-sm {
@@ -94,6 +107,7 @@ const clampedValue = computed(() => {
 }
 
 .progress-fill {
+  display: block;
   height: 100%;
   border-radius: 9999px;
   background: var(--progress-color);

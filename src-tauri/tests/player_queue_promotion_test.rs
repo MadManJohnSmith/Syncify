@@ -435,7 +435,10 @@ async fn proveedor_sin_capacidad_de_reproduccion_se_rechaza_al_encolar() {
     let error = perform_enqueue_provider_item(&db, spotify, "spotify-1", false)
         .await
         .expect_err("Spotify no reproduce entradas efímeras");
-    assert!(error.contains("sin reproducción"));
+    assert!(
+        error.contains("QUEUE_PROVIDER_STREAMING_UNSUPPORTED"),
+        "{error}"
+    );
     let snapshot = perform_get_playback_queue(&db).await.expect("snapshot");
     assert!(snapshot.pending.is_empty());
     let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")

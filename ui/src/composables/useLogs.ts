@@ -99,11 +99,11 @@ export function normalizeProviderName(raw?: string): string {
  */
 export function getLevelBadgeClass(level: string): string {
     switch (level.toLowerCase()) {
-        case 'error': return 'bg-error/20 text-error border border-error/30'
+        case 'error': return 'bg-error/10 text-error border border-error/30'
         case 'warn':
-        case 'warning': return 'bg-warn/20 text-warn border border-warn/30'
-        case 'success': return 'bg-ok/20 text-ok border border-ok/30'
-        case 'info': return 'bg-info/20 text-info border border-info/30'
+        case 'warning': return 'bg-warn/10 text-warn border border-warn/30'
+        case 'success': return 'bg-ok/10 text-ok border border-ok/30'
+        case 'info': return 'bg-info/10 text-info border border-info/30'
         case 'debug': return 'bg-accent-soft text-accent-ink border border-accent/30'
         case 'trace': return 'bg-elevated text-ink-2 border border-line'
         default: return 'bg-elevated text-ink-2 border border-line'

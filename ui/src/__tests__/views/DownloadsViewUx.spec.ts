@@ -328,5 +328,37 @@ describe('DownloadsView — coherencia y mejoras (#795)', () => {
       expect(active.find('[role="progressbar"]').exists()).toBe(true)
       wrapper.unmount()
     })
+
+    it('el informe de cola usa etiquetas claras con tooltips en vez de jerga interna', async () => {
+      mockInvoke((command) => {
+        if (command === 'get_queue') return [row(1, 'queued')]
+        if (command === 'get_queue_stats') return { total: 1, queued: 1, downloading: 0, completed: 0, failed: 0 }
+        if (command === 'get_worker_status') return worker
+        if (command === 'get_download_jobs') return []
+        if (command === 'audit_download_queue') {
+          return { source_locked_count: 12, stale_source_count: 2, audio_files: 8, lrc_files: 5, cover_files: 8, booklet_files: 1 }
+        }
+        return undefined
+      })
+      const wrapper = await mountView()
+      await wrapper.find('[data-testid="more-menu"]').trigger('click')
+      await wrapper.find('[data-testid="queue-report-toggle"]').trigger('click')
+      await flushPromises()
+
+      const report = wrapper.find('[data-testid="queue-report"]')
+      expect(report.exists()).toBe(true)
+      expect(report.text()).not.toMatch(/Source locked|Stale \/ 404|\bLRC\b/)
+
+      const matched = report.find('[data-testid="report-matched-sources"]')
+      const unavailable = report.find('[data-testid="report-unavailable-sources"]')
+      const lyrics = report.find('[data-testid="report-synced-lyrics"]')
+      expect(matched.text()).toMatch(/Matched sources\s*12/)
+      expect(matched.attributes('title')).toBeTruthy()
+      expect(unavailable.text()).toMatch(/Unavailable sources\s*2/)
+      expect(unavailable.attributes('title')).toBeTruthy()
+      expect(lyrics.text()).toMatch(/Synced lyrics\s*5/)
+      expect(lyrics.attributes('title')).toBeTruthy()
+      wrapper.unmount()
+    })
   })
 })

@@ -9,7 +9,6 @@ trabajo del proceso sin diálogo, así que un clic dejaba
 sale del diálogo nativo; cancelar no escribe nada.
 """
 
-import time
 from pathlib import Path
 
 from e2e.x11 import XK_ESCAPE, send_keys_to_window, wait_dialog_window
@@ -31,16 +30,12 @@ def run(session, app):
 
     app.click(selector="[data-testid='export-diagnostic-report']")
 
-    # El fallo antiguo escribía solo, sin esperar a nadie. Este margen cubre la
-    # descarga silenciosa antes de buscar el diálogo que la sustituye.
-    time.sleep(1.0)
+    # Criterio 1: el clic abre el diálogo de guardar (título propio, distinto
+    # del «Save File» por defecto de GTK) sin escribir nada todavía.
+    window = wait_dialog_window(session._display, "Export diagnostic report", timeout=15)
     assert _reports(session.root) == before, (
         "el exporte escribió sin preguntar: " + ", ".join(str(p) for p in _reports(session.root) - before)
     )
-
-    # Criterio 1: el clic abre el diálogo de guardar (título propio, distinto
-    # del «Save File» por defecto de GTK).
-    window = wait_dialog_window(session._display, "Export diagnostic report", timeout=15)
 
     # Criterio 2: cancelar no deja fichero.
     send_keys_to_window(session._display, window, [XK_ESCAPE])

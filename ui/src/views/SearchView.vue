@@ -21,7 +21,7 @@
             type="text"
             aria-label="Search tracks, artists, albums"
             placeholder="Search tracks, artists, albums..."
-            class="flex-1 bg-transparent text-lg text-ink placeholder:text-ink-3 focus:outline-none"
+            class="flex-1 bg-transparent text-lg text-ink placeholder:text-ink-3 rounded-md"
             data-testid="search-modal-input"
             @input="handleInput"
           >

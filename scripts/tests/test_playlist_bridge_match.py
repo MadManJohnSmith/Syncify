@@ -17,11 +17,13 @@ Validates:
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -35,8 +37,23 @@ from bridge_python import python_executable
 class PlaylistMatchContractTests(unittest.TestCase):
     """The `match` command must not promise a catalog lookup it does not perform."""
 
+    def setUp(self):
+        self._tmp_xdg = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp_xdg.cleanup)
+        self._allowed_dir = Path(self._tmp_xdg.name) / "com.syncify.app"
+        self._allowed_dir.mkdir(parents=True, exist_ok=True)
+        patcher = patch.dict(os.environ, {"XDG_DATA_HOME": self._tmp_xdg.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _write_json_playlist(self, tracks):
-        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        handle = tempfile.NamedTemporaryFile(
+            "w",
+            suffix=".json",
+            dir=self._allowed_dir,
+            delete=False,
+            encoding="utf-8",
+        )
         json.dump({"tracks": tracks}, handle)
         handle.close()
         self.addCleanup(Path(handle.name).unlink)
@@ -90,7 +107,7 @@ class PlaylistMatchContractTests(unittest.TestCase):
         ]
         for case in cases:
             with self.subTest(case=case["name"]):
-                with tempfile.TemporaryDirectory() as tmp:
+                with tempfile.TemporaryDirectory(dir=self._allowed_dir) as tmp:
                     playlist = case["make"](tmp)
                     result = playlist_bridge.classify_playlist_by_isrc(playlist, case["service"])
 

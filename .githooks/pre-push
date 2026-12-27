@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# pre-push — delega en tools/prepush-check.sh heredando el entorno activo.
+# Activar por clon con: git config core.hooksPath .githooks
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+exec "$repo/tools/prepush-check.sh"
