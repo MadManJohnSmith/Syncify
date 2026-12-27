@@ -2287,6 +2287,9 @@ pub async fn perform_save_setting(
     if key.starts_with("spotify_") {
         return perform_save_spotify_setting(db, &key, value.trim()).await;
     }
+    if is_encrypted_scrobble_setting_key(&key) {
+        return perform_save_encrypted_scrobble_setting(db, &key, value.trim()).await;
+    }
 
     let is_dl_path_key =
         key == "dl_download_path" || key == "download_dir" || key == "download_path";
@@ -2353,10 +2356,12 @@ pub struct LastfmKeyStatus {
 
 fn mask_lastfm_key(key: &str) -> String {
     let k = key.trim();
-    if k.len() <= 4 {
+    let count = k.chars().count();
+    if count <= 4 {
         "••••".to_string()
     } else {
-        format!("••••{}", &k[k.len() - 4..])
+        let tail: String = k.chars().skip(count - 4).collect();
+        format!("••••{}", tail)
     }
 }
 
@@ -2466,18 +2471,28 @@ fn mask_encrypted_scrobble_secret(stored: &str) -> String {
     }
 }
 
+fn is_encrypted_scrobble_setting_key(key: &str) -> bool {
+    matches!(
+        key,
+        "lastfm_api_secret" | "lastfm_session_key" | "listenbrainz_user_token"
+    )
+}
+
 /// Encrypt and persist a scrobble secret (`lastfm_api_secret`, `lastfm_session_key`,
 /// `listenbrainz_user_token`). Empty value deletes the row; masked placeholder is a no-op.
-pub async fn perform_save_encrypted_scrobble_setting(
-    db: &crate::DbPool,
+pub async fn perform_save_encrypted_scrobble_setting<'e, E>(
+    executor: E,
     key: &str,
     raw_value: &str,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
     let trimmed = raw_value.trim();
     if trimmed.is_empty() {
         sqlx::query("DELETE FROM settings WHERE key = ?")
             .bind(key)
-            .execute(db)
+            .execute(executor)
             .await
             .map_err(|e| format!("Failed to clear setting '{}': {}", key, e))?;
         return Ok(());
@@ -2497,7 +2512,7 @@ pub async fn perform_save_encrypted_scrobble_setting(
     )
     .bind(key)
     .bind(&encrypted)
-    .execute(db)
+    .execute(executor)
     .await
     .map_err(|e| format!("Failed to save encrypted setting '{}': {}", key, e))?;
     Ok(())
@@ -3099,6 +3114,12 @@ pub async fn perform_save_settings_batch(
         if key.starts_with("spotify_") {
             saved_spotify_keys = true;
             perform_save_spotify_setting(&mut *tx, key, value.trim())
+                .await
+                .map_err(|e| format!("Failed to save setting '{}': {}", key, e))?;
+            continue;
+        }
+        if is_encrypted_scrobble_setting_key(key) {
+            perform_save_encrypted_scrobble_setting(&mut *tx, key, value.trim())
                 .await
                 .map_err(|e| format!("Failed to save setting '{}': {}", key, e))?;
             continue;

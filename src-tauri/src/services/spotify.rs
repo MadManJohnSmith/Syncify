@@ -1217,8 +1217,8 @@ impl SpotifyClient {
         limit: i32,
     ) -> Result<SpotifyPaginated<SpotifyPlaylistItem>, String> {
         let url = format!(
-            "https://api.spotify.com/v1/playlists/{}/tracks?offset={}&limit={}",
-            playlist_id, offset, limit
+            "{}/playlists/{}/tracks?offset={}&limit={}",
+            self.api_base, playlist_id, offset, limit
         );
 
         let mut retries = 0;
@@ -2009,25 +2009,23 @@ impl SpotifyClient {
 
     /// Search the Spotify catalogue for albums by UPC (`q=upc:<upc>&type=album`).
     ///
-    /// Spotify's simplified album search payloads often omit `external_ids`, so
-    /// when a candidate returned for a `upc:` query has no explicit `upc` field
-    /// we carry forward the queried UPC while preserving any explicit UPC the
-    /// payload already reported.
+    /// Spotify's simplified album search payloads omit `external_ids`, so we
+    /// carry forward the queried GTIN only when the query returned a single
+    /// unambiguous hit without an explicit barcode. Callers still verify
+    /// artist and title sanity before accepting the match.
     pub async fn search_albums_by_upc(
         &self,
         upc: &str,
         limit: i32,
     ) -> Result<Vec<SpotifyAlbumSearchResult>, String> {
-        let clean: String = upc.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        if clean.is_empty() {
+        let clean: String = upc.chars().filter(|c| c.is_ascii_digit()).collect();
+        if !matches!(clean.len(), 8 | 12 | 13 | 14) {
             return Ok(Vec::new());
         }
         let query = format!("upc:{}", clean);
         let mut results = self.search_albums(&query, limit).await?;
-        for candidate in &mut results {
-            if candidate.upc.is_none() {
-                candidate.upc = Some(clean.clone());
-            }
+        if results.len() == 1 && results[0].upc.is_none() {
+            results[0].upc = Some(clean);
         }
         Ok(results)
     }

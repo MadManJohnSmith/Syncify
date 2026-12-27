@@ -2647,6 +2647,28 @@ impl DestinationClients {
                 }
                 offset += fetched as i32;
             }
+        } else if let Some(ref client) = self.spotify {
+            const SPOTIFY_PAGE_SIZE: i32 = 100;
+            let mut offset = 0i32;
+            loop {
+                let page = client
+                    .get_playlist_tracks(playlist_id, offset, SPOTIFY_PAGE_SIZE)
+                    .await
+                    .map_err(|e| format!("Failed to read Spotify playlist tracks: {}", e))?;
+                let fetched = page.items.len();
+                for item in page.items {
+                    if let Some(track) = item.track {
+                        let id = track.id.trim();
+                        if !id.is_empty() {
+                            ids.insert(id.to_string());
+                        }
+                    }
+                }
+                offset += fetched as i32;
+                if fetched == 0 || offset >= page.total {
+                    break;
+                }
+            }
         } else {
             return Err(
                 "Destination service client unavailable; playlist tracks cannot be listed"
@@ -3142,13 +3164,16 @@ fn normalize_upc(upc: &str) -> Option<String> {
         return None;
     }
     if cleaned.chars().all(|c| c.is_ascii_digit()) {
+        if !matches!(cleaned.len(), 8 | 12 | 13 | 14) {
+            return None;
+        }
         let stripped = cleaned.trim_start_matches('0');
         if stripped.is_empty() {
             return None;
         }
         Some(stripped.to_string())
     } else {
-        Some(cleaned)
+        None
     }
 }
 
@@ -3186,11 +3211,19 @@ pub fn pick_remote_album_match(
         let upc_matches: Vec<&RemoteAlbumCandidate> = candidates
             .iter()
             .filter(|candidate| {
-                candidate
+                let barcode_ok = candidate
                     .upc
                     .as_deref()
                     .and_then(normalize_upc)
-                    .is_some_and(|candidate_upc| candidate_upc == source_upc)
+                    .is_some_and(|candidate_upc| candidate_upc == source_upc);
+                let artist_ok =
+                    artist.is_empty() || normalize_remote_name(&candidate.artist) == artist;
+                let cand_title = normalize_remote_name(&candidate.title);
+                let title_ok = title.is_empty()
+                    || cand_title == title
+                    || cand_title.contains(&title)
+                    || title.contains(&cand_title);
+                barcode_ok && artist_ok && title_ok
             })
             .collect();
         if !upc_matches.is_empty() {
@@ -5635,6 +5668,21 @@ pub async fn run_scheduled_migration_template<R: tauri::Runtime>(
         },
     )
     .await?;
+
+    let job_status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = ?")
+            .bind(&job_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| {
+                format!(
+                    "Failed to check status for scheduled template job {}: {}",
+                    job_id, e
+                )
+            })?;
+    if job_status.as_deref() == Some("cancelled") {
+        return Ok(job_id);
+    }
 
     sqlx::query("UPDATE migration_templates SET last_run_at = CURRENT_TIMESTAMP WHERE id = ?")
         .bind(template_id)

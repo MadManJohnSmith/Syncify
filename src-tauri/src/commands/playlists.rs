@@ -2195,9 +2195,12 @@ struct PlaylistJsonExport {
 }
 
 /// Escapes a single CSV field according to RFC 4180 and neutralizes leading
-/// spreadsheet formula characters (`=`, `+`, `-`, `@`) with a leading `'`.
+/// spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`, or whitespace
+/// preceding `=`, `+`, `-`, `@`) with a leading `'`.
 pub fn csv_escape_field(value: &str) -> String {
-    let neutralized = if value.starts_with(['=', '+', '-', '@']) {
+    let formula_risk = value.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        || value.trim_start().starts_with(['=', '+', '-', '@']);
+    let neutralized = if formula_risk {
         format!("'{value}")
     } else {
         value.to_string()
