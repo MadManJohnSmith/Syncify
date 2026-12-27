@@ -1561,43 +1561,16 @@ impl QobuzClient {
     }
 
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let row: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(row.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let clean_name = syncify_core_domain::metadata::sanitize_artist_name(name);
-        if clean_name.is_empty() {
-            return Err("Cannot create artist with empty name".to_string());
-        }
-        if syncify_core_domain::metadata::has_technical_role_prefix(&clean_name) {
-            return Err(format!(
-                "Rejected artist name with technical role prefix: {}",
-                clean_name
-            ));
-        }
-        if let Ok(row) = sqlx::query_as::<_, (i64,)>(
-            "SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1",
+        crate::services::catalog_upsert::get_or_create_artist(
+            db,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
         )
-        .bind(&clean_name)
-        .fetch_one(db)
         .await
-        {
-            return Ok(row.0);
-        }
-
-        let artist_id: i64 =
-            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-            .bind(&clean_name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Insert failed: {}", e))?;
-
-        Ok(artist_id)
     }
 
     pub async fn get_or_create_album(
@@ -1606,51 +1579,7 @@ impl QobuzClient {
         album: &QobuzAlbum,
         primary_artist_id: i64,
     ) -> Result<i64, String> {
-        // Get cover art URL (prefer large)
-        let cover_url = album
-            .image
-            .as_ref()
-            .and_then(|i| i.large.clone().or(i.small.clone()));
-
-        let release_date = album
-            .released_at
-            .and_then(crate::services::library_values::date_from_unix);
-
-        let label_name = album.label.as_ref().and_then(|l| l.name.as_deref());
-
-        // Create or update album by qobuz_id
-        let album_id: (i64,) = sqlx::query_as::<sqlx::Sqlite, (i64,)>(
-            r#"
-            INSERT INTO albums (title, cover_art_url, release_date, qobuz_id, label, upc)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(qobuz_id) WHERE qobuz_id IS NOT NULL DO UPDATE SET
-                cover_art_url = COALESCE(albums.cover_art_url, excluded.cover_art_url),
-                label = COALESCE(albums.label, excluded.label),
-                upc = COALESCE(albums.upc, excluded.upc)
-            RETURNING id
-            "#,
-        )
-        .bind(album.title.as_deref().unwrap_or_default())
-        .bind(&cover_url)
-        .bind(&release_date)
-        .bind(&album.id)
-        .bind(label_name)
-        .bind(&album.upc)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Album upsert failed: {}", e))?;
-
-        let album_id = album_id.0;
-
-        // Link album to artist
-        let _ = crate::db::write_or_log("get_or_create_album", sqlx::query(
-            "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)"
-        )
-        .bind(album_id)
-        .bind(primary_artist_id)
-        .execute(db)).await;
-
-        Ok(album_id)
+        crate::services::catalog_upsert::upsert_qobuz_album(db, album, primary_artist_id).await
     }
 
     pub async fn get_or_create_track(
@@ -1659,101 +1588,7 @@ impl QobuzClient {
         track: &QobuzTrack,
         album_id: Option<i64>,
     ) -> Result<i64, String> {
-        let qobuz_id = track.id.to_string();
-
-        // 1. Try to find by qobuz_id (Authoritative)
-        if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE qobuz_id = ?")
-            .bind(&qobuz_id)
-            .fetch_one(db)
-            .await
-        {
-            // Update missing metadata
-            let _ = crate::db::write_or_log(
-                "get_or_create_track",
-                sqlx::query(
-                    r#"
-                UPDATE tracks SET
-                    album_id = COALESCE(album_id, ?),
-                    track_number = COALESCE(track_number, ?),
-                    disc_number = COALESCE(disc_number, ?)
-                WHERE id = ?
-                "#,
-                )
-                .bind(album_id)
-                .bind(track.track_number)
-                .bind(track.media_number)
-                .bind(row.0)
-                .execute(db),
-            )
-            .await;
-
-            return Ok(row.0);
-        }
-
-        // 2. Try to find by ISRC
-        let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
-        if let Some(ref isrc) = isrc {
-            if let Ok(row) =
-                sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc IN (?, ?) LIMIT 1")
-                    .bind(isrc)
-                    .bind(track.isrc.as_deref())
-                    .fetch_one(db)
-                    .await
-            {
-                // Update qobuz_id and other metadata
-                let _ = crate::db::write_or_log(
-                    "get_or_create_track",
-                    sqlx::query(
-                        r#"
-                    UPDATE tracks SET
-                        qobuz_id = COALESCE(qobuz_id, ?),
-                        album_id = COALESCE(album_id, ?),
-                        track_number = COALESCE(track_number, ?),
-                        disc_number = COALESCE(disc_number, ?)
-                    WHERE id = ?
-                    "#,
-                    )
-                    .bind(&qobuz_id)
-                    .bind(album_id)
-                    .bind(track.track_number)
-                    .bind(track.media_number)
-                    .bind(row.0)
-                    .execute(db),
-                )
-                .await;
-
-                return Ok(row.0);
-            }
-        }
-
-        // 3. Validate title
-        let title = track
-            .title
-            .as_ref()
-            .filter(|t| !t.trim().is_empty())
-            .ok_or_else(|| format!("Track {} has no title, skipping", track.id))?;
-        let clean_title = syncify_core_domain::metadata::sanitize_track_title(title);
-
-        // 4. Create new track
-        let track_id: i64 = sqlx::query_scalar(
-            r#"
-            INSERT INTO tracks (title, album_id, duration_ms, isrc, track_number, disc_number, qobuz_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            RETURNING id
-            "#,
-        )
-        .bind(&clean_title)
-        .bind(album_id)
-        .bind(track.duration * 1000)
-        .bind(&isrc)
-        .bind(track.track_number)
-        .bind(track.media_number)
-        .bind(&qobuz_id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Track insert failed: {}", e))?;
-
-        Ok(track_id)
+        crate::services::catalog_upsert::get_or_create_qobuz_track(db, track, album_id).await
     }
 
     /// Search for tracks by query string (title, artist, etc.)
