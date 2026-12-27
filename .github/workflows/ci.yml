@@ -349,10 +349,10 @@ jobs:
     - name: Chequeo de tipos Vue/TS (vue-tsc --noEmit)
       run: npx vue-tsc --noEmit
       if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
-    # ESLint (#259): errores reales de eslint-plugin-vue + las dos reglas de
-    # specs de ui/eslint-local. `--max-warnings` es un ratchet: el tope solo
-    # baja (hoy 7 sleeps de #258, 5 v-html y 1 rama muerta en LibraryView);
-    # un aviso nuevo rompe el job. Se recalcula tras #254/#258.
+    # ESLint (#259): `@eslint/js` recommended + `typescript-eslint` recommended +
+    # `eslint-plugin-vue` `flat/recommended` + reglas locales de `ui/eslint-local`.
+    # `--max-warnings 770` es un ratchet que solo baja (763 avisos JS/TS previos
+    # + 7 sleeps de #258); cualquier error o aviso nuevo rompe el job.
     - name: Lint (eslint, tope de avisos)
       run: npm run lint
       if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
