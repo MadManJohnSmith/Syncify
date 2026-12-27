@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import random
-from typing import List, Optional
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 import aiohttp
@@ -84,21 +83,21 @@ class TidalService(MusicService):
             verbose: Enable verbose logging
         """
         super().__init__(credentials, verbose)
-        self.session: Optional[aiohttp.ClientSession] = None
+        self.session: aiohttp.ClientSession | None = None
         self.use_pkce = use_pkce
         
         # Authentication state
-        self.access_token: Optional[str] = None
-        self.refresh_token: Optional[str] = None
+        self.access_token: str | None = None
+        self.refresh_token: str | None = None
         self.token_type: str = "Bearer"
-        self.session_id: Optional[str] = None
-        self.user_id: Optional[int] = None
-        self.country_code: Optional[str] = None
+        self.session_id: str | None = None
+        self.user_id: int | None = None
+        self.country_code: str | None = None
         
         # PKCE state
-        self.client_unique_key: Optional[str] = None
-        self.code_verifier: Optional[str] = None
-        self.code_challenge: Optional[str] = None
+        self.client_unique_key: str | None = None
+        self.code_verifier: str | None = None
+        self.code_challenge: str | None = None
         
         if self.verbose:
             logging.basicConfig(level=logging.DEBUG)
@@ -401,14 +400,14 @@ class TidalService(MusicService):
         """Check if service is currently authenticated."""
         return self.access_token is not None and self.session_id is not None
     
-    def _load_cached_tokens(self) -> Optional[dict]:
+    def _load_cached_tokens(self) -> dict | None:
         """Load cached tokens from browser-based login."""
         from pathlib import Path
         
         cache_file = Path(__file__).parent.parent / ".gui_credentials_cache.json"
         try:
             if cache_file.exists():
-                with open(cache_file, 'r') as f:
+                with open(cache_file) as f:
                     cache = json.load(f)
                     tidal_data = cache.get("tidal", {})
                     if tidal_data.get("access_token"):
@@ -440,7 +439,7 @@ class TidalService(MusicService):
             self.logger.debug(f"Session validation failed: {e}")
             return False
     
-    async def search(self, query: str, result_type: str = "track", limit: int = 50) -> List[SearchResult]:
+    async def search(self, query: str, result_type: str = "track", limit: int = 50) -> list[SearchResult]:
         """
         Search Tidal catalog.
         
@@ -523,7 +522,7 @@ class TidalService(MusicService):
             self.logger.error(f"Search error: {e}")
             return []
     
-    async def get_track_metadata(self, track_id: str) -> Optional[TrackMetadata]:
+    async def get_track_metadata(self, track_id: str) -> TrackMetadata | None:
         """
         Retrieve detailed metadata for a track.
         
@@ -592,7 +591,7 @@ class TidalService(MusicService):
             self.logger.error(f"Metadata retrieval error: {e}")
             return None
     
-    async def _get_api_json(self, path: str, params: Optional[dict] = None) -> Optional[dict]:
+    async def _get_api_json(self, path: str, params: dict | None = None) -> dict | None:
         """Fetch one authenticated Tidal API payload."""
         if not self.is_authenticated() or self.session is None:
             self.logger.error("Not authenticated")
@@ -613,7 +612,7 @@ class TidalService(MusicService):
             self.logger.error("Tidal API request failed: %s", exc)
             return None
 
-    async def get_album_metadata(self, album_id: str) -> Optional[AlbumMetadata]:
+    async def get_album_metadata(self, album_id: str) -> AlbumMetadata | None:
         """Retrieve and normalize Tidal album metadata."""
         album = await self._get_api_json(f"albums/{album_id}")
         if not album:
@@ -636,7 +635,7 @@ class TidalService(MusicService):
             artwork_url=artwork_url, upc=album.get("upc"),
         )
 
-    async def get_album_tracks(self, album_id: str) -> List[TrackMetadata]:
+    async def get_album_tracks(self, album_id: str) -> list[TrackMetadata]:
         """Retrieve all Tidal album tracks through the canonical normalizer."""
         payload = await self._get_api_json(f"albums/{album_id}/tracks", {"limit": 100})
         tracks = []
@@ -649,7 +648,7 @@ class TidalService(MusicService):
                 tracks.append(track)
         return tracks
     
-    async def get_user_playlists(self) -> List[dict]:
+    async def get_user_playlists(self) -> list[dict]:
         """
         Get all playlists for the authenticated user.
         
@@ -697,7 +696,7 @@ class TidalService(MusicService):
             self.logger.error(f"Failed to get playlists: {e}")
             return []
     
-    async def get_playlist_metadata(self, playlist_id: str) -> Optional[PlaylistMetadata]:
+    async def get_playlist_metadata(self, playlist_id: str) -> PlaylistMetadata | None:
         """
         Retrieve playlist metadata.
         
@@ -739,7 +738,7 @@ class TidalService(MusicService):
             self.logger.error(f"Failed to get playlist metadata: {e}")
             return None
     
-    async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
+    async def get_playlist_tracks(self, playlist_id: str) -> list[TrackMetadata]:
         """
         Get all tracks in a playlist.
         
@@ -810,7 +809,7 @@ class TidalService(MusicService):
             self.logger.error(f"Failed to get playlist tracks: {e}")
             return []
     
-    async def get_available_qualities(self, track_id: str) -> List[DownloadQuality]:
+    async def get_available_qualities(self, track_id: str) -> list[DownloadQuality]:
         """Get available quality options for a track."""
         # Tidal supports these quality levels depending on subscription
         return [

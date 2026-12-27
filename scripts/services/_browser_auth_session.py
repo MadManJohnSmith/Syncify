@@ -6,11 +6,12 @@ scripts, closed-window event tracking, and guaranteed resource teardown for
 all Playwright-based login flows.
 """
 
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 import tempfile
-from typing import Any, AsyncIterator, Callable, Dict, Optional, Sequence
+from typing import Any
 
 from services import browser_launcher
 
@@ -22,7 +23,7 @@ DEFAULT_CLOSED_MESSAGE = (
     "You closed the browser window before completing sign-in — please try connecting again."
 )
 
-DEFAULT_VIEWPORT: Dict[str, int] = {"width": 1280, "height": 800}
+DEFAULT_VIEWPORT: dict[str, int] = {"width": 1280, "height": 800}
 
 DEFAULT_CHROME_ARGS = (
     "--disable-blink-features=AutomationControlled",
@@ -62,7 +63,7 @@ class BrowserAuthSession:
         self._closed = True
 
 
-def _emit_log(log_fn: Optional[Callable[[str], None]], message: str) -> None:
+def _emit_log(log_fn: Callable[[str], None] | None, message: str) -> None:
     if log_fn is not None:
         log_fn(message)
 
@@ -70,15 +71,15 @@ def _emit_log(log_fn: Optional[Callable[[str], None]], message: str) -> None:
 @asynccontextmanager
 async def open_browser_auth_session(
     *,
-    profile_name: Optional[str] = None,
+    profile_name: str | None = None,
     use_chrome_channel_fallback: bool = True,
-    extra_args: Optional[Sequence[str]] = None,
-    ignore_default_args: Optional[Sequence[str]] = None,
-    user_agent: Optional[str] = None,
-    init_script: Optional[str] = None,
-    log_fn: Optional[Callable[[str], None]] = None,
+    extra_args: Sequence[str] | None = None,
+    ignore_default_args: Sequence[str] | None = None,
+    user_agent: str | None = None,
+    init_script: str | None = None,
+    log_fn: Callable[[str], None] | None = None,
     closed_message: str = DEFAULT_CLOSED_MESSAGE,
-    viewport: Optional[Dict[str, int]] = None,
+    viewport: dict[str, int] | None = None,
 ) -> AsyncIterator[BrowserAuthSession]:
     """Launch a Playwright browser session for provider login and ensure teardown.
 
@@ -111,7 +112,7 @@ async def open_browser_auth_session(
                 profile_dir.mkdir(parents=True, exist_ok=True)
                 user_data_dir = str(profile_dir)
 
-                launch_kwargs: Dict[str, Any] = {
+                launch_kwargs: dict[str, Any] = {
                     "user_data_dir": user_data_dir,
                     "headless": False,
                     "args": args,
@@ -174,7 +175,7 @@ async def open_browser_auth_session(
                         **launch_kwargs,
                     )
 
-                context_kwargs: Dict[str, Any] = {"viewport": effective_viewport}
+                context_kwargs: dict[str, Any] = {"viewport": effective_viewport}
                 if user_agent is not None:
                     context_kwargs["user_agent"] = user_agent
                 context = await browser.new_context(**context_kwargs)

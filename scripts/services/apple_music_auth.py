@@ -10,7 +10,6 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Optional, Tuple
 import requests
 
 from services._browser_auth_session import (
@@ -30,15 +29,15 @@ class AppleMusicAuth:
     APPLE_MUSIC_URL = "https://music.apple.com"
     TOKEN_COOKIE_NAME = "media-user-token"
     
-    def __init__(self, settings_file: Optional[Path] = None, verbose: bool = False):
+    def __init__(self, settings_file: Path | None = None, verbose: bool = False):
         self.settings_file = settings_file
         self.verbose = verbose
-        self._cached_token: Optional[str] = None
-        self._access_token: Optional[str] = None
-        self._storefront: Optional[str] = None
+        self._cached_token: str | None = None
+        self._access_token: str | None = None
+        self._storefront: str | None = None
 
     @property
-    def storefront(self) -> Optional[str]:
+    def storefront(self) -> str | None:
         """Storefront of the connected account, as reported by `me/storefront`.
 
         The Rust client uses it for every `/catalog/{storefront}/` request, so it
@@ -50,11 +49,11 @@ class AppleMusicAuth:
         if self.verbose:
             print(f"[Apple Music Auth] {message}")
     
-    def get_stored_token(self) -> Optional[str]:
+    def get_stored_token(self) -> str | None:
         """Get the stored media-user-token from memory."""
         return self._cached_token
     
-    def save_token(self, token: str, dev_token: Optional[str] = None) -> bool:
+    def save_token(self, token: str, dev_token: str | None = None) -> bool:
         """Save the media-user-token (and optional dev token) in memory only.
 
         Credentials and tokens are NEVER persisted to plaintext files on disk.
@@ -73,7 +72,7 @@ class AppleMusicAuth:
         self._access_token = None
         if self.settings_file and self.settings_file.exists():
             try:
-                with open(self.settings_file, 'r') as f:
+                with open(self.settings_file) as f:
                     settings = json.load(f)
                 modified = False
                 for key in ("apple_music_token", "apple_music_dev_token"):
@@ -89,7 +88,7 @@ class AppleMusicAuth:
                 return False
         return True
     
-    def _fetch_access_token(self) -> Optional[str]:
+    def _fetch_access_token(self) -> str | None:
         """Fallback: extract the Apple developer JWT from the site using requests.
 
         FIX 2026-08-25: the owner's network is flagged by Apple's anti-bot
@@ -129,7 +128,7 @@ class AppleMusicAuth:
             self._log(f"Error fetching access token: {e}")
             return None
 
-    def validate_token(self, token: Optional[str] = None) -> Tuple[Optional[bool], str]:
+    def validate_token(self, token: str | None = None) -> tuple[bool | None, str]:
         """
         Validate the media-user-token against Apple Music API.
 
@@ -258,7 +257,7 @@ class AppleMusicAuth:
                     return candidate
         return None
 
-    async def login_with_browser(self, timeout_seconds: int = 300) -> Tuple[bool, str]:
+    async def login_with_browser(self, timeout_seconds: int = 300) -> tuple[bool, str]:
         """
         Open browser for user to log in and capture the media-user-token.
         
@@ -431,19 +430,14 @@ def apple_music_login() -> dict:
     auth = AppleMusicAuth(verbose=True)
     
     # Run async login
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        success, result = loop.run_until_complete(auth.login_with_browser())
-        return {
-            "success": success,
-            "message": "Successfully connected to Apple Music" if success else result,
-            # Apple exposes no profile API; this is the Apple ID typed at
-            # sign-in, when the browser flow could read it. None otherwise.
-            "email": getattr(auth, "_captured_apple_id", None),
-        }
-    finally:
-        loop.close()
+    success, result = asyncio.run(auth.login_with_browser())
+    return {
+        "success": success,
+        "message": "Successfully connected to Apple Music" if success else result,
+        # Apple exposes no profile API; this is the Apple ID typed at
+        # sign-in, when the browser flow could read it. None otherwise.
+        "email": getattr(auth, "_captured_apple_id", None),
+    }
 
 
 def apple_music_status() -> dict:

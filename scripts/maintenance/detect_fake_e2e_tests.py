@@ -16,7 +16,6 @@ Returns exit code 0 if all tests are legitimate, or exit code 1 with a diagnosti
 import re
 import sys
 from pathlib import Path
-from typing import List, Tuple
 
 # This tool lives in scripts/maintenance/, three levels below the repo root.
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -73,8 +72,8 @@ class Violation:
         return f"[{self.rule}] {rel}:{self.line_num} -> {self.message}"
 
 
-def check_rust_e2e_tests() -> Tuple[List[Violation], int, int]:
-    violations: List[Violation] = []
+def check_rust_e2e_tests() -> tuple[list[Violation], int, int]:
+    violations: list[Violation] = []
     total_rust_tests = 0
     e2e_tests_count = 0
 
@@ -115,8 +114,8 @@ def check_rust_e2e_tests() -> Tuple[List[Violation], int, int]:
     return violations, total_rust_tests, e2e_tests_count
 
 
-def check_python_tests() -> Tuple[List[Violation], int]:
-    violations: List[Violation] = []
+def check_python_tests() -> tuple[list[Violation], int]:
+    violations: list[Violation] = []
     total_py_tests = 0
 
     if not SCRIPTS_TESTS.exists():
@@ -138,8 +137,8 @@ def check_python_tests() -> Tuple[List[Violation], int]:
     return violations, total_py_tests
 
 
-def check_typescript_tests() -> Tuple[List[Violation], int]:
-    violations: List[Violation] = []
+def check_typescript_tests() -> tuple[list[Violation], int]:
+    violations: list[Violation] = []
     total_ts_tests = 0
 
     if not UI_TESTS.exists():

@@ -27,7 +27,6 @@ import shutil
 import sqlite3
 import sys
 import time
-from typing import Dict, List, Optional, Set, Tuple
 
 DEFAULT_DB_CANDIDATES = [
     os.path.expanduser("~/.local/share/com.syncify.app/syncify.db"),
@@ -126,7 +125,7 @@ def create_safety_backup(db_path: str, backup_dir: str) -> str:
     return backup_path
 
 
-def normalize_title(title: Optional[str]) -> str:
+def normalize_title(title: str | None) -> str:
     if not title:
         return ""
     # Standardize whitespace and lowercase
@@ -134,13 +133,13 @@ def normalize_title(title: Optional[str]) -> str:
     return cleaned
 
 
-def is_various_artists_name(name: Optional[str]) -> bool:
+def is_various_artists_name(name: str | None) -> bool:
     if not name:
         return False
     return name.strip().lower() in VA_VARIANTS
 
 
-def get_canonical_va_id(cur: sqlite3.Cursor, create_if_missing: bool = True) -> Optional[int]:
+def get_canonical_va_id(cur: sqlite3.Cursor, create_if_missing: bool = True) -> int | None:
     cur.execute("SELECT id FROM artists WHERE LOWER(TRIM(name)) = 'various artists' ORDER BY id ASC LIMIT 1")
     row = cur.fetchone()
     if row:
@@ -166,10 +165,10 @@ def get_canonical_va_id(cur: sqlite3.Cursor, create_if_missing: bool = True) -> 
 
 def is_fragmented_compilation_group(
     norm_title: str,
-    album_rows: List[Dict],
-    album_artists_map: Dict[int, List[Tuple[int, str]]],
-    track_artists_map: Dict[int, List[Tuple[int, str]]],
-    tracks_per_album: Dict[int, List[Dict]],
+    album_rows: list[dict],
+    album_artists_map: dict[int, list[tuple[int, str]]],
+    track_artists_map: dict[int, list[tuple[int, str]]],
+    tracks_per_album: dict[int, list[dict]],
 ) -> bool:
     """
     Decides if a set of albums sharing the same normalized title is a fragmented compilation
@@ -189,8 +188,8 @@ def is_fragmented_compilation_group(
                 return True
 
     # 3. Collect distinct primary artist names across all tracks in the group
-    all_track_artists: Set[str] = set()
-    all_album_artists: Set[str] = set()
+    all_track_artists: set[str] = set()
+    all_album_artists: set[str] = set()
 
     for aid, alist in album_artists_map.items():
         for _arid, arname in alist:
@@ -320,9 +319,9 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
         raw_albums = cur.fetchall()
         albums = [dict(zip(album_cols_list, r)) for r in raw_albums]
 
-        album_artists_map: Dict[int, List[Tuple[int, str]]] = {}
-        track_artists_map: Dict[int, List[Tuple[int, str]]] = {}
-        tracks_per_album: Dict[int, List[Dict]] = {}
+        album_artists_map: dict[int, list[tuple[int, str]]] = {}
+        track_artists_map: dict[int, list[tuple[int, str]]] = {}
+        tracks_per_album: dict[int, list[dict]] = {}
 
         for a in albums:
             aid = a["id"]
@@ -454,7 +453,7 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
             all_winner_tracks = cur.fetchall()
 
             # Group tracks by disc
-            tracks_by_disc: Dict[int, List[int]] = {}
+            tracks_by_disc: dict[int, list[int]] = {}
             for tid, _tnum, dnum in all_winner_tracks:
                 effective_disc = dnum if dnum and dnum > 0 else 1
                 tracks_by_disc.setdefault(effective_disc, []).append(tid)

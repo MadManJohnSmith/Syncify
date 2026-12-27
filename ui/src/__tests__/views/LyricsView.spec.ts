@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import LyricsView from '@/views/LyricsView.vue';
+import { useGlobalTasks } from '@/composables/useGlobalTasks';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack, Lyrics } from '@/api/types';
 
@@ -108,6 +109,57 @@ describe('LyricsView (fully wired tab)', () => {
         expect(wrapper.find('[data-testid="sweep-cancel-lyrics"]').exists()).toBe(false);
     });
 
+    // #885: Sidecars .lrc muestra progreso en vivo, se registra en useGlobalTasks y se puede cancelar.
+    it('tracks LRC sidecar materialization in useGlobalTasks, updates live counts, and cancels cleanly', async () => {
+        let finish: (value: unknown) => void = () => {};
+        const cancels: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ lyrics_type: 'synced' })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            if (cmd === 'materialize_missing_lrc_sidecars') return new Promise((resolve) => { finish = resolve; });
+            if (cmd === 'cancel_library_sweep') { cancels.push(args); return null; }
+            return null;
+        });
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+
+        const sidecarBtn = () => wrapper.findAll('button').find(b => b.attributes('title')?.includes('Write missing .lrc sidecars'))!;
+        await sidecarBtn().trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="sweep-cancel-lrc_sidecars"]').exists()).toBe(true);
+        const taskBefore = useGlobalTasks().tasks.value.get('library-sweep-lrc-sidecars');
+        expect(taskBefore?.status).toBe('running');
+
+        emitMockEvent('library-sweep-progress', {
+            kind: 'lrc_sidecars',
+            current: 25,
+            total: 100,
+            done: false,
+            cancelled: false,
+        });
+        await flushPromises();
+
+        expect(sidecarBtn().text()).toMatch(/25\s*\/\s*100/);
+        const taskDuring = useGlobalTasks().tasks.value.get('library-sweep-lrc-sidecars');
+        expect(taskDuring?.current).toBe(25);
+        expect(taskDuring?.total).toBe(100);
+        expect(taskDuring?.progress).toBe(25);
+
+        await wrapper.find('[data-testid="sweep-cancel-lrc_sidecars"]').trigger('click');
+        await flushPromises();
+        expect(cancels).toEqual([{ kind: 'lrc_sidecars' }]);
+
+        finish({ scanned: 25, materialized: 10, already_present: 15, missing_audio_file: 0, failed: 0, cancelled: true });
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="sweep-cancel-lrc_sidecars"]').exists()).toBe(false);
+        // X-31: a user-initiated cancel removes the task instead of marking it failed.
+        expect(useGlobalTasks().tasks.value.get('library-sweep-lrc-sidecars')).toBeUndefined();
+    });
+
     // #852: una letra que sigue tapada tras descensurar lleva la marca; una
     // limpia no.
     it.each([[2, true], [0, false]] as const)('marks lyrics that stay censored (%i masked words)', async (masked, shown) => {
@@ -171,13 +223,16 @@ describe('LyricsView (fully wired tab)', () => {
     });
 
     it('exports the current lyrics to a dialog-resolved path via write_text_file', async () => {
-        const writes: Array<{ path: string; contents: string }> = [];
+        const writes: Array<{ path: string; contents: string; grantToken?: string | null }> = [];
         mockInvoke((cmd, args) => {
             if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1, lyrics_type: 'synced' })], total: 1, offset: 0, limit: 500, has_more: false };
             if (cmd === 'get_lyrics') return lrcLyrics(1);
+            if (cmd === 'pick_save_file_path') {
+                return { path: '/Users/tardis/Music/backup.lrc', grantToken: 'grant-lrc-1' };
+            }
             if (cmd === 'write_text_file') {
-                const a = args as { path: string; contents: string };
-                writes.push({ path: a.path, contents: a.contents });
+                const a = args as { path: string; contents: string; grantToken?: string | null };
+                writes.push({ path: a.path, contents: a.contents, grantToken: a.grantToken });
                 return a.contents.length;
             }
             if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1, embedded_lyrics: 0 };
@@ -195,7 +250,8 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
 
         expect(writes.length).toBe(1);
-        expect(writes[0].path).toBe('/Users/tardis/Music/backup.json');
+        expect(writes[0].path).toBe('/Users/tardis/Music/backup.lrc');
+        expect(writes[0].grantToken).toBe('grant-lrc-1');
         expect(writes[0].contents).toContain('[00:05.50]Second line');
         expect(writes[0].contents).toContain('[00:01.00]First line');
     });

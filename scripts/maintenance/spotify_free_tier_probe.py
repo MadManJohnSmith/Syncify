@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Probe for the FREE tier of the Spotify Web API (reading one's OWN library).
 
 PURPOSE
@@ -121,8 +120,7 @@ def sanitizar_texto(texto):
         return ""
     def _reemplazo(coincidencia):
         comilla = coincidencia.group(2) or ""
-        return "%s%s%s%s[REDACTED]%s" % (
-            coincidencia.group(1), comilla, coincidencia.group(3), comilla, comilla)
+        return f"{coincidencia.group(1)}{comilla}{coincidencia.group(3)}{comilla}[REDACTED]{comilla}"
     return _PATRON_FUGA.sub(_reemplazo, texto)
 
 
@@ -187,7 +185,7 @@ def cargar_env(ruta_env):
     """Read simple KEY=VALUE lines, ignoring comments and blank lines."""
     variables = {}
     try:
-        with open(ruta_env, "r", encoding="utf-8") as manejador:
+        with open(ruta_env, encoding="utf-8") as manejador:
             for linea in manejador:
                 limpio = linea.strip()
                 if not limpio or limpio.startswith("#"):
@@ -225,11 +223,11 @@ def obtener_credenciales():
     if not client_secret:
         faltan.append("SPOTIFY_CLIENT_SECRET")
     if faltan:
-        print("[!] Missing credentials: %s." % ", ".join(faltan))
+        print("[!] Missing credentials: {}.".format(", ".join(faltan)))
         print("    Define them in the environment or in simple KEY=VALUE lines of the repo-root .env.")
         return None
-    print("[i] Credentials loaded from %s (values HIDDEN: "
-          "client_id=%s, client_secret=****)." % (fuente, enmascarar_id(client_id)))
+    print(f"[i] Credentials loaded from {fuente} (values HIDDEN: "
+          f"client_id={enmascarar_id(client_id)}, client_secret=****).")
     return client_id, client_secret
 
 
@@ -252,12 +250,12 @@ def peticion_http(url, metodo="GET", cabeceras=None, datos=None):
         except Exception:
             cuerpo = ""
         return exc.code, cuerpo, None
-    except (socket.timeout, TimeoutError):
-        return None, "", "timeout after %ds" % TIMEOUT_REQUEST_SEG
+    except TimeoutError:
+        return None, "", f"timeout after {TIMEOUT_REQUEST_SEG:d}s"
     except urlerror.URLError as exc:
         return None, "", "connection error: %s" % (getattr(exc, "reason", None) or exc)
     except OSError as exc:
-        return None, "", "I/O error: %s" % exc
+        return None, "", f"I/O error: {exc}"
 
 
 # ---------------------------------------------------------------------------
@@ -320,8 +318,8 @@ class ManejadorCallback(BaseHTTPRequestHandler):
 
     def _enviar_html(self, status, titulo, cuerpo_html):
         pagina = ("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-                  "<title>%s</title></head><body style=\"font-family:sans-serif\">"
-                  "<h2>%s</h2>%s</body></html>" % (titulo, titulo, cuerpo_html))
+                  f"<title>{titulo}</title></head><body style=\"font-family:sans-serif\">"
+                  f"<h2>{titulo}</h2>{cuerpo_html}</body></html>")
         payload = pagina.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -365,7 +363,7 @@ def construir_url_autorizacion(client_id, redirect_uri, estado_csrf):
 def intercambiar_codigo_por_token(client_id, client_secret, codigo, redirect_uri):
     """Return (access_token|None, error_detail|None). Token never printed."""
     basico = base64.b64encode(
-        ("%s:%s" % (client_id, client_secret)).encode("utf-8")).decode("ascii")
+        (f"{client_id}:{client_secret}").encode()).decode("ascii")
     cuerpo_form = urlpar.urlencode({
         "grant_type": "authorization_code",
         "code": codigo,
@@ -381,15 +379,15 @@ def intercambiar_codigo_por_token(client_id, client_secret, codigo, redirect_uri
         datos=cuerpo_form,
     )
     if fallo:
-        print("[!] Code exchange failed: %s" % fallo)
-        return None, "network: %s" % fallo
+        print(f"[!] Code exchange failed: {fallo}")
+        return None, f"network: {fallo}"
     datos = parsear_json(texto)
     if estado != 200 or not isinstance(datos, dict) or not datos.get("access_token"):
         motivo = extraer_motivo_error(datos) or recortar(sanitizar_texto(texto), 240)
         # Explicit handling of 400/403: ONLY status + SANITIZED body (no tokens).
-        print("[!] Token exchange failed. HTTP %s" % formato_estado(estado))
-        print("    Body (sanitized): %s" % sanitizar_texto(recortar(motivo)))
-        return None, "HTTP %s: %s" % (formato_estado(estado), sanitizar_texto(motivo))
+        print(f"[!] Token exchange failed. HTTP {formato_estado(estado)}")
+        print(f"    Body (sanitized): {sanitizar_texto(recortar(motivo))}")
+        return None, f"HTTP {formato_estado(estado)}: {sanitizar_texto(motivo)}"
     return str(datos["access_token"]), None
 
 
@@ -419,7 +417,7 @@ def consultar_api(token, ruta):
     datos = parsear_json(cuerpo)
     if estado >= 400:
         motivo = extraer_motivo_error(datos) or recortar(sanitizar_texto(cuerpo), 160) \
-            or ("HTTP %s" % estado)
+            or (f"HTTP {estado}")
         return estado, datos, motivo
     return estado, datos, None
 
@@ -430,9 +428,9 @@ def nueva_fila(endpoint, estado, detalle, aplica=True):
 
 def fila_fallo(endpoint, etiqueta_num, estado, fallo, datos):
     motivo = fallo or extraer_motivo_error(datos) \
-        or ("200 but no 'total' field" if estado == 200 else "HTTP %s" % formato_estado(estado))
+        or ("200 but no 'total' field" if estado == 200 else f"HTTP {formato_estado(estado)}")
     detalle = sanitizar_texto(recortar(motivo, 140))
-    print("%s %-40s %s  %s" % (etiqueta_num, endpoint, formato_estado(estado), detalle))
+    print(f"{etiqueta_num} {endpoint:<40} {formato_estado(estado)}  {detalle}")
     return nueva_fila(endpoint, estado, detalle)
 
 
@@ -445,23 +443,23 @@ def ejecutar_chequeos(token):
     estado, datos, fallo = consultar_api(token, "/me")
     if estado != 200 or not isinstance(datos, dict):
         detalle = fallo or extraer_motivo_error(datos) \
-            or ("HTTP %s" % formato_estado(estado))
+            or (f"HTTP {formato_estado(estado)}")
         detalle = sanitizar_texto(recortar(detalle, 140))
         filas.append(nueva_fila(endpoint, estado, detalle))
-        print("[1/4] %-40s %s  %s" % (endpoint, formato_estado(estado), detalle))
+        print(f"[1/4] {endpoint:<40} {formato_estado(estado)}  {detalle}")
         return filas, None, {"estado": estado, "motivo": detalle}
     producto = str(datos.get("product") or "(no field)")
     usuario = enmascarar_nombre(datos.get("display_name"))
     filas.append(nueva_fila(endpoint, 200,
-                            "product=%s · user=%s · email omitted" % (producto, usuario)))
-    print("[1/4] %-40s 200  product=%s user=%s" % (endpoint, producto, usuario))
+                            f"product={producto} · user={usuario} · email omitted"))
+    print(f"[1/4] {endpoint:<40} 200  product={producto} user={usuario}")
 
     # [2/4] GET /me/tracks?limit=1 — total number of saved tracks.
     endpoint = "GET /me/tracks?limit=1"
     estado, datos, fallo = consultar_api(token, "/me/tracks?limit=1")
     if estado == 200 and isinstance(datos, dict) and isinstance(datos.get("total"), int):
-        filas.append(nueva_fila(endpoint, 200, "total=%d" % datos["total"]))
-        print("[2/4] %-40s 200  total=%d" % (endpoint, datos["total"]))
+        filas.append(nueva_fila(endpoint, 200, f"total={datos['total']:d}"))
+        print(f"[2/4] {endpoint:<40} 200  total={datos['total']:d}")
     else:
         filas.append(fila_fallo(endpoint, "[2/4]", estado, fallo, datos))
 
@@ -477,8 +475,8 @@ def ejecutar_chequeos(token):
         items = datos.get("items")
         if isinstance(items, list) and items and isinstance(items[0], dict):
             primer_playlist_id = items[0].get("id")
-        filas.append(nueva_fila(endpoint, 200, "total=%d" % total_playlists))
-        print("[3/4] %-40s 200  total=%d" % (endpoint, total_playlists))
+        filas.append(nueva_fila(endpoint, 200, f"total={total_playlists:d}"))
+        print(f"[3/4] {endpoint:<40} 200  total={total_playlists:d}")
     else:
         filas.append(fila_fallo(endpoint, "[3/4]", estado, fallo, datos))
 
@@ -486,27 +484,26 @@ def ejecutar_chequeos(token):
     endpoint = "GET /playlists/{id}/tracks?limit=1"
     if playlists_ok and total_playlists >= 1:
         if primer_playlist_id:
-            ruta = "/playlists/%s/tracks?limit=1" % primer_playlist_id
+            ruta = f"/playlists/{primer_playlist_id}/tracks?limit=1"
             estado, datos, fallo = consultar_api(token, ruta)
             if estado == 200 and isinstance(datos, dict) and isinstance(datos.get("total"), int):
-                detalle = "total=%d (playlist %s)" % (
-                    datos["total"], enmascarar_id(primer_playlist_id, n=6))
+                detalle = f"total={datos['total']:d} (playlist {enmascarar_id(primer_playlist_id, n=6)})"
                 filas.append(nueva_fila(endpoint, 200, detalle))
-                print("[4/4] %-40s 200  %s" % (endpoint, detalle))
+                print(f"[4/4] {endpoint:<40} 200  {detalle}")
             else:
                 filas.append(fila_fallo(endpoint, "[4/4]", estado, fallo, datos))
         else:
             filas.append(nueva_fila(endpoint, None,
                                     "the first page did not include a playlist id", aplica=False))
-            print("[4/4] %-40s N/A  (no id on the first page)" % endpoint)
+            print(f"[4/4] {endpoint:<40} N/A  (no id on the first page)")
     elif playlists_ok:
         filas.append(nueva_fila(endpoint, None,
                                 "the account has no playlists; not applicable", aplica=False))
-        print("[4/4] %-40s N/A  (0 playlists)" % endpoint)
+        print(f"[4/4] {endpoint:<40} N/A  (0 playlists)")
     else:
         filas.append(nueva_fila(endpoint, None,
                                 "not applicable because /me/playlists failed", aplica=False))
-        print("[4/4] %-40s N/A  (previous step failed)" % endpoint)
+        print(f"[4/4] {endpoint:<40} N/A  (previous step failed)")
 
     return filas, producto, None
 
@@ -520,11 +517,11 @@ def clasificar_fallo_perfil(fallo_perfil):
     if estado == 403:
         return "BLOQUEADO_HTTP_403_EN_ME", \
             "Spotify responded 403 on /me (possibly a restricted endpoint or an app " \
-            "in development mode without allowlisted users). Detail: %s" % motivo
+            f"in development mode without allowlisted users). Detail: {motivo}"
     if estado is None:
         return "BLOQUEADO_RED_HACIA_SPOTIFY", \
-            "No HTTP response from api.spotify.com: %s" % motivo
-    return "BLOQUEADO_HTTP_%s_EN_ME" % estado, motivo
+            f"No HTTP response from api.spotify.com: {motivo}"
+    return f"BLOQUEADO_HTTP_{estado}_EN_ME", motivo
 
 
 def calcular_veredicto(producto, filas):
@@ -535,15 +532,15 @@ def calcular_veredicto(producto, filas):
     if (producto or "").strip().lower() == "free":
         return "FUNCIONA_CON_FREE", None
     return "PREMIUM_NO_INFORMATIVO_PARA_FREE", (
-        "The authenticated account is '%s': all endpoints returned 200, "
-        "but the result does NOT serve as evidence about the FREE tier." % producto)
+        f"The authenticated account is '{producto}': all endpoints returned 200, "
+        "but the result does NOT serve as evidence about the FREE tier.")
 
 
 def resumen_fallos(filas):
     partes = []
     for fila in filas:
         if fila["aplica"] and fila["estado"] != 200:
-            partes.append("%s => %s" % (fila["endpoint"], fila["detalle"]))
+            partes.append("{} => {}".format(fila["endpoint"], fila["detalle"]))
     return "; ".join(partes)
 
 
@@ -558,7 +555,7 @@ def mapear_error_autorizacion(error, descripcion):
             "The callback's state parameter does not match the one sent " \
             "(possible CSRF or a reused old tab)."
     normalizado = re.sub(r"[^A-Za-z0-9]+", "_", str(error)).strip("_").upper()[:40] or "DESCONOCIDO"
-    return "BLOQUEADO_ERROR_AUTORIZACION_%s" % normalizado, \
+    return f"BLOQUEADO_ERROR_AUTORIZACION_{normalizado}", \
         "Spotify returned an error during authorization." + sufijo_desc
 
 
@@ -586,15 +583,15 @@ def escribir_informe_md(veredicto, filas, producto, motivo):
     lineas = [
         "# Verdict: FREE tier probe — Spotify Web API",
         "",
-        "- **Verdict:** `%s`" % veredicto,
+        f"- **Verdict:** `{veredicto}`",
     ]
     if motivo:
-        lineas.append("- **Reason:** %s" % motivo)
+        lineas.append(f"- **Reason:** {motivo}")
     lineas.extend([
         "- **Account product:** `%s`" % (producto or "(unknown)"),
-        "- **Date:** %s" % marca_tiempo_utc(),
-        "- **Probe version:** %s" % PROBE_VERSION,
-        "- **Requested scopes:** `%s`" % " ".join(SCOPE_SOLICITADOS),
+        f"- **Date:** {marca_tiempo_utc()}",
+        f"- **Probe version:** {PROBE_VERSION}",
+        "- **Requested scopes:** `{}`".format(" ".join(SCOPE_SOLICITADOS)),
         "",
         "## Results per endpoint",
         "",
@@ -605,7 +602,7 @@ def escribir_informe_md(veredicto, filas, producto, motivo):
         edo = formato_estado(fila["estado"])
         if fila["estado"] is None and not fila["aplica"]:
             edo = "N/A"
-        lineas.append("| `%s` | %s | %s |" % (
+        lineas.append("| `{}` | {} | {} |".format(
             fila["endpoint"], edo, fila["detalle"].replace("|", "/")))
     lineas.append("")
     lineas.append(LEYENDA_VEREDICTOS_MD)
@@ -621,19 +618,19 @@ def escribir_informe_md(veredicto, filas, producto, motivo):
     try:
         with open(ruta, "w", encoding="utf-8") as manejador:
             manejador.write(contenido)
-        print("[i] Report written to: %s" % ruta)
+        print(f"[i] Report written to: {ruta}")
     except OSError as exc:
-        print("[!] Could not write the report to %s (%s)." % (ruta, exc))
+        print(f"[!] Could not write the report to {ruta} ({exc}).")
 
 
 def imprimir_y_guardar_veredicto(veredicto, filas, producto, motivo):
     print("")
     print("=" * 66)
-    print("FINAL VERDICT: %s" % veredicto)
+    print(f"FINAL VERDICT: {veredicto}")
     if motivo:
-        print("Reason: %s" % motivo)
+        print(f"Reason: {motivo}")
     print("Account product: %s" % (producto or "(unknown)"))
-    print("Date: %s | Probe version: v%s" % (marca_tiempo_utc(), PROBE_VERSION))
+    print(f"Date: {marca_tiempo_utc()} | Probe version: v{PROBE_VERSION}")
     print("(Masked outputs: no complete secret, token or personal data.)")
     print("=" * 66)
     escribir_informe_md(veredicto, filas, producto, motivo)
@@ -644,7 +641,7 @@ def imprimir_y_guardar_veredicto(veredicto, filas, producto, motivo):
 # ---------------------------------------------------------------------------
 
 def main():
-    print("Spotify FREE tier probe v%s — reading one's own library" % PROBE_VERSION)
+    print(f"Spotify FREE tier probe v{PROBE_VERSION} — reading one's own library")
     print("Context: November 2024 changes. READS only (?limit=1).")
 
     credenciales = obtener_credenciales()
@@ -662,9 +659,9 @@ def main():
             "BLOQUEADO_SIN_PUERTO_LIBRE", [], None,
             "No free port was found on 127.0.0.1.")
         return 4
-    redirect_uri = "http://%s:%d/callback" % (HOST_REDIRECT, puerto)
+    redirect_uri = f"http://{HOST_REDIRECT}:{puerto:d}/callback"
     if puerto != PUERTO_PREFERIDO:
-        print("[!] Port %d was busy; using %d." % (PUERTO_PREFERIDO, puerto))
+        print(f"[!] Port {PUERTO_PREFERIDO:d} was busy; using {puerto:d}.")
 
     estado_csrf = secrets.token_urlsafe(24)
 
@@ -673,7 +670,7 @@ def main():
     except OSError as exc:
         imprimir_y_guardar_veredicto(
             "BLOQUEADO_PUERTO_NO_DISPONIBLE", [], None,
-            "Could not start the local server on %s:%d (%s)." % (HOST_REDIRECT, puerto, exc))
+            f"Could not start the local server on {HOST_REDIRECT}:{puerto:d} ({exc}).")
         return 4
     servidor.timeout = 0.5
     servidor.estado_probe = {"listo": False, "estado_csrf": estado_csrf}
@@ -683,8 +680,8 @@ def main():
         print("")
         print("[i] Opening the browser to authorize your developer app...")
         print("[i] If it does not open, copy this URL into your browser:")
-        print("    %s" % url_autorizacion)
-        print("[i] redirect_uri used: %s" % redirect_uri)
+        print(f"    {url_autorizacion}")
+        print(f"[i] redirect_uri used: {redirect_uri}")
         print("    (it must be registered in your app at developer.spotify.com/dashboard).")
         try:
             abierto = webbrowser.open(url_autorizacion, new=1, autoraise=True)
@@ -693,8 +690,7 @@ def main():
         if not abierto:
             print("[!] Could not open the browser automatically; use the URL above.")
         print("")
-        print("[i] Waiting for authorization (max %d s). Ctrl+C to cancel..."
-              % TIMEOUT_ESPERA_NAVEGADOR_SEG)
+        print(f"[i] Waiting for authorization (max {TIMEOUT_ESPERA_NAVEGADOR_SEG:d} s). Ctrl+C to cancel...")
 
         limite = time.time() + TIMEOUT_ESPERA_NAVEGADOR_SEG
         while not servidor.estado_probe["listo"] and time.time() < limite:
@@ -704,7 +700,7 @@ def main():
         if not sondeo["listo"]:
             imprimir_y_guardar_veredicto(
                 "BLOQUEADO_TIMEOUT_ESPERANDO_AUTORIZACION", [], None,
-                "The user did not complete the authorization within %d s." % TIMEOUT_ESPERA_NAVEGADOR_SEG)
+                f"The user did not complete the authorization within {TIMEOUT_ESPERA_NAVEGADOR_SEG:d} s.")
             return 3
 
         if sondeo.get("error_autorizacion"):
@@ -755,5 +751,5 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as exc:  # avoid raw tracebacks in front of the user
-        print("[!] Unexpected error: %s: %s" % (type(exc).__name__, sanitizar_texto(str(exc))))
+        print(f"[!] Unexpected error: {type(exc).__name__}: {sanitizar_texto(str(exc))}")
         sys.exit(1)

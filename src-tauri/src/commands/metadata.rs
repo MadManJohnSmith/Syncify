@@ -868,9 +868,14 @@ pub async fn apply_catalog_identity_repair(
 /// disambiguation repair (audio + sidecar LRC renames with SHA-256 baselines).
 #[tauri::command]
 pub async fn plan_disambiguation_repair(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::services::disambiguation_repair::DisambiguationRepairReport, String> {
-    crate::services::disambiguation_repair::plan_disambiguation_repair(&state.db).await
+    crate::services::disambiguation_repair::plan_disambiguation_repair_with_app(
+        &state.db,
+        Some(&app),
+    )
+    .await
 }
 
 /// #885: para el cálculo del plan de reparación en curso (botón Cancel del modal).
@@ -880,12 +885,20 @@ pub async fn cancel_disambiguation_plan() -> Result<(), String> {
     Ok(())
 }
 
+/// #885: pide parar la ejecución de reparación en curso antes de la siguiente pista.
+#[tauri::command]
+pub async fn cancel_disambiguation_repair() -> Result<(), String> {
+    crate::services::disambiguation_repair::cancel_disambiguation_repair();
+    Ok(())
+}
+
 /// S143B/S159: Execute the disambiguation repair plan produced by
 /// `plan_disambiguation_repair`: coordinated audio/LRC renames verified bit-for-bit
 /// by SHA-256, atomically committed to SQLite with filesystem rollback on failure.
 /// Requires explicit confirmation, mirroring `apply_catalog_identity_repair`.
 #[tauri::command]
 pub async fn execute_disambiguation_repair(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     plan: crate::services::disambiguation_repair::DisambiguationRepairReport,
     confirmed: bool,
@@ -896,7 +909,12 @@ pub async fn execute_disambiguation_repair(
                 .to_string(),
         );
     }
-    crate::services::disambiguation_repair::execute_disambiguation_repair(&state.db, plan).await
+    crate::services::disambiguation_repair::execute_disambiguation_repair_with_app(
+        &state.db,
+        plan,
+        Some(&app),
+    )
+    .await
 }
 
 /// #716: lista, sin tocar nada, los ficheros que el fallo de #712 renombró a
