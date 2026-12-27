@@ -1776,27 +1776,12 @@ impl QobuzClient {
     ) -> Result<Option<QobuzSearchResult>, String> {
         let query = format!("{} {}", artist, title);
         let results = self.search_track(&query, 10).await?;
-
-        // Normalize for comparison
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        // Find best match
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(r.title.as_str());
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     /// Import user's playlists into the database
