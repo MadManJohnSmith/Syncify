@@ -203,7 +203,7 @@ Open Accounts to Sync
             <div class="space-y-3 text-sm">
               <div class="flex items-center justify-between">
                 <span class="text-ink-2">Download Speed</span>
-                <span class="text-ink">{{ downloadSpeed }}</span>
+                <StatusBarDownloadSpeed :speed-source="downloadSpeedSource" />
               </div>
 
               <div class="border-t border-line pt-3 mt-3">
@@ -555,11 +555,11 @@ import { open } from '@tauri-apps/plugin-dialog'
 import TrackCover from './TrackCover.vue'
 import FavoriteButton from './FavoriteButton.vue'
 import FullscreenPlayer from './player/FullscreenPlayer.vue'
+import StatusBarDownloadSpeed from './StatusBarDownloadSpeed.vue'
 import { MOBILE_TABS, OPEN_BACKGROUND_PROCESSES_EVENT, UTILITY_ITEMS, isItemActive, type NavItem } from './shell/navigation'
 import {
   deriveSyncErrorMessage,
   estimateRemainingMs,
-  formatDownloadSpeed,
   formatRelativeTime,
   formatRemainingDuration,
   isTerminalDownloadStatus,
@@ -867,9 +867,11 @@ const syncTooltip = computed(() => {
 const isOnline = ref(true)
 // Real download speed from `syncify:download_progress` events (KB/s); null
 // while no download is running so the popover shows an em dash instead of a
-// made-up number.
-const downloadSpeedKBps = ref<number | null>(null)
-const downloadSpeed = computed(() => formatDownloadSpeed(downloadSpeedKBps.value))
+// made-up number. Kept out of StatusBar's reactive render tree: ticks write
+// to a plain variable when closed and to an isolated ref read only by
+// StatusBarDownloadSpeed when the popover is open.
+let latestDownloadSpeedKBps: number | null = null
+const downloadSpeedSource = { kbps: ref<number | null>(null) }
 const services = ref<Array<{ name: string; online: boolean; state: ServiceConnectionState; lastSynced: string | null }>>([])
 
 // Píldora de proveedores (Stitch): cuántos servicios conectados responden.
@@ -932,6 +934,7 @@ function toggleNetworkPopover() {
   showSyncPopover.value = false
   showStoragePopover.value = false
   if (showNetworkPopover.value) {
+    downloadSpeedSource.kbps.value = latestDownloadSpeedKBps
     fetchServices()
   }
 }
@@ -1079,13 +1082,18 @@ let statusBarHeightObserver: ResizeObserver | null = null
 function handleDownloadProgress(payload: any) {
   if (!payload) return
   const status = typeof payload.status === 'string' ? payload.status : ''
+  let nextSpeed: number | null
   if (payload.terminal === true || isTerminalDownloadStatus(status)) {
-    downloadSpeedKBps.value = null
-    return
+    nextSpeed = null
+  } else {
+    const instant = Number(payload.instant_kbps)
+    const average = Number(payload.average_kbps)
+    nextSpeed = instant > 0 ? instant : (average > 0 ? average : null)
   }
-  const instant = Number(payload.instant_kbps)
-  const average = Number(payload.average_kbps)
-  downloadSpeedKBps.value = instant > 0 ? instant : (average > 0 ? average : null)
+  latestDownloadSpeedKBps = nextSpeed
+  if (showNetworkPopover.value && downloadSpeedSource.kbps.value !== nextSpeed) {
+    downloadSpeedSource.kbps.value = nextSpeed
+  }
 }
 
 async function changeLocation() {
