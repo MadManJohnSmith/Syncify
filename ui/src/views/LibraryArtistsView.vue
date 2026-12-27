@@ -227,6 +227,7 @@ watch(text, (value) => {
 watch([appliedText, accountId, serviceId, sort, direction], () => {
   if (suppressFilterWatch || !isActive) return
   syncUrl()
+  forgetScrollPosition()
   reload()
 })
 
@@ -259,6 +260,7 @@ const scrollMemoryKey = computed(
 const {
   restore: restoreScrollPosition,
   reapply: reapplyScrollPosition,
+  forget: forgetScrollPosition,
 } = useScrollMemory(containerRef, scrollMemoryKey)
 watch(totalVirtualHeight, () => reapplyScrollPosition())
 

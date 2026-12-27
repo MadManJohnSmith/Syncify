@@ -677,7 +677,7 @@
               <div class="flex min-w-0 flex-col">
                 <span class="truncate text-sm font-medium text-ink font-mono" :title="path.path" data-testid="library-path-name">{{ path.path }}</span>
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-                  <span class="text-xs text-ink-2">{{ path.tracks }} Tracks</span>
+                  <span class="text-xs text-ink-2">{{ path.tracks }} {{ path.tracks === '1' ? 'track' : 'tracks' }} in library</span>
                   <span class="text-label-sm text-ink-3">•</span>
                   <span :class="['flex items-center gap-1 text-xs', path.status === 'scanned' ? 'text-ok' : 'text-warn']">
                     <span class="w-2 h-2 rounded-full" :class="path.status === 'scanned' ? 'bg-ok' : 'bg-warn'"></span>
@@ -3146,11 +3146,12 @@ async function importFromService(serviceName: string, accountId?: number): Promi
   syncingServices[serviceKey] = true
   
   // Start task in global task system (frontend-owned)
-  const taskId = globalTasks.startSyncTask(serviceName)
+  const requestedAccountId = accountId ?? findAccountForService(serviceKey)?.id
+  const taskId = globalTasks.startSyncTask(serviceName, undefined, requestedAccountId)
   showToast(`Syncing ${serviceName}...`, 'info')
   
   try {
-    const syncRes = await accountsApi.syncService(serviceKey, accountId ?? findAccountForService(serviceKey)?.id)
+    const syncRes = await accountsApi.syncService(serviceKey, requestedAccountId)
 
     // Genuine auth failures reject the invoke with a `RequiresAuth:` error and
     // are handled in the catch below. A resolved sync result with per-item

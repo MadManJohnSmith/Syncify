@@ -39,7 +39,8 @@ function readInitialDensity(): DensityMode {
 const density = ref<DensityMode>(readInitialDensity())
 applyDensityToDom(density.value)
 
-async function syncFromBackend(): Promise<void> {
+/** Resolves to false when the saved value could not be read. */
+async function syncFromBackend(): Promise<boolean> {
   try {
     const res = await invokeCommand<Record<string, string>>('get_kv_settings', {
       keys: [DENSITY_STORAGE_KEY],
@@ -58,7 +59,9 @@ async function syncFromBackend(): Promise<void> {
     }
   } catch (err) {
     console.debug('[useDensity] Could not sync density from backend:', err)
+    return false
   }
+  return true
 }
 
 if (typeof window !== 'undefined') {

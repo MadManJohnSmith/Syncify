@@ -1062,6 +1062,9 @@ function updateChevrons() {
   atEnd.value = !panel || panel.scrollLeft + panel.clientWidth >= panel.scrollWidth - 1
 }
 
+// La barra lateral estrecha el panel sin que la ventana cambie de tamaño.
+const carouselResize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateChevrons) : null
+
 function scrollActivePanel(direction: 1 | -1) {
   const panel = activeCarousel()
   if (!panel || typeof panel.scrollBy !== 'function') return
@@ -1300,9 +1303,16 @@ async function loadDiscovery(keepPicks: boolean) {
   if (!keepArtists) artistTotal.value = 0
   const results = await Promise.allSettled([
     libraryApi.queryLibraryAlbums({ ...RANDOM_ALBUM_QUERY, sort: 'dateAdded', direction: 'desc', limit: 3 })
-      .then(r => { recentAlbums.value = r.albums }),
+      .then(r => {
+        recentAlbums.value = r.albums
+        // Los elegidos se quedan; el total cuenta igual, para Shuffle.
+        if (keepAlbums) albumTotal.value = r.total
+      }),
     keepAlbums ? Promise.resolve() : loadRandomAlbums(),
-    keepArtists ? Promise.resolve() : loadRandomArtists(),
+    keepArtists
+      ? libraryApi.queryLibraryArtists({ ...RANDOM_ARTIST_QUERY, limit: 1 })
+        .then(r => { artistTotal.value = r.total })
+      : loadRandomArtists(),
   ])
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) discoveryError.value = `Could not load: ${messageOf(failed.reason)}`
@@ -1598,7 +1608,13 @@ onUnmounted(() => {
   queueRefresh.cancel()
   figuresRefresh.cancel()
   window.removeEventListener('resize', updateChevrons)
+  carouselResize?.disconnect()
 })
+
+watch([continuePanel, tracksPanel, artistsPanel], panels => {
+  carouselResize?.disconnect()
+  panels.forEach(panel => panel && carouselResize?.observe(panel))
+}, { flush: 'post' })
 
 watch([activeTab, continueItems, listening, loading], () => {
   void nextTick(updateChevrons)

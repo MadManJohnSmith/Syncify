@@ -199,6 +199,16 @@ describe('DashboardView.vue — empty library', () => {
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=general')
   })
 
+  it('L-19: hides the checklist when there is an account but no tracks yet', async () => {
+    mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('0')
+    expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('L-19: shows the checklist again after the last account is deleted', async () => {
     vi.useFakeTimers()
     try {
@@ -720,6 +730,49 @@ describe('DashboardView.vue — WP-24', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a background refresh recounts the picks it keeps, so Shuffle wakes up', async () => {
+    vi.useFakeTimers()
+    try {
+      let total = 4
+      mockInvoke((command, args) => baseHandler({
+        query_library_albums: { albums, total, hasMore: false },
+        query_library_artists: { artists: [], total: 0, hasMore: false },
+      })(command, args))
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+      expect(wrapper.get('[aria-label="Shuffle albums"]').attributes('disabled')).toBeDefined()
+
+      total = 9
+      emitMockEvent('library-updated', {})
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushPromises()
+
+      expect(wrapper.get('[aria-label="Shuffle albums"]').attributes('disabled')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('watches the carousel size and lets go of it on unmount', async () => {
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      observe = observe
+      disconnect = disconnect
+    })
+    mockInvoke(baseHandler())
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(observe).toHaveBeenCalled()
+    disconnect.mockClear()
+
+    wrapper.unmount()
+
+    expect(disconnect).toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 
   it('L-17: the confirm button names how many duplicates it resolves', async () => {
