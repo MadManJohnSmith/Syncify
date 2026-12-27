@@ -13,7 +13,7 @@
         </span>
       </span>
       <span v-if="!isValidating && validationStatus && !validationStatus.valid" class="text-xs flex items-center gap-1 text-warn" aria-hidden="true" data-testid="path-status">
-        <span class="material-symbols-outlined text-[14px]">warning</span>
+        <AppIcon name="warning" class="text-[14px]" />
         {{ validationStatus.message }}
       </span>
     </div>
@@ -60,12 +60,14 @@
       />
     </div>
 
-    <!-- Error / validation feedback message -->
-    <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
-      <AppIcon name="error" class="text-[14px]" />
-      {{ validationStatus.message }}
-    </p>
-    <p v-else-if="subtitle" :id="subtitleId" class="text-xs text-ink-2">{{ subtitle }}</p>
+    <!-- Error / validation feedback message (persistent assertive live region) -->
+    <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="path-error-live">
+      <p v-if="validationStatus && !validationStatus.valid" :id="errorId" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
+        <AppIcon name="error" class="text-[14px]" />
+        {{ validationStatus.message }}
+      </p>
+    </div>
+    <p v-if="!(validationStatus && !validationStatus.valid) && subtitle" :id="subtitleId" class="text-xs text-ink-2">{{ subtitle }}</p>
   </div>
 </template>
 

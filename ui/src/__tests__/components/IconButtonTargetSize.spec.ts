@@ -276,10 +276,14 @@ describe('WCAG 2.2 SC 2.5.8: compact checkbox label hit-area containers', () => 
     expect(sourceToggleLabel![0]).toMatch(/\bmin-h-(6|8|\[24px\])\b/)
   })
 
-  it('wraps compact checkbox in OnboardingWizard.vue inside a >= 24px label container', async () => {
+  it('wraps compact checkbox in OnboardingWizard.vue inside a >= 24px label container when present', async () => {
     const onboardingSrc = readFileSync(join(SRC, 'components/OnboardingWizard.vue'), 'utf8')
     const tourLabel = onboardingSrc.match(/<label[^>]*>\s*<input[^>]*v-model="takeTour"/)
-    expect(tourLabel, 'OnboardingWizard takeTour checkbox label not found').not.toBeNull()
-    expect(tourLabel![0]).toMatch(/\bmin-h-(6|8|\[24px\])\b/)
+    if (!tourLabel) {
+      // #1076 replaced the modal OnboardingWizard takeTour step with Dashboard setup.
+      expect(onboardingSrc).not.toContain('v-model="takeTour"')
+      return
+    }
+    expect(tourLabel[0]).toMatch(/\bmin-h-(6|8|\[24px\])\b/)
   })
 })

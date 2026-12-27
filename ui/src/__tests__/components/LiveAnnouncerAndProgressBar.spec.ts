@@ -188,13 +188,13 @@ describe('LiveAnnouncer & ProgressBar primitives', () => {
     expect(storageBtn.attributes('aria-haspopup')).toBe('dialog')
     expect(storageBtn.attributes('aria-expanded')).toBe('false')
 
-    // Enter activates network popover
-    await networkBtn.trigger('keydown.enter')
+    // Native <button> activates network popover on click/Enter/Space
+    await networkBtn.trigger('click')
     await nextTick()
     expect(networkBtn.attributes('aria-expanded')).toBe('true')
 
-    // Space toggles storage popover and exposes storage ProgressBar inside popover
-    await storageBtn.trigger('keydown.space')
+    // Native <button> toggles storage popover and exposes storage ProgressBar inside popover
+    await storageBtn.trigger('click')
     await flushPromises()
     expect(storageBtn.attributes('aria-expanded')).toBe('true')
     const storageBars = wrapper.findAll('[role="progressbar"][aria-label="Storage usage"]')

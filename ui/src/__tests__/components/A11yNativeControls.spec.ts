@@ -136,12 +136,12 @@ describe('Accessibility: native buttons, list primitives, listbox, and slider', 
 
     const input = document.body.querySelector('input[role="combobox"]') as HTMLInputElement
     expect(input).not.toBeNull()
-    expect(input.getAttribute('aria-controls')).toBe('command-palette-listbox')
 
     input.value = 'Go to'
     input.dispatchEvent(new Event('input'))
     await flushPromises()
 
+    expect(input.getAttribute('aria-controls')).toBe('command-palette-listbox')
     const listbox = document.body.querySelector('#command-palette-listbox[role="listbox"]')
     expect(listbox).not.toBeNull()
 

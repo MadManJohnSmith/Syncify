@@ -226,19 +226,19 @@ describe('ARIA semantics & SeekBar step (WCAG 2.2 SC 4.1.2)', () => {
         expect(el('tab-lyrics').getAttribute('role')).toBe('tab');
         expect(el('tab-lyrics').getAttribute('aria-selected')).toBe('true');
         expect(el('panel-lyrics').getAttribute('role')).toBe('tabpanel');
-        expect(el('panel-lyrics').getAttribute('aria-labelledby')).toBe('fullscreen-tab-lyrics');
+        expect(el('panel-lyrics').getAttribute('aria-labelledby')).toBe('fullscreen-player-tab-lyrics');
 
         el('tab-metadata').click();
         await paint();
         expect(el('tab-metadata').getAttribute('aria-selected')).toBe('true');
         expect(el('panel-metadata').getAttribute('role')).toBe('tabpanel');
-        expect(el('panel-metadata').getAttribute('aria-labelledby')).toBe('fullscreen-tab-metadata');
+        expect(el('panel-metadata').getAttribute('aria-labelledby')).toBe('fullscreen-player-tab-metadata');
 
         el('tab-queue').click();
         await paint();
         expect(el('tab-queue').getAttribute('aria-selected')).toBe('true');
         expect(el('panel-queue').getAttribute('role')).toBe('tabpanel');
-        expect(el('panel-queue').getAttribute('aria-labelledby')).toBe('fullscreen-tab-queue');
+        expect(el('panel-queue').getAttribute('aria-labelledby')).toBe('fullscreen-player-tab-queue');
 
         // Refresh lyrics & remove from queue buttons have accessible names
         expect(document.querySelector('button[aria-label="Refresh lyrics"]')).not.toBeNull();
