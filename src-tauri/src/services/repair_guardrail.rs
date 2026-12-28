@@ -121,12 +121,19 @@ pub fn extract_audio_content_hash_from_bytes(bytes: &[u8]) -> Result<String, Str
     Ok(format!("generic_payload:{}", compute_bytes_sha256(bytes)))
 }
 
+/// Compute the audio payload content hash of a file on disk synchronously.
+pub(crate) fn compute_file_audio_content_hash_blocking(path: &Path) -> Result<String, String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Failed to read audio file {:?}: {}", path, e))?;
+    extract_audio_content_hash_from_bytes(&bytes)
+}
+
 /// Compute the audio payload content hash of a file on disk.
 pub async fn compute_file_audio_content_hash(path: &Path) -> Result<String, String> {
-    let bytes = tokio::fs::read(path)
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || compute_file_audio_content_hash_blocking(&path))
         .await
-        .map_err(|e| format!("Failed to read audio file {:?}: {}", path, e))?;
-    extract_audio_content_hash_from_bytes(&bytes)
+        .map_err(|e| format!("Audio content hash task failed: {}", e))?
 }
 
 /// Snapshot baseline calculation for an audio file and optional sidecar LRC during dry-run.
