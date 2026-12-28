@@ -575,13 +575,14 @@
                     @click="toggleProvider(group.key)"
                   >
                     <span class="flex items-center gap-2 min-w-0">
-                      <span
-                        class="w-2 h-2 rounded-full shrink-0"
-                        :class="group.status === 'ok' ? 'bg-ok' : group.status === 'warn' ? 'bg-warn' : 'bg-ink-3'"
-                        role="img"
-                        :aria-label="group.statusLabel"
-                      ></span>
                       <span class="text-sm font-medium text-ink truncate" data-testid="provider-name">{{ group.name }}</span>
+                      <StatusIndicator
+                        :tone="providerStatusTone(group.status)"
+                        :label="group.statusLabel"
+                        size="xs"
+                        class="shrink-0"
+                        data-testid="provider-status"
+                      />
                       <span class="text-xs text-ink-3 shrink-0">{{ group.accounts.length }} {{ group.accounts.length === 1 ? 'account' : 'accounts' }}</span>
                     </span>
                     <span class="flex items-center gap-1 shrink-0">
@@ -609,11 +610,13 @@
                         data-testid="provider-account"
                       >
                         <span class="flex items-center gap-2 min-w-0">
-                          <span
-                            class="w-1.5 h-1.5 rounded-full shrink-0"
-                            :class="account.status === 'ok' ? 'bg-ok' : account.status === 'warn' ? 'bg-warn' : 'bg-ink-3'"
-                            aria-hidden="true"
-                          ></span>
+                          <StatusIndicator
+                            :tone="providerStatusTone(account.status)"
+                            :label="account.statusLabel"
+                            size="xs"
+                            class="shrink-0"
+                            data-testid="provider-account-status"
+                          />
                           <span class="text-ink truncate">{{ account.label }}</span>
                           <span v-if="account.note" class="shrink-0" :class="account.status === 'warn' ? 'text-warn' : 'text-ink-3'">· {{ account.note }}</span>
                         </span>
@@ -753,6 +756,7 @@ import { getStorageStats, type StorageStats } from '@/api/storage'
 import { getDownloadSettings } from '@/api/settings'
 import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import StatusIndicator, { type StatusTone } from '@/components/ui/StatusIndicator.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
@@ -1058,11 +1062,16 @@ const STREAMING_SERVICES = new Set(['spotify', 'qobuz', 'tidal', 'deezer', 'soun
 
 type ProviderStatus = 'ok' | 'warn' | 'off'
 
+function providerStatusTone(status: ProviderStatus): StatusTone {
+  return status === 'ok' ? 'ok' : status === 'warn' ? 'warn' : 'neutral'
+}
+
 interface ProviderAccountRow {
   id: number
   label: string
   note: string | null
   status: ProviderStatus
+  statusLabel: string
   trackCount: number | null
 }
 
@@ -1088,11 +1097,13 @@ function accountRow(account: Account, counts: LibraryQueryCounts | null): Provid
   const invalid = account.credentials_invalid === true
   const disabled = account.state === 'disabled' || !account.is_active
   const count = counts?.byAccount.find(a => a.accountId === account.id)
+  const status: ProviderStatus = invalid ? 'warn' : disabled ? 'off' : 'ok'
   return {
     id: account.id,
     label: account.display_name || account.email || `Account ${account.id}`,
     note: invalid ? 'Needs sign-in' : disabled ? 'Disabled' : null,
-    status: invalid ? 'warn' : disabled ? 'off' : 'ok',
+    status,
+    statusLabel: status === 'ok' ? 'Connected' : status === 'warn' ? 'Needs attention' : 'Not connected',
     trackCount: counts ? (count?.count ?? 0) : null,
   }
 }

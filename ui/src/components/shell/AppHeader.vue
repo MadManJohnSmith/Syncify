@@ -201,7 +201,12 @@
                     <p v-if="notification.description" class="text-[11px] text-ink-2 mt-0.5 line-clamp-2">{{ notification.description }}</p>
                     <p class="text-[10px] text-ink-2 mt-0.5">{{ notification.timestamp }}</p>
                   </div>
-                  <div v-if="!notification.read" class="w-1.5 h-1.5 bg-accent rounded-full shrink-0 mt-2"></div>
+                  <AppBadge
+                    v-if="!notification.read"
+                    tone="accent"
+                    class="shrink-0 mt-1"
+                    data-testid="notification-unread-badge"
+                  >Unread</AppBadge>
                 </div>
               </div>
             </div>
@@ -222,6 +227,7 @@
 </template>
 
 <script setup lang="ts">
+import AppBadge from '@/components/ui/AppBadge.vue'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'

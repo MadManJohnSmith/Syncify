@@ -1220,12 +1220,16 @@
               <th class="px-4 py-3 text-left font-medium text-ink-2">Field</th>
               <th class="px-4 py-3 text-left font-medium text-ink-2">Database (editable)</th>
               <th class="px-4 py-3 text-left font-medium text-ink-2">File Tags ({{ comparisonFileTags?.file_format?.toUpperCase() || 'file' }})</th>
+              <th class="px-4 py-3 text-left font-medium text-ink-2">Differs</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-line">
             <tr
               v-for="row in comparisonRows"
               :key="row.field"
+              data-testid="comparison-diff-row"
+              :data-diff-field="row.field"
+              :data-differs="row.differs"
               :class="['hover:bg-elevated cursor-pointer', row.differs ? 'bg-warn/5' : '']"
               @click="adoptComparisonValue(row)"
             >
@@ -1246,6 +1250,10 @@
               <td :class="['px-4 py-3', row.differs ? 'text-warn font-medium' : 'text-ink-2']">
                 {{ row.fileDisplay || '—' }}
               </td>
+              <td class="px-4 py-3 whitespace-nowrap" data-testid="comparison-diff-cell">
+                <AppBadge v-if="row.differs" tone="warn" :icon="ICONS.status.warning">Differs</AppBadge>
+                <AppBadge v-else tone="neutral" :icon="ICONS.status.check">Same</AppBadge>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -1256,7 +1264,7 @@
       </div>
       <template #footer>
         <div class="flex w-full flex-wrap items-center justify-between gap-2">
-          <p class="text-xs text-ink-2">Click a row to adopt the file value in the form · highlighted rows differ</p>
+          <p class="text-xs text-ink-2">Click a row to adopt the file value in the form · see the Differs column for mismatches</p>
           <button type="button" class="btn btn--primary shrink-0" @click="showComparison = false; notifyComparisonHint()">
             Done
           </button>
