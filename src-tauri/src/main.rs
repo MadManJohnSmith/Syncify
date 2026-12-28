@@ -1714,6 +1714,8 @@ fn main() {
             commands::get_migration_history,
             commands::get_migration_details,
             commands::get_migration_items_by_status,
+            commands::get_migration_items_page,
+            commands::get_migration_item_summary,
             commands::export_migration_unmatched_csv,
             commands::preview_migration,
             commands::preflight_migration,

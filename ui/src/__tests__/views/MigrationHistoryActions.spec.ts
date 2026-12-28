@@ -152,6 +152,42 @@ describe('historial de Migrate', () => {
       if (cmd === 'get_migration_capabilities') return []
       if (cmd === 'get_migration_history') return [job('job-partial', 'completed', 3, 1)]
       if (cmd === 'get_migration_templates') return []
+      if (cmd === 'get_migration_item_summary') {
+        return {
+          total: 1,
+          matched: 0,
+          failed: 1,
+          skipped: 0,
+          manual_matched: 0,
+          transferred_by_kind: {},
+        }
+      }
+      if (cmd === 'get_migration_items_page') {
+        return {
+          items: [
+            {
+              id: 11,
+              job_id: 'job-partial',
+              source_track_id: 'sp-11',
+              source_track_title: 'Missing Song',
+              source_track_artist: 'Artist X',
+              source_track_album: 'Album X',
+              source_playlist_id: null,
+              source_playlist_name: 'My Mix',
+              kind: 'track',
+              destination_track_id: null,
+              match_confidence: null,
+              match_method: null,
+              status: 'failed',
+              error_message: 'Not found',
+              processed_at: null,
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          has_more: false,
+        }
+      }
       if (cmd === 'get_migration_items_by_status') {
         return [
           {
