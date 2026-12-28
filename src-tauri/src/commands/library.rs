@@ -670,7 +670,7 @@ pub async fn query_library(
     state: State<'_, AppState>,
     query: library_query::LibraryQuery,
 ) -> Result<library_query::LibraryQueryResult, String> {
-    library_query::query_library(&state.db, query).await
+    library_query::query_library_cached(&state.db, &state.identity_duplicates_cache, query).await
 }
 
 /// #619: contadores de cabecera en una llamada APARTE de la primera página.
@@ -682,7 +682,8 @@ pub async fn query_library_counts(
     state: State<'_, AppState>,
     query: library_query::LibraryQuery,
 ) -> Result<library_query::LibraryQueryCounts, String> {
-    library_query::query_library_counts(&state.db, query).await
+    library_query::query_library_counts_cached(&state.db, &state.identity_duplicates_cache, query)
+        .await
 }
 
 /// L04 (issue #101): panel lateral de detalle de pista — UNA llamada IPC con
@@ -2118,6 +2119,7 @@ pub const RESET_PRESERVED_TABLES: &[&str] = &[
     "service_sync_settings",
     "sync_settings",
     "service_health_cache",
+    "identity_duplicate_epoch",
     "player_state",
     "mb_dump_artist",
     "mb_dump_artist_credit_name",

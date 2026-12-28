@@ -46,6 +46,7 @@ async fn test_update_track_metadata_prevents_sql_injection() {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     };
     app.manage(state);
 

@@ -9085,6 +9085,7 @@ mod migration_tests {
             worker_state: crate::worker::DownloadWorkerState::new(2),
             enrichment_state: crate::EnrichmentWorkerState::new(),
             concurrency_manager: std::sync::Arc::new(crate::services::ConcurrencyManager::new()),
+            identity_duplicates_cache: Default::default(),
         });
         app
     }

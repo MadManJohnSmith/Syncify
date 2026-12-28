@@ -174,6 +174,11 @@ export interface LibraryQuery {
     inPlaylists: boolean | null;
     duplicates: DuplicatesFilter | null;
     /**
+     * When false (and `duplicates` is null), `query_library_counts` skips
+     * duplicate counting and returns `duplicates: 0`. Defaults to true.
+     */
+    includeDuplicates?: boolean;
+    /**
      * PL-13: huecos de metadatos (OR entre ellos), evaluados en el servidor
      * sobre toda la biblioteca. Vista Metadata.
      */
