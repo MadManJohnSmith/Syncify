@@ -327,7 +327,7 @@ impl Drop for InFlightGuard {
 }
 
 /// Caché en memoria de los IDs devueltos por [`find_merge_groups`], indexada
-/// por el contador monolítico `identity_duplicate_epoch` (migración 0171).
+/// por el contador monolítico `identity_duplicate_epoch` (migración 0172).
 /// Coalesce lecturas concurrentes del mismo epoch sin retener el mutex durante
 /// I/O de SQLite.
 #[derive(Clone, Debug, Default)]

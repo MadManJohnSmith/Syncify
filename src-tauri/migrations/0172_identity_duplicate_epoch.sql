@@ -1,4 +1,4 @@
--- Migration 0171: single-row catalog epoch for caching identity duplicate IDs.
+-- Migration 0172: single-row catalog epoch for caching identity duplicate IDs.
 --
 -- `find_merge_groups` scans catalog tables independent of user search/filter
 -- parameters. Maintaining a monotonic epoch incremented inside the write
