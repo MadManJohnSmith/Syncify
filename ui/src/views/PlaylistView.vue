@@ -1428,10 +1428,23 @@
             type="number"
             :min="splitMode === 'by_part_count' ? 2 : 1"
             :max="Math.max(2, splitTargetTrackCount)"
-            class="form-field"
+            aria-required="true"
+            :aria-invalid="splitValueField.ariaInvalid.value"
+            :aria-describedby="splitValueField.describedBy.value"
+            :class="['form-field', { 'border-error': splitValueField.isInvalid.value }]"
             data-testid="split-value"
           >
-          <p class="form-hint">{{ splitPreviewText }}</p>
+          <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="split-value-error-live">
+            <p
+              v-if="!canSubmitSplit"
+              :id="splitValueField.errorId.value"
+              class="form-hint text-error"
+              data-testid="split-value-error"
+            >
+              {{ splitPreviewText }}
+            </p>
+          </div>
+          <p v-if="canSubmitSplit" id="split-value-hint" class="form-hint">{{ splitPreviewText }}</p>
         </div>
 
         <div>
@@ -1514,6 +1527,7 @@
 
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
+import { useFieldError } from '@/composables/useFieldError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -3783,14 +3797,24 @@ const canSubmitSplit = computed(() => {
   return val >= 1 && val < total
 })
 
+const splitValueField = useFieldError({
+  fieldId: 'split-value',
+  error: () => !canSubmitSplit.value,
+  describedBy: () => (canSubmitSplit.value ? 'split-value-hint' : undefined),
+})
+
 const splitPreviewText = computed(() => {
   const total = splitTargetTrackCount.value
   const val = Number(splitValue.value)
   if (total < 2) return 'This playlist needs at least 2 tracks to split.'
-  if (!Number.isInteger(val) || val < 1) return 'Enter a valid positive number.'
+  if (!Number.isInteger(val) || val < 1) {
+    return splitMode.value === 'by_part_count'
+      ? `Enter a whole number between 2 and ${total}.`
+      : `Enter a whole number between 1 and ${total - 1}.`
+  }
   if (splitMode.value === 'by_part_count') {
-    if (val < 2) return 'Choose at least 2 parts.'
-    if (val > total) return `Part count cannot exceed ${total} tracks.`
+    if (val < 2) return `Choose at least 2 parts (between 2 and ${total}).`
+    if (val > total) return `Part count cannot exceed ${total} tracks. Enter a number up to ${total}.`
     const perPart = Math.ceil(total / val)
     return `Creates ${val} playlists of up to ${perPart} tracks each.`
   }

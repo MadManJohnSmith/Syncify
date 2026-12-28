@@ -85,4 +85,45 @@ describe('SpotifyApiConfigCard', () => {
         expect(payload.settings['spotify_client_secret']).toBeUndefined();
         expect(payload.settings['spotify_client_id']).toBe('new_id');
     });
+
+    it('links client ID and client secret inputs to the error alert when saving fails', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_kv_settings') {
+                return { spotify_client_id: '', spotify_client_secret: '', spotify_redirect_uri: '' };
+            }
+            if (cmd === 'save_settings_batch') {
+                throw new Error('Database is read-only');
+            }
+            throw new Error(`Unexpected command: ${cmd}`);
+        });
+
+        const wrapper = mount(SpotifyApiConfigCard);
+        await flushPromises();
+
+        const clientIdInput = wrapper.find('#spotify-client-id');
+        const clientSecretInput = wrapper.find('#spotify-client-secret');
+        expect(clientIdInput.attributes('aria-invalid')).toBeUndefined();
+        expect(clientSecretInput.attributes('aria-invalid')).toBeUndefined();
+
+        await clientIdInput.setValue('my_client_id');
+        await clientSecretInput.setValue('my_client_secret');
+        await wrapper.find('[data-testid="spotify-api-save"]').trigger('click');
+        await flushPromises();
+
+        const errorBanner = wrapper.find('[data-testid="spotify-api-error"]');
+        expect(errorBanner.exists()).toBe(true);
+        expect(errorBanner.attributes('id')).toBe('spotify-api-error');
+        expect(errorBanner.attributes('role')).toBe('alert');
+        expect(clientIdInput.attributes('aria-invalid')).toBe('true');
+        expect(clientIdInput.attributes('aria-describedby')).toBe('spotify-api-error');
+        expect(clientSecretInput.attributes('aria-invalid')).toBe('true');
+        expect(clientSecretInput.attributes('aria-describedby')).toBe('spotify-api-error');
+
+        // Dismissing the error clears aria-invalid and aria-describedby.
+        await errorBanner.find('button').trigger('click');
+        expect(clientIdInput.attributes('aria-invalid')).toBeUndefined();
+        expect(clientIdInput.attributes('aria-describedby')).toBeUndefined();
+        expect(clientSecretInput.attributes('aria-invalid')).toBeUndefined();
+        expect(clientSecretInput.attributes('aria-describedby')).toBeUndefined();
+    });
 });
