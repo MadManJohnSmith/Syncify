@@ -45,7 +45,7 @@
 
   <div v-bind="groupTabs.getPanelAttrs(activeGroup)" class="settings-layout page-body flex-1 min-h-0 flex fluid-gap">
     <!-- Settings Sidebar: una categoría a la vez (decisión vigente). -->
-    <aside class="settings-nav w-64 flex-shrink-0 rounded-xl border border-line bg-surface overflow-y-auto p-2 custom-scrollbar">
+    <div class="settings-nav w-64 flex-shrink-0 rounded-xl border border-line bg-surface overflow-y-auto p-2 custom-scrollbar">
       <nav class="settings-nav-list space-y-1" aria-label="Settings categories">
       <button
         v-for="item in visibleCategories"
@@ -64,10 +64,10 @@
         {{ item.name }}
       </button>
       </nav>
-    </aside>
+    </div>
 
     <!-- Settings Content Panel -->
-    <main class="settings-main flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
+    <div class="settings-main flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
       <div class="mx-auto space-y-8 max-w-4xl">
         
         <!-- Headers for Active Category -->
@@ -100,7 +100,7 @@
           <SettingsAdvanced v-if="activeCategory === 'advanced'" />
         </template>
         </div>
-      </main>
+      </div>
   </div>
   </div>
 </template>

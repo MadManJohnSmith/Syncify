@@ -1,44 +1,64 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
 /**
  * Multi-pane workspace shell shared by Playlists, Reviews, Metadata, Lyrics,
  * and Settings. Rail and inspector widths come from `tokens.css` so layout
  * proportions can be tuned globally in one place.
  */
-withDefaults(
+const props = withDefaults(
   defineProps<{
     railWidth?: string
     inspectorWidth?: string
     showRail?: boolean
     showInspector?: boolean
+    railLabel?: string
+    inspectorLabel?: string
   }>(),
   {
     railWidth: 'var(--split-rail-w)',
     inspectorWidth: 'var(--split-inspector-w)',
     showRail: true,
     showInspector: false,
+    railLabel: undefined,
+    inspectorLabel: undefined,
   },
 )
+
+const normalizedRailLabel = computed(() => {
+  const trimmed = props.railLabel?.trim()
+  return trimmed ? trimmed : undefined
+})
+
+const normalizedInspectorLabel = computed(() => {
+  const trimmed = props.inspectorLabel?.trim()
+  return trimmed ? trimmed : undefined
+})
 </script>
 
 <template>
   <div class="workspace-split">
-    <aside
+    <component
+      :is="normalizedRailLabel ? 'aside' : 'div'"
       v-if="showRail && $slots.rail"
       class="workspace-split__rail"
+      :aria-label="normalizedRailLabel"
       :style="{ width: railWidth }"
     >
       <slot name="rail" />
-    </aside>
+    </component>
     <div class="workspace-split__main">
       <slot />
     </div>
-    <aside
+    <component
+      :is="normalizedInspectorLabel ? 'aside' : 'div'"
       v-if="showInspector && $slots.inspector"
       class="workspace-split__inspector"
+      :aria-label="normalizedInspectorLabel"
       :style="{ width: inspectorWidth }"
     >
       <slot name="inspector" />
-    </aside>
+    </component>
   </div>
 </template>
 

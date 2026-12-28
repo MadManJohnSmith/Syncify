@@ -104,16 +104,16 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => sizes.clientHeight })
         }
         const first = await mountFavorites('/favorites?tab=artists');
-        const main1 = first.wrapper.find('main').element as HTMLElement
+        const main1 = first.wrapper.find('[data-testid="favorites-scroller"]').element as HTMLElement
         spy(main1)
         main1.scrollTop = 1234
-        await first.wrapper.find('main').trigger('scroll')
+        await first.wrapper.find('[data-testid="favorites-scroller"]').trigger('scroll')
         // Abrir una ficha desmonta la vista.
         first.wrapper.unmount()
 
         const second = await mountFavorites('/favorites?tab=artists');
         // jsdom crea el elemento nuevo sin altura: se simula como el navegador.
-        const main2 = second.wrapper.find('main').element as HTMLElement
+        const main2 = second.wrapper.find('[data-testid="favorites-scroller"]').element as HTMLElement
         expect(second.router.currentRoute.value.query.tab).toBe('artists')
         spy(main2)
         // El contenido ya está cargado: restaurar tras el primer render usable.
@@ -123,7 +123,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
 
     it('no restaura nada si la pestaña no tenía scroll guardado', async () => {
         const { wrapper } = await mountFavorites();
-        expect((wrapper.find('main').element as HTMLElement).scrollTop).toBe(0)
+        expect((wrapper.find('[data-testid="favorites-scroller"]').element as HTMLElement).scrollTop).toBe(0)
     });
 
     it('recarga las rejillas cuando termina una sincronización de favoritos', async () => {

@@ -151,7 +151,7 @@ describe('SettingsView', () => {
         const wrapper = mount(SettingsView);
         await flushPromises();
 
-        const syncTab = wrapper.findAll('aside button').find(b => b.text().includes('Sync & Scheduling'));
+        const syncTab = wrapper.findAll('nav[aria-label="Settings categories"] button').find(b => b.text().includes('Sync & Scheduling'));
         await syncTab!.trigger('click');
         await flushPromises();
         await wrapper.get('#rate-limit-delay').setValue('800');
@@ -172,7 +172,7 @@ describe('SettingsView', () => {
         expect(wrapper.find('[data-testid="settings-general-appearance"]').exists()).toBe(false);
         expect(wrapper.findAll('h3').some(h => h.text() === 'Appearance')).toBe(false);
 
-        const appearanceTab = wrapper.findAll('aside button').find(b => b.text().includes('Appearance'));
+        const appearanceTab = wrapper.findAll('nav[aria-label="Settings categories"] button').find(b => b.text().includes('Appearance'));
         await appearanceTab!.trigger('click');
         await flushPromises();
         expect(wrapper.find('h2').text()).toBe('Appearance');

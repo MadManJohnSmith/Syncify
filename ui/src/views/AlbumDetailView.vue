@@ -19,7 +19,7 @@
     </div>
 
     <!-- Main content -->
-    <main class="flex-1 overflow-y-auto">
+    <div class="flex-1 overflow-y-auto">
       <!-- Loading state -->
       <div v-if="isLoading" class="page-body" data-testid="album-loading">
         <SkeletonRows :count="8" label="Loading album…" />
@@ -389,7 +389,7 @@
           </div>
         </section>
       </div>
-    </main>
+    </div>
     <ContextMenu
       :open="!!trackMenuAt"
       :x="trackMenuAt?.x ?? 0"

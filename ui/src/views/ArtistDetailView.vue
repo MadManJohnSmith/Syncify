@@ -52,7 +52,7 @@
     </div>
 
     <!-- Main content -->
-    <main class="flex-1 min-h-0 flex flex-col">
+    <div class="flex-1 min-h-0 flex flex-col">
       <!-- Loading state -->
       <div v-if="isLoading" class="page-body" data-testid="artist-loading">
         <SkeletonRows :count="8" label="Loading artist…" />
@@ -392,7 +392,7 @@
           </template>
         </section>
       </div>
-    </main>
+    </div>
     <ContextMenu
       :open="!!artistContextMenu"
       :x="artistContextMenu?.x ?? 0"

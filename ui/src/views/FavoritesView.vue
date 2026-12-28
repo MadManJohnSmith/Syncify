@@ -804,7 +804,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
       </FilterBar>
     </div>
 
-    <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
+    <div ref="scroller" data-testid="favorites-scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
       <div v-if="trackedDownloads.length || downloadError" class="page-gutter pt-(--density-gutter)">
         <DownloadJobStatusList
           v-if="trackedDownloads.length"
@@ -1135,7 +1135,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
           </div>
         </template>
       </section>
-    </main>
+    </div>
     <BulkDownloadDialog
       v-model="bulkDownloadOpen"
       scope="favorites"
