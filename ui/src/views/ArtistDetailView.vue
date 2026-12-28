@@ -434,6 +434,7 @@ import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, ShellBanner
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
+import { usePageTitle } from '@/composables/usePageTitle'
 import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
@@ -476,6 +477,13 @@ const hasMoreTracks = computed(() => tracks.value.length < tracksTotal.value)
 // sin `:key`, así que navegar de /artist/:id a otro /artist/:id REUTILIZA esta
 // instancia y `onMounted` no se repite (mismo registro de ruta = mismo componente).
 const artistId = computed(() => Number(route.params.id))
+
+usePageTitle(() => {
+  const current = artist.value
+  if (!current || current.id !== artistId.value) return null
+  const name = current.name?.trim()
+  return name ? `${name} - Artist` : null
+})
 
 const { density } = useDensity()
 const trackRowHeight = computed(() => DENSITY_ROW_HEIGHTS.artistTrack[density.value])

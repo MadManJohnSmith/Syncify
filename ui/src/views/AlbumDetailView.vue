@@ -440,6 +440,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { useDensity } from '@/composables/useDensity'
+import { usePageTitle } from '@/composables/usePageTitle'
 import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
@@ -463,6 +464,13 @@ const isLocalFavorite = ref(false)
 
 // C-04: el id sigue a la ruta; ir de /album/1 a /album/2 reutiliza la vista.
 const albumIdRef = computed(() => Number(route.params.id))
+
+usePageTitle(() => {
+  const current = album.value
+  if (!current || current.id !== albumIdRef.value) return null
+  const title = current.title?.trim()
+  return title ? `${title} - Album` : null
+})
 
 async function downloadAlbum(quality?: JobQuality) {
   if (!album.value?.tracks || album.value.tracks.length === 0) return
