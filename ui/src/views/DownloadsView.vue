@@ -221,7 +221,7 @@
         <!-- Sin datos no se puede afirmar que la cola esté vacía. -->
         <div v-if="loadError" class="flex flex-col items-center justify-center text-center py-12 px-6" data-testid="downloads-load-error" role="alert">
           <span class="material-symbols-outlined text-[60px] text-error mb-4" aria-hidden="true">error</span>
-          <h3 class="text-xl font-bold text-ink mb-2">Could not load the download queue</h3>
+          <SectionHeading class="text-xl font-bold text-ink mb-2">Could not load the download queue</SectionHeading>
           <p class="text-ink-2 mb-2 max-w-md">Your downloads are still there — the app could not read them just now.</p>
           <p class="select-text text-xs text-ink-2 mb-6 max-w-md break-words">{{ loadError }}</p>
           <button type="button" :class="primaryButton" @click="fetchData">
@@ -434,6 +434,7 @@ import StatusPill from '@/components/StatusPill.vue'
 import DownloadFailureGroups from '@/components/DownloadFailureGroups.vue'
 import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'

@@ -88,7 +88,7 @@ describe('LibraryView — barra Tinta', () => {
         const { wrapper } = await mountView(() => []);
 
         expect(wrapper.find('[data-testid="library-no-results"]').exists()).toBe(false);
-        const headings = wrapper.findAll('.library-empty h3').map((h) => h.text());
+        const headings = wrapper.findAll('.library-empty h2').map((h) => h.text());
         expect(headings).toEqual(['Your library is empty']);
         wrapper.unmount();
     });

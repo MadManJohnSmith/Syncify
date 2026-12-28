@@ -107,9 +107,13 @@
 
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
+import { provideHeadingLevel } from '@/composables/useHeadingLevel'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'SettingsView' })
+// SettingsView renders each category title as `<h2>`, so child settings panels
+// render their section headings at `<h3>`.
+provideHeadingLevel(2)
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'

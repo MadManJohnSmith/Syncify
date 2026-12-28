@@ -132,6 +132,7 @@ export default [
     rules: {
       'syncify/design-scale': 'error',
       'syncify/accessible-table-semantics': 'error',
+      'syncify/no-skipped-heading-levels': 'error',
     },
   },
 ]

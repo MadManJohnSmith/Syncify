@@ -3,6 +3,7 @@
 // (design-scale.js) a las pantallas rediseñadas, desde eslint.config.js.
 import accessibleTableSemantics from './accessible-table-semantics.js'
 import designScale from './design-scale.js'
+import noSkippedHeadingLevels from './no-skipped-heading-levels.js'
 
 const QUARANTINE = /quarantine:\s*#\d+/i
 const SUITE_CALLEES = new Set(['it', 'test', 'describe', 'suite'])
@@ -156,5 +157,6 @@ export default {
     'design-scale': designScale,
     'accessible-table-semantics': accessibleTableSemantics,
     'no-inline-error-extraction': noInlineErrorExtraction,
+    'no-skipped-heading-levels': noSkippedHeadingLevels,
   },
 }

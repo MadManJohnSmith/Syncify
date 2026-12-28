@@ -836,7 +836,7 @@
     >
       <div class="space-y-4">
         <div class="space-y-3">
-          <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Playback</h4>
+          <SectionHeading class="text-xs font-bold uppercase tracking-wider text-ink-3">Playback</SectionHeading>
             <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Play / Pause</span>
               <kbd class="keyboard-key">Space</kbd>
@@ -847,7 +847,7 @@
             </div>
         </div>
         <div class="space-y-3">
-          <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Library</h4>
+          <SectionHeading class="text-xs font-bold uppercase tracking-wider text-ink-3">Library</SectionHeading>
             <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Download Track</span>
               <span class="flex gap-1"><kbd class="keyboard-key">D</kbd><kbd class="keyboard-key">Q</kbd></span>
@@ -880,7 +880,7 @@
         <div class="w-11 h-11 rounded-[12px] bg-accent-soft border border-accent/30 flex items-center justify-center text-accent mb-4" aria-hidden="true">
           <span class="material-symbols-outlined text-[28px] animate-spin">sync</span>
         </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">Syncing your music collection...</h3>
+        <SectionHeading class="text-lg font-semibold text-ink mb-1">Syncing your music collection...</SectionHeading>
         <p class="text-sm text-ink-2 mb-6 max-w-md">Importing albums, playlists, and favorites from your connected services. Your tracks and albums will appear here automatically when sync completes.</p>
         <button
           type="button"
@@ -897,7 +897,7 @@
         <div class="w-11 h-11 rounded-[12px] bg-elevated border border-line flex items-center justify-center text-ink-3 mb-4" aria-hidden="true">
           <span class="material-symbols-outlined text-[28px]">library_music</span>
         </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">Your library is empty</h3>
+        <SectionHeading class="text-lg font-semibold text-ink mb-1">Your library is empty</SectionHeading>
         <p class="text-sm text-ink-2 mb-6 max-w-md">Import music from streaming services or scan local files to get started</p>
         <div class="flex gap-2 flex-wrap justify-center">
           <button
@@ -923,7 +923,7 @@
         <div class="w-11 h-11 rounded-[12px] bg-elevated border border-line flex items-center justify-center text-ink-3 mb-4" aria-hidden="true">
           <span class="material-symbols-outlined text-[28px]">filter_list_off</span>
         </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">No tracks match your filters</h3>
+        <SectionHeading class="text-lg font-semibold text-ink mb-1">No tracks match your filters</SectionHeading>
         <p class="text-sm text-ink-2 mb-6">Try adjusting your search or filters</p>
         <button type="button" @click="clearAllFilters" class="h-9 px-4 bg-elevated border border-line-control hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer">
           Clear All Filters
@@ -1324,7 +1324,7 @@
 
                   <!-- Info Area: altura fija para que la ventana virtual sea exacta -->
                   <div class="tile-info p-3 space-y-1 overflow-hidden" :style="{ height: GRID_INFO_PX + 'px' }">
-                    <h4 class="text-sm font-semibold text-ink line-clamp-2 leading-tight">{{ album.title }}</h4>
+                    <SectionHeading class="text-sm font-semibold text-ink line-clamp-2 leading-tight">{{ album.title }}</SectionHeading>
                     <p class="text-xs text-ink-2 truncate">{{ album.artist }}</p>
                     <div class="flex items-center justify-between gap-2 pt-1">
                       <div class="flex items-center gap-1 min-w-0">
@@ -1398,7 +1398,7 @@
 
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2">
-                      <h3 class="text-sm font-semibold text-ink truncate">{{ row.header.label }}</h3>
+                      <SectionHeading class="text-sm font-semibold text-ink truncate">{{ row.header.label }}</SectionHeading>
                       <button
                         v-if="row.groupKind === 'album' && row.header.album?.albumId"
                         type="button"
@@ -1733,6 +1733,7 @@ import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import ScrollRegion from '@/components/ui/ScrollRegion.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'

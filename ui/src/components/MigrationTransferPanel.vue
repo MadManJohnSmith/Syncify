@@ -56,7 +56,7 @@
 
       <!-- Activity Log (real entries, from migration-progress events) -->
       <div class="activity-log mb-6">
-        <h4 class="text-sm font-semibold text-ink mb-2">Activity Log</h4>
+        <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-2">Activity Log</SectionHeading>
         <div v-if="activityLog.length === 0" class="text-xs text-ink-2 py-2">Waiting for progress updates from the migration engine...</div>
         <ScrollRegion v-else label="Migration activity log" class="bg-lowest border border-line rounded-lg p-3 h-[160px] overflow-y-auto custom-scrollbar font-mono text-xs">
           <div
@@ -164,6 +164,7 @@ import { computed, type PropType } from 'vue'
 import ErrorMessage from './ui/ErrorMessage.vue'
 import ProgressBar from './ui/ProgressBar.vue'
 import ScrollRegion from './ui/ScrollRegion.vue'
+import SectionHeading from './ui/SectionHeading.vue'
 
 /** One activity-log row derived from a migration-progress event. */
 export interface MigrationActivityEntry {

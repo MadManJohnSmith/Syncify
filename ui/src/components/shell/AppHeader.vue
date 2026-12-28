@@ -134,10 +134,12 @@
         <Transition name="dropdown">
           <div
             v-if="showNotifications"
+            role="region"
+            aria-label="Notifications"
             class="notification-dropdown absolute top-full right-0 mt-2 w-96 max-w-[calc(100vw-2rem)] bg-surface rounded-xl shadow-2xl border border-line overflow-hidden z-50"
           >
             <div class="px-4 py-3 border-b border-line flex items-center justify-between">
-              <h4 class="font-semibold text-ink text-sm">Notifications</h4>
+              <span class="font-semibold text-ink text-sm">Notifications</span>
               <div class="flex gap-1">
                 <button
                   type="button"
