@@ -422,25 +422,22 @@
           <div 
             v-for="item in enrichment.jobSummary.value.items.slice(0, 20)" 
             :key="item.trackId"
-            class="pt-2 flex items-center justify-between text-xs"
+            class="pt-2 flex items-center justify-between gap-2 text-xs"
+            data-testid="enrichment-item"
           >
-            <div class="flex items-center gap-2 truncate max-w-[280px]">
-              <span 
-                :class="[
-                  'w-2 h-2 rounded-full shrink-0',
-                  item.status === 'persisted' || item.status === 'partial' ? 'bg-ok' :
-                  item.status === 'skipped_complete' ? 'bg-info' :
-                  item.status === 'skipped_precedence' ? 'bg-warn' : 'bg-error'
-                ]"
+            <div class="flex items-center gap-2 min-w-0 flex-1">
+              <StatusIndicator
+                :tone="enrichmentStatusTone(item.status)"
+                :label="enrichmentStatusLabel(item.status)"
+                size="xs"
+                class="shrink-0"
+                data-testid="enrichment-item-status"
               />
               <span class="truncate text-ink">{{ item.artistName }} - {{ item.trackTitle }}</span>
             </div>
-            <div class="flex items-center gap-2 text-[11px]">
-              <span v-if="item.modifiedFields.length > 0" class="px-2 py-0.5 bg-ok/10 text-ok rounded text-[10px]">
+            <div v-if="item.modifiedFields.length > 0" class="flex items-center gap-2 text-[11px] shrink-0">
+              <span class="px-2 py-0.5 bg-ok/10 text-ok rounded text-[10px]">
                 +{{ item.modifiedFields.join(', ') }}
-              </span>
-              <span v-else class="text-ink-2 text-[10px]">
-                {{ item.status.replace(/_/g, ' ') }}
               </span>
             </div>
           </div>
@@ -544,11 +541,12 @@
 
 <script setup lang="ts">
 import ProgressBar from '@/components/ui/ProgressBar.vue'
+import StatusIndicator, { type StatusTone } from '@/components/ui/StatusIndicator.vue'
 import { computed, onMounted } from 'vue'
 import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useIncrementalEnrichment } from '@/composables/useIncrementalEnrichment'
 import { useTempoAnalysis } from '@/composables/useTempoAnalysis'
-import type { EnrichmentMode } from '@/api/types'
+import type { EnrichmentMode, TrackEnrichmentStatus } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import AnalyzeBpmOnDownloadToggle from '@/components/settings/AnalyzeBpmOnDownloadToggle.vue'
 import SliderInput from './SliderInput.vue'
@@ -559,6 +557,40 @@ const separatorSelectId = nextFormId('settings-metadata-separator')
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()
 const tempo = useTempoAnalysis()
+
+function enrichmentStatusTone(status: TrackEnrichmentStatus): StatusTone {
+  if (status === 'persisted' || status === 'partial') return 'ok'
+  if (status === 'skipped_complete') return 'info'
+  if (status === 'skipped_precedence') return 'warn'
+  if (status === 'cancelled') return 'neutral'
+  if (status === 'queued' || status === 'resolving' || status === 'enriching') return 'info'
+  return 'error'
+}
+
+function enrichmentStatusLabel(status: TrackEnrichmentStatus): string {
+  switch (status) {
+    case 'persisted':
+      return 'Persisted'
+    case 'partial':
+      return 'Partial'
+    case 'skipped_complete':
+      return 'Skipped (complete)'
+    case 'skipped_precedence':
+      return 'Skipped (precedence)'
+    case 'failed':
+      return 'Failed'
+    case 'cancelled':
+      return 'Cancelled'
+    case 'queued':
+      return 'Queued'
+    case 'resolving':
+      return 'Resolving'
+    case 'enriching':
+      return 'Enriching'
+    default:
+      return String(status).replace(/_/g, ' ')
+  }
+}
 
 // «Only missing» y «Force re-analyze» se contradicen: encender uno apaga el otro.
 function toggleTempoScope(toggled: { value: boolean }, other: { value: boolean }) {

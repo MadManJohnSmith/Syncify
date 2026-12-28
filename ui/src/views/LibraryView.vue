@@ -1326,14 +1326,20 @@
                   <div class="tile-info p-3 space-y-1 overflow-hidden" :style="{ height: GRID_INFO_PX + 'px' }">
                     <h4 class="text-sm font-semibold text-ink line-clamp-2 leading-tight">{{ album.title }}</h4>
                     <p class="text-xs text-ink-2 truncate">{{ album.artist }}</p>
-                    <div class="flex items-center justify-between pt-1">
-                      <div class="flex items-center gap-1">
+                    <div class="flex items-center justify-between gap-2 pt-1">
+                      <div class="flex items-center gap-1 min-w-0">
                         <span v-for="service in album.services.slice(0, 3)" :key="service" role="img" :aria-label="formatServiceName(service)" class="min-w-4 h-4 px-0.5 rounded-full flex items-center justify-center text-[8px] font-semibold bg-surface border border-line text-ink-2">
                           <ServiceLogo v-if="hasServiceLogo(service)" :service="service" size="xs" />
                           <template v-else>{{ getServiceIcon(service) }}</template>
                         </span>
                       </div>
-                      <span role="img" :aria-label="`Metadata score ${album.metadataScore}`" :class="['w-2.5 h-2.5 rounded-full', album.metadataScore >= 90 ? 'bg-ok' : album.metadataScore >= 70 ? 'bg-warn' : 'bg-error']"></span>
+                      <AppBadge
+                        :tone="getAlbumMetadataScoreTone(album.metadataScore)"
+                        :icon="getAlbumMetadataScoreIcon(album.metadataScore)"
+                        :title="`Metadata score ${album.metadataScore}`"
+                        data-testid="album-metadata-score"
+                        class="shrink-0"
+                      ><span class="sr-only">Metadata score </span>{{ album.metadataScore }}</AppBadge>
                     </div>
                   </div>
                 </div>
@@ -4029,6 +4035,18 @@ function getMetadataScoreStyle(score: number): string {
   if (score >= 80) return 'text-ok border-ok/40';
   if (score >= 60) return 'text-warn border-warn/40';
   return 'text-error border-error/40';
+}
+
+function getAlbumMetadataScoreTone(score: number): 'ok' | 'warn' | 'error' {
+  if (score >= 90) return 'ok';
+  if (score >= 70) return 'warn';
+  return 'error';
+}
+
+function getAlbumMetadataScoreIcon(score: number) {
+  if (score >= 90) return ICONS.status.success;
+  if (score >= 70) return ICONS.status.warning;
+  return ICONS.status.error;
 }
 
 function getLyricsTypeIcon(type: string | null): { icon: string; class: string; title: string } {
