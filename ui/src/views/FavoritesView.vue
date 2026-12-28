@@ -526,12 +526,8 @@ async function queueAlbum(album: FavoriteAlbumItem): Promise<void> {
   const tracks = await withAlbumTracks(album)
   if (!tracks) return
   try {
-    let started = false
-    for (const track of tracks) {
-      const outcome = await player.enqueue(toPlayerTrack(track, album))
-      if (outcome === 'started') started = true
-    }
-    if (started) {
+    const outcome = await player.enqueueMany(tracks.map(track => toPlayerTrack(track, album)))
+    if (outcome === 'started') {
       toast.success('Playing album', `${album.title} · ${tracks.length} tracks queued`)
     } else {
       toast.success('Queued for playback', `${album.title} · ${tracks.length} tracks`)

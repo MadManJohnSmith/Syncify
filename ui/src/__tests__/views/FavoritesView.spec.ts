@@ -23,10 +23,12 @@ import { clearScrollPositionsForTests } from '@/utils/scrollMemory'
 
 const mockPlayerReplaceQueue = vi.fn().mockResolvedValue(undefined)
 const mockPlayerEnqueue = vi.fn().mockResolvedValue('queued')
+const mockPlayerEnqueueMany = vi.fn().mockResolvedValue('queued')
 vi.mock('@/composables/usePlayer', () => ({
     usePlayer: () => ({
         replaceQueueAndPlay: mockPlayerReplaceQueue,
         enqueue: mockPlayerEnqueue,
+        enqueueMany: mockPlayerEnqueueMany,
     }),
 }))
 
@@ -793,5 +795,43 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         const toast = useToast().toasts.value.find((t) => t.title === 'Favorites sync incomplete')
         expect(toast?.description).toMatch(/tidal \(reconnect it in Accounts\)/)
         expect(toast?.description?.includes('local')).toBe(false)
+    })
+
+    it.each([
+        { outcome: 'started' as const, expectedTitle: 'Playing album', expectedDesc: 'Batch Album · 2 tracks queued' },
+        { outcome: 'queued' as const, expectedTitle: 'Queued for playback', expectedDesc: 'Batch Album · 2 tracks' },
+    ])('queueAlbum calls player.enqueueMany once and preserves toast for $outcome', async ({ outcome, expectedTitle, expectedDesc }) => {
+        mockPlayerEnqueueMany.mockResolvedValueOnce(outcome)
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') {
+                return [favoriteAlbum(77, { title: 'Batch Album', artist: 'Band', cover_art_url: 'https://cdn.test/b.jpg' })]
+            }
+            if (cmd === 'get_album') {
+                return {
+                    id: 77,
+                    title: 'Batch Album',
+                    artist_name: 'Band',
+                    cover_art_url: 'https://cdn.test/b.jpg',
+                    tracks: [
+                        { id: 301, title: 'First', artist_name: 'Band' },
+                        { id: 302, title: 'Second', artist_name: 'Band' },
+                    ],
+                }
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites()
+        await wrapper.find('[data-testid="favorites-album-queue"]').trigger('click')
+        await flushPromises()
+
+        expect(mockPlayerEnqueueMany).toHaveBeenCalledTimes(1)
+        expect(mockPlayerEnqueueMany).toHaveBeenCalledWith([
+            { id: 301, title: 'First', artist: 'Band', album: 'Batch Album', coverUrl: 'https://cdn.test/b.jpg' },
+            { id: 302, title: 'Second', artist: 'Band', album: 'Batch Album', coverUrl: 'https://cdn.test/b.jpg' },
+        ])
+        expect(mockPlayerEnqueue).not.toHaveBeenCalled()
+        const toast = useToast().toasts.value.find((t) => t.title === expectedTitle)
+        expect(toast?.description).toBe(expectedDesc)
     })
 })
