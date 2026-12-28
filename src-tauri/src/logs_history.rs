@@ -7,9 +7,9 @@
 //! - `read_log_history(from, to, level, query, offset, limit)`: parses the
 //!   rotating log files (`syncify[-dev].log` + `*.log` rotations) and returns a
 //!   filtered, paginated page of `SystemLogEntry`.
-//! - `export_log_range(from, to, dest_path[, level, query])`: writes a range of
-//!   the history to a user-chosen file (destination picked via the native
-//!   dialog in the UI).
+//! - `export_log_range(from, to, dest_path[, level, query, grant_token])`: writes a range of
+//!   the history to a user-chosen `.txt` file confined to default allowed write
+//!   directories or a backend-issued native dialog grant.
 //!
 //! Line format produced by `FileLogLayer`:
 //! `[RFC3339] [LEVEL] [module] [target] message [{optional fields JSON}]`
@@ -357,7 +357,41 @@ pub async fn read_log_history(
     .map_err(|e| format!("Log history task failed: {e}"))?
 }
 
+const ALLOWED_LOG_EXPORT_EXTENSIONS: &[&str] = &["txt"];
+
+fn disallowed_log_export_extension_error(ext: &str) -> String {
+    format!(
+        "Access denied: '.{}' files aren't allowed. Allowed: {}",
+        ext,
+        ALLOWED_LOG_EXPORT_EXTENSIONS.join(", ")
+    )
+}
+
+/// Validates that a log history export destination path conforms to sandbox
+/// confinement, path traversal restrictions, `.txt` extension allowlisting,
+/// protected system path checks, and symlink safety.
+pub fn validate_safe_log_export_path_with_bases(
+    target_path: &Path,
+    allowed_bases: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let policy = crate::commands::path_confinement::WritePathPolicy {
+        allowed_extensions: ALLOWED_LOG_EXPORT_EXTENSIONS,
+        missing_extension_error: "Access denied: the file must have a .txt extension",
+        disallowed_extension_error: disallowed_log_export_extension_error,
+        check_protected_system_paths: true,
+    };
+    crate::commands::path_confinement::validate_safe_write_path_with_policy(
+        target_path,
+        allowed_bases,
+        &policy,
+    )
+}
+
 /// Synchronous implementation of `export_log_range`.
+///
+/// Expects `dest_path` to have already been validated and canonicalized via
+/// [`validate_safe_log_export_path_with_bases`], which safely creates any
+/// missing verified subdirectories before this function runs.
 fn export_history_blocking(
     log_dir: PathBuf,
     filters: HistoryFilters,
@@ -366,13 +400,6 @@ fn export_history_blocking(
     let mut all = collect_history(&log_dir, &filters);
     // An export reads chronologically (oldest first), opposite to the page view.
     all.sort_by_key(|a| a.0);
-
-    if let Some(parent) = dest_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
-        }
-    }
 
     let file = std::fs::File::create(&dest_path)
         .map_err(|e| format!("Failed to create {}: {e}", dest_path.display()))?;
@@ -428,23 +455,35 @@ fn export_history_blocking(
     })
 }
 
-/// Tauri command: exports a range of the on-disk log history to a file chosen
-/// by the user through the native dialog.
+/// Tauri command: exports a range of the on-disk log history to a `.txt` file
+/// confined to default allowed write directories or a single-use backend dialog
+/// grant issued by `pick_save_file_path`.
 ///
 /// `level`/`query` are optional so the UI can export exactly the filtered
 /// slice it is looking at.
 #[tauri::command]
 pub async fn export_log_range(
+    grants: tauri::State<'_, crate::services::dialog_grants::DialogGrantState>,
     from: Option<String>,
     to: Option<String>,
     dest_path: String,
     level: Option<String>,
     query: Option<String>,
+    grant_token: Option<String>,
 ) -> Result<LogHistoryExportResult, String> {
-    let dest = PathBuf::from(dest_path.trim());
-    if dest.as_os_str().is_empty() {
+    let trimmed = dest_path.trim();
+    if trimmed.is_empty() {
         return Err("Destination path is empty".to_string());
     }
+
+    let dest = Path::new(trimmed);
+    let bases = grants.resolve_allowed_bases(
+        dest,
+        grant_token.as_deref(),
+        crate::services::dialog_grants::DialogGrantOp::Write,
+        crate::commands::tools::get_allowed_write_directories,
+    )?;
+    let safe_dest = validate_safe_log_export_path_with_bases(dest, &bases)?;
 
     let log_dir = history_log_dir();
     let filters = HistoryFilters::build(
@@ -454,9 +493,11 @@ pub async fn export_log_range(
         query.as_deref(),
     )?;
 
-    tauri::async_runtime::spawn_blocking(move || export_history_blocking(log_dir, filters, dest))
-        .await
-        .map_err(|e| format!("Log export task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        export_history_blocking(log_dir, filters, safe_dest)
+    })
+    .await
+    .map_err(|e| format!("Log export task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -559,18 +600,288 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_sample_files(dir.path());
         let dest = dir.path().join("export").join("history.txt");
+        let safe_dest =
+            validate_safe_log_export_path_with_bases(&dest, &[dir.path().to_path_buf()]).unwrap();
 
         let filters = HistoryFilters::build(None, None, None, None).unwrap();
         let result =
-            export_history_blocking(dir.path().to_path_buf(), filters, dest.clone()).unwrap();
+            export_history_blocking(dir.path().to_path_buf(), filters, safe_dest.clone()).unwrap();
 
         assert_eq!(result.exported_count, 5);
-        assert!(dest.exists());
-        let content = std::fs::read_to_string(&dest).unwrap();
+        assert!(safe_dest.exists());
+        let content = std::fs::read_to_string(&safe_dest).unwrap();
         let lines: Vec<&str> = content.lines().collect();
         // Cronológico: lo más antiguo (04-10 09:00) primero tras la cabecera.
         assert!(lines[3].contains("2026-10-04T09:00:00+00:00"));
         assert!(content.contains("Syncify Log History Export"));
         assert!(content.contains("Auth failed"));
+    }
+
+    #[tokio::test]
+    async fn export_log_range_rejects_unconfined_traversal_extensions_dotfiles_and_protected_paths()
+    {
+        use crate::services::dialog_grants::DialogGrantState;
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        app.manage(DialogGrantState::default());
+        let grants = app.state::<DialogGrantState>();
+
+        let work_dir = tempfile::tempdir().unwrap();
+        let allowed_dir = work_dir.path().join("allowed");
+        let outside_dir = work_dir.path().join("outside");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        // 1. Out-of-root non-.txt nested path without grant
+        let case1_dest = outside_dir.join("nested").join("canary.conf");
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            case1_dest.to_string_lossy().to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Access denied"), "unexpected error: {err}");
+        assert!(!case1_dest.exists());
+        assert!(!outside_dir.join("nested").exists());
+
+        // 2. Out-of-root .txt path without grant
+        let outside_txt = outside_dir.join("unconfined.txt");
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            outside_txt.to_string_lossy().to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Access denied"), "unexpected error: {err}");
+        assert!(!outside_txt.exists());
+
+        // 3. '..' traversal path
+        let case2_dest = allowed_dir.join("..").join("outside").join("traversed.txt");
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            case2_dest.to_string_lossy().to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains(".."), "unexpected error: {err}");
+        assert!(!outside_dir.join("traversed.txt").exists());
+
+        // 4. Relative path
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            "relative/export.txt".to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("absolute"), "unexpected error: {err}");
+
+        // 5. Non-.txt extension even with a valid write grant
+        let granted_conf = outside_dir.join("not_allowed.conf");
+        let conf_grant = grants
+            .issue_file_grant(
+                &granted_conf,
+                crate::services::dialog_grants::DialogGrantOp::Write,
+            )
+            .unwrap();
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            conf_grant.path.clone(),
+            None,
+            None,
+            Some(conf_grant.grant_token),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("aren't allowed"), "unexpected error: {err}");
+        assert!(!granted_conf.exists());
+
+        // 6. Hidden dotfile even with a valid write grant
+        let hidden_txt = outside_dir.join(".hidden.txt");
+        let hidden_grant = grants
+            .issue_file_grant(
+                &hidden_txt,
+                crate::services::dialog_grants::DialogGrantOp::Write,
+            )
+            .unwrap();
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            hidden_grant.path.clone(),
+            None,
+            None,
+            Some(hidden_grant.grant_token),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("hidden"), "unexpected error: {err}");
+        assert!(!hidden_txt.exists());
+
+        // 7. Protected system folder
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            "/etc/syncify-export.txt".to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("protected system folder"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn export_log_range_rejects_symlink_targets() {
+        use crate::services::dialog_grants::{DialogGrantOp, DialogGrantState};
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        app.manage(DialogGrantState::default());
+        let grants = app.state::<DialogGrantState>();
+
+        let work_dir = tempfile::tempdir().unwrap();
+        let target_file = work_dir.path().join("target.txt");
+        std::fs::write(&target_file, "original-content").unwrap();
+
+        let symlink_path = work_dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target_file, &symlink_path).expect("create symlink");
+
+        // Without a grant
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            symlink_path.to_string_lossy().to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Access denied"), "unexpected error: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            "original-content"
+        );
+
+        // Even with a write grant for the symlink path, overwriting symlinks is blocked
+        let grant = grants
+            .issue_file_grant(&symlink_path, DialogGrantOp::Write)
+            .unwrap();
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            grant.path,
+            None,
+            None,
+            Some(grant.grant_token),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("symbolic links"), "unexpected error: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            "original-content"
+        );
+    }
+
+    #[tokio::test]
+    async fn export_log_range_allows_valid_txt_with_single_use_write_grant() {
+        use crate::services::dialog_grants::{DialogGrantOp, DialogGrantState};
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        app.manage(DialogGrantState::default());
+        let grants = app.state::<DialogGrantState>();
+
+        let work_dir = tempfile::tempdir().unwrap();
+        let dest = work_dir.path().join("custom-export.txt");
+        let grant = grants
+            .issue_file_grant(&dest, DialogGrantOp::Write)
+            .unwrap();
+
+        let result = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            grant.path.clone(),
+            None,
+            None,
+            Some(grant.grant_token.clone()),
+        )
+        .await
+        .expect("granted .txt export must succeed");
+
+        assert!(dest.exists());
+        let content = std::fs::read_to_string(&dest).unwrap();
+        assert!(content.contains("# Syncify Log History Export"));
+        assert!(result.path.ends_with("custom-export.txt"));
+
+        // Single-use grant cannot be reused
+        let reuse_err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            grant.path,
+            None,
+            None,
+            Some(grant.grant_token),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            reuse_err.contains("invalid or expired"),
+            "unexpected error: {reuse_err}"
+        );
+    }
+
+    #[test]
+    fn validate_safe_log_export_path_allows_default_base_txt_and_rejects_other_extensions() {
+        let base = tempfile::tempdir().unwrap();
+        let ok_path = base.path().join("nested").join("logs.txt");
+        let safe = validate_safe_log_export_path_with_bases(&ok_path, &[base.path().to_path_buf()])
+            .expect("valid .txt inside allowed base must succeed");
+        assert!(safe.parent().unwrap().exists());
+        assert_eq!(safe.file_name().unwrap(), "logs.txt");
+
+        let bad_ext = base.path().join("logs.log");
+        let err = validate_safe_log_export_path_with_bases(&bad_ext, &[base.path().to_path_buf()])
+            .unwrap_err();
+        assert!(err.contains("aren't allowed"), "unexpected error: {err}");
+
+        let no_ext = base.path().join("logs");
+        let err = validate_safe_log_export_path_with_bases(&no_ext, &[base.path().to_path_buf()])
+            .unwrap_err();
+        assert!(err.contains(".txt"), "unexpected error: {err}");
     }
 }
