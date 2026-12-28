@@ -46,7 +46,7 @@
       </PageHeader>
     </div>
 
-    <div class="flex-1 min-h-0 overflow-y-auto">
+    <ScrollRegion label="Dashboard content" class="flex-1 min-h-0 overflow-y-auto">
     <div class="page-body">
     <div class="w-full max-w-[1440px] flex flex-col gap-(--tp-gutter)">
       <!-- Persistent live regions for loading and error transitions (WCAG 4.1.3) -->
@@ -297,13 +297,13 @@
               </div>
 
               <!-- Continue listening -->
-              <div
+              <ScrollRegion
                 v-show="activeTab === 'continue'"
                 id="listening-panel-continue"
-                ref="continuePanel"
+                :ref="(inst) => setCarouselPanelRef('continue', inst)"
                 @scroll.passive="updateChevrons"
                 role="tabpanel"
-                aria-labelledby="listening-tab-continue"
+                labelled-by="listening-tab-continue"
                 class="tp-carousel"
                 data-testid="continue-listening"
               >
@@ -339,16 +339,16 @@
                   <p class="text-xs text-ink-2">Tracks you play show up here so you can pick up where you left off.</p>
                   <button type="button" class="tp-btn-secondary mt-1" @click="router.push('/library')">Go to Library</button>
                 </div>
-              </div>
+              </ScrollRegion>
 
               <!-- Most played tracks -->
-              <div
+              <ScrollRegion
                 v-show="activeTab === 'tracks'"
                 id="listening-panel-tracks"
-                ref="tracksPanel"
+                :ref="(inst) => setCarouselPanelRef('tracks', inst)"
                 @scroll.passive="updateChevrons"
                 role="tabpanel"
-                aria-labelledby="listening-tab-tracks"
+                labelled-by="listening-tab-tracks"
                 class="tp-carousel"
                 data-testid="top-tracks"
               >
@@ -384,16 +384,16 @@
                   <p class="text-sm font-medium text-ink">No plays counted yet</p>
                   <p class="text-xs text-ink-2">Plays of downloaded tracks are counted here; streaming plays are not.</p>
                 </div>
-              </div>
+              </ScrollRegion>
 
               <!-- Most played artists -->
-              <div
+              <ScrollRegion
                 v-show="activeTab === 'artists'"
                 id="listening-panel-artists"
-                ref="artistsPanel"
+                :ref="(inst) => setCarouselPanelRef('artists', inst)"
                 @scroll.passive="updateChevrons"
                 role="tabpanel"
-                aria-labelledby="listening-tab-artists"
+                labelled-by="listening-tab-artists"
                 class="tp-carousel"
                 data-testid="top-artists"
               >
@@ -429,7 +429,7 @@
                   <p class="text-sm font-medium text-ink">No artists played yet</p>
                   <p class="text-xs text-ink-2">Artists rank here once their downloaded tracks are played.</p>
                 </div>
-              </div>
+              </ScrollRegion>
             </section>
 
             <!-- Storage by format -->
@@ -712,7 +712,7 @@
       </template>
     </div>
     </div>
-    </div>
+    </ScrollRegion>
     <ContextMenu
       :open="!!dashboardMenu"
       :x="dashboardMenu?.x ?? 0"
@@ -731,6 +731,7 @@ import { formatClock } from '@/utils/clock'
 import { formatBytes } from '@/utils/downloadRow'
 import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
@@ -1160,6 +1161,15 @@ const tabRefs = new Map<ListeningTab, HTMLElement>()
 const continuePanel = ref<HTMLElement | null>(null)
 const tracksPanel = ref<HTMLElement | null>(null)
 const artistsPanel = ref<HTMLElement | null>(null)
+
+function setCarouselPanelRef(tab: ListeningTab, inst: unknown) {
+  const el = inst instanceof HTMLElement
+    ? inst
+    : (inst as { el?: HTMLElement | null } | null)?.el ?? null
+  if (tab === 'continue') continuePanel.value = el
+  else if (tab === 'tracks') tracksPanel.value = el
+  else artistsPanel.value = el
+}
 
 function setTabRef(id: ListeningTab, el: Element | ComponentPublicInstance | null) {
   if (el instanceof HTMLElement) tabRefs.set(id, el)

@@ -191,8 +191,9 @@
 
     <!-- Logs Console Output -->
     <div class="page-body flex-1 min-h-0 flex flex-col">
-    <div
-      ref="logContainerRef"
+    <ScrollRegion
+      :ref="setLogContainerRef"
+      label="System logs"
       @scroll="handleScroll"
       class="flex-1 min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface font-mono text-sm"
     >
@@ -266,15 +267,16 @@
           </div>
 
           <!-- Expanded Payload Details Viewer -->
-          <div 
+          <ScrollRegion
             v-if="expandedLogs.has(log.id) && log.details"
+            label="Log payload details"
             class="mt-2 ml-20 p-2.5 rounded bg-lowest border border-line text-xs text-ok overflow-x-auto"
           >
             <pre>{{ JSON.stringify(log.details, null, 2) }}</pre>
-          </div>
+          </ScrollRegion>
         </div>
       </div>
-    </div>
+    </ScrollRegion>
     </div>
   </div>
 </template>
@@ -286,6 +288,7 @@ import { exportDiagnosticReport } from '@/utils/diagnosticReport'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, type EnrichmentStatus } from '../api/library'
@@ -336,6 +339,12 @@ const levelTabs = computed<FilterOption[]>(() => {
 })
 const autoScroll = ref(true)
 const logContainerRef = ref<HTMLElement | null>(null)
+
+function setLogContainerRef(inst: unknown) {
+  logContainerRef.value = inst instanceof HTMLElement
+    ? inst
+    : (inst as { el?: HTMLElement | null } | null)?.el ?? null
+}
 const enrichmentStatus = ref<EnrichmentStatus | null>(null)
 const loggingStatus = ref<LoggingStatus | null>(null)
 const expandedLogs = ref<Set<string>>(new Set())

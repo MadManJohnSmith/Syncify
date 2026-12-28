@@ -48,6 +48,7 @@ import type {
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -676,7 +677,7 @@ onUnmounted(() => {
           </ul>
         </div>
 
-        <div class="overflow-x-auto">
+        <ScrollRegion label="Duplicate tracks comparison table" class="overflow-x-auto">
           <table class="w-full text-sm">
             <thead class="text-left text-xs uppercase tracking-wide text-ink-2">
               <tr>
@@ -731,7 +732,7 @@ onUnmounted(() => {
               </tr>
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
 
         <div class="px-5 py-4 border-t border-line space-y-3">
           <div class="flex flex-wrap items-center gap-2">
