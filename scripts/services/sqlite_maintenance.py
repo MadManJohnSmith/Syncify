@@ -40,7 +40,7 @@ DEFAULT_DB_CANDIDATES: list[str] = [
 
 
 def _resolve_candidate(path: str) -> str:
-    return os.path.abspath(os.path.expanduser(path))
+    return str(Path(path).expanduser().resolve())
 
 
 def _sqlite_uri(db_path: str, query: str) -> str:

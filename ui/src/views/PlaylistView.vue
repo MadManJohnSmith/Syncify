@@ -3844,6 +3844,7 @@ async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
   isSortingPlaylist.value = true
   try {
     if (!(await ensureConflictModeBeforeEdit(playlist))) return
+    if (selectedPlaylist.value?.id !== playlist.id) return
     let direction: PlaylistTrackSortDirection = 'asc'
     if (sortBy !== 'shuffle') {
       if (activeTrackSort.value?.by === sortBy && activeTrackSort.value.direction === 'asc') {
