@@ -1446,6 +1446,7 @@ fn main() {
             commands::pin_lyrics_version,
             commands::unpin_lyrics_version,
             commands::get_lyrics_stats,
+            commands::get_lyrics_quality_report,
             commands::save_lyrics,
             commands::import_lyrics_file,
             commands::probe_track_lyrics,

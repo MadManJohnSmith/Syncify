@@ -1125,3 +1125,377 @@ pub async fn fetch_unified_lyrics_stats(db: &SqlitePool) -> Result<UnifiedLyrics
         .await
         .map_err(|e| e.to_string())
 }
+
+// ==============================================
+// LYRICS QUALITY REPORT (SINGLE-PASS RUST SCAN)
+// ==============================================
+
+/// Track IDs flagged with lyrics quality issues across the full unified store
+/// (`lyrics_versions` ∪ `lyrics`), without a 5,000-row cap or lyric body IPC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricsQualityReport {
+    pub invalid_timestamp_track_ids: Vec<i64>,
+    pub missing_timestamp_track_ids: Vec<i64>,
+    pub not_embedded_track_ids: Vec<i64>,
+}
+
+/// Classification of a single LRC payload matching `TIMESTAMP_RE`, `parseLrc`,
+/// and `analyzeLrc` in `ui/src/views/LyricsView.vue`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LrcQualityIssues {
+    pub invalid_timestamps: bool,
+    pub missing_timestamps: bool,
+}
+
+/// Parses one `[mm:ss]`, `[mm:ss.xxx]`, or `[mm:ss:xxx]` timestamp starting at
+/// `bytes[start]` (which must be `b'['`). Returns `(milliseconds, end_index)`
+/// matching JS `TIMESTAMP_RE = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g`.
+fn parse_lrc_timestamp_at(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
+    let len = bytes.len();
+    let mut pos = start + 1;
+
+    // 1..=3 minute digits
+    let mm_start = pos;
+    let mut mm: u64 = 0;
+    while pos < len && pos - mm_start < 3 && bytes[pos].is_ascii_digit() {
+        mm = mm * 10 + u64::from(bytes[pos] - b'0');
+        pos += 1;
+    }
+    if pos == mm_start || pos >= len || bytes[pos] != b':' {
+        return None;
+    }
+    pos += 1; // consume ':'
+
+    // Exactly 2 second digits
+    if pos + 2 > len || !bytes[pos].is_ascii_digit() || !bytes[pos + 1].is_ascii_digit() {
+        return None;
+    }
+    let ss = u64::from(bytes[pos] - b'0') * 10 + u64::from(bytes[pos + 1] - b'0');
+    pos += 2;
+
+    if pos >= len {
+        return None;
+    }
+
+    let frac_ms = if bytes[pos] == b']' {
+        0
+    } else if bytes[pos] == b'.' || bytes[pos] == b':' {
+        pos += 1; // consume '.' or ':'
+        let frac_start = pos;
+        let mut frac_val: u64 = 0;
+        while pos < len && pos - frac_start < 3 && bytes[pos].is_ascii_digit() {
+            frac_val = frac_val * 10 + u64::from(bytes[pos] - b'0');
+            pos += 1;
+        }
+        let frac_digits = pos - frac_start;
+        if frac_digits == 0 || pos >= len || bytes[pos] != b']' {
+            return None;
+        }
+        match frac_digits {
+            1 => frac_val * 100,
+            2 => frac_val * 10,
+            _ => frac_val,
+        }
+    } else {
+        return None;
+    };
+
+    // Consume closing ']'
+    let end = pos + 1;
+    let total_ms = mm * 60_000 + ss * 1_000 + frac_ms;
+    Some((total_ms, end))
+}
+
+/// Single-pass, zero-allocation LRC timestamp validator with exact parity to
+/// `analyzeLrc` and `parseLrc` in `LyricsView.vue`:
+/// - `invalid_timestamps`: true when any line containing `[` followed by an
+///   ASCII digit has no valid `[mm:ss]` / `[mm:ss.xxx]` timestamp, or when
+///   timestamps go backwards across lines (with multiple timestamps on a single
+///   line evaluated in ascending order, matching `parseLrc(line)`).
+/// - `missing_timestamps`: true when the entire LRC payload contains zero valid
+///   timestamps.
+pub fn classify_lrc_quality(content: &str) -> LrcQualityIssues {
+    let mut invalid_timestamps = false;
+    let mut has_any_valid_timestamp = false;
+    let mut prev_ms: Option<u64> = None;
+
+    for raw_line in content.split('\n') {
+        let bytes = raw_line.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+        let mut has_bracket_digit = false;
+        let mut line_min_ms: Option<u64> = None;
+        let mut line_max_ms: Option<u64> = None;
+
+        while i < len {
+            if bytes[i] == b'[' && i + 1 < len && bytes[i + 1].is_ascii_digit() {
+                has_bracket_digit = true;
+                if let Some((ms, end)) = parse_lrc_timestamp_at(bytes, i) {
+                    line_min_ms = Some(line_min_ms.map_or(ms, |cur| cur.min(ms)));
+                    line_max_ms = Some(line_max_ms.map_or(ms, |cur| cur.max(ms)));
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+
+        if !has_bracket_digit {
+            continue;
+        }
+
+        match (line_min_ms, line_max_ms) {
+            (Some(min_ms), Some(max_ms)) => {
+                has_any_valid_timestamp = true;
+                if let Some(prev) = prev_ms {
+                    if min_ms < prev {
+                        invalid_timestamps = true;
+                    } else {
+                        prev_ms = Some(max_ms);
+                    }
+                } else {
+                    prev_ms = Some(max_ms);
+                }
+            }
+            _ => {
+                invalid_timestamps = true;
+            }
+        }
+
+        if invalid_timestamps && has_any_valid_timestamp {
+            break;
+        }
+    }
+
+    LrcQualityIssues {
+        invalid_timestamps,
+        missing_timestamps: !has_any_valid_timestamp,
+    }
+}
+
+const QUALITY_SCAN_BATCH_SIZE: usize = 512;
+
+fn classify_lrc_batch(batch: Vec<(i64, String)>) -> (Vec<i64>, Vec<i64>) {
+    let mut invalid = Vec::new();
+    let mut missing = Vec::new();
+    for (track_id, content) in batch {
+        let issues = classify_lrc_quality(&content);
+        if issues.invalid_timestamps {
+            invalid.push(track_id);
+        }
+        if issues.missing_timestamps {
+            missing.push(track_id);
+        }
+    }
+    (invalid, missing)
+}
+
+/// Computes library-wide lyrics quality issue track IDs across the full union
+/// of `lyrics_versions` and legacy `lyrics`:
+/// - `not_embedded_track_ids` directly in SQLite (joined with `tracks` where
+///   `download_status = 'downloaded'`).
+/// - `invalid_timestamp_track_ids` and `missing_timestamp_track_ids` by
+///   streaming LRC rows in bounded batches and classifying them inside
+///   `tokio::task::spawn_blocking` so concurrent IPC commands stay responsive.
+pub async fn compute_lyrics_quality_report(db: &SqlitePool) -> Result<LyricsQualityReport, String> {
+    use futures_util::TryStreamExt;
+    use std::collections::BTreeSet;
+
+    let not_embedded_rows: Vec<(i64,)> = sqlx::query_as(
+        "SELECT DISTINCT c.track_id \
+         FROM ( \
+             SELECT track_id, embedded_in_file FROM lyrics_versions \
+             UNION ALL \
+             SELECT track_id, COALESCE(embedded_in_file, 0) AS embedded_in_file FROM lyrics \
+         ) c \
+         INNER JOIN tracks t ON t.id = c.track_id \
+         WHERE c.embedded_in_file = 0 \
+           AND EXISTS ( \
+               SELECT 1 FROM downloads d \
+               WHERE d.track_id = t.id \
+                 AND d.file_path IS NOT NULL \
+                 AND d.missing_since IS NULL \
+           ) \
+         ORDER BY c.track_id",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("lyrics quality not-embedded query failed: {e}"))?;
+
+    let not_embedded_track_ids: Vec<i64> = not_embedded_rows.into_iter().map(|(id,)| id).collect();
+
+    let mut invalid_set = BTreeSet::new();
+    let mut missing_set = BTreeSet::new();
+
+    let mut stream = sqlx::query_as::<_, (i64, String)>(
+        "SELECT track_id, COALESCE(content, '') AS content \
+         FROM lyrics_versions \
+         WHERE format = 'lrc' \
+         UNION ALL \
+         SELECT track_id, COALESCE(content, '') AS content \
+         FROM lyrics \
+         WHERE LOWER(TRIM(format)) = 'lrc'",
+    )
+    .fetch(db);
+
+    let mut batch: Vec<(i64, String)> = Vec::with_capacity(QUALITY_SCAN_BATCH_SIZE);
+    while let Some((track_id, content)) = stream
+        .try_next()
+        .await
+        .map_err(|e| format!("lyrics quality LRC stream failed: {e}"))?
+    {
+        if invalid_set.contains(&track_id) && missing_set.contains(&track_id) {
+            continue;
+        }
+        batch.push((track_id, content));
+        if batch.len() >= QUALITY_SCAN_BATCH_SIZE {
+            let chunk = std::mem::replace(&mut batch, Vec::with_capacity(QUALITY_SCAN_BATCH_SIZE));
+            let (inv, miss) = tokio::task::spawn_blocking(move || classify_lrc_batch(chunk))
+                .await
+                .map_err(|e| format!("lyrics quality scan task failed: {e}"))?;
+            invalid_set.extend(inv);
+            missing_set.extend(miss);
+        }
+    }
+
+    if !batch.is_empty() {
+        let (inv, miss) = tokio::task::spawn_blocking(move || classify_lrc_batch(batch))
+            .await
+            .map_err(|e| format!("lyrics quality scan task failed: {e}"))?;
+        invalid_set.extend(inv);
+        missing_set.extend(miss);
+    }
+
+    Ok(LyricsQualityReport {
+        invalid_timestamp_track_ids: invalid_set.into_iter().collect(),
+        missing_timestamp_track_ids: missing_set.into_iter().collect(),
+        not_embedded_track_ids,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_lrc_quality, LrcQualityIssues};
+
+    #[test]
+    fn valid_lrc_single_and_multi_timestamps() {
+        let lrc = "\
+[ar:Artist Name]
+[ti:Track Title]
+[Chorus]
+[00:00.00]Intro
+[00:05.5]Half second (1 digit)
+[00:05.50]Equal timestamp is valid
+[00:10:250]Colon ms separator (3 digits)
+[00:12]No fractional part
+[00:15.00][00:20.00]Multi-timestamp ascending
+[120:59.999]Three-digit minutes";
+
+        assert_eq!(
+            classify_lrc_quality(lrc),
+            LrcQualityIssues {
+                invalid_timestamps: false,
+                missing_timestamps: false,
+            }
+        );
+    }
+
+    #[test]
+    fn multi_timestamp_line_sorted_ascending_matches_parse_lrc() {
+        // On a single line, `parseLrc(line)` sorts timestamps ascending before
+        // `analyzeLrc` checks monotonicity against `prev`.
+        let valid_same_line = "[00:05.00]First\n[00:20.00][00:10.00]Chorus";
+        assert_eq!(
+            classify_lrc_quality(valid_same_line),
+            LrcQualityIssues {
+                invalid_timestamps: false,
+                missing_timestamps: false,
+            }
+        );
+
+        // If the smallest timestamp on the line is earlier than the previous
+        // line's max timestamp, it is non-monotonic.
+        let backward_multi = "[00:15.00]First\n[00:20.00][00:10.00]Chorus";
+        assert_eq!(
+            classify_lrc_quality(backward_multi),
+            LrcQualityIssues {
+                invalid_timestamps: true,
+                missing_timestamps: false,
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_brackets_flagged_as_invalid() {
+        for sample in [
+            "[12:3]Single digit second",
+            "[1234:00]Four digit minute",
+            "[00:01.1234]Four digit fraction",
+            "[00:01.]Trailing dot without digits",
+            "[1abc]Unclosed or garbage digit bracket",
+            "[00:01.00]Ok line\n[0:5]Malformed second line",
+        ] {
+            let res = classify_lrc_quality(sample);
+            assert!(
+                res.invalid_timestamps,
+                "expected invalid_timestamps for sample: {sample:?}"
+            );
+        }
+
+        // Only malformed line -> both invalid AND missing valid timestamps.
+        assert_eq!(
+            classify_lrc_quality("[12:3]Broken only"),
+            LrcQualityIssues {
+                invalid_timestamps: true,
+                missing_timestamps: true,
+            }
+        );
+
+        // A line with a malformed bracket AND a valid timestamp is valid
+        // because `parseLrc(line).length > 0`.
+        assert_eq!(
+            classify_lrc_quality("[1abc [00:05.00]Recovered"),
+            LrcQualityIssues {
+                invalid_timestamps: false,
+                missing_timestamps: false,
+            }
+        );
+    }
+
+    #[test]
+    fn backward_timestamps_across_lines_flagged_as_invalid() {
+        let lrc = "[00:10.00]Line one\r\n[00:09.99]Line two goes back\r\n[00:20.00]Line three";
+        assert_eq!(
+            classify_lrc_quality(lrc),
+            LrcQualityIssues {
+                invalid_timestamps: true,
+                missing_timestamps: false,
+            }
+        );
+    }
+
+    #[test]
+    fn plain_text_marked_as_lrc_is_missing_not_invalid() {
+        let plain = "[Verse 1]\nHello world\nNo timestamps here";
+        assert_eq!(
+            classify_lrc_quality(plain),
+            LrcQualityIssues {
+                invalid_timestamps: false,
+                missing_timestamps: true,
+            }
+        );
+    }
+
+    #[test]
+    fn empty_and_whitespace_content_is_missing_not_invalid() {
+        for empty in ["", "   \n\r\n\t  "] {
+            assert_eq!(
+                classify_lrc_quality(empty),
+                LrcQualityIssues {
+                    invalid_timestamps: false,
+                    missing_timestamps: true,
+                }
+            );
+        }
+    }
+}
