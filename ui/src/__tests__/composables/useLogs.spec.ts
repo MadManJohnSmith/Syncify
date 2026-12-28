@@ -3,8 +3,7 @@
  * Tests singleton persistence, IPC buffer integration, background event listeners, and export/copy functions.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { describe, it, expect, beforeEach } from 'vitest'
 import {
   useLogs,
   resetLogs,
@@ -158,10 +157,12 @@ describe('useLogs Composable', () => {
     expect(logs.value.filter(l => l.id === 'hist-abc').length).toBe(1)
   })
 
-  it('R15: exports the history via the native dialog (path only) and export_log_range', async () => {
+  it('R15: exports the history via backend pick_save_file_path grant and export_log_range', async () => {
     const exported: Array<{ command: string; args: Record<string, unknown> | undefined }> = []
-    vi.mocked(saveDialog).mockResolvedValueOnce('/tmp/syncify-history.txt')
     mockInvoke((command, args) => {
+      if (command === 'pick_save_file_path') {
+        return { path: '/tmp/syncify-history.txt', grantToken: 'grant-token-123' }
+      }
       if (command === 'export_log_range') {
         exported.push({ command, args })
         return { path: '/tmp/syncify-history.txt', exportedCount: 3 }
@@ -174,8 +175,25 @@ describe('useLogs Composable', () => {
     expect(ok).toBe(true)
     expect(exported).toHaveLength(1)
     expect(exported[0].args?.destPath).toBe('/tmp/syncify-history.txt')
+    expect(exported[0].args?.grantToken).toBe('grant-token-123')
     expect(exported[0].args?.level).toBe('warn')
     expect(exported[0].args?.from).toBe('2026-10-04')
+  })
+
+  it('R15: returns false without invoking export_log_range when save dialog is cancelled', async () => {
+    const invoked: string[] = []
+    mockInvoke((command) => {
+      invoked.push(command)
+      if (command === 'pick_save_file_path') {
+        return null
+      }
+      return null
+    })
+
+    const { exportLogHistory } = useLogs()
+    const ok = await exportLogHistory({ from: '2026-10-04' })
+    expect(ok).toBe(false)
+    expect(invoked).toEqual(['pick_save_file_path'])
   })
 
   it('redacts signed URL parameters and provider cookies before sessionStorage persistence', () => {
