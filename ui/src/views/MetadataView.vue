@@ -1214,41 +1214,38 @@
         </div>
 
         <!-- Diff table -->
-        <table v-else-if="comparisonRows.length > 0" class="w-full text-sm">
-          <thead class="bg-elevated sticky top-0">
-            <tr>
-              <th class="px-4 py-3 text-left font-medium text-ink-2">Field</th>
-              <th class="px-4 py-3 text-left font-medium text-ink-2">Database (editable)</th>
-              <th class="px-4 py-3 text-left font-medium text-ink-2">File Tags ({{ comparisonFileTags?.file_format?.toUpperCase() || 'file' }})</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-line">
-            <tr
-              v-for="row in comparisonRows"
-              :key="row.field"
-              :class="['hover:bg-elevated cursor-pointer', row.differs ? 'bg-warn/5' : '']"
-              @click="adoptComparisonValue(row)"
+        <DataTable
+          v-else-if="comparisonRows.length > 0"
+          class="text-sm"
+          caption="Database and file tag comparison"
+          :columns="comparisonColumns"
+          :rows="comparisonRows"
+          :row-key="(row) => row.field"
+          sticky-header
+          thead-class="bg-elevated"
+          header-cell-class="px-4 py-3 font-medium text-ink-2"
+          tbody-class="divide-y divide-line"
+          :row-class="(row) => ['hover:bg-elevated cursor-pointer', row.differs ? 'bg-warn/5' : '']"
+          @row-click="(row) => adoptComparisonValue(row)"
+        >
+          <template #cell-field="{ row }">
+            <button
+              type="button"
+              class="w-full text-left font-medium text-ink hover:text-accent-ink appearance-none bg-transparent border-0 p-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded"
+              :aria-label="`Adopt file value for ${row.field}`"
+              @click.stop="adoptComparisonValue(row)"
             >
-              <td class="px-4 py-3 font-medium text-ink">
-                <button
-                  type="button"
-                  class="w-full text-left font-medium text-ink hover:text-accent-ink appearance-none bg-transparent border-0 p-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded"
-                  :aria-label="`Adopt file value for ${row.field}`"
-                  @click.stop="adoptComparisonValue(row)"
-                >
-                  {{ row.field }}
-                </button>
-              </td>
-              <td :class="['px-4 py-3', row.differs ? 'text-ink font-medium' : 'text-ink-2']">
-                {{ row.dbDisplay || '—' }}
-                <AppBadge v-if="row.adoptedFromFile" tone="accent" class="ml-2">from file</AppBadge>
-              </td>
-              <td :class="['px-4 py-3', row.differs ? 'text-warn font-medium' : 'text-ink-2']">
-                {{ row.fileDisplay || '—' }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              {{ row.field }}
+            </button>
+          </template>
+          <template #cell-db="{ row }">
+            {{ row.dbDisplay || '—' }}
+            <AppBadge v-if="row.adoptedFromFile" tone="accent" class="ml-2">from file</AppBadge>
+          </template>
+          <template #cell-file="{ row }">
+            {{ row.fileDisplay || '—' }}
+          </template>
+        </DataTable>
 
         <p v-else class="py-12 text-center text-sm text-ink-2 italic">
           Select a track to compare its sources.
@@ -1540,6 +1537,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
@@ -3830,6 +3828,22 @@ function firstTag(key: string): string {
   }
   return ''
 }
+
+const comparisonColumns = computed<DataTableColumn<ComparisonRow>[]>(() => [
+  { key: 'field', label: 'Field', align: 'left', cellClass: 'px-4 py-3 font-medium text-ink' },
+  {
+    key: 'db',
+    label: 'Database (editable)',
+    align: 'left',
+    cellClass: (row) => (row.differs ? 'px-4 py-3 text-ink font-medium' : 'px-4 py-3 text-ink-2'),
+  },
+  {
+    key: 'file',
+    label: `File Tags (${comparisonFileTags.value?.file_format?.toUpperCase() || 'file'})`,
+    align: 'left',
+    cellClass: (row) => (row.differs ? 'px-4 py-3 text-warn font-medium' : 'px-4 py-3 text-ink-2'),
+  },
+])
 
 const comparisonRows = computed<ComparisonRow[]>(() => {
   if (!comparisonFileTags.value || !currentTrack.value) return []
