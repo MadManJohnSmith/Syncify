@@ -1,8 +1,6 @@
 {
   "/accounts": {},
-  "/dashboard": {
-    "scrollable-region-focusable": 1
-  },
+  "/dashboard": {},
   "/downloads": {},
   "/favorites": {},
   "/library": {},

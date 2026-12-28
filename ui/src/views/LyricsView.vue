@@ -647,11 +647,11 @@
           </div>
           
           <!-- Unsynced Lyrics Display -->
-          <div v-else class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
+          <ScrollRegion v-else label="Unsynced lyrics" class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
             <div class="max-w-2xl mx-auto">
               <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" dir="auto" class="text-lg text-ink-2 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
             </div>
-          </div>
+          </ScrollRegion>
           
           <!-- Playback Controls (for synced lyrics) -->
           <div v-if="currentTrack?.lyricsStatus === 'synced'" class="shrink-0 px-6 py-4 border-t border-line bg-elevated">
@@ -1397,6 +1397,7 @@ import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'

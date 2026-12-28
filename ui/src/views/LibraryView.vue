@@ -632,11 +632,11 @@
           <strong>{{ bulkDialog.preview.eligible }}</strong> of
           <strong>{{ bulkDialog.preview.total }}</strong> selected tracks are eligible.
         </p>
-        <ul v-if="bulkDialog.preview.omissions.length" class="max-h-40 space-y-1 overflow-y-auto text-xs text-ink-2">
+        <ScrollRegion v-if="bulkDialog.preview.omissions.length" as="ul" label="Omitted tracks" class="max-h-40 space-y-1 overflow-y-auto text-xs text-ink-2">
           <li v-for="omission in bulkDialog.preview.omissions" :key="omission.reason">
             {{ omission.count }} · {{ omission.message }}
           </li>
-        </ul>
+        </ScrollRegion>
         <p class="form-hint">
           The server re-checks the selection when it runs. If sync changed the library, the summary is recalculated.
         </p>
@@ -724,13 +724,13 @@
             <strong>{{ metadataEditPreview.total }}</strong> selected tracks are eligible.
           </p>
           <div v-if="metadataEditPreview.omissions.length" class="space-y-1" data-testid="metadata-edit-omissions">
-            <p class="text-xs font-semibold text-ink">Omitted tracks</p>
-            <ul class="text-xs text-ink-2 space-y-1 max-h-40 overflow-y-auto">
+            <p id="metadata-edit-omissions-heading" class="text-xs font-semibold text-ink">Omitted tracks</p>
+            <ScrollRegion as="ul" labelled-by="metadata-edit-omissions-heading" class="text-xs text-ink-2 space-y-1 max-h-40 overflow-y-auto">
               <li v-for="omission in metadataEditPreview.omissions" :key="omission.reason" class="flex items-start justify-between gap-3" :data-testid="`metadata-edit-omission-${omission.reason}`">
                 <span>{{ omission.message }}</span>
                 <span class="shrink-0 font-mono text-[10px] text-ink-2">{{ omission.count }} · {{ omission.reason }}</span>
               </li>
-            </ul>
+            </ScrollRegion>
             <p class="form-hint">Each omitted track stays untouched; the count and the reason come from the server-side classification.</p>
           </div>
           <p v-else class="text-xs text-ink-2">No tracks omitted.</p>
@@ -758,20 +758,20 @@
             The library changed while previewing; the summary was recalculated.
           </p>
           <div v-if="metadataEditSummary.errors.length" class="space-y-1" data-testid="metadata-edit-summary-errors">
-            <p class="text-xs font-semibold text-ink">Block errors</p>
-            <ul class="text-xs text-error space-y-1 max-h-32 overflow-y-auto">
+            <p id="metadata-edit-summary-errors-heading" class="text-xs font-semibold text-ink">Block errors</p>
+            <ScrollRegion as="ul" labelled-by="metadata-edit-summary-errors-heading" class="text-xs text-error space-y-1 max-h-32 overflow-y-auto">
               <li class="select-text" v-for="error in metadataEditSummary.errors" :key="`${error.block}-${error.message}`">
                 Block {{ error.block }}: {{ error.message }} ({{ error.tracks }} tracks)
               </li>
-            </ul>
+            </ScrollRegion>
           </div>
           <div v-if="metadataEditSummary.omissions.length" class="space-y-1" data-testid="metadata-edit-summary-omissions">
-            <p class="text-xs font-semibold text-ink">Omitted after the run</p>
-            <ul class="text-xs text-ink-2 space-y-1 max-h-32 overflow-y-auto">
+            <p id="metadata-edit-summary-omissions-heading" class="text-xs font-semibold text-ink">Omitted after the run</p>
+            <ScrollRegion as="ul" labelled-by="metadata-edit-summary-omissions-heading" class="text-xs text-ink-2 space-y-1 max-h-32 overflow-y-auto">
               <li v-for="omission in metadataEditSummary.omissions" :key="omission.reason" :data-testid="`metadata-edit-summary-omission-${omission.reason}`">
                 {{ omission.count }} · {{ omission.message }} <span class="font-mono text-[10px]">({{ omission.reason }})</span>
               </li>
-            </ul>
+            </ScrollRegion>
           </div>
         </template>
 
@@ -1732,6 +1732,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
