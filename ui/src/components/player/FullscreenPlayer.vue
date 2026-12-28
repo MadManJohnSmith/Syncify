@@ -166,7 +166,7 @@
         </header>
 
         <!-- Main stage -->
-        <main
+        <div
           class="now-playing-stage relative z-10 flex-1 min-h-0"
           :class="{ 'now-playing-stage--booklet': activeTab === 'booklet' }"
         >
@@ -811,7 +811,7 @@
               @action="refreshLyrics"
             />
           </section>
-        </main>
+        </div>
 
         <!-- Floating bottom playback dock -->
         <footer class="now-playing-dock fixed z-20 pointer-events-none flex">
