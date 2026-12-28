@@ -60,8 +60,11 @@
               data-testid="user-reports-bug-message"
               rows="4"
               :disabled="submitting"
+              aria-required="true"
+              :aria-invalid="bugMessageField.ariaInvalid.value"
+              :aria-describedby="bugMessageField.describedBy.value"
               placeholder="Describe the bug you found..."
-              class="form-field"
+              :class="['form-field', { 'border-error': bugMessageField.isInvalid.value }]"
             ></textarea>
           </div>
 
@@ -125,8 +128,11 @@
               data-testid="user-reports-feedback-message"
               rows="4"
               :disabled="submitting"
+              aria-required="true"
+              :aria-invalid="feedbackMessageField.ariaInvalid.value"
+              :aria-describedby="feedbackMessageField.describedBy.value"
               placeholder="What should Syncify do better?"
-              class="form-field"
+              :class="['form-field', { 'border-error': feedbackMessageField.isInvalid.value }]"
             ></textarea>
           </div>
         </template>
@@ -138,10 +144,12 @@
         </p>
 
         <!-- Validation / submit error -->
-        <p v-if="error" data-testid="user-reports-error" role="alert" class="flex items-start gap-2 text-sm text-error">
-          <AppIcon :name="ICONS.status.error" size="sm" class="mt-0.5 shrink-0" />
-          <span class="select-text">{{ error }}</span>
-        </p>
+        <div aria-live="assertive" aria-atomic="true">
+          <p v-if="error" id="user-reports-error" data-testid="user-reports-error" role="alert" class="flex items-start gap-2 text-sm text-error">
+            <AppIcon :name="ICONS.status.error" size="sm" class="mt-0.5 shrink-0" />
+            <span class="select-text">{{ error }}</span>
+          </p>
+        </div>
       </template>
       </div>
     </div>
@@ -190,6 +198,7 @@ import { toolsApi, type UserReportInput } from '@/api/tools'
 import { useToast } from '@/composables/useToast'
 import { formatActionError } from '@/composables/useActionError'
 import { useTablist } from '@/composables/useTablist'
+import { useFieldError } from '@/composables/useFieldError'
 
 const props = defineProps<{
   /** Whether the modal is visible. */
@@ -221,6 +230,15 @@ const submitting = ref(false)
 const error = ref('')
 const savedPath = ref('')
 const savedKind = ref<'bug_report' | 'feedback'>('bug_report')
+
+const bugMessageField = useFieldError({
+  errorId: 'user-reports-error',
+  error: () => (mode.value === 'bug' ? error.value : ''),
+})
+const feedbackMessageField = useFieldError({
+  errorId: 'user-reports-error',
+  error: () => (mode.value === 'feedback' ? error.value : ''),
+})
 
 const submitLabel = computed(() => (mode.value === 'bug' ? 'Submit report' : 'Send feedback'))
 const savedTitle = computed(() => (savedKind.value === 'bug_report' ? 'Bug report saved' : 'Feedback saved'))
