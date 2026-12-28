@@ -1383,7 +1383,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
-import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
@@ -1496,7 +1496,6 @@ const playbackPosition = computed(() => (isSelectedPlaying.value ? player.positi
 const tracks = ref<LibraryTrack[]>([])
 const route = useRoute()
 const currentLyrics = ref<Lyrics | null>(null)
-const allLyrics = ref<Lyrics[]>([])
 const lyricsStats = ref({
   total_tracks: 0,
   with_lyrics: 0,
@@ -1682,6 +1681,15 @@ watch(trackListRef, (element, _, onCleanup) => {
 watch([searchQuery, filterType], () => {
   if (trackListRef.value) trackListRef.value.scrollTop = 0
   trackScrollTop.value = 0
+})
+
+watch(filterType, (val) => {
+  if (
+    (val === 'invalid-ts' || val === 'missing-ts' || val === 'not-embedded')
+    && !qualityReportLoaded
+  ) {
+    void loadQualityReport()
+  }
 })
 
 // A refreshed/filter-dependent list may become shorter while scrolled near its end.
@@ -2005,14 +2013,19 @@ async function loadLyricsStats() {
   }
 }
 
-async function loadAllLyrics(): Promise<Lyrics[]> {
+async function loadQualityReport(): Promise<void> {
   try {
-    allLyrics.value = await lyricsApi.getAllLyrics({ limit: 5000 })
+    const report = await lyricsApi.getLyricsQualityReport()
+    invalidTimestampTrackIds.value = new Set(report.invalid_timestamp_track_ids)
+    missingTimestampTrackIds.value = new Set(report.missing_timestamp_track_ids)
+    notEmbeddedTrackIds.value = new Set(report.not_embedded_track_ids)
+    qualityReportLoaded = true
   } catch (err) {
-    console.error('Failed to load all lyrics:', err)
-    allLyrics.value = []
+    console.error('Failed to load lyrics quality report:', err)
+    invalidTimestampTrackIds.value = new Set()
+    missingTimestampTrackIds.value = new Set()
+    notEmbeddedTrackIds.value = new Set()
   }
-  return allLyrics.value
 }
 
 /** Tracks already probed on disk this session (avoids re-reading files). */
@@ -3121,40 +3134,16 @@ async function exportSelectedLyrics(fmt: 'lrc' | 'txt' | 'ttml') {
 
 const isReportLoading = ref(false)
 const isRunningAction = ref(false)
+let qualityReportLoaded = false
 
-const invalidTimestampTrackIds = computed(() => {
-  const ids = new Set<number>()
-  for (const lyr of allLyrics.value) {
-    if (lyr.format !== 'lrc') continue
-    const analysis = analyzeLrc(lyr.content)
-    if (!analysis.valid) ids.add(lyr.track_id)
-  }
-  return ids
-})
-
-const missingTimestampTrackIds = computed(() => {
-  const ids = new Set<number>()
-  for (const lyr of allLyrics.value) {
-    if (lyr.format !== 'lrc') continue
-    if (parseLrc(lyr.content).length === 0) ids.add(lyr.track_id)
-  }
-  return ids
-})
-
-const notEmbeddedTrackIds = computed(() => {
-  const ids = new Set<number>()
-  const downloaded = new Map(tracks.value.map(t => [t.id, t.download_status === 'downloaded']))
-  for (const lyr of allLyrics.value) {
-    if (lyr.embedded_in_file) continue
-    if (downloaded.get(lyr.track_id)) ids.add(lyr.track_id)
-  }
-  return ids
-})
+const invalidTimestampTrackIds = shallowRef<Set<number>>(new Set())
+const missingTimestampTrackIds = shallowRef<Set<number>>(new Set())
+const notEmbeddedTrackIds = shallowRef<Set<number>>(new Set())
 
 async function openQualityReport() {
   showQualityReport.value = true
   isReportLoading.value = true
-  await Promise.all([loadAllLyrics(), loadLyricsStats()])
+  await Promise.all([loadQualityReport(), loadLyricsStats()])
   isReportLoading.value = false
 }
 
@@ -3233,7 +3222,7 @@ async function embedAllEligible(cap = 100) {
   try {
     const targets = [...notEmbeddedTrackIds.value].slice(0, cap)
     const res = await lyricsApi.batchEmbedLyrics(targets)
-    await loadAllLyrics()
+    await loadQualityReport()
     await loadLyricsStats()
     notify(`Embed: ${res.embedded} ok, ${res.failed} failed`, res.embedded > 0 ? 'success' : 'info')
   } catch (err) {
@@ -3250,7 +3239,7 @@ async function autoFixAll() {
     const fetched = await lyricsApi.fetchMissingLyrics(50)
     await refreshTracks()
     const upgraded = await runUpgradeUnsyncedQuiet(50)
-    await loadAllLyrics()
+    await loadQualityReport()
     await loadLyricsStats()
     if (fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
     else notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')

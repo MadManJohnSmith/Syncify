@@ -314,7 +314,7 @@ pub async fn start_library_enrichment(
         .start_enrichment(&db, mode, track_ids, move |progress| {
             crate::events::emit_enrichment(
                 &app_handle,
-                &crate::events::EnrichmentEvent::IncrementalSummary(progress.clone()),
+                &crate::events::EnrichmentEvent::IncrementalProgress(progress.clone()),
             );
         })
         .await

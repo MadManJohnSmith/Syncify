@@ -48,6 +48,8 @@ mod migration_delete_undo_guard_test;
 mod migration_engine_characterization_test;
 #[path = "../migration_item_kinds_upgrade_test.rs"]
 mod migration_item_kinds_upgrade_test;
+#[path = "../migration_items_pagination_test.rs"]
+mod migration_items_pagination_test;
 #[path = "../migration_job_scope_and_accounting_test.rs"]
 mod migration_job_scope_and_accounting_test;
 #[path = "../migration_journal_engine_test.rs"]

@@ -11,6 +11,8 @@ import {
     getMigrationHistory,
     getMigrationDetails,
     getMigrationItemsByStatus,
+    getMigrationItemsPage,
+    getMigrationItemSummary,
     getMigrationDestinations,
     getMigrationCapabilities,
     previewMigration,
@@ -31,6 +33,7 @@ import {
 import type {
     MigrationJob,
     MigrationItem,
+    MigrationItemSummary,
     MigrationTemplate,
     MigrationTemplateScheduleInput,
     MigrationOptions,
@@ -43,6 +46,8 @@ import type {
 
 /** Jobs read per history page (M-28). */
 const HISTORY_PAGE_SIZE = 50;
+/** Items read per details modal section page (M-28). */
+const DETAILS_PAGE_SIZE = 100;
 
 export function useMigration() {
     // Loading states
@@ -56,6 +61,16 @@ export function useMigration() {
     const startError = ref<string | null>(null);
     const selectedJob = ref<MigrationJob | null>(null);
     const selectedJobItems = ref<MigrationItem[]>([]);
+    const selectedJobSummary = ref<MigrationItemSummary | null>(null);
+    const selectedJobFailedItems = ref<MigrationItem[]>([]);
+    const selectedJobFailedHasMore = ref(false);
+    const selectedJobFailedLoaded = ref(false);
+    const selectedJobSkippedItems = ref<MigrationItem[]>([]);
+    const selectedJobSkippedHasMore = ref(false);
+    const selectedJobSkippedLoaded = ref(false);
+    const selectedJobManualMatchedItems = ref<MigrationItem[]>([]);
+    const selectedJobManualMatchedHasMore = ref(false);
+    let jobDetailsSeq = 0;
 
     const historyHasMore = ref(false);
     const isLoadingTemplates = ref(false);
@@ -212,18 +227,167 @@ export function useMigration() {
         }
     }
 
-    async function loadJobDetails(jobId: string): Promise<void> {
+    function mergeUniqueItems(existing: MigrationItem[], incoming: MigrationItem[]): MigrationItem[] {
+        const seen = new Set(existing.map(item => item.id));
+        const merged = existing.slice();
+        for (const item of incoming) {
+            if (!seen.has(item.id)) {
+                seen.add(item.id);
+                merged.push(item);
+            }
+        }
+        return merged;
+    }
+
+    async function loadJobDetailsSection(
+        jobId: string,
+        section: 'failed' | 'skipped' | 'manual_matched',
+        limit = DETAILS_PAGE_SIZE,
+        offset = 0,
+        append = false
+    ): Promise<void> {
+        const seq = jobDetailsSeq;
         try {
-            selectedJob.value = await getMigrationDetails(jobId);
-            selectedJobItems.value = await getMigrationItemsByStatus(jobId);
+            const page = await getMigrationItemsPage(jobId, section, limit, offset);
+            if (seq !== jobDetailsSeq) return;
+            if (section === 'failed') {
+                selectedJobFailedItems.value = append
+                    ? mergeUniqueItems(selectedJobFailedItems.value, page.items)
+                    : page.items;
+                selectedJobFailedHasMore.value = page.has_more;
+                selectedJobFailedLoaded.value = true;
+                if (selectedJobSummary.value) {
+                    selectedJobSummary.value = { ...selectedJobSummary.value, failed: page.total };
+                }
+            } else if (section === 'skipped') {
+                selectedJobSkippedItems.value = append
+                    ? mergeUniqueItems(selectedJobSkippedItems.value, page.items)
+                    : page.items;
+                selectedJobSkippedHasMore.value = page.has_more;
+                selectedJobSkippedLoaded.value = true;
+                if (selectedJobSummary.value) {
+                    selectedJobSummary.value = { ...selectedJobSummary.value, skipped: page.total };
+                }
+            } else {
+                selectedJobManualMatchedItems.value = append
+                    ? mergeUniqueItems(selectedJobManualMatchedItems.value, page.items)
+                    : page.items;
+                selectedJobManualMatchedHasMore.value = page.has_more;
+                if (selectedJobSummary.value) {
+                    selectedJobSummary.value = { ...selectedJobSummary.value, manual_matched: page.total };
+                }
+            }
+        } catch (e) {
+            console.error(`Failed to load ${section} job items:`, e);
+        }
+    }
+
+    async function loadJobDetails(
+        jobId: string,
+        options?: { expandFailed?: boolean; expandSkipped?: boolean; limit?: number }
+    ): Promise<void> {
+        const seq = ++jobDetailsSeq;
+        const pageLimit = Math.min(Math.max(options?.limit ?? DETAILS_PAGE_SIZE, DETAILS_PAGE_SIZE), 500);
+        selectedJobItems.value = [];
+        selectedJobSummary.value = null;
+        selectedJobFailedItems.value = [];
+        selectedJobFailedHasMore.value = false;
+        selectedJobFailedLoaded.value = false;
+        selectedJobSkippedItems.value = [];
+        selectedJobSkippedHasMore.value = false;
+        selectedJobSkippedLoaded.value = false;
+        selectedJobManualMatchedItems.value = [];
+        selectedJobManualMatchedHasMore.value = false;
+        try {
+            const [job, summary] = await Promise.all([
+                getMigrationDetails(jobId),
+                getMigrationItemSummary(jobId),
+            ]);
+            if (seq !== jobDetailsSeq) return;
+            selectedJob.value = job;
+            selectedJobSummary.value = summary;
+
+            const sectionLoads: Promise<void>[] = [];
+            if (summary.manual_matched > 0) {
+                sectionLoads.push(loadJobDetailsSection(jobId, 'manual_matched', pageLimit, 0, false));
+            }
+            if (options?.expandFailed && summary.failed > 0) {
+                sectionLoads.push(loadJobDetailsSection(jobId, 'failed', pageLimit, 0, false));
+            }
+            if (options?.expandSkipped && summary.skipped > 0) {
+                sectionLoads.push(loadJobDetailsSection(jobId, 'skipped', pageLimit, 0, false));
+            }
+            if (sectionLoads.length > 0) {
+                await Promise.all(sectionLoads);
+            }
         } catch (e) {
             console.error('Failed to load job details:', e);
         }
     }
 
-    async function loadJobItemsByStatus(jobId: string, status?: string): Promise<void> {
+    async function refreshJobDetails(
+        jobId: string,
+        options: { failedExpanded: boolean; skippedExpanded: boolean; limit: number }
+    ): Promise<void> {
+        const seq = ++jobDetailsSeq;
+        const pageLimit = Math.min(Math.max(options.limit, DETAILS_PAGE_SIZE), 500);
         try {
-            selectedJobItems.value = await getMigrationItemsByStatus(jobId, status);
+            const summary = await getMigrationItemSummary(jobId);
+            if (seq !== jobDetailsSeq) return;
+            selectedJobSummary.value = summary;
+
+            const sectionLoads: Promise<void>[] = [];
+            if (summary.manual_matched > 0) {
+                sectionLoads.push(loadJobDetailsSection(jobId, 'manual_matched', pageLimit, 0, false));
+            } else {
+                selectedJobManualMatchedItems.value = [];
+                selectedJobManualMatchedHasMore.value = false;
+            }
+
+            if (options.failedExpanded) {
+                if (summary.failed > 0) {
+                    sectionLoads.push(loadJobDetailsSection(jobId, 'failed', pageLimit, 0, false));
+                } else {
+                    selectedJobFailedItems.value = [];
+                    selectedJobFailedHasMore.value = false;
+                    selectedJobFailedLoaded.value = true;
+                }
+            } else {
+                selectedJobFailedItems.value = [];
+                selectedJobFailedHasMore.value = false;
+                selectedJobFailedLoaded.value = false;
+            }
+
+            if (options.skippedExpanded) {
+                if (summary.skipped > 0) {
+                    sectionLoads.push(loadJobDetailsSection(jobId, 'skipped', pageLimit, 0, false));
+                } else {
+                    selectedJobSkippedItems.value = [];
+                    selectedJobSkippedHasMore.value = false;
+                    selectedJobSkippedLoaded.value = true;
+                }
+            } else {
+                selectedJobSkippedItems.value = [];
+                selectedJobSkippedHasMore.value = false;
+                selectedJobSkippedLoaded.value = false;
+            }
+
+            if (sectionLoads.length > 0) {
+                await Promise.all(sectionLoads);
+            }
+        } catch (e) {
+            console.error('Failed to refresh job details:', e);
+        }
+    }
+
+    async function loadJobItemsByStatus(
+        jobId: string,
+        status?: string,
+        limit?: number,
+        offset?: number
+    ): Promise<void> {
+        try {
+            selectedJobItems.value = await getMigrationItemsByStatus(jobId, status, limit, offset);
         } catch (e) {
             console.error('Failed to load job items:', e);
         }
@@ -597,6 +761,15 @@ export function useMigration() {
         templates,
         selectedJob,
         selectedJobItems,
+        selectedJobSummary,
+        selectedJobFailedItems,
+        selectedJobFailedHasMore,
+        selectedJobFailedLoaded,
+        selectedJobSkippedItems,
+        selectedJobSkippedHasMore,
+        selectedJobSkippedLoaded,
+        selectedJobManualMatchedItems,
+        selectedJobManualMatchedHasMore,
         currentJobId,
         previewResult,
         previewProgress,
@@ -619,6 +792,8 @@ export function useMigration() {
         loadSupportedDestinations,
         loadCapabilities,
         loadJobDetails,
+        loadJobDetailsSection,
+        refreshJobDetails,
         loadJobItemsByStatus,
         preview,
         cancelPreview,

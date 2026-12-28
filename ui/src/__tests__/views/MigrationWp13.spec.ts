@@ -99,7 +99,10 @@ describe('Migrate WP-13', () => {
     backend({
       get_migration_history: () => [job()],
       get_migration_details: () => job(),
-      get_migration_items_by_status: () => [skippedItem],
+      get_migration_item_summary: () => ({
+        total: 1, matched: 0, failed: 0, skipped: 1, manual_matched: 0, transferred_by_kind: {},
+      }),
+      get_migration_items_page: () => ({ items: [skippedItem], total: 1, has_more: false }),
       search_destination_track: () => {
         if (fail) throw new Error('Qobuz search failed: 401')
         return [{ track_id: 'qb-1', title: 'Old Result', artist: 'Someone', duration_ms: 1, confidence: 0.9 }]
@@ -124,7 +127,10 @@ describe('Migrate WP-13', () => {
     const calls = backend({
       get_migration_history: () => [job()],
       get_migration_details: () => job(),
-      get_migration_items_by_status: () => [skippedItem],
+      get_migration_item_summary: () => ({
+        total: 1, matched: 0, failed: 0, skipped: 1, manual_matched: 0, transferred_by_kind: {},
+      }),
+      get_migration_items_page: () => ({ items: [skippedItem], total: 1, has_more: false }),
       search_destination_track: () => [{ track_id: 'qb-1', title: 'Found', artist: 'Someone', duration_ms: 1, confidence: 0.9 }],
       manual_match_item: () => 'Item matched',
     })
@@ -203,7 +209,15 @@ describe('Migrate WP-13', () => {
     backend({
       get_migration_history: () => [job({ skipped_items: 101 })],
       get_migration_details: () => job({ skipped_items: 101 }),
-      get_migration_items_by_status: () => skipped,
+      get_migration_item_summary: () => ({
+        total: 101, matched: 0, failed: 0, skipped: 101, manual_matched: 0, transferred_by_kind: {},
+      }),
+      get_migration_items_page: (args) => {
+        const limit = Number(args?.limit ?? 100)
+        const offset = Number(args?.offset ?? 0)
+        const slice = skipped.slice(offset, offset + limit)
+        return { items: slice, total: skipped.length, has_more: offset + slice.length < skipped.length }
+      },
     })
     const wrapper = await mountView()
     await click(wrapper, 'Details')
@@ -339,5 +353,128 @@ describe('Migrate WP-13', () => {
 
     expect(byTestId(wrapper, 'no-tracks-selected').exists()).toBe(true)
     expect(byTestId(wrapper, 'no-tracks-found').exists()).toBe(false)
+  })
+
+  it('Details modal loads summary counts first, fetches skipped rows lazily on expand, and paginates in 100-row pages', async () => {
+    const skipped = Array.from({ length: 120 }, (_, n) => ({
+      ...skippedItem,
+      id: n + 1,
+      source_track_title: `Skipped ${n + 1}`,
+    }))
+    const calls = backend({
+      get_migration_history: () => [job({ total_items: 500, completed_items: 380, skipped_items: 120 })],
+      get_migration_details: () => job({ total_items: 500, completed_items: 380, skipped_items: 120 }),
+      get_migration_item_summary: () => ({
+        total: 500, matched: 380, failed: 0, skipped: 120, manual_matched: 0, transferred_by_kind: { track: 380 },
+      }),
+      get_migration_items_page: (args) => {
+        const limit = Number(args?.limit ?? 100)
+        const offset = Number(args?.offset ?? 0)
+        const slice = skipped.slice(offset, offset + limit)
+        return { items: slice, total: skipped.length, has_more: offset + slice.length < skipped.length }
+      },
+    })
+    const wrapper = await mountView()
+    await click(wrapper, 'Details')
+
+    // Opening details fetches summary only; no unbounded item query and no skipped page yet
+    expect(calls.some(c => c.cmd === 'get_migration_items_by_status')).toBe(false)
+    expect(calls.filter(c => c.cmd === 'get_migration_item_summary')).toHaveLength(1)
+    expect(calls.filter(c => c.cmd === 'get_migration_items_page')).toHaveLength(0)
+
+    // Expanding Skipped Tracks lazily loads page 1 (100 rows)
+    await click(wrapper, 'Skipped Tracks (120)')
+    const pageCalls1 = calls.filter(c => c.cmd === 'get_migration_items_page')
+    expect(pageCalls1).toHaveLength(1)
+    expect(pageCalls1[0].args).toMatchObject({ jobId: 'job-1', filter: 'skipped', limit: 100, offset: 0 })
+    expect(byTestId(wrapper, 'details-show-more').text()).toMatch(/Show more \(20 remaining\)/)
+
+    // Clicking Show more loads page 2 (remaining 20 rows)
+    await byTestId(wrapper, 'details-show-more').trigger('click')
+    await flushPromises()
+    const pageCalls2 = calls.filter(c => c.cmd === 'get_migration_items_page')
+    expect(pageCalls2).toHaveLength(2)
+    expect(pageCalls2[1].args).toMatchObject({ jobId: 'job-1', filter: 'skipped', limit: 100, offset: 100 })
+    expect(byTestId(wrapper, 'details-show-more').exists()).toBe(false)
+  })
+
+  it('Review panel shows SQL tab counts, loads 25-row pages, switches filters, and refreshes bounded pages on manual match', async () => {
+    const allItems = Array.from({ length: 30 }, (_, n) => ({
+      ...skippedItem,
+      id: n + 1,
+      source_track_title: `Track ${n + 1}`,
+      status: n < 2 ? 'failed' : n < 5 ? 'skipped' : 'transferred',
+      destination_track_id: n >= 5 ? `qb-${n + 1}` : null,
+      match_method: n >= 5 ? 'isrc' : 'none',
+    }))
+    let matchedManually = false
+    const calls = backend({
+      get_migration_history: () => [job({ total_items: 30, completed_items: 25, failed_items: 2, skipped_items: 3 })],
+      get_migration_item_summary: () => ({
+        total: 30,
+        matched: matchedManually ? 26 : 25,
+        failed: 2,
+        skipped: matchedManually ? 2 : 3,
+        manual_matched: matchedManually ? 1 : 0,
+        transferred_by_kind: { track: 25 },
+      }),
+      get_migration_items_page: (args) => {
+        const filter = String(args?.filter ?? 'all')
+        const limit = Number(args?.limit ?? 25)
+        const offset = Number(args?.offset ?? 0)
+        const current = allItems.map(item =>
+          matchedManually && item.id === 3
+            ? { ...item, status: 'matched', match_method: 'manual', destination_track_id: 'qb-manual' }
+            : item
+        )
+        const filtered = filter === 'matched'
+          ? current.filter(i => !!i.destination_track_id || i.status === 'transferred' || i.status === 'matched')
+          : filter === 'failed'
+            ? current.filter(i => i.status === 'failed')
+            : filter === 'skipped'
+              ? current.filter(i => i.status === 'skipped')
+              : current
+        const slice = filtered.slice(offset, offset + limit)
+        return { items: slice, total: filtered.length, has_more: offset + slice.length < filtered.length }
+      },
+      search_destination_track: () => [{ track_id: 'qb-manual', title: 'Manual Hit', artist: 'Someone', duration_ms: 1, confidence: 0.95 }],
+      manual_match_item: () => {
+        matchedManually = true
+        return 'Item matched'
+      },
+    })
+
+    const wrapper = await mountView()
+    await openPreviewStep(wrapper)
+
+    // Initial load fetches summary + 25-row 'all' page (never unbounded)
+    expect(calls.some(c => c.cmd === 'get_migration_items_by_status')).toBe(false)
+    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(25)
+    expect(wrapper.text()).toMatch(/All\s*\(30\)/)
+    expect(wrapper.text()).toMatch(/Matched\s*\(25\)/)
+    expect(wrapper.text()).toMatch(/Needs Review\s*\(2\)/)
+    expect(wrapper.text()).toMatch(/Not Found\s*\(3\)/)
+
+    // Show more loads the remaining 5 items with offset=25, limit=25
+    await click(wrapper, 'Show more (5 remaining)')
+    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(30)
+    expect(calls.some(c => c.cmd === 'get_migration_items_page' && c.args?.offset === 25 && c.args?.limit === 25)).toBe(true)
+
+    // Switching to Not Found tab queries filter='skipped'
+    await click(wrapper, 'Not Found')
+    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(3)
+    expect(calls.some(c => c.cmd === 'get_migration_items_page' && c.args?.filter === 'skipped')).toBe(true)
+
+    // Saving a manual match refreshes summary + bounded skipped page without calling get_migration_items_by_status
+    await click(wrapper, 'Search Manually')
+    await byTestId(wrapper, 'manual-match-search-btn').trigger('click')
+    await flushPromises()
+    await byTestId(wrapper, 'manual-match-apply').trigger('click')
+    await flushPromises()
+
+    expect(calls.some(c => c.cmd === 'get_migration_items_by_status')).toBe(false)
+    expect(wrapper.text()).toMatch(/Matched\s*\(26\)/)
+    expect(wrapper.text()).toMatch(/Not Found\s*\(2\)/)
+    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(2)
   })
 })

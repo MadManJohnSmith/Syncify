@@ -8,12 +8,18 @@ all Playwright-based login flows.
 
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
-import tempfile
+import re
+import stat
+import sys
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from services import browser_launcher
+
+PROFILE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+BROWSER_PROFILES_DIR_ENV = "SYNCIFY_BROWSER_PROFILES_DIR"
 
 PLAYWRIGHT_MISSING_ERROR = (
     "Playwright not installed. Run: pip install playwright && python -m playwright install chromium"
@@ -68,6 +74,77 @@ def _emit_log(log_fn: Callable[[str], None] | None, message: str) -> None:
         log_fn(message)
 
 
+def _validate_profile_name(profile_name: str) -> str:
+    if not isinstance(profile_name, str) or PROFILE_NAME_PATTERN.fullmatch(profile_name) is None:
+        raise ValueError(
+            f"Invalid browser profile name {profile_name!r}: must match {PROFILE_NAME_PATTERN.pattern}"
+        )
+    return profile_name
+
+
+def resolve_browser_profiles_root() -> Path:
+    """Resolve the private per-user root directory for persistent browser auth profiles."""
+    override = os.environ.get(BROWSER_PROFILES_DIR_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
+
+    if sys.platform == "win32":
+        local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local_appdata) if local_appdata else Path.home() / "AppData" / "Local"
+        return base / "syncify" / "browser_profiles"
+
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "syncify" / "browser_profiles"
+
+    xdg_cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg_cache_home:
+        xdg_path = Path(xdg_cache_home)
+        if xdg_path.is_absolute():
+            return xdg_path / "syncify" / "browser_profiles"
+    return Path.home() / ".cache" / "syncify" / "browser_profiles"
+
+
+def _ensure_private_directory(path: Path) -> None:
+    """Create or validate a private directory, enforcing 0o700 and ownership on POSIX."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"Refusing to use symlink for browser profile directory: {path}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise NotADirectoryError(f"Browser profile path is not a directory: {path}")
+
+    if os.name == "posix":
+        if st.st_uid != os.geteuid():
+            raise PermissionError(
+                f"Browser profile directory is not owned by the current user: {path}"
+            )
+        os.chmod(path, 0o700)
+
+
+def _prepare_profile_dir(profile_name: str) -> Path:
+    """Validate profile_name and create/verify its private per-user directory."""
+    validated_name = _validate_profile_name(profile_name)
+    override = os.environ.get(BROWSER_PROFILES_DIR_ENV, "").strip()
+    profiles_root = resolve_browser_profiles_root()
+
+    if override:
+        profiles_root.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_private_directory(profiles_root)
+    else:
+        syncify_dir = profiles_root.parent
+        syncify_dir.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_private_directory(syncify_dir)
+        _ensure_private_directory(profiles_root)
+
+    profile_dir = profiles_root / validated_name
+    _ensure_private_directory(profile_dir)
+    return profile_dir
+
+
 @asynccontextmanager
 async def open_browser_auth_session(
     *,
@@ -83,9 +160,9 @@ async def open_browser_auth_session(
 ) -> AsyncIterator[BrowserAuthSession]:
     """Launch a Playwright browser session for provider login and ensure teardown.
 
-    When ``profile_name`` is provided, launches a persistent context under
-    ``<tempdir>/syncify_browser_profiles/<profile_name>`` and tracks window
-    closure via ``context.on("close", ...)``.
+    When ``profile_name`` is provided, launches a persistent context under a
+    private per-user profile directory (mode ``0o700`` on POSIX) and tracks
+    window closure via ``context.on("close", ...)``.
 
     When ``profile_name`` is ``None``, launches an ephemeral browser + context
     and tracks window closure via ``browser.on("disconnected", ...)``.
@@ -106,10 +183,7 @@ async def open_browser_auth_session(
         context: Any = None
         try:
             if profile_name is not None:
-                profile_dir = (
-                    Path(tempfile.gettempdir()) / "syncify_browser_profiles" / profile_name
-                )
-                profile_dir.mkdir(parents=True, exist_ok=True)
+                profile_dir = _prepare_profile_dir(profile_name)
                 user_data_dir = str(profile_dir)
 
                 launch_kwargs: dict[str, Any] = {

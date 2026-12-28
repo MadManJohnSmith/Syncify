@@ -210,6 +210,21 @@ describe('MigrationView — account picker identity', () => {
     backend((cmd, args) => {
       if (cmd === 'get_migration_history') return [historyJob]
       if (cmd === 'get_migration_details') return historyJob
+      if (cmd === 'get_migration_item_summary') {
+        return {
+          total: items.length,
+          matched: 0,
+          failed: items.filter(i => i.status === 'failed').length,
+          skipped: items.filter(i => i.status === 'skipped').length,
+          manual_matched: 0,
+          transferred_by_kind: {},
+        }
+      }
+      if (cmd === 'get_migration_items_page') {
+        const filter = (args as { filter?: string } | undefined)?.filter ?? 'all'
+        const filtered = filter === 'all' ? items : items.filter(i => i.status === filter)
+        return { items: filtered, total: filtered.length, has_more: false }
+      }
       if (cmd === 'get_migration_items_by_status') {
         const status = (args as { status?: string } | undefined)?.status
         return status ? items.filter(i => i.status === status) : items
