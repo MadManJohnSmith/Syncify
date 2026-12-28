@@ -373,7 +373,8 @@ Open Accounts to Sync
         class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center gap-1 rounded hover:bg-elevated transition-colors shrink-0"
         :class="isSilent ? 'text-warn' : 'text-ink-2 hover:text-ink'"
         :title="isSilent ? 'No sound: click to restore it' : 'Mute'"
-        :aria-label="isSilent ? 'Restore sound' : 'Mute'"
+        aria-label="Mute"
+        :aria-pressed="isSilent"
         data-testid="status-bar-volume"
       >
         <AppIcon :name="isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up'" class="text-[18px]" />

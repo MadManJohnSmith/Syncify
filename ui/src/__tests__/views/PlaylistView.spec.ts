@@ -865,4 +865,196 @@ describe('PlaylistView smart playlist builder (#430)', () => {
 
         expect(invokeCalls.filter(c => c.cmd === 'export_playlist_file')).toHaveLength(1);
     });
+
+    it('exposes aria-pressed and direction-aware aria-label on track sort buttons', async () => {
+        const playlists = [{ id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 }];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return playlists;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'sort_playlist_tracks') return true;
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const playlistItem = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        expect(playlistItem).toBeDefined();
+        await playlistItem!.trigger('click');
+        await flushPromises();
+
+        const titleBtn = wrapper.get('[data-testid="playlist-sort-title"]');
+        const artistBtn = wrapper.get('[data-testid="playlist-sort-artist"]');
+        const albumBtn = wrapper.get('[data-testid="playlist-sort-album"]');
+        const addedBtn = wrapper.get('[data-testid="playlist-sort-added"]');
+        const durationBtn = wrapper.get('[data-testid="playlist-sort-duration"]');
+
+        expect(titleBtn.attributes('aria-pressed')).toBe('false');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title');
+        expect(artistBtn.attributes('aria-pressed')).toBe('false');
+        expect(artistBtn.attributes('aria-label')).toBe('Sort by Artist');
+        expect(albumBtn.attributes('aria-pressed')).toBe('false');
+        expect(albumBtn.attributes('aria-label')).toBe('Sort by Album');
+        expect(addedBtn.attributes('aria-pressed')).toBe('false');
+        expect(addedBtn.attributes('aria-label')).toBe('Sort by Added');
+        expect(durationBtn.attributes('aria-pressed')).toBe('false');
+        expect(durationBtn.attributes('aria-label')).toBe('Sort by Duration');
+
+        // First click on Title sorts ascending
+        await titleBtn.trigger('click');
+        await flushPromises();
+        expect(titleBtn.attributes('aria-pressed')).toBe('true');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title, ascending');
+        expect(artistBtn.attributes('aria-pressed')).toBe('false');
+        expect(artistBtn.attributes('aria-label')).toBe('Sort by Artist');
+
+        // Second click on Title toggles to descending
+        await titleBtn.trigger('click');
+        await flushPromises();
+        expect(titleBtn.attributes('aria-pressed')).toBe('true');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title, descending');
+
+        // Clicking Duration switches active column and resets Title
+        await durationBtn.trigger('click');
+        await flushPromises();
+        expect(durationBtn.attributes('aria-pressed')).toBe('true');
+        expect(durationBtn.attributes('aria-label')).toBe('Sort by Duration, ascending');
+        expect(titleBtn.attributes('aria-pressed')).toBe('false');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title');
+
+        wrapper.unmount();
+    });
+
+    it('exposes role=group, aria-pressed, and fieldset/legend semantics in Merge and Split modals', async () => {
+        const playlists = [
+            { id: 1, name: 'Chill Vibes', track_count: 4, is_favorite: false, account_id: 1 },
+            { id: 2, name: 'Road Trip', track_count: 3, is_favorite: false, account_id: 1 },
+            { id: 3, name: 'Smart Mix', track_count: 4, is_favorite: false, is_smart: true, account_id: null },
+        ];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return playlists;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'get_smart_playlist_tracks') return tracksPage;
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const regularItem = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        expect(regularItem).toBeDefined();
+        await regularItem!.trigger('click');
+        await flushPromises();
+
+        // Open Merge modal via playlist tools menu
+        await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
+        await flushPromises();
+        const mergeMenuItem = document.body.querySelector('[data-testid="playlist-tools-merge"]') as HTMLButtonElement | null;
+        expect(mergeMenuItem).not.toBeNull();
+        mergeMenuItem!.click();
+        await flushPromises();
+
+        const mergeModal = document.body.querySelector('[data-testid="merge-playlists-modal"]') as HTMLElement | null;
+        expect(mergeModal).not.toBeNull();
+
+        const mergeGroup = mergeModal!.querySelector('[role="group"][aria-label="Merge mode"]');
+        expect(mergeGroup).not.toBeNull();
+
+        const appendBtn = mergeGroup!.querySelector('[data-testid="merge-mode-append"]') as HTMLButtonElement;
+        const joinBtn = mergeGroup!.querySelector('[data-testid="merge-mode-join"]') as HTMLButtonElement;
+        expect(appendBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(joinBtn.getAttribute('aria-pressed')).toBe('false');
+
+        // Checklist is wrapped in <fieldset> with <legend class="form-label">
+        const fieldset = mergeModal!.querySelector('fieldset');
+        expect(fieldset).not.toBeNull();
+        const legend = fieldset!.querySelector('legend.form-label');
+        expect(legend).not.toBeNull();
+        expect(legend!.textContent?.trim()).toBe('Select playlists to append');
+        expect(fieldset!.querySelector('[data-testid="merge-source-2"]')).not.toBeNull();
+
+        // Switching to Join mode updates aria-pressed and legend text
+        joinBtn.click();
+        await flushPromises();
+        expect(appendBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(joinBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(legend!.textContent?.trim()).toBe('Select playlists to join (at least 2)');
+
+        // Close Merge modal and open Split modal
+        const cancelMerge = Array.from(document.body.querySelectorAll('.modal-footer button')).find(
+            (b) => b.textContent?.trim() === 'Cancel',
+        ) as HTMLButtonElement;
+        cancelMerge.click();
+        await flushPromises();
+
+        await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
+        await flushPromises();
+        const splitMenuItem = document.body.querySelector('[data-testid="playlist-tools-split"]') as HTMLButtonElement | null;
+        expect(splitMenuItem).not.toBeNull();
+        splitMenuItem!.click();
+        await flushPromises();
+
+        const splitModal = document.body.querySelector('[data-testid="split-playlist-modal"]') as HTMLElement | null;
+        expect(splitModal).not.toBeNull();
+
+        const splitGroup = splitModal!.querySelector('[role="group"][aria-label="Split mode"]');
+        expect(splitGroup).not.toBeNull();
+        const partsBtn = splitGroup!.querySelector('[data-testid="split-mode-parts"]') as HTMLButtonElement;
+        const tracksBtn = splitGroup!.querySelector('[data-testid="split-mode-tracks"]') as HTMLButtonElement;
+        expect(partsBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(tracksBtn.getAttribute('aria-pressed')).toBe('false');
+
+        tracksBtn.click();
+        await flushPromises();
+        expect(partsBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(tracksBtn.getAttribute('aria-pressed')).toBe('true');
+
+        // Close Split modal and test smart playlist edge case (cannot append -> append disabled + aria-pressed="false")
+        const cancelSplit = Array.from(document.body.querySelectorAll('.modal-footer button')).find(
+            (b) => b.textContent?.trim() === 'Cancel',
+        ) as HTMLButtonElement;
+        cancelSplit.click();
+        await flushPromises();
+
+        const smartItem = wrapper.findAll('.group').find((el) => el.text().includes('Smart Mix'));
+        expect(smartItem).toBeDefined();
+        await smartItem!.trigger('click');
+        await flushPromises();
+
+        // Sort buttons do not render when canMutateSelectedPlaylist is false
+        expect(wrapper.find('[data-testid="playlist-sort-title"]').exists()).toBe(false);
+
+        await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
+        await flushPromises();
+        const smartMergeItem = document.body.querySelector('[data-testid="playlist-tools-merge"]') as HTMLButtonElement | null;
+        expect(smartMergeItem).not.toBeNull();
+        smartMergeItem!.click();
+        await flushPromises();
+
+        const smartAppendBtn = document.body.querySelector('[data-testid="merge-mode-append"]') as HTMLButtonElement;
+        const smartJoinBtn = document.body.querySelector('[data-testid="merge-mode-join"]') as HTMLButtonElement;
+        expect(smartAppendBtn.disabled).toBe(true);
+        expect(smartAppendBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(smartJoinBtn.getAttribute('aria-pressed')).toBe('true');
+
+        wrapper.unmount();
+    });
 });

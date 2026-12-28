@@ -782,6 +782,8 @@
                 class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors shrink-0"
                 :class="activeTrackSort?.by === 'title' ? 'text-ink' : ''"
                 :disabled="isSortingPlaylist"
+                :aria-pressed="activeTrackSort?.by === 'title'"
+                :aria-label="trackSortAriaLabel('title', 'Title')"
                 data-testid="playlist-sort-title"
                 @click="sortSelectedPlaylistTracks('title')"
               >
@@ -798,6 +800,8 @@
                 class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors truncate"
                 :class="activeTrackSort?.by === 'artist' ? 'text-ink' : 'text-ink-3'"
                 :disabled="isSortingPlaylist"
+                :aria-pressed="activeTrackSort?.by === 'artist'"
+                :aria-label="trackSortAriaLabel('artist', 'Artist')"
                 data-testid="playlist-sort-artist"
                 @click="sortSelectedPlaylistTracks('artist')"
               >
@@ -818,6 +822,8 @@
               class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'album' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'album'"
+              :aria-label="trackSortAriaLabel('album', 'Album')"
               data-testid="playlist-sort-album"
               @click="sortSelectedPlaylistTracks('album')"
             >
@@ -837,6 +843,8 @@
               class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'added_at' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'added_at'"
+              :aria-label="trackSortAriaLabel('added_at', 'Added')"
               data-testid="playlist-sort-added"
               @click="sortSelectedPlaylistTracks('added_at')"
             >
@@ -858,6 +866,8 @@
               class="inline-flex items-center justify-end gap-1 uppercase tracking-wider hover:text-ink transition-colors ml-auto"
               :class="activeTrackSort?.by === 'duration' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'duration'"
+              :aria-label="trackSortAriaLabel('duration', 'Duration')"
               data-testid="playlist-sort-duration"
               @click="sortSelectedPlaylistTracks('duration')"
             >
@@ -1290,12 +1300,13 @@
       :persistent="isMergingPlaylists"
     >
       <div class="space-y-4" data-testid="merge-playlists-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Merge mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'append' ? 'btn--primary' : 'btn--secondary'"
             :disabled="!canAppendToMergeAnchor"
+            :aria-pressed="mergeMode === 'append'"
             data-testid="merge-mode-append"
             @click="setMergeMode('append')"
           >
@@ -1305,6 +1316,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'join' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="mergeMode === 'join'"
             data-testid="merge-mode-join"
             @click="setMergeMode('join')"
           >
@@ -1324,10 +1336,10 @@
           >
         </div>
 
-        <div>
-          <label class="form-label">
+        <fieldset class="border-0 p-0 m-0 min-w-0">
+          <legend class="form-label p-0">
             {{ mergeMode === 'append' ? 'Select playlists to append' : 'Select playlists to join (at least 2)' }}
-          </label>
+          </legend>
           <div class="max-h-56 overflow-y-auto custom-scrollbar border border-line rounded-lg divide-y divide-line">
             <label
               v-for="pl in mergeCandidatePlaylists"
@@ -1348,7 +1360,7 @@
               No other playlists available.
             </div>
           </div>
-        </div>
+        </fieldset>
 
         <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
           <input
@@ -1383,11 +1395,12 @@
       :persistent="isSplittingPlaylist"
     >
       <div class="space-y-4" data-testid="split-playlist-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Split mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_part_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_part_count'"
             data-testid="split-mode-parts"
             @click="splitMode = 'by_part_count'"
           >
@@ -1397,6 +1410,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_track_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_track_count'"
             data-testid="split-mode-tracks"
             @click="splitMode = 'by_track_count'"
           >
@@ -3838,6 +3852,14 @@ async function cloneTargetPlaylist(playlist: Playlist | null) {
   }
 }
 
+function trackSortAriaLabel(by: Exclude<PlaylistTrackSortBy, 'shuffle'>, label: string): string {
+  if (activeTrackSort.value?.by !== by) {
+    return `Sort by ${label}`
+  }
+  const direction = activeTrackSort.value.direction === 'asc' ? 'ascending' : 'descending'
+  return `Sort by ${label}, ${direction}`
+}
+
 async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
   const playlist = selectedPlaylist.value
   if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
@@ -3852,8 +3874,10 @@ async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
       }
     }
     await playlistsApi.sortPlaylistTracks(playlist.id, sortBy, direction)
-    activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
     await selectPlaylist(playlist)
+    if (selectedPlaylist.value?.id === playlist.id) {
+      activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
+    }
     toast.success(sortBy === 'shuffle' ? 'Playlist tracks shuffled' : 'Playlist tracks sorted')
   } catch (error) {
     toast.error('Failed to sort playlist tracks', String(error))
