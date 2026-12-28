@@ -1274,6 +1274,16 @@ pub async fn get_lyrics_stats(state: State<'_, AppState>) -> Result<LyricsStats,
     })
 }
 
+/// Compute library-wide lyrics quality issue track IDs in Rust without sending
+/// full lyric bodies over IPC or capping at 5,000 rows.
+#[tauri::command]
+pub async fn get_lyrics_quality_report(
+    state: State<'_, AppState>,
+) -> Result<crate::services::lyrics_versions::LyricsQualityReport, String> {
+    tracing::info!("get_lyrics_quality_report");
+    crate::services::lyrics_versions::compute_lyrics_quality_report(&state.db).await
+}
+
 // ==============================================
 // LYRICS MANAGEMENT COMMANDS
 // ==============================================
