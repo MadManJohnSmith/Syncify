@@ -142,7 +142,7 @@
   --view-rise: 6px;        /* how far an entering view rises */
   --press-scale: 0.98;
 
-  /* Focus: native two-color outline (canvas halo + 2px accent outline),
+  /* Focus: native two-color outline (canvas halo + 2px opaque accent outline, ≥ 3:1 WCAG 1.4.11),
      aligned with main.css :focus-visible for Forced Colors and render-lite. */
   --focus-outline: 2px solid var(--accent);
   --focus-outline-offset: 2px;

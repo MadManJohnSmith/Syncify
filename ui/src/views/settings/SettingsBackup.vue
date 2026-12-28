@@ -105,7 +105,7 @@
             type="button"
             @click="showImportConfirm = false"
             :disabled="isImporting"
-            class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-semibold transition-colors"
+            class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest text-ink border border-line-control rounded-lg text-xs font-semibold transition-colors"
           >
             Cancel
           </button>
@@ -296,7 +296,7 @@
           <button
             type="button"
             @click="copyReportJson"
-            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line-control rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
             title="Copy full JSON report to clipboard"
           >
             <span class="material-symbols-outlined text-[16px]">content_copy</span>
@@ -305,7 +305,7 @@
           <button
             type="button"
             @click="exportReportJson"
-            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line-control rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
             title="Download JSON report"
           >
             <span class="material-symbols-outlined text-[16px]">download</span>

@@ -42,18 +42,18 @@
       <button
         @click="scanDiskForLyrics"
         :disabled="isHarvestingLyrics"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
       >
         <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
         {{ isHarvestingLyrics ? `Scanning ${sweepLabel('lyrics')}` : 'Scan disk' }}
       </button>
-      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
+      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
       <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
       <button
         @click="openKaraokeDialog"
         :disabled="isKaraokeRunning"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
       >
         <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
@@ -63,24 +63,24 @@
       <button
         @click="materializeLrcSidecars"
         :disabled="isMaterializingSidecars"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
         {{ isMaterializingSidecars ? `Sidecars ${sweepLabel('lrc_sidecars')}` : 'Sidecars .lrc' }}
       </button>
-      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
+      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
       <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
       <button
         @click="materializeCoverSidecars"
         :disabled="isMaterializingCovers"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
         {{ isMaterializingCovers ? `Covers ${sweepLabel('covers')}` : 'Cover sidecars' }}
       </button>
-      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
+      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
     </div>
     </div>
     <div class="lyrics-split flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line" :data-has-selection="selectedTrackId ? 'true' : 'false'">
@@ -1131,7 +1131,7 @@
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
                   </button>
                 </div>
-                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
+                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line-control rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
                   <span class="material-symbols-outlined text-[18px]">add</span>
                   Add Line
                 </button>

@@ -223,9 +223,9 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       svcSource === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -271,10 +271,10 @@
                     :disabled="!isConnected(service.id) || (service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       svcDestination === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -544,9 +544,9 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       sourceService === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -587,8 +587,8 @@
                     :aria-pressed="selectedContent.includes(content.id)"
                     :class="[
                       'content-card relative fluid-panel-pad rounded-xl border-2 transition-all text-left',
-                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line' :
-                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent/50'
+                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line-control' :
+                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line-control hover:border-accent/50'
                     ]"
                   >
                     <div class="flex items-start gap-4">
@@ -628,10 +628,10 @@
                     :disabled="!isConnected(service.id) || (service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       destinationServices.includes(service.id) ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -950,7 +950,7 @@
 
       <!-- Info Panel (Collapsible) -->
       <div class="w-full min-w-0 mt-8">
-        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-surface border border-line rounded-xl hover:bg-elevated transition-colors">
+        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-surface border border-line-control rounded-xl hover:bg-elevated transition-colors">
           <div class="flex items-center gap-3">
             <span class="material-symbols-outlined text-accent">help_outline</span>
             <span class="font-medium text-ink">How migration works</span>
@@ -1201,7 +1201,7 @@
 
         <!-- Skipped Tracks (real items of the job) -->
         <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracks.length > 0">
-          <button @click="showSkippedTracks = !showSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
+          <button @click="showSkippedTracks = !showSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line-control bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
             <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracks.length }})</span>
             <span :class="['material-symbols-outlined text-ink-3 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>

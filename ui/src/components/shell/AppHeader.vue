@@ -78,7 +78,7 @@
       <button
         type="button"
         data-testid="header-search"
-        class="flex items-center gap-2 h-9 md:w-64 lg:w-80 xl:w-96 px-3 md:pl-3 md:pr-2 rounded-lg bg-surface border border-line hover:border-line-strong text-ink-2 hover:text-ink transition-colors"
+        class="flex items-center gap-2 h-9 md:w-64 lg:w-80 xl:w-96 px-3 md:pl-3 md:pr-2 rounded-lg bg-surface border border-line-control hover:border-line-strong text-ink-2 hover:text-ink transition-colors"
         aria-label="Search"
         aria-keyshortcuts="Control+F Meta+F"
         @click="emit('open-search')"

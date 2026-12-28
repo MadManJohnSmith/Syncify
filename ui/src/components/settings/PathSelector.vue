@@ -43,7 +43,7 @@
         type="button"
         @click="handleBrowse"
         :disabled="disabled || isBrowsing"
-        class="min-h-8 px-4 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0"
+        class="min-h-8 px-4 py-2 bg-surface border border-line-control hover:bg-elevated text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0"
       >
         <AppIcon name="folder_open" class="text-[18px]" />
         <span>{{ isBrowsing ? 'Selecting...' : 'Browse...' }}</span>
@@ -53,7 +53,7 @@
         v-if="hasReset"
         @click="handleReset"
         :disabled="disabled"
-        class="min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
+        class="min-h-8 px-3 py-2 bg-surface border border-line-control hover:bg-elevated text-ink rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
         label="Reset to Default Path"
         icon="restart_alt"
         icon-class="text-[20px]"

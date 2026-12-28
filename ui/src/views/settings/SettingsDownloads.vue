@@ -124,7 +124,7 @@
                   :key="v"
                   type="button"
                   @click="insertVariable(v)"
-                  class="min-h-8 px-2 py-1 bg-elevated rounded border border-line text-ink-2 font-mono text-xs cursor-pointer hover:bg-accent-soft hover:text-accent-ink hover:border-accent/30 transition-colors"
+                  class="min-h-8 px-2 py-1 bg-elevated rounded border border-line-control text-ink-2 font-mono text-xs cursor-pointer hover:bg-accent-soft hover:text-accent-ink hover:border-accent/30 transition-colors"
                   title="Click to copy variable"
                 >
                   {{ v }}

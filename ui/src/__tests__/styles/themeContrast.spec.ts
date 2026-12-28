@@ -4,10 +4,87 @@
 //   · normal text: ≥ 4.5:1 · large text and controls: ≥ 3:1
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { compositeOver, contrastRatio } from '@/utils/colorContrast'
+import { relative, resolve } from 'node:path'
+import { compositeOver, contrastRatio, parseColor, type Rgb } from '@/utils/colorContrast'
 import { THEMES } from '@/composables/useTheme'
 import { resolveColor, resolveSurfaces, themeVars } from '../helpers/themeTokens'
+
+const SRC_ROOT = resolve(__dirname, '../..')
+const TOKENS_CSS = readFileSync(resolve(SRC_ROOT, 'styles/tokens.css'), 'utf8')
+const BUTTONS_CSS = readFileSync(resolve(SRC_ROOT, 'styles/buttons.css'), 'utf8')
+
+function walkVueFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = resolve(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walkVueFiles(full))
+    else if (entry.name.endsWith('.vue')) out.push(full)
+  }
+  return out.sort()
+}
+
+function extractOpenTags(template: string, tagNames: readonly string[]): string[] {
+  const tags: string[] = []
+  const re = new RegExp(`<(${tagNames.join('|')})(?=[\\s/>])`, 'g')
+  let match: RegExpExecArray | null
+  while ((match = re.exec(template))) {
+    const start = match.index
+    let i = start + match[0].length
+    let quote: string | null = null
+    while (i < template.length) {
+      const ch = template[i]
+      if (quote) {
+        if (ch === quote) quote = null
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '>') {
+        tags.push(template.slice(start, i + 1))
+        break
+      }
+      i++
+    }
+  }
+  return tags
+}
+
+function parseRootToken(css: string, token: string): string {
+  const m = css.match(new RegExp(`${token}\\s*:\\s*([^;]+);`))
+  if (!m) throw new Error(`tokens.css does not declare ${token}`)
+  return m[1].trim()
+}
+
+function parseCssRuleProp(css: string, selectorRe: RegExp, prop: string): string | null {
+  const rule = css.match(selectorRe)
+  if (!rule) return null
+  const m = rule[1].match(new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+);`))
+  return m ? m[1].trim() : null
+}
+
+function resolveCssColorExpr(
+  expr: string,
+  themeId: string,
+  bg: Rgb,
+  overrides: Record<string, string>,
+): Rgb {
+  const mix = expr.match(/^color-mix\(\s*in\s+srgb\s*,\s*var\(\s*(--[\w-]+)\s*\)\s+([\d.]+)%\s*,\s*transparent\s*\)$/)
+  if (mix) {
+    const base = resolveColor(themeId, mix[1], bg, overrides)
+    return compositeOver({ ...base, a: Number(mix[2]) / 100 }, bg)
+  }
+  const varRef = expr.match(/^var\(\s*(--[\w-]+)\s*\)$/)
+  if (varRef) {
+    const token = varRef[1]
+    if (token === '--danger-solid' || token === '--danger-solid-hover' || token === '--on-danger') {
+      const parsed = parseColor(parseRootToken(TOKENS_CSS, token))
+      if (!parsed) throw new Error(`Cannot parse ${token}`)
+      return parsed
+    }
+    return resolveColor(themeId, token, bg, overrides)
+  }
+  const parsed = parseColor(expr)
+  if (!parsed) throw new Error(`Unsupported CSS color expression: ${expr}`)
+  return parsed
+}
 
 const NORMAL_TEXT = 4.5
 const LARGE_TEXT_OR_CONTROL = 3
@@ -126,6 +203,60 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
   })
 })
 
+describe('semantic state tokens: --focus-outline, --focus-ring, and .btn--danger (WCAG 2.2 SC 1.4.3 & SC 1.4.11)', () => {
+  const focusOutlineRaw = parseRootToken(TOKENS_CSS, '--focus-outline')
+  const focusRingRaw = parseRootToken(TOKENS_CSS, '--focus-ring')
+  const dangerBgExpr = parseCssRuleProp(BUTTONS_CSS, /\.btn--danger\s*\{([^}]*)\}/, 'background')
+  const dangerColorExpr = parseCssRuleProp(BUTTONS_CSS, /\.btn--danger\s*\{([^}]*)\}/, 'color')
+  const dangerHoverBgExpr = parseCssRuleProp(BUTTONS_CSS, /\.btn--danger:hover:not\(:disabled\)\s*\{([^}]*)\}/, 'background')
+  const dangerHoverColorExpr = parseCssRuleProp(BUTTONS_CSS, /\.btn--danger:hover:not\(:disabled\)\s*\{([^}]*)\}/, 'color')
+
+  it('--focus-outline and --focus-ring in tokens.css use opaque var(--accent) without translucent color-mix', () => {
+    expect(focusOutlineRaw).toMatch(/2px\s+solid\s+var\(--accent\)/)
+    expect(focusOutlineRaw).not.toContain('color-mix(')
+    expect(focusRingRaw).not.toContain('color-mix(')
+  })
+
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: --focus-outline accent achieves ≥ 3:1 over all surfaces', (_label, c) => {
+    const outerMatch = focusOutlineRaw.match(/\bsolid\s+(.+)$/)
+    expect(outerMatch, '--focus-outline must declare solid accent color').not.toBeNull()
+    const outerExpr = outerMatch![1].trim()
+    const s = resolveSurfaces(c.themeId, c.overrides)
+    for (const [name, bg] of Object.entries(s)) {
+      const ring = resolveCssColorExpr(outerExpr, c.themeId, bg, c.overrides)
+      expect(contrastRatio(ring, bg), `--focus-outline over ${name}`).toBeGreaterThanOrEqual(LARGE_TEXT_OR_CONTROL)
+    }
+  })
+
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: .btn--danger normal and hover text ≥ 4.5:1 over all surfaces', (_label, c) => {
+    expect(dangerBgExpr).not.toBeNull()
+    expect(dangerColorExpr).not.toBeNull()
+    expect(dangerHoverBgExpr).not.toBeNull()
+    const s = resolveSurfaces(c.themeId, c.overrides)
+    for (const [name, bg] of Object.entries(s)) {
+      const normalBg = resolveCssColorExpr(dangerBgExpr!, c.themeId, bg, c.overrides)
+      const normalFg = resolveCssColorExpr(dangerColorExpr!, c.themeId, normalBg, c.overrides)
+      expect(contrastRatio(normalFg, normalBg), `.btn--danger normal over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
+
+      const hoverBg = resolveCssColorExpr(dangerHoverBgExpr!, c.themeId, bg, c.overrides)
+      const hoverFg = resolveCssColorExpr(dangerHoverColorExpr ?? dangerColorExpr!, c.themeId, hoverBg, c.overrides)
+      expect(contrastRatio(hoverFg, hoverBg), `.btn--danger:hover over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
+    }
+  })
+
+  it('no .vue file under ui/src/ uses translucent focus:ring-accent/<opacity> utilities', () => {
+    const offenders: string[] = []
+    for (const file of walkVueFiles(SRC_ROOT)) {
+      const src = readFileSync(file, 'utf8')
+      const matches = src.match(/(?:focus|focus-visible):ring-accent\/[^\s"'`]+/g)
+      if (matches) {
+        offenders.push(`${relative(SRC_ROOT, file)}: ${matches.join(', ')}`)
+      }
+    }
+    expect(offenders).toEqual([])
+  })
+})
+
 describe('form fields take the 3:1 outline (forms.css)', () => {
   it('every input, select and textarea draws --border with --border-field', () => {
     const forms = readFileSync(resolve(__dirname, '../../styles/forms.css'), 'utf8')
@@ -190,11 +321,28 @@ describe('interactive control boundaries use --border-control (WCAG 2.2 SC 1.4.1
       ['MigrationTransferPanel.vue', migration],
     ] as const) {
       const template = src.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
-      const offenders = [...template.matchAll(/<(?:input|select|textarea|button)\b[^>]*>/g)]
-        .map((m) => m[0])
+      const offenders = extractOpenTags(template, ['input', 'select', 'textarea', 'button'])
         .filter((tag) => /\bborder-line(?:\/|\s|"|'|$)/.test(tag))
       expect(offenders, `${name} interactive controls should use border-line-control instead of border-line`).toEqual([])
     }
+  })
+
+  it('no interactive <button> or <IconButton> across ui/src/ uses low-contrast border-line for control borders', () => {
+    const offenders: string[] = []
+    for (const file of walkVueFiles(SRC_ROOT)) {
+      const src = readFileSync(file, 'utf8')
+      const template = src.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+      const buttonTags = extractOpenTags(template, ['button', 'IconButton'])
+      for (const tag of buttonTags) {
+        // Decorative single-side row/section bottom dividers (e.g. `border-b border-line`)
+        // are not control outlines and stay intentionally quiet on --border.
+        const isBottomDividerOnly = /\bborder-b\s+border-line\b/.test(tag) && !/\bborder(?:\s|-2|-dashed)\b/.test(tag)
+        if (!isBottomDividerOnly && /\bborder-line(?:\/|\s|"|'|$)/.test(tag)) {
+          offenders.push(`${relative(SRC_ROOT, file)}: ${tag.replace(/\s+/g, ' ').slice(0, 120)}`)
+        }
+      }
+    }
+    expect(offenders).toEqual([])
   })
 })
 

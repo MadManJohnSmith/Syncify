@@ -92,7 +92,7 @@
                   type="button"
                   @click="chooseDifferentFolder"
                   :disabled="isChoosingFolder"
-                  class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest border border-line text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
+                  class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest border border-line-control text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
                 >
                   {{ isChoosingFolder ? 'Opening...' : 'Choose Different Folder' }}
                 </button>
@@ -159,7 +159,7 @@
                   'p-6 rounded-2xl border transition-all text-center relative disabled:opacity-70 disabled:cursor-wait',
                   service.connected 
                     ? 'bg-ok/10 border-ok/40' 
-                    : 'bg-surface border-line hover:border-accent/50 hover:bg-elevated'
+                    : 'bg-surface border-line-control hover:border-accent/50 hover:bg-elevated'
                 ]"
               >
                 <div :class="[
@@ -195,7 +195,7 @@
             <div v-if="activeLogin" class="mb-6" data-testid="onboarding-login-pending">
               <div class="flex items-center justify-between gap-3 text-sm text-ink-2">
                 <p>Finish signing in to continue.</p>
-                <button type="button" @click="cancelLogin" class="min-h-8 px-3 py-1 rounded border border-line hover:bg-elevated text-ink">
+                <button type="button" @click="cancelLogin" class="min-h-8 px-3 py-1 rounded border border-line-control hover:bg-elevated text-ink">
                   Cancel
                 </button>
               </div>
@@ -225,7 +225,7 @@
               </button>
               <button type="button" @click="nextStep" :disabled="!hasConnectedService" :class="[
                 'min-h-8 px-8 py-3 font-semibold rounded-xl transition-colors',
-                hasConnectedService ? 'bg-accent hover:bg-accent-hover text-on-accent' : 'bg-elevated text-ink-2 border border-line cursor-not-allowed'
+                hasConnectedService ? 'bg-accent hover:bg-accent-hover text-on-accent' : 'bg-elevated text-ink-2 border border-line-control cursor-not-allowed'
               ]">
                 Next
               </button>
@@ -250,7 +250,7 @@
                   'quality-preset w-full p-5 rounded-2xl border transition-all text-left flex items-center gap-4',
                   selectedQuality === preset.id 
                     ? 'bg-accent-soft border-accent/50' 
-                    : 'bg-surface border-line hover:border-line-strong'
+                    : 'bg-surface border-line-control hover:border-line-strong'
                 ]"
               >
                 <div :class="[
@@ -339,7 +339,7 @@
                       data-testid="onboarding-scan-typed"
                       @click="scanTypedFolder"
                       :disabled="isScanning || !localFolderPath.trim()"
-                      class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest border border-line text-ink rounded-lg font-medium disabled:opacity-60"
+                      class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest border border-line-control text-ink rounded-lg font-medium disabled:opacity-60"
                     >
                       Scan
                     </button>

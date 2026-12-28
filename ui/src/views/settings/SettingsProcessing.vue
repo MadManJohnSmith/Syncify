@@ -27,7 +27,7 @@
             <button
               type="button"
               data-testid="output-device-refresh"
-              class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated shrink-0"
+              class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated shrink-0"
               :disabled="isLoadingOutputDevices || isSwitchingOutputDevice"
               @click="refreshOutputDevices"
             >{{ isLoadingOutputDevices ? 'Refreshing…' : 'Refresh' }}</button>
@@ -257,7 +257,7 @@
               <button
                 type="button"
                 data-testid="eq-flatten"
-                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated"
+                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated"
                 :disabled="eqBands.length === 0"
                 @click="flattenEq"
               >Flatten</button>
