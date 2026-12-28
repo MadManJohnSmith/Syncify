@@ -205,6 +205,7 @@
           label="Album Weight"
           v-model="metadataSettings.settings.weight_album"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for album presence"
           tooltip="Weight of the Album field. Higher weight penalizes songs with no album assigned."
         />
@@ -212,6 +213,7 @@
           label="ISRC Weight"
           v-model="metadataSettings.settings.weight_isrc"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for ISRC identifier code"
           tooltip="Weight of the international ISRC code. Essential for unambiguous canonical identification."
         />
@@ -219,6 +221,7 @@
           label="MusicBrainz ID Weight"
           v-model="metadataSettings.settings.weight_mb_id"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for MusicBrainz recording ID"
           tooltip="Weight of the MusicBrainz match. Key for audited, canonical metadata."
         />
@@ -226,6 +229,7 @@
           label="Cover Art Weight"
           v-model="metadataSettings.settings.weight_cover"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for cover art availability"
           tooltip="Weight of high-quality cover art availability."
         />
@@ -233,6 +237,7 @@
           label="Release Year Weight"
           v-model="metadataSettings.settings.weight_year"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for release year"
           tooltip="Weight of the original release year of the album or track."
         />
@@ -240,6 +245,7 @@
           label="Genre Weight"
           v-model="metadataSettings.settings.weight_genre"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for genre metadata"
           tooltip="Weight of the tagged music genre."
         />
@@ -484,6 +490,7 @@
           v-model="tempo.confidenceThreshold.value" 
           :min="10"
           :max="90"
+          unit="%"
           subtitle="Reject ambiguous rhythm or noise below this confidence (recommended: 40%)" 
         />
 

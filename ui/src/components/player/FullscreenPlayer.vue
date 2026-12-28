@@ -966,6 +966,7 @@
                 step="0.01"
                 :value="muted ? 0 : volume"
                 aria-label="Volume"
+                :aria-valuetext="formatVolumeValuetext(volume, muted)"
                 class="w-20 h-1 bg-elevated rounded-full cursor-pointer accent-accent"
                 data-testid="fullscreen-volume"
                 @input="onVolumeInput"
@@ -1004,6 +1005,7 @@ import LyricsPane from './LyricsPane.vue'
 import { describePlaybackStatus, type PlaybackStatus } from '../../composables/playerPlaybackStatus'
 import { isTypingTarget } from '../../composables/useKeyboardShortcuts'
 import { formatClock as formatClockTime } from '../../utils/clock'
+import { formatVolumeValuetext } from '../../utils/sliderValuetext'
 import ContextMenu from '../ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'

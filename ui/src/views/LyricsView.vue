@@ -660,13 +660,25 @@
                 <span class="material-symbols-outlined text-[20px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
               </button>
               <div class="flex-1">
-                <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-accent cursor-pointer">
+                <SeekBar
+                  :value="playbackPosition"
+                  :max="effectiveDurationSec"
+                  label="Playback position"
+                  @seek="seekSelected"
+                />
               </div>
               <span class="text-sm font-mono text-ink-2 w-28 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
-              <button @click="autoScroll = !autoScroll" :class="[
-                'p-2 rounded-lg transition-colors',
-                autoScroll ? 'bg-accent-soft text-accent' : 'hover:bg-highest text-ink-2'
-              ]" title="Auto-scroll">
+              <button
+                type="button"
+                @click="autoScroll = !autoScroll"
+                :class="[
+                  'p-2 rounded-lg transition-colors',
+                  autoScroll ? 'bg-accent-soft text-accent' : 'hover:bg-highest text-ink-2'
+                ]"
+                title="Auto-scroll"
+                aria-label="Auto-scroll"
+                :aria-pressed="autoScroll"
+              >
                 <span class="material-symbols-outlined text-[18px]">sync</span>
               </button>
             </div>
@@ -1187,11 +1199,16 @@
               <span class="material-symbols-outlined text-[24px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
             </button>
             <div class="flex-1">
-              <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
+              <SeekBar
+                :value="playbackPosition"
+                :max="effectiveDurationSec"
+                label="Playback position"
+                @seek="seekSelected"
+              />
             </div>
             <span class="text-sm font-mono text-ink-2 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
             <div class="flex items-center gap-2">
-              <button v-for="r in [0.5, 1, 1.5]" :key="r" :class="['min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-2 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
+              <button v-for="r in [0.5, 1, 1.5]" :key="r" type="button" :aria-pressed="playbackRateValue === r" :class="['min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-2 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
             </div>
           </div>
         </div>
@@ -1383,6 +1400,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import SeekBar from '@/components/ui/SeekBar.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
@@ -1778,12 +1796,6 @@ function extractTtmlText(xml: string): string {
 const effectiveDurationSec = computed(() => {
   if (player.durationSec.value > 0 && playerTrackId.value === selectedTrackId.value) return player.durationSec.value
   return (currentTrack.value?.duration_ms ?? 0) / 1000
-})
-
-const progressPercent = computed(() => {
-  const dur = effectiveDurationSec.value
-  if (dur <= 0) return 0
-  return Math.min(100, Math.max(0, (playbackPosition.value / dur) * 100))
 })
 
 const currentTimeLabel = computed(() => formatPlaybackClock(playbackPosition.value, { showHours: false }))
