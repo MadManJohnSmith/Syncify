@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -97,6 +97,9 @@ pub struct TrackEnrichmentReportItem {
     pub status: TrackEnrichmentStatus,
 }
 
+/// Minimum interval between intermediate live progress emissions during the per-track loop.
+const PROGRESS_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(100);
+
 /// Full progress and summary report of an enrichment job
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +119,55 @@ pub struct EnrichmentJobSummary {
     pub available_sources: Vec<String>,
     pub started_at: String,
     pub completed_at: Option<String>,
+}
+
+/// Fixed-size scalar progress snapshot emitted over IPC during enrichment.
+/// Omits per-track `items` to keep live event payloads O(1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnrichmentProgress {
+    pub job_id: String,
+    pub mode: EnrichmentMode,
+    pub status: JobStatus,
+    pub total_tracks: usize,
+    pub processed_tracks: usize,
+    pub modified_tracks: usize,
+    pub skipped_complete_tracks: usize,
+    pub skipped_precedence_tracks: usize,
+    pub failed_tracks: usize,
+    pub current_track: Option<String>,
+    pub current_phase: Option<String>,
+    pub available_sources: Vec<String>,
+    pub started_at: String,
+    pub completed_at: Option<String>,
+}
+
+impl EnrichmentJobSummary {
+    /// Builds a scalar progress snapshot without copying per-track `items`.
+    pub fn to_progress(&self) -> EnrichmentProgress {
+        EnrichmentProgress {
+            job_id: self.job_id.clone(),
+            mode: self.mode.clone(),
+            status: self.status.clone(),
+            total_tracks: self.total_tracks,
+            processed_tracks: self.processed_tracks,
+            modified_tracks: self.modified_tracks,
+            skipped_complete_tracks: self.skipped_complete_tracks,
+            skipped_precedence_tracks: self.skipped_precedence_tracks,
+            failed_tracks: self.failed_tracks,
+            current_track: self.current_track.clone(),
+            current_phase: self.current_phase.clone(),
+            available_sources: self.available_sources.clone(),
+            started_at: self.started_at.clone(),
+            completed_at: self.completed_at.clone(),
+        }
+    }
+}
+
+impl From<&EnrichmentJobSummary> for EnrichmentProgress {
+    fn from(summary: &EnrichmentJobSummary) -> Self {
+        summary.to_progress()
+    }
 }
 
 /// In-memory cache for incremental enrichment sessions
@@ -190,7 +242,7 @@ impl IncrementalEnrichmentService {
         progress_cb: F,
     ) -> Result<EnrichmentJobSummary, String>
     where
-        F: FnMut(&EnrichmentJobSummary) + Send + 'static,
+        F: FnMut(&EnrichmentProgress) + Send + 'static,
     {
         self.reset_cancellation();
         self.run_enrichment(db, mode, selection_ids, progress_cb)
@@ -267,7 +319,7 @@ impl IncrementalEnrichmentService {
         mut progress_cb: F,
     ) -> Result<EnrichmentJobSummary, String>
     where
-        F: FnMut(&EnrichmentJobSummary) + Send + 'static,
+        F: FnMut(&EnrichmentProgress) + Send + 'static,
     {
         let total_tracks: usize = match (&mode, &selection_ids) {
             (EnrichmentMode::Selection, ids) => ids.as_ref().map_or(0, Vec::len),
@@ -320,7 +372,7 @@ impl IncrementalEnrichmentService {
             summary.current_phase = Some("Cancelled".to_string());
             let mut guard = self.active_job.write().unwrap_or_else(|p| p.into_inner());
             *guard = Some(summary.clone());
-            progress_cb(&summary);
+            progress_cb(&summary.to_progress());
             return Ok(summary);
         }
 
@@ -334,7 +386,8 @@ impl IncrementalEnrichmentService {
             };
             *guard = Some(summary.clone());
         }
-        progress_cb(&summary);
+        progress_cb(&summary.to_progress());
+        let mut last_progress_emit = Instant::now();
 
         for candidate in candidates {
             if self.cancellation_token.load(Ordering::SeqCst) {
@@ -346,7 +399,10 @@ impl IncrementalEnrichmentService {
             summary.current_track =
                 Some(format!("{} - {}", candidate.artist_name, candidate.title));
             summary.current_phase = Some("Enriching".to_string());
-            progress_cb(&summary);
+            if last_progress_emit.elapsed() >= PROGRESS_EMIT_MIN_INTERVAL {
+                progress_cb(&summary.to_progress());
+                last_progress_emit = Instant::now();
+            }
 
             let start_time = Instant::now();
 
@@ -368,7 +424,10 @@ impl IncrementalEnrichmentService {
                     error: None,
                     status: TrackEnrichmentStatus::SkippedPrecedence,
                 });
-                progress_cb(&summary);
+                if last_progress_emit.elapsed() >= PROGRESS_EMIT_MIN_INTERVAL {
+                    progress_cb(&summary.to_progress());
+                    last_progress_emit = Instant::now();
+                }
                 continue;
             }
 
@@ -394,7 +453,10 @@ impl IncrementalEnrichmentService {
                     error: None,
                     status: TrackEnrichmentStatus::SkippedComplete,
                 });
-                progress_cb(&summary);
+                if last_progress_emit.elapsed() >= PROGRESS_EMIT_MIN_INTERVAL {
+                    progress_cb(&summary.to_progress());
+                    last_progress_emit = Instant::now();
+                }
                 continue;
             }
 
@@ -450,7 +512,10 @@ impl IncrementalEnrichmentService {
                 }
             }
 
-            progress_cb(&summary);
+            if last_progress_emit.elapsed() >= PROGRESS_EMIT_MIN_INTERVAL {
+                progress_cb(&summary.to_progress());
+                last_progress_emit = Instant::now();
+            }
         }
 
         if summary.status != JobStatus::Cancelled {
@@ -478,7 +543,7 @@ impl IncrementalEnrichmentService {
             };
             *guard = Some(summary.clone());
         }
-        progress_cb(&summary);
+        progress_cb(&summary.to_progress());
 
         Ok(summary)
     }
