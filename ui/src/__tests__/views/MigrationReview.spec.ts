@@ -191,20 +191,32 @@ describe('doubtful match review before starting (M04 #169)', () => {
         created_at: '2026-12-20 10:00:00',
       }],
       review_migration_candidates: reviewQueue,
-      get_migration_items_by_status: () => {
+      get_migration_item_summary: () => ({
+        total: 1,
+        matched: 1,
+        failed: 0,
+        skipped: 0,
+        manual_matched: 0,
+        transferred_by_kind: { track: 1 },
+      }),
+      get_migration_items_page: () => {
         itemAttempts++
         if (itemAttempts === 1) throw new Error('Failed reading items')
-        return [{
-          id: 1,
-          job_id: 'job-prev-1',
-          source_track_title: 'Recovered Track',
-          source_track_artist: 'Recovered Artist',
-          destination_track_id: 'qb-1',
-          match_confidence: 0.98,
-          match_method: 'isrc',
-          status: 'transferred',
-          kind: 'track',
-        }]
+        return {
+          items: [{
+            id: 1,
+            job_id: 'job-prev-1',
+            source_track_title: 'Recovered Track',
+            source_track_artist: 'Recovered Artist',
+            destination_track_id: 'qb-1',
+            match_confidence: 0.98,
+            match_method: 'isrc',
+            status: 'transferred',
+            kind: 'track',
+          }],
+          total: 1,
+          has_more: false,
+        }
       },
     })
 

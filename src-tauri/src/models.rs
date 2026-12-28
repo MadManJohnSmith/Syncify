@@ -329,6 +329,25 @@ pub struct MigrationItem {
     pub created_at: String,
 }
 
+/// Paginated slice of migration items for a job along with total count and continuation flag.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationItemsPage {
+    pub items: Vec<MigrationItem>,
+    pub total: i64,
+    pub has_more: bool,
+}
+
+/// Lightweight SQLite aggregate counts for a migration job's items.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MigrationItemSummary {
+    pub total: i64,
+    pub matched: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub manual_matched: i64,
+    pub transferred_by_kind: std::collections::BTreeMap<String, i64>,
+}
+
 /// Migration template for saved configurations
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct MigrationTemplate {

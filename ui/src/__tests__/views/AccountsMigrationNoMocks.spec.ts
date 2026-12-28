@@ -377,6 +377,19 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
           { id: 20, service_id: 2, service_name: 'qobuz', is_active: true },
         ],
         get_migration_history: [{ ...reviewJob, source_account_id: 11, destination_account_id: 20 }],
+        get_migration_item_summary: {
+          total: 1,
+          matched: 0,
+          failed: 0,
+          skipped: 1,
+          manual_matched: 0,
+          transferred_by_kind: {},
+        },
+        get_migration_items_page: {
+          items: [reviewItem],
+          total: 1,
+          has_more: false,
+        },
         get_migration_items_by_status: [reviewItem],
         preview_migration: { total_tracks: 1, matched_tracks: 0, unmatched_tracks: 1, playlists: [] },
         search_destination_track: [
