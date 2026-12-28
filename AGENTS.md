@@ -43,7 +43,7 @@ cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 316 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): Vue + @eslint/js + typescript-eslint, tope 763 avisos
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 444 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 450 tests (2 skipped)
 
 ```
 
