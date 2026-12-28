@@ -15,11 +15,13 @@ import {
     normalizeFallbackAction,
     normalizeServiceQuality
 } from '@/api/settings'
+import { playerListOutputDevices, playerSetOutputDevice } from '@/api/player'
 import { useEventBus } from '@/composables/useEventBus'
 import type {
     QualityPreference,
     FolderSettings,
     AudioProcessingSettings,
+    AudioOutputDevicesState,
     CrossfadeSettings,
     PlaybackGainSettings,
     PlayerEqBand,
@@ -89,6 +91,28 @@ const playbackGainSettings = reactive<PlaybackGainSettings>({
 const playerEqSettings = reactive<PlayerEqSettings>({
     bands: [],
 })
+
+// Audio output device state (shared-mode sink selection + fallback status).
+const audioOutputState = reactive<AudioOutputDevicesState>({
+    devices: [],
+    selected_device_id: null,
+    active_device_id: null,
+    active_device_name: null,
+    using_default: true,
+    fallback_reason: null,
+})
+const isLoadingOutputDevices = ref(false)
+const isSwitchingOutputDevice = ref(false)
+const outputDeviceError = ref<string | null>(null)
+
+function applyAudioOutputState(next: AudioOutputDevicesState) {
+    audioOutputState.devices = Array.isArray(next.devices) ? next.devices.map((d) => ({ ...d })) : []
+    audioOutputState.selected_device_id = next.selected_device_id ?? null
+    audioOutputState.active_device_id = next.active_device_id ?? null
+    audioOutputState.active_device_name = next.active_device_name ?? null
+    audioOutputState.using_default = Boolean(next.using_default)
+    audioOutputState.fallback_reason = next.fallback_reason ?? null
+}
 
 // General download KV settings (singleton)
 // Note: retryCount/retryDelay were retired (#261) — the worker's retry budget
@@ -261,16 +285,18 @@ async function loadFromBackendInner() {
                 }
 
                 // Also load auxiliary singleton tables
-                const [audio, crossfade, playbackGain, playerEq] = await Promise.all([
+                const [audio, crossfade, playbackGain, playerEq, outputDevices] = await Promise.all([
                     settingsApi.getAudioProcessingSettings().catch(() => null),
                     settingsApi.getCrossfadeSettings().catch(() => null),
                     settingsApi.getPlaybackGainSettings().catch(() => null),
                     settingsApi.getPlayerEqSettings().catch(() => null),
+                    playerListOutputDevices().catch(() => null),
                 ])
                 if (audio) Object.assign(audioProcessingSettings, audio)
                 if (crossfade) crossfadeSettings.seconds = crossfade.seconds
                 if (playbackGain) Object.assign(playbackGainSettings, playbackGain)
                 if (playerEq) playerEqSettings.bands = playerEq.bands.map((band) => ({ ...band }))
+                if (outputDevices) applyAudioOutputState(outputDevices)
 
                 return
             }
@@ -289,7 +315,7 @@ async function loadFromBackendInner() {
             'dl_create_album_folder'
         ]
 
-        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto, crossfade, playbackGain, playerEq] = await Promise.all([
+        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto, crossfade, playbackGain, playerEq, outputDevices] = await Promise.all([
             settingsApi.getQualityPreferences().catch(() => []),
             settingsApi.getFolderSettings().catch(() => null),
             settingsApi.getAudioProcessingSettings().catch(() => null),
@@ -299,6 +325,7 @@ async function loadFromBackendInner() {
             settingsApi.getCrossfadeSettings().catch(() => null),
             settingsApi.getPlaybackGainSettings().catch(() => null),
             settingsApi.getPlayerEqSettings().catch(() => null),
+            playerListOutputDevices().catch(() => null),
         ])
 
         // Update quality preferences
@@ -320,6 +347,8 @@ async function loadFromBackendInner() {
         if (playbackGain) Object.assign(playbackGainSettings, playbackGain)
 
         if (playerEq) playerEqSettings.bands = playerEq.bands.map((band) => ({ ...band }))
+
+        if (outputDevices) applyAudioOutputState(outputDevices)
 
         // Update general settings
         const kv = (generalKV || {}) as Record<string, string>
@@ -728,6 +757,42 @@ async function setPlayerEqSettings(next: PlayerEqBand[]) {
     }
 }
 
+async function refreshAudioOutputDevices() {
+    isLoadingOutputDevices.value = true
+    outputDeviceError.value = null
+    try {
+        const state = await playerListOutputDevices()
+        if (state) applyAudioOutputState(state)
+        return state
+    } catch (e) {
+        outputDeviceError.value = e instanceof Error ? e.message : String(e)
+        console.error('Failed to refresh audio output devices:', e)
+        throw e
+    } finally {
+        isLoadingOutputDevices.value = false
+    }
+}
+
+async function setAudioOutputDevice(deviceId: string | null) {
+    const previous = audioOutputState.selected_device_id
+    const normalized = deviceId && deviceId.trim() ? deviceId.trim() : null
+    audioOutputState.selected_device_id = normalized
+    isSwitchingOutputDevice.value = true
+    outputDeviceError.value = null
+    try {
+        const updated = await playerSetOutputDevice(normalized)
+        if (updated) applyAudioOutputState(updated)
+        return updated
+    } catch (e) {
+        audioOutputState.selected_device_id = previous
+        outputDeviceError.value = e instanceof Error ? e.message : String(e)
+        console.error('Failed to switch audio output device:', e)
+        throw e
+    } finally {
+        isSwitchingOutputDevice.value = false
+    }
+}
+
 // Preview folder path for a track
 async function previewPath(trackId: number): Promise<string> {
     try {
@@ -759,6 +824,10 @@ export function useDownloadSettings() {
         generalSettings,
         temporaryPath,
         audioProcessingSettings,
+        audioOutputState,
+        isLoadingOutputDevices,
+        isSwitchingOutputDevice,
+        outputDeviceError,
         crossfadeSettings,
         playbackGainSettings,
         playerEqSettings,
@@ -795,6 +864,8 @@ export function useDownloadSettings() {
 
         // Audio Processing
         saveAudioProcessingSettings,
+        refreshAudioOutputDevices,
+        setAudioOutputDevice,
         setCrossfadeSeconds,
         setPlaybackGainSettings,
         setPlayerEqSettings,

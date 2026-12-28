@@ -196,6 +196,22 @@ fn failed_report(
     }
 }
 
+/// Return only destination track IDs from `requested` that are not already in
+/// `existing`, preserving order and avoiding duplicates within the new batch.
+pub fn filter_missing_playlist_tracks(
+    requested: &[String],
+    existing: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(requested.len());
+    let mut missing = Vec::new();
+    for track_id in requested {
+        if !existing.contains(track_id) && seen.insert(track_id.as_str()) {
+            missing.push(track_id.clone());
+        }
+    }
+    missing
+}
+
 /// Reconstruye una playlist del origen en el destino a través del gateway.
 ///
 /// No devuelve `Err`: una playlist que falla no debe abortar el resto del
@@ -206,10 +222,30 @@ pub async fn mirror_playlist<P: PlaylistWriteProvider>(
     existing: &[ExistingPlaylist],
     options: PlaylistMirrorOptions,
 ) -> PlaylistMirrorReport {
+    mirror_playlist_incremental(gateway, request, existing, None, options).await
+}
+
+/// Incremental add-only variant of [`mirror_playlist`].
+///
+/// When `existing_tracks_by_playlist` is `Some`, merging into an existing
+/// destination playlist filters out tracks already present in that playlist so
+/// zero duplicate tracks are inserted. If the matched destination playlist is
+/// missing from `existing_tracks_by_playlist` (e.g. its tracks could not be
+/// read), this returns a `Failed` report instead of blindly appending tracks.
+/// Never deletes tracks from destination playlists.
+pub async fn mirror_playlist_incremental<P: PlaylistWriteProvider>(
+    gateway: &PlaylistWriteGateway<'_, P>,
+    request: &PlaylistMirrorRequest,
+    existing: &[ExistingPlaylist],
+    existing_tracks_by_playlist: Option<
+        &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    >,
+    options: PlaylistMirrorOptions,
+) -> PlaylistMirrorReport {
     let requested_tracks = request.track_ids.len();
     let mut warnings = Vec::new();
     let repeated = repeated_occurrences(&request.track_ids);
-    if repeated > 0 {
+    if repeated > 0 && existing_tracks_by_playlist.is_none() {
         warnings.push(PlaylistMirrorWarning::RepeatedTracksMayCollapse {
             repeated_occurrences: repeated,
         });
@@ -261,9 +297,49 @@ pub async fn mirror_playlist<P: PlaylistWriteProvider>(
         }
     };
 
+    let tracks_to_add: Vec<String> = match existing_tracks_by_playlist {
+        Some(existing_map) if status == PlaylistMirrorStatus::Merged => {
+            let Some(present) = existing_map.get(&playlist_id) else {
+                return failed_report(
+                    requested_tracks,
+                    0,
+                    Some(playlist_id),
+                    warnings,
+                    PlaylistWriteError {
+                        service: service.to_string(),
+                        operation: PlaylistWriteOperation::AddTracks,
+                        kind: PlaylistWriteErrorKind::Transient,
+                        http_status: None,
+                        message:
+                            "could not inspect destination playlist tracks for add-only deduplication"
+                                .to_string(),
+                    },
+                );
+            };
+            filter_missing_playlist_tracks(&request.track_ids, present)
+        }
+        Some(_) => {
+            let empty = std::collections::HashSet::new();
+            filter_missing_playlist_tracks(&request.track_ids, &empty)
+        }
+        None => request.track_ids.clone(),
+    };
+
+    let effective_requested = tracks_to_add.len();
+    if tracks_to_add.is_empty() {
+        return PlaylistMirrorReport {
+            status,
+            playlist_id: Some(playlist_id),
+            requested_tracks: effective_requested,
+            added_tracks: 0,
+            warnings,
+            error: None,
+        };
+    }
+
     let chunk_size = options.chunk_size.max(1);
     let mut added_tracks = 0usize;
-    for chunk in request.track_ids.chunks(chunk_size) {
+    for chunk in tracks_to_add.chunks(chunk_size) {
         let outcome = gateway
             .execute(PlaylistWriteRequest::AddTracks {
                 playlist_id: playlist_id.clone(),
@@ -275,7 +351,7 @@ pub async fn mirror_playlist<P: PlaylistWriteProvider>(
             Ok(other) => {
                 let error = unexpected_outcome(service, PlaylistWriteOperation::AddTracks, &other);
                 return failed_report(
-                    requested_tracks,
+                    effective_requested,
                     added_tracks,
                     Some(playlist_id),
                     warnings,
@@ -284,7 +360,7 @@ pub async fn mirror_playlist<P: PlaylistWriteProvider>(
             }
             Err(error) => {
                 return failed_report(
-                    requested_tracks,
+                    effective_requested,
                     added_tracks,
                     Some(playlist_id),
                     warnings,
@@ -297,7 +373,7 @@ pub async fn mirror_playlist<P: PlaylistWriteProvider>(
     PlaylistMirrorReport {
         status,
         playlist_id: Some(playlist_id),
-        requested_tracks,
+        requested_tracks: effective_requested,
         added_tracks,
         warnings,
         error: None,

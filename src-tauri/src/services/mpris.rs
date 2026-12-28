@@ -19,14 +19,15 @@
 //! Sin bus de sesión disponible (o fuera de Linux) el servicio degrada a no-op:
 //! la app arranca igual y los comandos no fallan.
 
-// El Mutex solo lo tocan el estado compartido y lock_shared, plumbing del
-// hilo D-Bus de Linux; fuera de Linux el servicio es un stub.
-#[cfg(target_os = "linux")]
+// El Mutex solo lo tocan el estado compartido y lock_shared, plumbing de los
+// backends nativos (D-Bus MPRIS en Linux, SMTC en Windows); en el resto de
+// plataformas el servicio es un stub.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use tauri::AppHandle;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use tauri::Manager;
 
 /// Estado de reproducción que ve MPRIS (`PlaybackStatus`).
@@ -61,7 +62,7 @@ pub struct NowPlaying {
 
 /// `LoopStatus` de MPRIS ("None" | "Track" | "Playlist").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 enum LoopStatus {
     #[default]
     None,
@@ -69,8 +70,9 @@ enum LoopStatus {
     Playlist,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl LoopStatus {
+    #[cfg(target_os = "linux")]
     fn as_str(self) -> &'static str {
         match self {
             Self::None => "None",
@@ -90,10 +92,10 @@ impl LoopStatus {
 
 /// Copia interna (normalizada) de los metadatos.
 // El plumbing siguiente (MprisMetadata, Shared, Snapshot, lock_shared,
-// LoopStatus) solo lo consume el hilo D-Bus de Linux; en el resto de
-// plataformas el servicio es un stub y quedaria como codigo muerto.
+// LoopStatus) lo consumen los backends de Linux (MPRIS) y Windows (SMTC); en
+// el resto de plataformas el servicio es un stub y quedaria como codigo muerto.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 struct MprisMetadata {
     track_id: Option<i64>,
     title: Option<String>,
@@ -107,7 +109,7 @@ struct MprisMetadata {
 /// `CanGoPrevious`, `CanSeek`). Solo se anuncia lo posible: sin pista cargada
 /// no hay nada que reproducir, pausar, saltar ni buscar (#644 punto 4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 struct Capabilities {
     can_play: bool,
     can_pause: bool,
@@ -116,7 +118,7 @@ struct Capabilities {
     can_seek: bool,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl Capabilities {
     /// Con pista, `Previous` siempre actúa (reinicia la actual o vuelve al
     /// historial) y `Next` solo si la cola tiene a dónde ir.
@@ -133,7 +135,7 @@ impl Capabilities {
 
 /// ¿Un `next` manual haría algo con esta cola? Misma decisión que ejecuta la
 /// acción real, para que lo anunciado y lo posible no se separen.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn queue_has_next(snapshot: &crate::commands::playback_queue::PlaybackQueueSnapshot) -> bool {
     !matches!(
         crate::services::playback_advance::decide_manual_next(snapshot),
@@ -143,12 +145,12 @@ fn queue_has_next(snapshot: &crate::commands::playback_queue::PlaybackQueueSnaps
 
 /// Cada cuánto se relee la cola para refrescar `CanGoNext` mientras suena una
 /// pista (la cola cambia sin que la pista cambie: añadir, quitar, reordenar).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const QUEUE_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Estado compartido entre el ticker/acciones y el hilo D-Bus.
+/// Estado compartido entre el ticker/acciones y el hilo del backend nativo.
 #[derive(Debug, Clone, Default)]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 struct Shared {
     playback: PlaybackStatus,
     position_us: i64,
@@ -161,16 +163,16 @@ struct Shared {
     queue_checked_at: Option<std::time::Instant>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl Shared {
     fn capabilities(&self) -> Capabilities {
         Capabilities::for_state(self.metadata.track_id.is_some(), self.queue_has_next)
     }
 }
 
-/// Subconjunto que decide si hay que emitir `PropertiesChanged`.
+/// Subconjunto que decide si hay que emitir `PropertiesChanged` o actualizar SMTC.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 struct Snapshot {
     playback: PlaybackStatus,
     metadata: MprisMetadata,
@@ -179,7 +181,7 @@ struct Snapshot {
     capabilities: Capabilities,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl From<&Shared> for Snapshot {
     fn from(shared: &Shared) -> Self {
         Self {
@@ -192,26 +194,27 @@ impl From<&Shared> for Snapshot {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn lock_shared(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Servicio MPRIS. En Linux arranca el hilo D-Bus; en el resto es un no-op.
+/// Servicio de controles multimedia del SO. En Linux arranca el hilo D-Bus
+/// (MPRIS), en Windows arranca el hilo SMTC (`souvlaki`); en el resto es no-op.
 pub struct MprisService {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     shared: std::sync::Arc<Mutex<Shared>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MprisService {
-    /// Arranca el servicio (Linux) o devuelve el no-op (resto de plataformas).
-    /// No falla nunca: sin bus de sesión sólo se registra un aviso.
+    /// Arranca el servicio (Linux/Windows) o devuelve el no-op (resto de plataformas).
+    /// No falla nunca: si el backend del SO no está disponible sólo se registra un aviso.
     pub fn start(app: &AppHandle) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             use std::sync::atomic::AtomicBool;
             use std::sync::Arc;
@@ -222,7 +225,7 @@ impl MprisService {
                 shared: Arc::clone(&shared),
                 stop: Arc::clone(&stop),
             };
-            // Modos persistidos desde el arranque: MPRIS refleja la cola real
+            // Modos persistidos desde el arranque: refleja la cola real
             // antes de que la webview restaure nada.
             if let Some(db) = app
                 .try_state::<crate::AppState>()
@@ -244,8 +247,13 @@ impl MprisService {
             let spawn = std::thread::Builder::new()
                 .name("syncify-mpris".into())
                 .spawn(move || {
+                    #[cfg(target_os = "linux")]
                     if let Err(err) = linux::serve(&app, &shared, &stop) {
                         tracing::warn!("mpris: servicio no disponible: {err}");
+                    }
+                    #[cfg(target_os = "windows")]
+                    if let Err(err) = windows::serve(&app, &shared, &stop) {
+                        tracing::warn!("smtc: servicio no disponible: {err}");
                     }
                 });
             if let Err(err) = spawn {
@@ -253,7 +261,7 @@ impl MprisService {
             }
             service
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = app;
             Self {}
@@ -270,7 +278,7 @@ impl MprisService {
         position: Duration,
         now_playing: Option<NowPlaying>,
     ) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let mut fetch_track = None;
             let mut refresh_queue = false;
@@ -315,7 +323,7 @@ impl MprisService {
                 spawn_queue_refresh(app.clone());
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = (app, status, position, now_playing);
         }
@@ -324,7 +332,7 @@ impl MprisService {
     /// Publica shuffle/repeat persistidos. Lo llaman las acciones del backend
     /// (`player_control`) y el comando `playback_state_set_modes`.
     pub fn update_modes(&self, shuffle: bool, repeat: &str) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let mut shared = lock_shared(&self.shared);
             shared.shuffle = shuffle;
@@ -333,21 +341,21 @@ impl MprisService {
             // próximo tick.
             shared.queue_checked_at = None;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = (shuffle, repeat);
         }
     }
 
     /// Publica si la cola tiene siguiente (`CanGoNext`).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn apply_queue_navigation(&self, has_next: bool) {
         lock_shared(&self.shared).queue_has_next = has_next;
     }
 
     /// Rellena los metadatos textuales de la pista actual si sigue vigente.
     /// Una consulta lenta de una pista ya sustituida no pisa la nueva.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn apply_track_metadata(
         &self,
         track_id: i64,
@@ -370,7 +378,7 @@ impl MprisService {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn spawn_queue_refresh<R: tauri::Runtime + 'static>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let Some(db) = app
@@ -390,7 +398,7 @@ fn spawn_queue_refresh<R: tauri::Runtime + 'static>(app: AppHandle<R>) {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn spawn_metadata_fetch<R: tauri::Runtime + 'static>(app: AppHandle<R>, track_id: i64) {
     tauri::async_runtime::spawn(async move {
         let Some(db) = app
@@ -412,7 +420,7 @@ fn spawn_metadata_fetch<R: tauri::Runtime + 'static>(app: AppHandle<R>, track_id
 
 impl Drop for MprisService {
     fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
@@ -746,6 +754,242 @@ mod linux {
         fn can_control(&self) -> bool {
             true
         }
+    }
+}
+
+/// Salto relativo por defecto (10 s) cuando SMTC emite FastForward/Rewind sin
+/// duración explícita.
+#[cfg(any(target_os = "windows", test))]
+const DEFAULT_SEEK_STEP_US: i64 = 10_000_000;
+
+/// Dirección de salto relativo independiente del crate de plataforma.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeekDir {
+    Forward,
+    Backward,
+}
+
+/// Evento normalizado de controles multimedia del SO para mapear a
+/// `BackendAction` sin acoplar los tests unitarios a `souvlaki` en Linux.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaCommand {
+    Play,
+    Pause,
+    Toggle,
+    Stop,
+    Next,
+    Previous,
+    Seek(SeekDir),
+    SeekBy(SeekDir, Duration),
+    SetPosition(Duration),
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn map_media_command(
+    command: MediaCommand,
+    current_track_id: Option<i64>,
+) -> Option<crate::services::player_control::BackendAction> {
+    use crate::services::player_control::BackendAction;
+
+    match command {
+        MediaCommand::Play => Some(BackendAction::Play),
+        MediaCommand::Pause => Some(BackendAction::Pause),
+        MediaCommand::Toggle => Some(BackendAction::PlayPause),
+        MediaCommand::Stop => Some(BackendAction::Stop),
+        MediaCommand::Next => Some(BackendAction::Next),
+        MediaCommand::Previous => Some(BackendAction::Previous),
+        MediaCommand::Seek(SeekDir::Forward) => {
+            Some(BackendAction::SeekByMicros(DEFAULT_SEEK_STEP_US))
+        }
+        MediaCommand::Seek(SeekDir::Backward) => {
+            Some(BackendAction::SeekByMicros(-DEFAULT_SEEK_STEP_US))
+        }
+        MediaCommand::SeekBy(direction, duration) => {
+            let offset_us = i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
+            let signed = match direction {
+                SeekDir::Forward => offset_us,
+                SeekDir::Backward => -offset_us,
+            };
+            Some(BackendAction::SeekByMicros(signed))
+        }
+        MediaCommand::SetPosition(position) => {
+            let track_id = current_track_id?;
+            let position_us = i64::try_from(position.as_micros()).unwrap_or(i64::MAX);
+            Some(BackendAction::SetPositionMicros {
+                track_id,
+                position_us,
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use souvlaki::{
+        MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
+        PlatformConfig, SeekDirection,
+    };
+    use tauri::{AppHandle, Manager};
+
+    use super::{
+        lock_shared, map_media_command, MediaCommand, MprisMetadata, PlaybackStatus, SeekDir,
+        Shared, Snapshot,
+    };
+    use crate::services::player_control;
+
+    fn to_media_command(event: MediaControlEvent) -> Option<MediaCommand> {
+        match event {
+            MediaControlEvent::Play => Some(MediaCommand::Play),
+            MediaControlEvent::Pause => Some(MediaCommand::Pause),
+            MediaControlEvent::Toggle => Some(MediaCommand::Toggle),
+            MediaControlEvent::Stop => Some(MediaCommand::Stop),
+            MediaControlEvent::Next => Some(MediaCommand::Next),
+            MediaControlEvent::Previous => Some(MediaCommand::Previous),
+            MediaControlEvent::Seek(SeekDirection::Forward) => {
+                Some(MediaCommand::Seek(SeekDir::Forward))
+            }
+            MediaControlEvent::Seek(SeekDirection::Backward) => {
+                Some(MediaCommand::Seek(SeekDir::Backward))
+            }
+            MediaControlEvent::SeekBy(SeekDirection::Forward, duration) => {
+                Some(MediaCommand::SeekBy(SeekDir::Forward, duration))
+            }
+            MediaControlEvent::SeekBy(SeekDirection::Backward, duration) => {
+                Some(MediaCommand::SeekBy(SeekDir::Backward, duration))
+            }
+            MediaControlEvent::SetPosition(MediaPosition(duration)) => {
+                Some(MediaCommand::SetPosition(duration))
+            }
+            _ => None,
+        }
+    }
+
+    fn to_media_playback(status: PlaybackStatus, position_us: i64) -> MediaPlayback {
+        let progress = Some(MediaPosition(Duration::from_micros(
+            position_us.max(0) as u64
+        )));
+        match status {
+            PlaybackStatus::Stopped => MediaPlayback::Stopped,
+            PlaybackStatus::Playing => MediaPlayback::Playing { progress },
+            PlaybackStatus::Paused => MediaPlayback::Paused { progress },
+        }
+    }
+
+    fn push_metadata(controls: &mut MediaControls, meta: &MprisMetadata) {
+        let duration = meta
+            .duration_us
+            .and_then(|us| u64::try_from(us).ok())
+            .map(Duration::from_micros);
+        // `souvlaki` en Windows solo sobrescribe title/artist/album cuando son
+        // `Some(...)`. Pasar `Some("")` limpia los metadatos de la pista anterior
+        // antes de que `spawn_metadata_fetch` termine.
+        let payload = MediaMetadata {
+            title: Some(meta.title.as_deref().unwrap_or("")),
+            artist: Some(meta.artist.as_deref().unwrap_or("")),
+            album: Some(meta.album.as_deref().unwrap_or("")),
+            cover_url: meta.art_url.as_deref(),
+            duration,
+        };
+        if let Err(err) = controls.set_metadata(payload) {
+            if meta.art_url.is_some() {
+                tracing::debug!(
+                    "smtc: fallo set_metadata con carátula ({err}); reintentando sin carátula"
+                );
+                let fallback = MediaMetadata {
+                    title: Some(meta.title.as_deref().unwrap_or("")),
+                    artist: Some(meta.artist.as_deref().unwrap_or("")),
+                    album: Some(meta.album.as_deref().unwrap_or("")),
+                    cover_url: None,
+                    duration,
+                };
+                if let Err(fallback_err) = controls.set_metadata(fallback) {
+                    tracing::warn!("smtc: no se pudieron actualizar los metadatos: {fallback_err}");
+                }
+            } else {
+                tracing::warn!("smtc: no se pudieron actualizar los metadatos: {err}");
+            }
+        }
+    }
+
+    /// Inicializa Windows SMTC sobre la ventana principal `"main"` y sincroniza
+    /// estado, posición y metadatos hasta que se alce `stop`.
+    pub(super) fn serve(
+        app: &AppHandle,
+        shared: &Arc<Mutex<Shared>>,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| "ventana principal 'main' no disponible".to_string())?;
+        let hwnd = window
+            .hwnd()
+            .map_err(|err| format!("no se pudo obtener el HWND de la ventana principal: {err}"))?;
+        let config = PlatformConfig {
+            display_name: "Syncify",
+            dbus_name: "syncify",
+            hwnd: Some(hwnd.0 as *mut c_void),
+        };
+        let mut controls =
+            MediaControls::new(config).map_err(|err| format!("MediaControls::new falló: {err}"))?;
+
+        let app_cb = app.clone();
+        let shared_cb = Arc::clone(shared);
+        controls
+            .attach(move |event| {
+                let Some(command) = to_media_command(event) else {
+                    return;
+                };
+                let current_track_id = lock_shared(&shared_cb).metadata.track_id;
+                if let Some(action) = map_media_command(command, current_track_id) {
+                    player_control::spawn_action(app_cb.clone(), action);
+                }
+            })
+            .map_err(|err| format!("MediaControls::attach falló: {err}"))?;
+
+        let (mut last_snapshot, mut last_position_us) = {
+            let guard = lock_shared(shared);
+            (Snapshot::from(&*guard), guard.position_us)
+        };
+        push_metadata(&mut controls, &last_snapshot.metadata);
+        if let Err(err) =
+            controls.set_playback(to_media_playback(last_snapshot.playback, last_position_us))
+        {
+            tracing::warn!("smtc: no se pudo inicializar el estado de reproducción: {err}");
+        }
+
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(250));
+            let (current_snapshot, current_position_us) = {
+                let guard = lock_shared(shared);
+                (Snapshot::from(&*guard), guard.position_us)
+            };
+            if current_snapshot.metadata != last_snapshot.metadata {
+                push_metadata(&mut controls, &current_snapshot.metadata);
+            }
+            let playback_changed = current_snapshot.playback != last_snapshot.playback;
+            let position_changed = current_snapshot.playback != PlaybackStatus::Stopped
+                && current_position_us != last_position_us;
+            if playback_changed || position_changed {
+                if let Err(err) = controls.set_playback(to_media_playback(
+                    current_snapshot.playback,
+                    current_position_us,
+                )) {
+                    tracing::warn!("smtc: no se pudo actualizar el estado de reproducción: {err}");
+                }
+            }
+            if current_snapshot != last_snapshot {
+                last_snapshot = current_snapshot;
+            }
+            last_position_us = current_position_us;
+        }
+        Ok(())
     }
 }
 

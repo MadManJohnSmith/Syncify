@@ -726,6 +726,40 @@ export async function exportPlaylistM3u(
     };
 }
 
+export interface PlaylistFileExportResult {
+    playlist_id: number;
+    playlist_name: string;
+    format: string;
+    track_count: number;
+    file_path: string;
+    bytes_written: number;
+}
+
+/**
+ * Exports any playlist to a portable `.csv`, `.json`, or `.txt` file without
+ * requiring locally downloaded audio files on disk.
+ */
+export async function exportPlaylistFile(
+    playlistId: number,
+    filePath: string,
+    grantToken?: string | null,
+): Promise<PlaylistFileExportResult> {
+    const raw = await invokeCommand<unknown>('export_playlist_file', {
+        playlistId,
+        filePath,
+        grantToken: grantToken ?? null,
+    });
+    const rec = asRecord(raw);
+    return {
+        playlist_id: asNumber(rec?.playlist_id, playlistId),
+        playlist_name: asString(rec?.playlist_name),
+        format: asString(rec?.format),
+        track_count: asNumber(rec?.track_count),
+        file_path: asString(rec?.file_path, filePath),
+        bytes_written: asNumber(rec?.bytes_written),
+    };
+}
+
 /**
  * #874: rewrite the library `Playlists/<name>.m3u8` for a local playlist when
  * no download job will close to write it (every track was already downloaded).
@@ -990,6 +1024,141 @@ export async function refreshPlaylist(playlistId: number): Promise<PlaylistRefre
     return result;
 }
 
+// ==============================================
+// PLAYLIST TOOLS: CLONE, MERGE, SPLIT, SORT
+// ==============================================
+
+export interface ClonePlaylistResult {
+    playlistId: number;
+    name: string;
+    trackCount: number;
+}
+
+export type MergePlaylistsMode = 'append' | 'join';
+
+export interface MergePlaylistsParams {
+    mode: MergePlaylistsMode;
+    sourcePlaylistIds: number[];
+    targetPlaylistId?: number | null;
+    newName?: string | null;
+    deduplicate?: boolean;
+}
+
+export interface MergePlaylistsResult {
+    playlistId: number;
+    name: string;
+    trackCount: number;
+    addedCount: number;
+    duplicatesSkipped: number;
+}
+
+export type SplitPlaylistMode = 'by_track_count' | 'by_part_count';
+
+export interface SplitPlaylistParams {
+    playlistId: number;
+    mode: SplitPlaylistMode;
+    value: number;
+    namePrefix?: string | null;
+}
+
+export interface SplitPlaylistPart {
+    playlistId: number;
+    name: string;
+    trackCount: number;
+}
+
+export interface SplitPlaylistResult {
+    parts: SplitPlaylistPart[];
+}
+
+export type PlaylistTrackSortBy = 'title' | 'artist' | 'album' | 'added_at' | 'duration' | 'shuffle';
+export type PlaylistTrackSortDirection = 'asc' | 'desc';
+
+export interface SortPlaylistTracksResult {
+    playlistId: number;
+    trackCount: number;
+}
+
+export async function clonePlaylist(
+    playlistId: number,
+    newName?: string,
+): Promise<ClonePlaylistResult> {
+    const raw = await invokeCommand<unknown>('clone_playlist', {
+        playlistId,
+        newName: newName ?? null,
+    });
+    invalidateLibraryPages('playlist');
+    const rec = asRecord(raw);
+    return {
+        playlistId: asNumber(rec?.playlistId),
+        name: asString(rec?.name),
+        trackCount: asNumber(rec?.trackCount),
+    };
+}
+
+export async function mergePlaylists(
+    params: MergePlaylistsParams,
+): Promise<MergePlaylistsResult> {
+    const raw = await invokeCommand<unknown>('merge_playlists', {
+        mode: params.mode,
+        sourcePlaylistIds: params.sourcePlaylistIds,
+        targetPlaylistId: params.targetPlaylistId ?? null,
+        newName: params.newName ?? null,
+        deduplicate: params.deduplicate ?? false,
+    });
+    invalidateLibraryPages('playlist');
+    const rec = asRecord(raw);
+    return {
+        playlistId: asNumber(rec?.playlistId),
+        name: asString(rec?.name),
+        trackCount: asNumber(rec?.trackCount),
+        addedCount: asNumber(rec?.addedCount),
+        duplicatesSkipped: asNumber(rec?.duplicatesSkipped),
+    };
+}
+
+export async function splitPlaylist(
+    params: SplitPlaylistParams,
+): Promise<SplitPlaylistResult> {
+    const raw = await invokeCommand<unknown>('split_playlist', {
+        playlistId: params.playlistId,
+        mode: params.mode,
+        value: params.value,
+        namePrefix: params.namePrefix ?? null,
+    });
+    invalidateLibraryPages('playlist');
+    const rec = asRecord(raw);
+    const partsRaw = asArray<unknown>(rec?.parts);
+    return {
+        parts: partsRaw.map((entry) => {
+            const p = asRecord(entry);
+            return {
+                playlistId: asNumber(p?.playlistId),
+                name: asString(p?.name),
+                trackCount: asNumber(p?.trackCount),
+            };
+        }),
+    };
+}
+
+export async function sortPlaylistTracks(
+    playlistId: number,
+    sortBy: PlaylistTrackSortBy,
+    direction: PlaylistTrackSortDirection = 'asc',
+): Promise<SortPlaylistTracksResult> {
+    const raw = await invokeCommand<unknown>('sort_playlist_tracks', {
+        playlistId,
+        sortBy,
+        direction,
+    });
+    invalidateLibraryPages('playlist');
+    const rec = asRecord(raw);
+    return {
+        playlistId: asNumber(rec?.playlistId, playlistId),
+        trackCount: asNumber(rec?.trackCount),
+    };
+}
+
 // Export as namespace
 export const playlistsApi = {
     refreshPlaylist,
@@ -1003,10 +1172,15 @@ export const playlistsApi = {
     addTracksToPlaylist,
     removeTracksFromPlaylist,
     reorderPlaylistTracks,
+    clonePlaylist,
+    mergePlaylists,
+    splitPlaylist,
+    sortPlaylistTracks,
     importPlaylists,
     importTidalMix,
     exportPlaylist,
     exportPlaylistM3u,
+    exportPlaylistFile,
     writePlaylistM3u8,
     syncPlaylists,
     previewSmartPlaylistCount,

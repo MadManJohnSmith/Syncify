@@ -9,6 +9,7 @@ import type {
     MigrationJournalEntry,
     MigrationUndoReport,
     MigrationTemplate,
+    MigrationTemplateScheduleInput,
     MigrationOptions,
     MigrationPreviewResult,
     MigrationDestinationCapability,
@@ -50,6 +51,36 @@ export async function getMigrationItemsByStatus(
 ): Promise<MigrationItem[]> {
     const raw = await invoke<unknown>('get_migration_items_by_status', { jobId, status });
     return asArray<MigrationItem>(raw);
+}
+
+export interface MigrationUnmatchedExportResult {
+    job_id: string;
+    item_count: number;
+    failed_count: number;
+    skipped_count: number;
+    file_path: string;
+    bytes_written: number;
+}
+
+export async function exportMigrationUnmatchedCsv(
+    jobId: string,
+    filePath: string,
+    grantToken?: string | null,
+): Promise<MigrationUnmatchedExportResult> {
+    const raw = await invoke<unknown>('export_migration_unmatched_csv', {
+        jobId,
+        filePath,
+        grantToken: grantToken ?? null,
+    });
+    const rec = asRecord(raw);
+    return {
+        job_id: asString(rec?.job_id, jobId),
+        item_count: asNumber(rec?.item_count),
+        failed_count: asNumber(rec?.failed_count),
+        skipped_count: asNumber(rec?.skipped_count),
+        file_path: asString(rec?.file_path, filePath),
+        bytes_written: asNumber(rec?.bytes_written),
+    };
 }
 
 export async function deleteMigration(jobId: string): Promise<string> {
@@ -445,15 +476,24 @@ export async function saveMigrationTemplate(
     description: string | null,
     sourceService: string,
     destinationService: string,
-    options: MigrationOptions
+    options: MigrationOptions,
+    schedule?: MigrationTemplateScheduleInput
 ): Promise<number> {
-    return invoke('save_migration_template', {
+    const payload: Record<string, unknown> = {
         name,
         description,
         sourceService,
         destinationService,
-        options
-    });
+        options,
+    };
+    if (schedule) {
+        payload.scheduleEnabled = schedule.schedule_enabled ?? false;
+        payload.scheduleIntervalHours = schedule.schedule_interval_hours ?? null;
+        payload.sourceAccountId = schedule.source_account_id ?? null;
+        payload.destinationAccountId = schedule.destination_account_id ?? null;
+        payload.playlistIds = schedule.playlist_ids ?? null;
+    }
+    return invoke('save_migration_template', payload);
 }
 
 export async function deleteMigrationTemplate(templateId: number): Promise<string> {
@@ -614,6 +654,7 @@ export const migrationApi = {
     getMigrationHistory,
     getMigrationDetails,
     getMigrationItemsByStatus,
+    exportMigrationUnmatchedCsv,
     deleteMigration,
     getMigrationDestinations,
     previewMigration,

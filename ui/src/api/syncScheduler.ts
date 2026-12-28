@@ -20,6 +20,7 @@ import type {
     SyncSchedulerAccount,
     SyncSchedulerPauseCause,
     SyncSchedulerState,
+    SyncSchedulerTemplate,
 } from './types/syncScheduler';
 
 const PAUSE_CAUSES: readonly SyncSchedulerPauseCause[] = [
@@ -48,6 +49,22 @@ function normalizeAccount(raw: unknown): SyncSchedulerAccount {
     };
 }
 
+function normalizeTemplate(raw: unknown): SyncSchedulerTemplate {
+    const record = asRecord(raw) ?? {};
+    return {
+        template_id: asNumber(record.template_id),
+        name: asString(record.name),
+        source_service: asString(record.source_service),
+        destination_service: asString(record.destination_service),
+        next_run: optionalString(record.next_run),
+        paused: asBoolean(record.paused, false),
+        pause_cause: asPauseCause(record.pause_cause),
+        consecutive_failures: asNumber(record.consecutive_failures),
+        last_failure: optionalString(record.last_failure),
+        needs_reauth: asBoolean(record.needs_reauth, false),
+    };
+}
+
 /**
  * Normaliza la respuesta: una instantánea vacía o una cuenta sin nombre no
  * puede tumbar la vista. Los campos ausentes toman su valor neutro.
@@ -59,6 +76,7 @@ function normalizeState(raw: unknown): SyncSchedulerState {
         paused: asBoolean(record.paused, false),
         pause_cause: asPauseCause(record.pause_cause),
         accounts: asArray<unknown>(record.accounts).map(normalizeAccount),
+        templates: asArray<unknown>(record.templates).map(normalizeTemplate),
     };
 }
 

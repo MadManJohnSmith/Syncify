@@ -203,4 +203,76 @@ describe('#873 default collections', () => {
     expect(wrapper.find('.step-progress').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('wizard: allows standalone Playlists without forcing Tracks and supports Spotify while gating Phase 2 destinations', async () => {
+    const calls: InvokeCalls = []
+    const phase1Capabilities = ['qobuz', 'spotify', 'soundcloud'].map(service => ({
+      service,
+      collections: [
+        { collection: 'tracks', supported: true },
+        { collection: 'albums', supported: service === 'qobuz' || service === 'spotify' },
+        { collection: 'artists', supported: service === 'qobuz' || service === 'spotify' },
+        { collection: 'playlists', supported: service === 'qobuz' || service === 'spotify' },
+      ],
+    }))
+    mockInvoke((cmd, args) => {
+      calls.push({ cmd, args })
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_migration_destinations') return ['qobuz', 'spotify', 'soundcloud']
+      if (cmd === 'get_migration_capabilities') return phase1Capabilities
+      if (cmd === 'get_accounts') return statuses.map((s, i) => ({
+        id: i + 1,
+        service_id: i + 1,
+        service_name: s.name,
+        display_name: `${s.name} account`,
+        is_active: true,
+      }))
+      if (cmd === 'preview_migration') return { total_tracks: 0, matched_tracks: 0, unmatched_tracks: 0, playlists: [] }
+      if (cmd === 'start_migration') return 'job-standalone-playlists'
+      return []
+    })
+
+    const wrapper = await mountView()
+    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+    await clickNext(wrapper) // -> content
+
+    // Select only Playlists (deselect Tracks, Albums, Artists)
+    for (const card of wrapper.findAll('.content-card')) {
+      const label = card.find('h3').text()
+      const selected = card.attributes('aria-pressed') === 'true'
+      const wantSelected = label === 'Playlists'
+      if (selected !== wantSelected) {
+        await card.trigger('click')
+        await flushPromises()
+      }
+    }
+    expect(selectedCards(wrapper)).toEqual(['Playlists'])
+    await clickNext(wrapper) // -> destinations
+
+    // Phase 2 destination (SoundCloud) still shows a capability conflict
+    await wrapper.find('[data-service-id="soundcloud"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(true)
+
+    // Switch to Spotify: supported in Phase 1, no conflict
+    await wrapper.find('[data-service-id="soundcloud"]').trigger('click')
+    await wrapper.find('[data-service-id="spotify"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
+
+    await clickNext(wrapper) // -> review
+    await clickNext(wrapper) // -> transfer
+    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
+    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+    await flushPromises()
+
+    const call = calls.find(c => c.cmd === 'start_migration')
+    expect(call, 'start_migration should have been invoked').toBeTruthy()
+    const args = call!.args as { collections?: string[]; options?: { create_playlists?: boolean } }
+    expect(args.collections).toEqual(['playlists'])
+    expect(args.options?.create_playlists).toBe(true)
+    wrapper.unmount()
+  })
 })

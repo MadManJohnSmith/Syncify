@@ -960,6 +960,774 @@ pub async fn reorder_playlist_tracks_core(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClonePlaylistResult {
+    pub playlist_id: i64,
+    pub name: String,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergePlaylistsMode {
+    Append,
+    Join,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePlaylistsResult {
+    pub playlist_id: i64,
+    pub name: String,
+    pub track_count: usize,
+    pub added_count: usize,
+    pub duplicates_skipped: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitPlaylistMode {
+    ByTrackCount,
+    ByPartCount,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitPlaylistPart {
+    pub playlist_id: i64,
+    pub name: String,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitPlaylistResult {
+    pub parts: Vec<SplitPlaylistPart>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistSortBy {
+    Title,
+    Artist,
+    Album,
+    AddedAt,
+    Duration,
+    Shuffle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistSortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortPlaylistTracksResult {
+    pub playlist_id: i64,
+    pub track_count: usize,
+}
+
+struct LivePlaylistRow {
+    name: String,
+    description: Option<String>,
+    is_public: i64,
+    is_smart: i64,
+    image_url: Option<String>,
+}
+
+async fn fetch_live_playlist_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    playlist_id: i64,
+) -> Result<LivePlaylistRow, String> {
+    let row: Option<(String, Option<String>, i64, i64, Option<String>)> = sqlx::query_as(
+        "SELECT name, description, COALESCE(is_public, 0), COALESCE(is_smart, 0), image_url \
+         FROM playlists WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(playlist_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| format!("Failed to read playlist {}: {}", playlist_id, e))?;
+
+    let (name, description, is_public, is_smart, image_url) =
+        row.ok_or_else(|| format!("Playlist {} not found or has been deleted", playlist_id))?;
+
+    Ok(LivePlaylistRow {
+        name,
+        description,
+        is_public,
+        is_smart,
+        image_url,
+    })
+}
+
+async fn insert_local_playlist_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    name: &str,
+    description: Option<&str>,
+    is_public: i64,
+    image_url: Option<&str>,
+    track_count: i64,
+) -> Result<i64, String> {
+    let local_uuid = uuid::Uuid::new_v4().to_string();
+    let service_playlist_id = format!("local_{}", local_uuid);
+    sqlx::query_scalar(
+        r#"INSERT INTO playlists (
+               account_id,
+               service_playlist_id,
+               local_uuid,
+               name,
+               description,
+               track_count,
+               is_public,
+               image_url
+           )
+           VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id"#,
+    )
+    .bind(&service_playlist_id)
+    .bind(&local_uuid)
+    .bind(name)
+    .bind(description)
+    .bind(track_count)
+    .bind(is_public)
+    .bind(image_url)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| format!("Failed to create local playlist '{}': {}", name, e))
+}
+
+/// Clone a playlist into a new local playlist, preserving track order and duplicates.
+#[tauri::command]
+pub async fn clone_playlist(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    new_name: Option<String>,
+) -> Result<ClonePlaylistResult, String> {
+    clone_playlist_core(&state.db, playlist_id, new_name).await
+}
+
+/// Testable core for `clone_playlist`.
+pub async fn clone_playlist_core(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    new_name: Option<String>,
+) -> Result<ClonePlaylistResult, String> {
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let source = fetch_live_playlist_in_tx(&mut tx, playlist_id).await?;
+    let target_name = new_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} (Copy)", source.name.trim()));
+
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT track_id, added_at FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
+    )
+    .bind(playlist_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to read source playlist tracks: {}", e))?;
+
+    let new_id = insert_local_playlist_in_tx(
+        &mut tx,
+        &target_name,
+        source.description.as_deref(),
+        source.is_public,
+        source.image_url.as_deref(),
+        rows.len() as i64,
+    )
+    .await?;
+
+    for (index, (track_id, added_at)) in rows.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
+             VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+        )
+        .bind(new_id)
+        .bind(track_id)
+        .bind(index as i64)
+        .bind(added_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to copy playlist track: {}", e))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playlist clone: {}", e))?;
+
+    Ok(ClonePlaylistResult {
+        playlist_id: new_id,
+        name: target_name,
+        track_count: rows.len(),
+    })
+}
+
+/// Merge multiple playlists by appending into an existing playlist or joining into a new one.
+#[tauri::command]
+pub async fn merge_playlists(
+    state: State<'_, AppState>,
+    mode: MergePlaylistsMode,
+    source_playlist_ids: Vec<i64>,
+    target_playlist_id: Option<i64>,
+    new_name: Option<String>,
+    deduplicate: Option<bool>,
+) -> Result<MergePlaylistsResult, String> {
+    merge_playlists_core(
+        &state.db,
+        mode,
+        &source_playlist_ids,
+        target_playlist_id,
+        new_name,
+        deduplicate.unwrap_or(false),
+    )
+    .await
+}
+
+/// Testable core for `merge_playlists`.
+pub async fn merge_playlists_core(
+    db: &sqlx::SqlitePool,
+    mode: MergePlaylistsMode,
+    source_playlist_ids: &[i64],
+    target_playlist_id: Option<i64>,
+    new_name: Option<String>,
+    deduplicate: bool,
+) -> Result<MergePlaylistsResult, String> {
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let mut unique_sources: Vec<i64> = Vec::new();
+    let mut seen_source_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    for &sid in source_playlist_ids {
+        if seen_source_ids.insert(sid) {
+            unique_sources.push(sid);
+        }
+    }
+
+    match mode {
+        MergePlaylistsMode::Append => {
+            let target_id = target_playlist_id
+                .ok_or_else(|| "target_playlist_id is required for append merge".to_string())?;
+            let target = fetch_live_playlist_in_tx(&mut tx, target_id).await?;
+            if target.is_smart != 0 {
+                return Err(format!(
+                    "Cannot append tracks into smart playlist {}",
+                    target_id
+                ));
+            }
+
+            let sources: Vec<i64> = unique_sources
+                .into_iter()
+                .filter(|&sid| sid != target_id)
+                .collect();
+            if sources.is_empty() {
+                return Err("Select at least one other source playlist to append".to_string());
+            }
+
+            let mut incoming: Vec<(i64, Option<String>)> = Vec::new();
+            for sid in &sources {
+                let _ = fetch_live_playlist_in_tx(&mut tx, *sid).await?;
+                let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+                    "SELECT track_id, added_at FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
+                )
+                .bind(sid)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| format!("Failed to read source playlist {} tracks: {}", sid, e))?;
+                incoming.extend(rows);
+            }
+
+            let existing_rows: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
+            )
+            .bind(target_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to read target playlist tracks: {}", e))?;
+
+            let mut seen_tracks: std::collections::HashSet<i64> = existing_rows
+                .iter()
+                .map(|(track_id, _)| *track_id)
+                .collect();
+            let mut next_position = existing_rows
+                .iter()
+                .map(|(_, pos)| *pos)
+                .max()
+                .map(|max_pos| max_pos + 1)
+                .unwrap_or(0);
+
+            let mut added_count: usize = 0;
+            let mut duplicates_skipped: usize = 0;
+
+            for (track_id, added_at) in incoming {
+                if deduplicate && !seen_tracks.insert(track_id) {
+                    duplicates_skipped += 1;
+                    continue;
+                }
+                sqlx::query(
+                    "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
+                     VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                )
+                .bind(target_id)
+                .bind(track_id)
+                .bind(next_position)
+                .bind(added_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| format!("Failed to append track to playlist {}: {}", target_id, e))?;
+                next_position += 1;
+                added_count += 1;
+            }
+
+            let total_count = existing_rows.len() + added_count;
+            sqlx::query(
+                "UPDATE playlists SET track_count = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            )
+            .bind(total_count as i64)
+            .bind(target_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to update merged playlist track count: {}", e))?;
+
+            tx.commit()
+                .await
+                .map_err(|e| format!("Failed to commit playlist merge: {}", e))?;
+
+            if let Err(error) =
+                crate::services::playlist_push::enqueue_after_local_save(db, target_id, None).await
+            {
+                tracing::warn!(
+                    playlist_id = target_id,
+                    %error,
+                    "no se pudo encolar el push tras fusionar"
+                );
+            }
+
+            Ok(MergePlaylistsResult {
+                playlist_id: target_id,
+                name: target.name,
+                track_count: total_count,
+                added_count,
+                duplicates_skipped,
+            })
+        }
+        MergePlaylistsMode::Join => {
+            if unique_sources.len() < 2 {
+                return Err("Select at least two playlists to join".to_string());
+            }
+
+            let mut source_names: Vec<String> = Vec::with_capacity(unique_sources.len());
+            let mut combined: Vec<(i64, Option<String>)> = Vec::new();
+            for sid in &unique_sources {
+                let meta = fetch_live_playlist_in_tx(&mut tx, *sid).await?;
+                source_names.push(meta.name);
+                let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+                    "SELECT track_id, added_at FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
+                )
+                .bind(sid)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| format!("Failed to read source playlist {} tracks: {}", sid, e))?;
+                combined.extend(rows);
+            }
+
+            let joined_name = new_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if source_names.len() == 2 {
+                        format!("{} + {}", source_names[0].trim(), source_names[1].trim())
+                    } else {
+                        "Merged Playlist".to_string()
+                    }
+                });
+
+            let mut seen_tracks: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            let mut to_insert: Vec<(i64, Option<String>)> = Vec::with_capacity(combined.len());
+            let mut duplicates_skipped: usize = 0;
+
+            for (track_id, added_at) in combined {
+                if deduplicate && !seen_tracks.insert(track_id) {
+                    duplicates_skipped += 1;
+                    continue;
+                }
+                to_insert.push((track_id, added_at));
+            }
+
+            let new_id = insert_local_playlist_in_tx(
+                &mut tx,
+                &joined_name,
+                None,
+                0,
+                None,
+                to_insert.len() as i64,
+            )
+            .await?;
+
+            for (index, (track_id, added_at)) in to_insert.iter().enumerate() {
+                sqlx::query(
+                    "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
+                     VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                )
+                .bind(new_id)
+                .bind(track_id)
+                .bind(index as i64)
+                .bind(added_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| format!("Failed to insert joined playlist track: {}", e))?;
+            }
+
+            tx.commit()
+                .await
+                .map_err(|e| format!("Failed to commit playlist join: {}", e))?;
+
+            Ok(MergePlaylistsResult {
+                playlist_id: new_id,
+                name: joined_name,
+                track_count: to_insert.len(),
+                added_count: to_insert.len(),
+                duplicates_skipped,
+            })
+        }
+    }
+}
+
+/// Split a playlist into multiple new local playlists by track count or part count.
+#[tauri::command]
+pub async fn split_playlist(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    mode: SplitPlaylistMode,
+    value: usize,
+    name_prefix: Option<String>,
+) -> Result<SplitPlaylistResult, String> {
+    split_playlist_core(&state.db, playlist_id, mode, value, name_prefix).await
+}
+
+/// Testable core for `split_playlist`.
+pub async fn split_playlist_core(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    mode: SplitPlaylistMode,
+    value: usize,
+    name_prefix: Option<String>,
+) -> Result<SplitPlaylistResult, String> {
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let source = fetch_live_playlist_in_tx(&mut tx, playlist_id).await?;
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT track_id, added_at FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
+    )
+    .bind(playlist_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to read playlist tracks for split: {}", e))?;
+
+    if rows.len() < 2 {
+        return Err("Playlist must have at least 2 tracks to split".to_string());
+    }
+
+    let chunks: Vec<&[(i64, Option<String>)]> = match mode {
+        SplitPlaylistMode::ByPartCount => {
+            if value < 2 {
+                return Err("Part count must be at least 2".to_string());
+            }
+            if value > rows.len() {
+                return Err(format!(
+                    "Part count ({}) cannot exceed track count ({})",
+                    value,
+                    rows.len()
+                ));
+            }
+            let base = rows.len() / value;
+            let remainder = rows.len() % value;
+            let mut result = Vec::with_capacity(value);
+            let mut cursor = 0;
+            for part_idx in 0..value {
+                let len = base + usize::from(part_idx < remainder);
+                result.push(&rows[cursor..cursor + len]);
+                cursor += len;
+            }
+            result
+        }
+        SplitPlaylistMode::ByTrackCount => {
+            if value == 0 {
+                return Err("Tracks per part must be at least 1".to_string());
+            }
+            let result: Vec<&[(i64, Option<String>)]> = rows.chunks(value).collect();
+            if result.len() < 2 {
+                return Err(format!(
+                    "Tracks per part ({}) must be smaller than the playlist length ({}) to create at least 2 parts",
+                    value,
+                    rows.len()
+                ));
+            }
+            result
+        }
+    };
+
+    let prefix = name_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| source.name.trim().to_string());
+    let total_parts = chunks.len();
+    let mut parts: Vec<SplitPlaylistPart> = Vec::with_capacity(total_parts);
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let part_name = format!("{} (Part {}/{})", prefix, idx + 1, total_parts);
+        let part_id = insert_local_playlist_in_tx(
+            &mut tx,
+            &part_name,
+            source.description.as_deref(),
+            source.is_public,
+            source.image_url.as_deref(),
+            chunk.len() as i64,
+        )
+        .await?;
+
+        for (pos, (track_id, added_at)) in chunk.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
+                 VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+            )
+            .bind(part_id)
+            .bind(track_id)
+            .bind(pos as i64)
+            .bind(added_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to insert split playlist track: {}", e))?;
+        }
+
+        parts.push(SplitPlaylistPart {
+            playlist_id: part_id,
+            name: part_name,
+            track_count: chunk.len(),
+        });
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playlist split: {}", e))?;
+
+    Ok(SplitPlaylistResult { parts })
+}
+
+/// Sort or shuffle tracks in a mutable playlist in place.
+#[tauri::command]
+pub async fn sort_playlist_tracks(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    sort_by: PlaylistSortBy,
+    direction: Option<PlaylistSortDirection>,
+) -> Result<SortPlaylistTracksResult, String> {
+    sort_playlist_tracks_core(
+        &state.db,
+        playlist_id,
+        sort_by,
+        direction.unwrap_or(PlaylistSortDirection::Asc),
+    )
+    .await
+}
+
+struct SortablePlaylistRow {
+    pt_id: i64,
+    position: i64,
+    added_at: Option<String>,
+    title: String,
+    artist_name: Option<String>,
+    album_name: Option<String>,
+    duration_ms: Option<i64>,
+}
+
+/// Testable core for `sort_playlist_tracks`.
+pub async fn sort_playlist_tracks_core(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    sort_by: PlaylistSortBy,
+    direction: PlaylistSortDirection,
+) -> Result<SortPlaylistTracksResult, String> {
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let playlist = fetch_live_playlist_in_tx(&mut tx, playlist_id).await?;
+    if playlist.is_smart != 0 {
+        return Err(format!(
+            "Cannot sort tracks of smart playlist {}",
+            playlist_id
+        ));
+    }
+
+    let raw_rows: Vec<(
+        i64,
+        i64,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    )> = sqlx::query_as(
+        r#"
+        SELECT
+            pt.id,
+            pt.position,
+            pt.added_at,
+            t.title,
+            (SELECT a2.name FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) AS artist_name,
+            al.title AS album_name,
+            t.duration_ms
+        FROM playlist_tracks pt
+        JOIN tracks t ON t.id = pt.track_id
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE pt.playlist_id = ?
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to read playlist tracks for sorting: {}", e))?;
+
+    let mut rows: Vec<SortablePlaylistRow> = raw_rows
+        .into_iter()
+        .map(
+            |(pt_id, position, added_at, title, artist_name, album_name, duration_ms)| {
+                SortablePlaylistRow {
+                    pt_id,
+                    position,
+                    added_at,
+                    title,
+                    artist_name,
+                    album_name,
+                    duration_ms,
+                }
+            },
+        )
+        .collect();
+
+    if rows.is_empty() {
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit empty sort: {}", e))?;
+        return Ok(SortPlaylistTracksResult {
+            playlist_id,
+            track_count: 0,
+        });
+    }
+
+    match sort_by {
+        PlaylistSortBy::Shuffle => {
+            use rand::seq::SliceRandom;
+            use rand::SeedableRng;
+            let mut rng = rand::rngs::StdRng::from_entropy();
+            rows.shuffle(&mut rng);
+        }
+        _ => {
+            rows.sort_by(|a, b| {
+                let primary = match sort_by {
+                    PlaylistSortBy::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                    PlaylistSortBy::Artist => a
+                        .artist_name
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .cmp(&b.artist_name.as_deref().unwrap_or("").to_lowercase()),
+                    PlaylistSortBy::Album => a
+                        .album_name
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .cmp(&b.album_name.as_deref().unwrap_or("").to_lowercase()),
+                    PlaylistSortBy::AddedAt => a
+                        .added_at
+                        .as_deref()
+                        .unwrap_or("")
+                        .cmp(b.added_at.as_deref().unwrap_or("")),
+                    PlaylistSortBy::Duration => {
+                        a.duration_ms.unwrap_or(0).cmp(&b.duration_ms.unwrap_or(0))
+                    }
+                    PlaylistSortBy::Shuffle => std::cmp::Ordering::Equal,
+                };
+                let directed = match direction {
+                    PlaylistSortDirection::Asc => primary,
+                    PlaylistSortDirection::Desc => primary.reverse(),
+                };
+                directed
+                    .then_with(|| a.position.cmp(&b.position))
+                    .then_with(|| a.pt_id.cmp(&b.pt_id))
+            });
+        }
+    }
+
+    // Negative-position staging to satisfy UNIQUE(playlist_id, position).
+    sqlx::query("UPDATE playlist_tracks SET position = -(id + 1) WHERE playlist_id = ?")
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to stage playlist sort: {}", e))?;
+
+    for (index, row) in rows.iter().enumerate() {
+        sqlx::query("UPDATE playlist_tracks SET position = ? WHERE id = ?")
+            .bind(index as i64)
+            .bind(row.pt_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to assign sorted position: {}", e))?;
+    }
+
+    sqlx::query(
+        "UPDATE playlists SET track_count = (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    )
+    .bind(playlist_id)
+    .bind(playlist_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to update sorted playlist track count: {}", e))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playlist sort: {}", e))?;
+
+    if let Err(error) =
+        crate::services::playlist_push::enqueue_after_local_save(db, playlist_id, None).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "no se pudo encolar el push tras ordenar"
+        );
+    }
+
+    Ok(SortPlaylistTracksResult {
+        playlist_id,
+        track_count: rows.len(),
+    })
+}
+
 /// Sync playlists across connected services (Tidal, Qobuz, Spotify) into SQLite
 #[tauri::command]
 pub async fn sync_playlists(
@@ -1393,6 +2161,250 @@ pub async fn export_playlist_m3u(
         None => get_allowed_m3u_directories(),
     };
     export_playlist_m3u_core_with_bases(&state.db, playlist_id, file_path, allowed_bases).await
+}
+
+/// Allowed extensions for portable playlist file exports.
+pub const ALLOWED_PLAYLIST_EXPORT_EXTENSIONS: &[&str] = &["csv", "json", "txt"];
+
+/// Result of a portable playlist file export (.csv, .json, or .txt).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PlaylistFileExportResult {
+    pub playlist_id: i64,
+    pub playlist_name: String,
+    pub format: String,
+    pub track_count: usize,
+    pub file_path: String,
+    pub bytes_written: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct PlaylistJsonExportTrack {
+    title: String,
+    artist: Option<String>,
+    duration_ms: Option<i64>,
+    isrc: Option<String>,
+    file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct PlaylistJsonExport {
+    playlist_id: i64,
+    playlist_name: String,
+    track_count: usize,
+    tracks: Vec<PlaylistJsonExportTrack>,
+}
+
+/// Escapes a single CSV field according to RFC 4180 and neutralizes leading
+/// spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`, or whitespace
+/// preceding `=`, `+`, `-`, `@`) with a leading `'`.
+pub fn csv_escape_field(value: &str) -> String {
+    let formula_risk = value.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        || value.trim_start().starts_with(['=', '+', '-', '@']);
+    let neutralized = if formula_risk {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
+
+    if neutralized.contains([',', '"', '\n', '\r']) {
+        let escaped = neutralized.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        neutralized
+    }
+}
+
+/// Formats playlist entries as RFC 4180 CSV (`title,artist,duration_ms,isrc,file_path`)
+/// compatible with `parse_playlist_file`.
+pub fn build_playlist_csv_content(tracks: &[PlaylistM3uEntry]) -> String {
+    let mut lines = Vec::with_capacity(tracks.len() + 1);
+    lines.push("title,artist,duration_ms,isrc,file_path".to_string());
+    for t in tracks {
+        let duration = t.duration_ms.map(|ms| ms.to_string()).unwrap_or_default();
+        let row = [
+            csv_escape_field(&t.title),
+            csv_escape_field(t.artist_name.as_deref().unwrap_or("")),
+            csv_escape_field(&duration),
+            csv_escape_field(t.isrc.as_deref().unwrap_or("")),
+            csv_escape_field(t.file_path.as_deref().unwrap_or("")),
+        ]
+        .join(",");
+        lines.push(row);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Formats playlist entries as pretty-printed JSON.
+pub fn build_playlist_json_content(
+    playlist_id: i64,
+    playlist_name: &str,
+    tracks: &[PlaylistM3uEntry],
+) -> Result<String, String> {
+    let payload = PlaylistJsonExport {
+        playlist_id,
+        playlist_name: playlist_name.to_string(),
+        track_count: tracks.len(),
+        tracks: tracks
+            .iter()
+            .map(|t| PlaylistJsonExportTrack {
+                title: t.title.clone(),
+                artist: t.artist_name.clone(),
+                duration_ms: t.duration_ms,
+                isrc: t.isrc.clone(),
+                file_path: t.file_path.clone(),
+            })
+            .collect(),
+    };
+    let mut json = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize playlist JSON: {}", e))?;
+    json.push('\n');
+    Ok(json)
+}
+
+/// Formats playlist entries as `Artist - Title` TXT lines compatible with `parse_playlist_file`.
+pub fn build_playlist_txt_content(tracks: &[PlaylistM3uEntry]) -> String {
+    let mut lines = Vec::with_capacity(tracks.len());
+    for t in tracks {
+        let title = t.title.replace(['\r', '\n'], " ");
+        let title = title.trim();
+        let artist = t
+            .artist_name
+            .as_deref()
+            .map(|a| a.replace(['\r', '\n'], " "))
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        match artist {
+            Some(a) => lines.push(format!("{a} - {title}")),
+            None => lines.push(title.to_string()),
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn disallowed_playlist_export_extension_error(ext: &str) -> String {
+    format!(
+        "Access denied: '.{}' files aren't allowed, only .csv, .json, or .txt",
+        ext
+    )
+}
+
+/// Validates that a portable playlist export path conforms to sandbox confinement,
+/// path traversal restrictions, and `.csv`/`.json`/`.txt` extension whitelisting.
+pub fn validate_safe_playlist_export_write_path_with_bases(
+    target_path: &std::path::Path,
+    allowed_bases: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let policy = super::path_confinement::WritePathPolicy {
+        allowed_extensions: ALLOWED_PLAYLIST_EXPORT_EXTENSIONS,
+        missing_extension_error: "Access denied: the file must end in .csv, .json, or .txt",
+        disallowed_extension_error: disallowed_playlist_export_extension_error,
+        check_protected_system_paths: true,
+    };
+    super::path_confinement::validate_safe_write_path_with_policy(
+        target_path,
+        allowed_bases,
+        &policy,
+    )
+}
+
+/// Testable core for portable playlist export (.csv, .json, .txt) without checking
+/// local files on disk. Writes the serialized file on `spawn_blocking`.
+pub async fn export_playlist_file_core_with_bases(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    file_path: String,
+    allowed_bases: Vec<std::path::PathBuf>,
+) -> Result<PlaylistFileExportResult, String> {
+    let trimmed = file_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Access denied: the path is empty".to_string());
+    }
+
+    let ext = std::path::Path::new(&trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .ok_or_else(|| "Access denied: the file must end in .csv, .json, or .txt".to_string())?;
+    if !ALLOWED_PLAYLIST_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(disallowed_playlist_export_extension_error(&ext));
+    }
+
+    let name_row: Option<(String,)> = sqlx::query_as("SELECT name FROM playlists WHERE id = ?")
+        .bind(playlist_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    let playlist_name = name_row
+        .map(|(n,)| n)
+        .ok_or_else(|| format!("Playlist {} not found", playlist_id))?;
+
+    let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
+    if entries.is_empty() {
+        return Err("This playlist has no tracks to export.".to_string());
+    }
+
+    let content = match ext.as_str() {
+        "csv" => build_playlist_csv_content(&entries),
+        "json" => build_playlist_json_content(playlist_id, &playlist_name, &entries)?,
+        "txt" => build_playlist_txt_content(&entries),
+        other => return Err(disallowed_playlist_export_extension_error(other)),
+    };
+
+    let path_for_write = trimmed.clone();
+    let bytes_written = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        let target = std::path::Path::new(&path_for_write);
+        let safe_target =
+            validate_safe_playlist_export_write_path_with_bases(target, &allowed_bases)?;
+        std::fs::write(&safe_target, &content)
+            .map_err(|e| format!("Could not write {}: {}", safe_target.display(), e))?;
+        Ok(content.len() as u64)
+    })
+    .await
+    .map_err(|e| format!("Error writing playlist export file: {}", e))??;
+
+    tracing::info!(
+        "export_playlist_file: {} tracks ({}) -> {} ({} bytes)",
+        entries.len(),
+        ext,
+        trimmed,
+        bytes_written
+    );
+
+    Ok(PlaylistFileExportResult {
+        playlist_id,
+        playlist_name,
+        format: ext,
+        track_count: entries.len(),
+        file_path: trimmed,
+        bytes_written,
+    })
+}
+
+/// Exports any playlist to a portable `.csv`, `.json`, or `.txt` file without
+/// requiring tracks to be downloaded locally.
+#[tauri::command]
+pub async fn export_playlist_file(
+    state: State<'_, AppState>,
+    grants: State<'_, crate::services::dialog_grants::DialogGrantState>,
+    playlist_id: i64,
+    file_path: String,
+    grant_token: Option<String>,
+) -> Result<PlaylistFileExportResult, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("Access denied: the path is empty".to_string());
+    }
+    let allowed_bases = grants.resolve_allowed_bases(
+        std::path::Path::new(trimmed),
+        grant_token.as_deref(),
+        crate::services::dialog_grants::DialogGrantOp::Write,
+        get_allowed_m3u_directories,
+    )?;
+    export_playlist_file_core_with_bases(&state.db, playlist_id, file_path, allowed_bases).await
 }
 
 // ============================================================================
@@ -4410,5 +5422,458 @@ mod playlist_canonical_command_tests {
         assert_eq!(different_detail.sources.len(), 2);
         assert_eq!(different_detail.playlist.name, "MIX (2)");
         assert_eq!(different_copy_detail.playlist.name, "MIX (2)");
+    }
+}
+
+#[cfg(test)]
+mod playlist_manipulation_tests {
+    use super::*;
+    use sqlx::{Pool, Sqlite};
+
+    async fn setup_pool_with_metadata_tracks() -> (Pool<Sqlite>, Vec<i64>) {
+        let pool = crate::db::test_migrated_memory_pool().await;
+
+        let artist_b: i64 =
+            sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Beta Artist') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let artist_a: i64 =
+            sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Alpha Artist') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let artist_c: i64 =
+            sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Gamma Artist') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        let album_z: i64 =
+            sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Zeta Album') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let album_a: i64 =
+            sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Amber Album') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let album_m: i64 =
+            sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Mid Album') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        let specs = [
+            ("Charlie", artist_b, album_z, 300_000_i64),
+            ("alpha", artist_c, album_a, 120_000_i64),
+            ("Bravo", artist_a, album_m, 240_000_i64),
+        ];
+        let mut ids = Vec::new();
+        for (title, artist_id, album_id, duration_ms) in specs {
+            let tid: i64 = sqlx::query_scalar(
+                "INSERT INTO tracks (title, album_id, duration_ms) VALUES (?, ?, ?) RETURNING id",
+            )
+            .bind(title)
+            .bind(album_id)
+            .bind(duration_ms)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+            )
+            .bind(tid)
+            .bind(artist_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            ids.push(tid);
+        }
+        (pool, ids)
+    }
+
+    async fn seed_local_playlist(
+        pool: &Pool<Sqlite>,
+        name: &str,
+        entries: &[(i64, &str)],
+        is_smart: bool,
+    ) -> i64 {
+        let local_uuid = uuid::Uuid::new_v4().to_string();
+        let pid: i64 = sqlx::query_scalar(
+            "INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description, track_count, is_smart) \
+             VALUES (NULL, 'local_' || ?, ?, ?, 'desc', ?, ?) RETURNING id",
+        )
+        .bind(&local_uuid)
+        .bind(&local_uuid)
+        .bind(name)
+        .bind(entries.len() as i64)
+        .bind(i64::from(is_smart))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        for (pos, (tid, added_at)) in entries.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)",
+            )
+            .bind(pid)
+            .bind(tid)
+            .bind(pos as i64)
+            .bind(added_at)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        pid
+    }
+
+    async fn ordered_track_ids(pool: &Pool<Sqlite>, playlist_id: i64) -> Vec<(i64, i64)> {
+        sqlx::query_as(
+            "SELECT position, track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
+        )
+        .bind(playlist_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn clone_playlist_preserves_order_and_duplicate_occurrences() {
+        let (pool, tracks) = setup_pool_with_metadata_tracks().await;
+        let src = seed_local_playlist(
+            &pool,
+            "Roadtrip",
+            &[
+                (tracks[0], "2026-01-01 10:00:00"),
+                (tracks[1], "2026-01-02 10:00:00"),
+                (tracks[0], "2026-01-03 10:00:00"),
+            ],
+            false,
+        )
+        .await;
+
+        let cloned = clone_playlist_core(&pool, src, None).await.expect("clone");
+        assert_ne!(cloned.playlist_id, src);
+        assert_eq!(cloned.name, "Roadtrip (Copy)");
+        assert_eq!(cloned.track_count, 3);
+        assert_eq!(
+            ordered_track_ids(&pool, cloned.playlist_id).await,
+            vec![(0, tracks[0]), (1, tracks[1]), (2, tracks[0])]
+        );
+
+        let local_uuid: Option<String> =
+            sqlx::query_scalar("SELECT local_uuid FROM playlists WHERE id = ?")
+                .bind(cloned.playlist_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(local_uuid.is_some());
+    }
+
+    #[tokio::test]
+    async fn merge_playlists_append_and_join_with_deduplication() {
+        let (pool, tracks) = setup_pool_with_metadata_tracks().await;
+        let p1 = seed_local_playlist(
+            &pool,
+            "Mix A",
+            &[
+                (tracks[0], "2026-01-01 10:00:00"),
+                (tracks[1], "2026-01-02 10:00:00"),
+            ],
+            false,
+        )
+        .await;
+        let p2 = seed_local_playlist(
+            &pool,
+            "Mix B",
+            &[
+                (tracks[1], "2026-01-03 10:00:00"),
+                (tracks[2], "2026-01-04 10:00:00"),
+            ],
+            false,
+        )
+        .await;
+
+        let joined = merge_playlists_core(
+            &pool,
+            MergePlaylistsMode::Join,
+            &[p1, p2],
+            None,
+            Some("Combined".to_string()),
+            true,
+        )
+        .await
+        .expect("join merge");
+        assert_eq!(joined.name, "Combined");
+        assert_eq!(joined.track_count, 3);
+        assert_eq!(joined.added_count, 3);
+        assert_eq!(joined.duplicates_skipped, 1);
+        assert_eq!(
+            ordered_track_ids(&pool, joined.playlist_id).await,
+            vec![(0, tracks[0]), (1, tracks[1]), (2, tracks[2])]
+        );
+
+        let appended = merge_playlists_core(
+            &pool,
+            MergePlaylistsMode::Append,
+            &[p2],
+            Some(p1),
+            None,
+            true,
+        )
+        .await
+        .expect("append merge");
+        assert_eq!(appended.playlist_id, p1);
+        assert_eq!(appended.track_count, 3);
+        assert_eq!(appended.added_count, 1);
+        assert_eq!(appended.duplicates_skipped, 1);
+        assert_eq!(
+            ordered_track_ids(&pool, p1).await,
+            vec![(0, tracks[0]), (1, tracks[1]), (2, tracks[2])]
+        );
+    }
+
+    #[tokio::test]
+    async fn split_playlist_by_parts_and_track_count_and_rejects_invalid() {
+        let (pool, tracks) = setup_pool_with_metadata_tracks().await;
+        let src = seed_local_playlist(
+            &pool,
+            "Long Set",
+            &[
+                (tracks[0], "2026-01-01 10:00:00"),
+                (tracks[1], "2026-01-02 10:00:00"),
+                (tracks[2], "2026-01-03 10:00:00"),
+                (tracks[0], "2026-01-04 10:00:00"),
+                (tracks[1], "2026-01-05 10:00:00"),
+            ],
+            false,
+        )
+        .await;
+
+        let by_parts = split_playlist_core(&pool, src, SplitPlaylistMode::ByPartCount, 2, None)
+            .await
+            .expect("split by part count");
+        assert_eq!(by_parts.parts.len(), 2);
+        assert_eq!(by_parts.parts[0].name, "Long Set (Part 1/2)");
+        assert_eq!(by_parts.parts[0].track_count, 3);
+        assert_eq!(by_parts.parts[1].track_count, 2);
+        assert_eq!(
+            ordered_track_ids(&pool, by_parts.parts[1].playlist_id).await,
+            vec![(0, tracks[0]), (1, tracks[1])]
+        );
+
+        let by_count = split_playlist_core(
+            &pool,
+            src,
+            SplitPlaylistMode::ByTrackCount,
+            2,
+            Some("Chunk".to_string()),
+        )
+        .await
+        .expect("split by track count");
+        assert_eq!(by_count.parts.len(), 3);
+        assert_eq!(by_count.parts[2].name, "Chunk (Part 3/3)");
+        assert_eq!(by_count.parts[2].track_count, 1);
+
+        assert!(
+            split_playlist_core(&pool, src, SplitPlaylistMode::ByPartCount, 1, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            split_playlist_core(&pool, src, SplitPlaylistMode::ByPartCount, 6, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            split_playlist_core(&pool, src, SplitPlaylistMode::ByTrackCount, 5, None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn sort_playlist_tracks_by_metadata_and_shuffle() {
+        let (pool, tracks) = setup_pool_with_metadata_tracks().await;
+        // tracks[0]: Charlie / Beta Artist / Zeta Album / 300s
+        // tracks[1]: alpha / Gamma Artist / Amber Album / 120s
+        // tracks[2]: Bravo / Alpha Artist / Mid Album / 240s
+        let pid = seed_local_playlist(
+            &pool,
+            "Sortable",
+            &[
+                (tracks[0], "2026-01-03 10:00:00"),
+                (tracks[1], "2026-01-01 10:00:00"),
+                (tracks[2], "2026-01-02 10:00:00"),
+                (tracks[0], "2026-01-04 10:00:00"),
+            ],
+            false,
+        )
+        .await;
+
+        sort_playlist_tracks_core(
+            &pool,
+            pid,
+            PlaylistSortBy::Title,
+            PlaylistSortDirection::Asc,
+        )
+        .await
+        .expect("sort by title asc");
+        assert_eq!(
+            ordered_track_ids(&pool, pid).await,
+            vec![
+                (0, tracks[1]),
+                (1, tracks[2]),
+                (2, tracks[0]),
+                (3, tracks[0])
+            ]
+        );
+
+        sort_playlist_tracks_core(
+            &pool,
+            pid,
+            PlaylistSortBy::Artist,
+            PlaylistSortDirection::Asc,
+        )
+        .await
+        .expect("sort by artist asc");
+        assert_eq!(
+            ordered_track_ids(&pool, pid).await,
+            vec![
+                (0, tracks[2]),
+                (1, tracks[0]),
+                (2, tracks[0]),
+                (3, tracks[1])
+            ]
+        );
+
+        sort_playlist_tracks_core(
+            &pool,
+            pid,
+            PlaylistSortBy::Duration,
+            PlaylistSortDirection::Desc,
+        )
+        .await
+        .expect("sort by duration desc");
+        assert_eq!(
+            ordered_track_ids(&pool, pid).await,
+            vec![
+                (0, tracks[0]),
+                (1, tracks[0]),
+                (2, tracks[2]),
+                (3, tracks[1])
+            ]
+        );
+
+        sort_playlist_tracks_core(
+            &pool,
+            pid,
+            PlaylistSortBy::AddedAt,
+            PlaylistSortDirection::Asc,
+        )
+        .await
+        .expect("sort by added_at asc");
+        assert_eq!(
+            ordered_track_ids(&pool, pid).await,
+            vec![
+                (0, tracks[1]),
+                (1, tracks[2]),
+                (2, tracks[0]),
+                (3, tracks[0])
+            ]
+        );
+
+        let shuffled = sort_playlist_tracks_core(
+            &pool,
+            pid,
+            PlaylistSortBy::Shuffle,
+            PlaylistSortDirection::Asc,
+        )
+        .await
+        .expect("shuffle");
+        assert_eq!(shuffled.track_count, 4);
+        let rows = ordered_track_ids(&pool, pid).await;
+        let positions: Vec<i64> = rows.iter().map(|(p, _)| *p).collect();
+        assert_eq!(positions, vec![0, 1, 2, 3]);
+        let mut multiset: Vec<i64> = rows.iter().map(|(_, t)| *t).collect();
+        multiset.sort();
+        let mut expected = vec![tracks[0], tracks[0], tracks[1], tracks[2]];
+        expected.sort();
+        assert_eq!(multiset, expected);
+    }
+
+    #[tokio::test]
+    async fn rejects_smart_and_deleted_playlists_for_in_place_mutations() {
+        let (pool, tracks) = setup_pool_with_metadata_tracks().await;
+        let smart = seed_local_playlist(
+            &pool,
+            "Smart Mix",
+            &[
+                (tracks[0], "2026-01-01 10:00:00"),
+                (tracks[1], "2026-01-02 10:00:00"),
+            ],
+            true,
+        )
+        .await;
+        let regular = seed_local_playlist(
+            &pool,
+            "Regular",
+            &[(tracks[2], "2026-01-03 10:00:00")],
+            false,
+        )
+        .await;
+
+        assert!(sort_playlist_tracks_core(
+            &pool,
+            smart,
+            PlaylistSortBy::Title,
+            PlaylistSortDirection::Asc
+        )
+        .await
+        .is_err());
+
+        assert!(merge_playlists_core(
+            &pool,
+            MergePlaylistsMode::Append,
+            &[regular],
+            Some(smart),
+            None,
+            false
+        )
+        .await
+        .is_err());
+
+        sqlx::query("UPDATE playlists SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(regular)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(clone_playlist_core(&pool, regular, None).await.is_err());
+        assert!(
+            split_playlist_core(&pool, regular, SplitPlaylistMode::ByPartCount, 2, None)
+                .await
+                .is_err()
+        );
+        assert!(sort_playlist_tracks_core(
+            &pool,
+            regular,
+            PlaylistSortBy::Title,
+            PlaylistSortDirection::Asc
+        )
+        .await
+        .is_err());
+        assert!(merge_playlists_core(
+            &pool,
+            MergePlaylistsMode::Append,
+            &[smart],
+            Some(regular),
+            None,
+            false
+        )
+        .await
+        .is_err());
     }
 }

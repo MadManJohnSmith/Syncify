@@ -93,6 +93,14 @@ export interface MigrationUndoReport {
     items: MigrationUndoItemOutcome[];
 }
 
+export interface MigrationTemplateScheduleInput {
+    schedule_enabled?: boolean;
+    schedule_interval_hours?: number | null;
+    source_account_id?: number | null;
+    destination_account_id?: number | null;
+    playlist_ids?: string[] | null;
+}
+
 export interface MigrationTemplate {
     id: number;
     name: string;
@@ -100,6 +108,12 @@ export interface MigrationTemplate {
     source_service: string;
     destination_service: string;
     options: string;
+    schedule_enabled?: boolean;
+    schedule_interval_hours?: number | null;
+    source_account_id?: number | null;
+    destination_account_id?: number | null;
+    playlist_ids?: string | null;
+    last_run_at?: string | null;
     created_at: string;
     updated_at: string;
 }

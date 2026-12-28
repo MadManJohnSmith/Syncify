@@ -1560,6 +1560,59 @@ pub async fn set_player_eq_settings(
     Ok(saved)
 }
 
+/// Clave KV del dispositivo de salida de audio elegido (ausente/vacío = defecto del SO).
+pub const PLAYER_OUTPUT_DEVICE_KEY: &str = "player_output_device";
+
+/// Lee el identificador del dispositivo de salida persistido (`None` = defecto del SO).
+pub async fn perform_get_player_output_device(
+    db: &crate::DbPool,
+) -> Result<Option<String>, String> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(PLAYER_OUTPUT_DEVICE_KEY)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error reading output device setting: {}", e))?;
+
+    Ok(raw
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty()))
+}
+
+/// Persiste el identificador del dispositivo de salida (`None` o vacío = defecto del SO).
+pub async fn perform_set_player_output_device(
+    db: &crate::DbPool,
+    device_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let normalized = device_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(id) = &normalized {
+        sqlx::query(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(PLAYER_OUTPUT_DEVICE_KEY)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| format!("Failed to save output device setting: {}", e))?;
+    } else {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(PLAYER_OUTPUT_DEVICE_KEY)
+            .execute(db)
+            .await
+            .map_err(|e| format!("Failed to reset output device setting: {}", e))?;
+    }
+
+    tracing::info!(
+        device_id = normalized.as_deref().unwrap_or("system-default"),
+        "Audio output device setting updated"
+    );
+    Ok(normalized)
+}
+
 /// Statistics on library audio loudness normalization
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoudnessStats {
@@ -2234,6 +2287,9 @@ pub async fn perform_save_setting(
     if key.starts_with("spotify_") {
         return perform_save_spotify_setting(db, &key, value.trim()).await;
     }
+    if is_encrypted_scrobble_setting_key(&key) {
+        return perform_save_encrypted_scrobble_setting(db, &key, value.trim()).await;
+    }
 
     let is_dl_path_key =
         key == "dl_download_path" || key == "download_dir" || key == "download_path";
@@ -2300,10 +2356,12 @@ pub struct LastfmKeyStatus {
 
 fn mask_lastfm_key(key: &str) -> String {
     let k = key.trim();
-    if k.len() <= 4 {
+    let count = k.chars().count();
+    if count <= 4 {
         "••••".to_string()
     } else {
-        format!("••••{}", &k[k.len() - 4..])
+        let tail: String = k.chars().skip(count - 4).collect();
+        format!("••••{}", tail)
     }
 }
 
@@ -2347,6 +2405,411 @@ pub async fn get_lastfm_api_key_status(
 pub async fn set_lastfm_api_key(state: State<'_, AppState>, api_key: String) -> Result<(), String> {
     let trimmed = api_key.trim().to_string();
     perform_save_setting(&state.db, "lastfm_api_key".to_string(), trimmed).await
+}
+
+// ==============================================
+// SCROBBLING: LAST.FM & LISTENBRAINZ CREDENTIALS & TOGGLES
+// ==============================================
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastfmScrobbleStatus {
+    pub enabled: bool,
+    pub api_key_configured: bool,
+    pub api_key_masked: Option<String>,
+    pub api_secret_configured: bool,
+    pub api_secret_masked: Option<String>,
+    pub session_configured: bool,
+    pub username: Option<String>,
+    pub auth_paused: bool,
+    pub pending_count: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenBrainzScrobbleStatus {
+    pub enabled: bool,
+    pub token_configured: bool,
+    pub token_masked: Option<String>,
+    pub username: Option<String>,
+    pub auth_paused: bool,
+    pub pending_count: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrobbleStatus {
+    pub lastfm: LastfmScrobbleStatus,
+    pub listenbrainz: ListenBrainzScrobbleStatus,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastfmAuthStart {
+    pub token: String,
+    pub auth_url: String,
+}
+
+fn is_scrobble_secret_masked(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with("••••")
+        || trimmed.starts_with(SPOTIFY_SECRET_MASK_PREFIX)
+        || trimmed == "********"
+}
+
+fn mask_encrypted_scrobble_secret(stored: &str) -> String {
+    let stored = stored.trim();
+    if stored.is_empty() {
+        return String::new();
+    }
+    if is_scrobble_secret_masked(stored) {
+        return stored.to_string();
+    }
+    match crate::crypto::decrypt(stored) {
+        Ok(plaintext) => mask_lastfm_key(&plaintext),
+        Err(_) => "••••".to_string(),
+    }
+}
+
+fn is_encrypted_scrobble_setting_key(key: &str) -> bool {
+    matches!(
+        key,
+        "lastfm_api_secret" | "lastfm_session_key" | "listenbrainz_user_token"
+    )
+}
+
+/// Encrypt and persist a scrobble secret (`lastfm_api_secret`, `lastfm_session_key`,
+/// `listenbrainz_user_token`). Empty value deletes the row; masked placeholder is a no-op.
+pub async fn perform_save_encrypted_scrobble_setting<'e, E>(
+    executor: E,
+    key: &str,
+    raw_value: &str,
+) -> Result<(), String>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let trimmed = raw_value.trim();
+    if trimmed.is_empty() {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(key)
+            .execute(executor)
+            .await
+            .map_err(|e| format!("Failed to clear setting '{}': {}", key, e))?;
+        return Ok(());
+    }
+    if is_scrobble_secret_masked(trimmed) {
+        tracing::debug!("save ignored for '{}': value is masked placeholder", key);
+        return Ok(());
+    }
+    let encrypted = crate::crypto::encrypt(trimmed).map_err(|e| {
+        format!(
+            "Failed to encrypt setting '{}': {}. Secret is never stored in plaintext.",
+            key, e
+        )
+    })?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))",
+    )
+    .bind(key)
+    .bind(&encrypted)
+    .execute(executor)
+    .await
+    .map_err(|e| format!("Failed to save encrypted setting '{}': {}", key, e))?;
+    Ok(())
+}
+
+async fn delete_setting_key(db: &crate::DbPool, key: &str) -> Result<(), String> {
+    sqlx::query("DELETE FROM settings WHERE key = ?")
+        .bind(key)
+        .execute(db)
+        .await
+        .map_err(|e| format!("Failed to clear setting '{}': {}", key, e))?;
+    Ok(())
+}
+
+pub async fn perform_get_scrobble_status(db: &crate::DbPool) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        count_queued_scrobbles, load_scrobble_config, ScrobbleProvider, SETTING_LASTFM_USERNAME,
+        SETTING_LISTENBRAINZ_USERNAME,
+    };
+
+    let config = load_scrobble_config(db).await?;
+    let username_rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM settings WHERE key IN (?, ?)")
+            .bind(SETTING_LASTFM_USERNAME)
+            .bind(SETTING_LISTENBRAINZ_USERNAME)
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Failed to read scrobble usernames: {}", e))?;
+    let usernames: std::collections::HashMap<String, String> = username_rows.into_iter().collect();
+
+    let lastfm_pending = count_queued_scrobbles(db, ScrobbleProvider::LastFm).await?;
+    let lb_pending = count_queued_scrobbles(db, ScrobbleProvider::ListenBrainz).await?;
+
+    Ok(ScrobbleStatus {
+        lastfm: LastfmScrobbleStatus {
+            enabled: config.lastfm_enabled,
+            api_key_configured: config.lastfm_api_key.is_some(),
+            api_key_masked: config.lastfm_api_key.as_deref().map(mask_lastfm_key),
+            api_secret_configured: config.lastfm_api_secret.is_some(),
+            api_secret_masked: config.lastfm_api_secret.as_deref().map(mask_lastfm_key),
+            session_configured: config.lastfm_session_key.is_some(),
+            username: usernames
+                .get(SETTING_LASTFM_USERNAME)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            auth_paused: config.lastfm_auth_paused,
+            pending_count: lastfm_pending,
+        },
+        listenbrainz: ListenBrainzScrobbleStatus {
+            enabled: config.listenbrainz_enabled,
+            token_configured: config.listenbrainz_user_token.is_some(),
+            token_masked: config
+                .listenbrainz_user_token
+                .as_deref()
+                .map(mask_lastfm_key),
+            username: usernames
+                .get(SETTING_LISTENBRAINZ_USERNAME)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            auth_paused: config.listenbrainz_auth_paused,
+            pending_count: lb_pending,
+        },
+    })
+}
+
+pub async fn perform_set_scrobble_enabled(
+    db: &crate::DbPool,
+    provider: &str,
+    enabled: bool,
+) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        ScrobbleProvider, SETTING_SCROBBLE_LASTFM_ENABLED, SETTING_SCROBBLE_LISTENBRAINZ_ENABLED,
+    };
+    let key = match ScrobbleProvider::parse(provider) {
+        Some(ScrobbleProvider::LastFm) => SETTING_SCROBBLE_LASTFM_ENABLED,
+        Some(ScrobbleProvider::ListenBrainz) => SETTING_SCROBBLE_LISTENBRAINZ_ENABLED,
+        None => {
+            return Err(format!(
+                "Unsupported scrobble provider '{}' (expected 'lastfm' or 'listenbrainz')",
+                provider
+            ))
+        }
+    };
+    perform_save_setting(db, key.to_string(), enabled.to_string()).await?;
+    perform_get_scrobble_status(db).await
+}
+
+pub async fn perform_start_lastfm_auth(
+    db: &crate::DbPool,
+    base_url: Option<&str>,
+) -> Result<LastfmAuthStart, String> {
+    let config = crate::services::scrobbler::load_scrobble_config(db).await?;
+    let api_key = config
+        .lastfm_api_key
+        .ok_or_else(|| "Last.fm API key is not configured".to_string())?;
+    let api_secret = config
+        .lastfm_api_secret
+        .ok_or_else(|| "Last.fm API secret is not configured".to_string())?;
+
+    let mut client =
+        crate::services::lastfm::LastFmClient::with_credentials(api_key, Some(api_secret), None);
+    if let Some(url) = base_url {
+        client = client.with_base_url(url);
+    }
+    let token = client.auth_get_token().await.map_err(|e| e.to_string())?;
+    let auth_url = client.auth_url(&token);
+    Ok(LastfmAuthStart { token, auth_url })
+}
+
+pub async fn perform_complete_lastfm_auth(
+    db: &crate::DbPool,
+    token: &str,
+    base_url: Option<&str>,
+) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        load_scrobble_config, resume_provider_auth, ScrobbleProvider, SETTING_LASTFM_SESSION_KEY,
+        SETTING_LASTFM_USERNAME, SETTING_SCROBBLE_LASTFM_ENABLED,
+    };
+    let config = load_scrobble_config(db).await?;
+    let api_key = config
+        .lastfm_api_key
+        .ok_or_else(|| "Last.fm API key is not configured".to_string())?;
+    let api_secret = config
+        .lastfm_api_secret
+        .ok_or_else(|| "Last.fm API secret is not configured".to_string())?;
+
+    let mut client =
+        crate::services::lastfm::LastFmClient::with_credentials(api_key, Some(api_secret), None);
+    if let Some(url) = base_url {
+        client = client.with_base_url(url);
+    }
+    let session = client
+        .auth_get_session(token)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    perform_save_encrypted_scrobble_setting(db, SETTING_LASTFM_SESSION_KEY, &session.key).await?;
+    perform_save_setting(db, SETTING_LASTFM_USERNAME.to_string(), session.name).await?;
+    perform_save_setting(
+        db,
+        SETTING_SCROBBLE_LASTFM_ENABLED.to_string(),
+        "true".to_string(),
+    )
+    .await?;
+    resume_provider_auth(db, ScrobbleProvider::LastFm).await?;
+
+    perform_get_scrobble_status(db).await
+}
+
+pub async fn perform_disconnect_lastfm(db: &crate::DbPool) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        SETTING_LASTFM_SESSION_KEY, SETTING_LASTFM_USERNAME, SETTING_SCROBBLE_LASTFM_AUTH_PAUSED,
+        SETTING_SCROBBLE_LASTFM_ENABLED,
+    };
+    delete_setting_key(db, SETTING_LASTFM_SESSION_KEY).await?;
+    delete_setting_key(db, SETTING_LASTFM_USERNAME).await?;
+    perform_save_setting(
+        db,
+        SETTING_SCROBBLE_LASTFM_ENABLED.to_string(),
+        "false".to_string(),
+    )
+    .await?;
+    perform_save_setting(
+        db,
+        SETTING_SCROBBLE_LASTFM_AUTH_PAUSED.to_string(),
+        "false".to_string(),
+    )
+    .await?;
+    perform_get_scrobble_status(db).await
+}
+
+pub async fn perform_validate_and_save_listenbrainz_token(
+    db: &crate::DbPool,
+    token: &str,
+    base_url: Option<&str>,
+) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        resume_provider_auth, ScrobbleProvider, SETTING_LISTENBRAINZ_USERNAME,
+        SETTING_LISTENBRAINZ_USER_TOKEN, SETTING_SCROBBLE_LISTENBRAINZ_ENABLED,
+    };
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err("ListenBrainz user token cannot be empty".to_string());
+    }
+    let mut client = crate::services::listenbrainz::ListenBrainzClient::new(trimmed.to_string());
+    if let Some(url) = base_url {
+        client = client.with_base_url(url);
+    }
+    let validation = client.validate_token().await.map_err(|e| e.to_string())?;
+
+    perform_save_encrypted_scrobble_setting(db, SETTING_LISTENBRAINZ_USER_TOKEN, trimmed).await?;
+    if let Some(username) = validation.user_name {
+        perform_save_setting(db, SETTING_LISTENBRAINZ_USERNAME.to_string(), username).await?;
+    }
+    perform_save_setting(
+        db,
+        SETTING_SCROBBLE_LISTENBRAINZ_ENABLED.to_string(),
+        "true".to_string(),
+    )
+    .await?;
+    resume_provider_auth(db, ScrobbleProvider::ListenBrainz).await?;
+
+    perform_get_scrobble_status(db).await
+}
+
+pub async fn perform_disconnect_listenbrainz(db: &crate::DbPool) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        SETTING_LISTENBRAINZ_USERNAME, SETTING_LISTENBRAINZ_USER_TOKEN,
+        SETTING_SCROBBLE_LISTENBRAINZ_AUTH_PAUSED, SETTING_SCROBBLE_LISTENBRAINZ_ENABLED,
+    };
+    delete_setting_key(db, SETTING_LISTENBRAINZ_USER_TOKEN).await?;
+    delete_setting_key(db, SETTING_LISTENBRAINZ_USERNAME).await?;
+    perform_save_setting(
+        db,
+        SETTING_SCROBBLE_LISTENBRAINZ_ENABLED.to_string(),
+        "false".to_string(),
+    )
+    .await?;
+    perform_save_setting(
+        db,
+        SETTING_SCROBBLE_LISTENBRAINZ_AUTH_PAUSED.to_string(),
+        "false".to_string(),
+    )
+    .await?;
+    perform_get_scrobble_status(db).await
+}
+
+#[tauri::command]
+pub async fn get_scrobble_status(state: State<'_, AppState>) -> Result<ScrobbleStatus, String> {
+    perform_get_scrobble_status(&state.db).await
+}
+
+#[tauri::command]
+pub async fn set_scrobble_enabled(
+    state: State<'_, AppState>,
+    provider: String,
+    enabled: bool,
+) -> Result<ScrobbleStatus, String> {
+    perform_set_scrobble_enabled(&state.db, &provider, enabled).await
+}
+
+#[tauri::command]
+pub async fn set_lastfm_api_secret(
+    state: State<'_, AppState>,
+    api_secret: String,
+) -> Result<(), String> {
+    perform_save_encrypted_scrobble_setting(
+        &state.db,
+        crate::services::scrobbler::SETTING_LASTFM_API_SECRET,
+        &api_secret,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn start_lastfm_auth(state: State<'_, AppState>) -> Result<LastfmAuthStart, String> {
+    perform_start_lastfm_auth(&state.db, None).await
+}
+
+#[tauri::command]
+pub async fn complete_lastfm_auth(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<ScrobbleStatus, String> {
+    let status = perform_complete_lastfm_auth(&state.db, &token, None).await?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = crate::services::scrobbler::flush_scrobble_queue(&db).await {
+            tracing::warn!("scrobbler: post-auth Last.fm flush failed: {}", err);
+        }
+    });
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn disconnect_lastfm(state: State<'_, AppState>) -> Result<ScrobbleStatus, String> {
+    perform_disconnect_lastfm(&state.db).await
+}
+
+#[tauri::command]
+pub async fn validate_and_save_listenbrainz_token(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<ScrobbleStatus, String> {
+    let status = perform_validate_and_save_listenbrainz_token(&state.db, &token, None).await?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = crate::services::scrobbler::flush_scrobble_queue(&db).await {
+            tracing::warn!("scrobbler: post-auth ListenBrainz flush failed: {}", err);
+        }
+    });
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn disconnect_listenbrainz(state: State<'_, AppState>) -> Result<ScrobbleStatus, String> {
+    perform_disconnect_listenbrainz(&state.db).await
 }
 
 // ==============================================
@@ -2651,6 +3114,12 @@ pub async fn perform_save_settings_batch(
         if key.starts_with("spotify_") {
             saved_spotify_keys = true;
             perform_save_spotify_setting(&mut *tx, key, value.trim())
+                .await
+                .map_err(|e| format!("Failed to save setting '{}': {}", key, e))?;
+            continue;
+        }
+        if is_encrypted_scrobble_setting_key(key) {
+            perform_save_encrypted_scrobble_setting(&mut *tx, key, value.trim())
                 .await
                 .map_err(|e| format!("Failed to save setting '{}': {}", key, e))?;
             continue;
@@ -3853,6 +4322,14 @@ pub fn mask_sensitive_setting_value(key: &str, value: &str) -> String {
     }
     if key == SPOTIFY_KEY_CLIENT_SECRET {
         return mask_stored_spotify_secret(trimmed);
+    }
+    if matches!(
+        key,
+        crate::services::scrobbler::SETTING_LASTFM_API_SECRET
+            | crate::services::scrobbler::SETTING_LASTFM_SESSION_KEY
+            | crate::services::scrobbler::SETTING_LISTENBRAINZ_USER_TOKEN
+    ) {
+        return mask_encrypted_scrobble_secret(trimmed);
     }
     if trimmed.starts_with(SPOTIFY_SECRET_MASK_PREFIX)
         || trimmed.starts_with("••••")

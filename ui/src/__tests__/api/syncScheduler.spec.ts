@@ -52,4 +52,41 @@ describe('sync_scheduler_ipc_contract_test', () => {
         mockInvoke(() => ({ ...statePayload, paused: true, pause_cause: 'invented' }));
         expect((await getSyncSchedulerState()).pause_cause).toBeNull();
     });
+
+    it('normalizes scheduled migration templates and defaults to empty when omitted', async () => {
+        mockInvoke(() => statePayload);
+        expect((await getSyncSchedulerState()).templates).toEqual([]);
+
+        mockInvoke(() => ({
+            ...statePayload,
+            templates: [
+                {
+                    template_id: 42,
+                    name: 'Daily Spotify -> Qobuz',
+                    source_service: 'spotify',
+                    destination_service: 'qobuz',
+                    next_run: '2026-12-02T10:30:00Z',
+                    paused: false,
+                    pause_cause: null,
+                    consecutive_failures: 1,
+                    last_failure: 'auth_expired',
+                    needs_reauth: true,
+                },
+            ],
+        }));
+        const state = await getSyncSchedulerState();
+        expect(state.templates).toHaveLength(1);
+        expect(state.templates[0]).toEqual({
+            template_id: 42,
+            name: 'Daily Spotify -> Qobuz',
+            source_service: 'spotify',
+            destination_service: 'qobuz',
+            next_run: '2026-12-02T10:30:00Z',
+            paused: false,
+            pause_cause: null,
+            consecutive_failures: 1,
+            last_failure: 'auth_expired',
+            needs_reauth: true,
+        });
+    });
 });

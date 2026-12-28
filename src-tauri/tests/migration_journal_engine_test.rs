@@ -154,6 +154,8 @@ fn album(external_id: &str) -> MigrationSourceAlbum {
         external_id: external_id.to_string(),
         title: external_id.to_string(),
         artist: "Fixture Artist".to_string(),
+        upc: None,
+        total_tracks: None,
     }
 }
 

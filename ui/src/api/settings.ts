@@ -1083,6 +1083,72 @@ export async function setLastfmApiKey(apiKey: string): Promise<void> {
     return trackSave(invokeCommand<void>('set_lastfm_api_key', { apiKey }));
 }
 
+export interface LastfmScrobbleStatus {
+    enabled: boolean;
+    apiKeyConfigured: boolean;
+    apiKeyMasked: string | null;
+    apiSecretConfigured: boolean;
+    apiSecretMasked: string | null;
+    sessionConfigured: boolean;
+    username: string | null;
+    authPaused: boolean;
+    pendingCount: number;
+}
+
+export interface ListenBrainzScrobbleStatus {
+    enabled: boolean;
+    tokenConfigured: boolean;
+    tokenMasked: string | null;
+    username: string | null;
+    authPaused: boolean;
+    pendingCount: number;
+}
+
+export interface ScrobbleStatus {
+    lastfm: LastfmScrobbleStatus;
+    listenbrainz: ListenBrainzScrobbleStatus;
+}
+
+export interface LastfmAuthStart {
+    token: string;
+    authUrl: string;
+}
+
+export async function getScrobbleStatus(): Promise<ScrobbleStatus> {
+    return invokeCommand<ScrobbleStatus>('get_scrobble_status');
+}
+
+export async function setScrobbleEnabled(
+    provider: 'lastfm' | 'listenbrainz',
+    enabled: boolean
+): Promise<ScrobbleStatus> {
+    return trackSave(invokeCommand<ScrobbleStatus>('set_scrobble_enabled', { provider, enabled }));
+}
+
+export async function setLastfmApiSecret(apiSecret: string): Promise<void> {
+    return trackSave(invokeCommand<void>('set_lastfm_api_secret', { apiSecret }));
+}
+
+export async function startLastfmAuth(): Promise<LastfmAuthStart> {
+    return invokeCommand<LastfmAuthStart>('start_lastfm_auth');
+}
+
+export async function completeLastfmAuth(token: string): Promise<ScrobbleStatus> {
+    return trackSave(invokeCommand<ScrobbleStatus>('complete_lastfm_auth', { token }));
+}
+
+export async function disconnectLastfm(): Promise<ScrobbleStatus> {
+    return trackSave(invokeCommand<ScrobbleStatus>('disconnect_lastfm'));
+}
+
+export async function validateAndSaveListenBrainzToken(token: string): Promise<ScrobbleStatus> {
+    return trackSave(invokeCommand<ScrobbleStatus>('validate_and_save_listenbrainz_token', { token }));
+}
+
+export async function disconnectListenBrainz(): Promise<ScrobbleStatus> {
+    return trackSave(invokeCommand<ScrobbleStatus>('disconnect_listenbrainz'));
+}
+
 // ==============================================
 // S203: GLOBAL MAX QUALITY CEILING (settings KV `global_max_quality`)
 // ==============================================
