@@ -176,7 +176,7 @@ export function useEntityActions() {
                 return
             }
             if (mode === 'queue') {
-                for (const t of tracks) await player.enqueue?.(t)
+                await player.enqueueMany?.(tracks)
                 toast.success('Added to Play Queue', `${tracks.length} tracks`)
                 return
             }

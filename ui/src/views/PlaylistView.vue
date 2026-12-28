@@ -2452,9 +2452,7 @@ async function queueSelectedTracks() {
   const rows = selectedRowObjects()
   if (rows.length === 0) return
   try {
-    for (const row of rows) {
-      await player.enqueue?.(toPlayerTrack(row))
-    }
+    await player.enqueueMany?.(rows.map(toPlayerTrack))
     toast.success('Added to play queue', `${rows.length} track${rows.length === 1 ? '' : 's'}`)
   } catch (err) {
     toast.error('Could not queue selected tracks', String(err))
