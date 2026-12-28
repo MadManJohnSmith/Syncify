@@ -33,9 +33,11 @@
 //! cercana, y una consulta de fichas. Ninguna recorre el catálogo por fila.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqliteConnection};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use tokio::sync::Notify;
 
 use crate::download::identity::{
     comparable_title, release_title_is_live, same_recording_by_metadata, same_recording_within,
@@ -293,6 +295,152 @@ pub async fn find_merge_groups(
     let ids = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
     let facts = facts(conn, &ids).await?;
     Ok(group(&pairs, &facts, &kept_apart(conn).await?))
+}
+
+#[derive(Debug, Default)]
+struct CacheInner {
+    cached: Option<(i64, Arc<Vec<i64>>)>,
+    in_flight: Option<(i64, Arc<Notify>)>,
+    computations: u64,
+}
+
+struct InFlightGuard {
+    inner: Arc<Mutex<CacheInner>>,
+    notify: Arc<Notify>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .in_flight
+            .as_ref()
+            .is_some_and(|(_, current)| Arc::ptr_eq(current, &self.notify))
+        {
+            guard.in_flight = None;
+        }
+        self.notify.notify_waiters();
+    }
+}
+
+/// Caché en memoria de los IDs devueltos por [`find_merge_groups`], indexada
+/// por el contador monolítico `identity_duplicate_epoch` (migración 0171).
+/// Coalesce lecturas concurrentes del mismo epoch sin retener el mutex durante
+/// I/O de SQLite.
+#[derive(Clone, Debug, Default)]
+pub struct IdentityDuplicatesCache {
+    inner: Arc<Mutex<CacheInner>>,
+}
+
+impl IdentityDuplicatesCache {
+    /// Devuelve los IDs de pistas con fusión propuesta para el epoch actual del
+    /// catálogo, reutilizando el resultado en caché o coalesciendo el cálculo
+    /// con otra tarea en curso para el mismo epoch.
+    pub async fn get_or_compute(&self, db: &SqlitePool) -> Result<Arc<Vec<i64>>, sqlx::Error> {
+        let epoch: i64 =
+            sqlx::query_scalar("SELECT epoch FROM identity_duplicate_epoch WHERE id = 1")
+                .fetch_optional(db)
+                .await?
+                .unwrap_or(0);
+
+        enum Step {
+            Hit(Arc<Vec<i64>>),
+            Wait(tokio::sync::futures::OwnedNotified),
+            Compute(Arc<Notify>),
+        }
+
+        loop {
+            let step = {
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some((cached_epoch, ids)) = &guard.cached {
+                    if *cached_epoch >= epoch {
+                        Step::Hit(Arc::clone(ids))
+                    } else if let Some((flight_epoch, notify)) = &guard.in_flight {
+                        if *flight_epoch == epoch {
+                            Step::Wait(Arc::clone(notify).notified_owned())
+                        } else {
+                            let notify = Arc::new(Notify::new());
+                            guard.in_flight = Some((epoch, Arc::clone(&notify)));
+                            Step::Compute(notify)
+                        }
+                    } else {
+                        let notify = Arc::new(Notify::new());
+                        guard.in_flight = Some((epoch, Arc::clone(&notify)));
+                        Step::Compute(notify)
+                    }
+                } else if let Some((flight_epoch, notify)) = &guard.in_flight {
+                    if *flight_epoch == epoch {
+                        Step::Wait(Arc::clone(notify).notified_owned())
+                    } else {
+                        let notify = Arc::new(Notify::new());
+                        guard.in_flight = Some((epoch, Arc::clone(&notify)));
+                        Step::Compute(notify)
+                    }
+                } else {
+                    let notify = Arc::new(Notify::new());
+                    guard.in_flight = Some((epoch, Arc::clone(&notify)));
+                    Step::Compute(notify)
+                }
+            };
+
+            let notify = match step {
+                Step::Hit(ids) => return Ok(ids),
+                Step::Wait(notified) => {
+                    notified.await;
+                    continue;
+                }
+                Step::Compute(notify) => notify,
+            };
+
+            let _flight_guard = InFlightGuard {
+                inner: Arc::clone(&self.inner),
+                notify: Arc::clone(&notify),
+            };
+
+            let mut conn = db.acquire().await?;
+            let groups = find_merge_groups(&mut conn).await?;
+            let ids: Arc<Vec<i64>> = Arc::new(
+                groups
+                    .into_iter()
+                    .flat_map(|group| {
+                        std::iter::once(group.keep_track_id).chain(group.merge_track_ids)
+                    })
+                    .collect(),
+            );
+
+            {
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.computations += 1;
+                let should_update = guard
+                    .cached
+                    .as_ref()
+                    .is_none_or(|(cached_epoch, _)| epoch >= *cached_epoch);
+                if should_update {
+                    guard.cached = Some((epoch, Arc::clone(&ids)));
+                }
+            }
+
+            return Ok(ids);
+        }
+    }
+
+    /// Número de recomputaciones de [`find_merge_groups`] ejecutadas por esta
+    /// instancia de caché (útil para pruebas y telemetría).
+    pub fn computation_count(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .computations
+    }
 }
 
 fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>, apart: &KeptApart) -> Vec<MergeGroup> {

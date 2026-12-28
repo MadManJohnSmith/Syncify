@@ -33,6 +33,7 @@ async fn setup() -> (AppState, SqlitePool, TempDir) {
         worker_state: DownloadWorkerState::new(1),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     };
     (state, pool, temp_dir)
 }

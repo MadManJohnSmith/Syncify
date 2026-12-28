@@ -336,6 +336,8 @@ async fn test_ungranted_arbitrary_paths_rejected_across_all_three_commands() {
         concurrency_manager: std::sync::Arc::new(
             syncify_tauri_lib::services::ConcurrencyManager::new(),
         ),
+        identity_duplicates_cache:
+            syncify_tauri_lib::services::identity_duplicates::IdentityDuplicatesCache::default(),
     });
     app.manage(DialogGrantState::default());
     let app_state = app.state::<AppState>();
