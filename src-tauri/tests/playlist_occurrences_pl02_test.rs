@@ -408,3 +408,78 @@ async fn el_reorden_rechaza_posiciones_duplicadas_o_fuera_de_rango() {
         "ningún rechazo puede escribir posiciones"
     );
 }
+
+#[tokio::test]
+async fn move_playlist_track_moves_down_and_up_preserving_duplicate_occurrences() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Single Move").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    let track_c = seed_track(&pool, "Track C").await;
+    // Initial: [A1@0, B@1, C@2, A2@3]
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b, track_c, track_a]).await;
+    let initial = occurrences(&pool, playlist_id).await;
+    let (a1_id, b_id, c_id, a2_id) = (initial[0].0, initial[1].0, initial[2].0, initial[3].0);
+
+    // Move A1 down from 0 -> 2: [B@0, C@1, A1@2, A2@3]
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 0, 2)
+        .await
+        .expect("move down must succeed");
+    let after_down = occurrences(&pool, playlist_id).await;
+    assert_eq!(
+        after_down,
+        vec![
+            (b_id, track_b, 0),
+            (c_id, track_c, 1),
+            (a1_id, track_a, 2),
+            (a2_id, track_a, 3),
+        ],
+        "moving down shifts intermediate rows up and preserves exact occurrence IDs"
+    );
+
+    // Move A2 up from 3 -> 1: [B@0, A2@1, C@2, A1@3]
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 3, 1)
+        .await
+        .expect("move up must succeed");
+    let after_up = occurrences(&pool, playlist_id).await;
+    assert_eq!(
+        after_up,
+        vec![
+            (b_id, track_b, 0),
+            (a2_id, track_a, 1),
+            (c_id, track_c, 2),
+            (a1_id, track_a, 3),
+        ],
+        "moving up shifts intermediate rows down and preserves exact occurrence IDs"
+    );
+
+    // No-op move (1 -> 1) succeeds and leaves rows unchanged.
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 1, 1)
+        .await
+        .expect("no-op move must succeed");
+    assert_eq!(occurrences(&pool, playlist_id).await, after_up);
+}
+
+#[tokio::test]
+async fn move_playlist_track_rejects_out_of_range_positions_without_mutating() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Bounds").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b]).await;
+    let before = occurrences(&pool, playlist_id).await;
+
+    for (from_pos, to_pos) in [(-1, 0), (0, -1), (2, 0), (0, 2)] {
+        syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, from_pos, to_pos)
+            .await
+            .expect_err("out-of-range move must fail");
+    }
+
+    assert_eq!(
+        occurrences(&pool, playlist_id).await,
+        before,
+        "rejected moves must leave playlist untouched"
+    );
+}

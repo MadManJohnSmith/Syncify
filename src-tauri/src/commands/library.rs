@@ -1618,17 +1618,21 @@ pub async fn fetch_local_playlist_tracks_page(
             t.display_title,
             COALESCE(t.source_title, t.title) as source_title,
             COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator
-        FROM tracks t
-        INNER JOIN playlist_tracks pt ON pt.track_id = t.id
+        FROM (
+            SELECT id, track_id, position, added_at
+            FROM playlist_tracks
+            WHERE playlist_id = ?
+            ORDER BY position ASC, id ASC
+            LIMIT ? OFFSET ?
+        ) pt
+        INNER JOIN tracks t ON t.id = pt.track_id
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
-        WHERE pt.playlist_id = ?
         GROUP BY pt.id, pt.position
-        ORDER BY pt.position ASC
-        LIMIT ? OFFSET ?
+        ORDER BY pt.position ASC, pt.id ASC
         "#,
     )
     .await;
@@ -1641,6 +1645,129 @@ pub async fn fetch_local_playlist_tracks_page(
         .map_err(|e| format!("Database error: {}", e))?;
     verify_page_files(&mut tracks).await?;
     Ok(tracks)
+}
+
+/// Single-query missing download track IDs for a playlist.
+/// Refreshes smart playlists on `playlist_id` before reading `playlist_tracks`
+/// and filters out tracks that already have an active `downloads` row
+/// (`d.missing_since IS NULL AND d.file_path IS NOT NULL`).
+pub async fn query_playlist_missing_download_track_ids(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    if let Err(error) =
+        crate::commands::playlists::refresh_smart_playlist_core(db, playlist_id).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "[smart-playlists] no se pudo recalcular antes de resolver faltantes"
+        );
+    }
+
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        r#"
+        SELECT pt.track_id
+        FROM playlist_tracks pt
+        WHERE pt.playlist_id = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM downloads d
+              WHERE d.track_id = pt.track_id
+                AND d.missing_since IS NULL
+                AND d.file_path IS NOT NULL
+          )
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    let mut ids = Vec::with_capacity(rows.len());
+    for (track_id,) in rows {
+        if seen.insert(track_id) {
+            ids.push(track_id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Return missing-download track IDs for a playlist in a single query.
+#[tauri::command]
+pub async fn get_playlist_missing_download_track_ids(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    query_playlist_missing_download_track_ids(&state.db, playlist_id).await
+}
+
+/// Single-query lightweight playback queue projection for a playlist.
+/// Refreshes smart playlists on `playlist_id` and preserves duplicate
+/// occurrences in playlist order without `COUNT(*)`, `metadata_score`,
+/// `lyrics_type`, `availability_summary`, or `verify_page_files`.
+pub async fn query_playlist_queue_tracks(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    if let Err(error) =
+        crate::commands::playlists::refresh_smart_playlist_core(db, playlist_id).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "[smart-playlists] no se pudo recalcular antes de construir la cola"
+        );
+    }
+
+    sqlx::query_as::<_, QueueTrackRow>(
+        r#"
+        SELECT
+            t.id,
+            t.title,
+            t.display_title,
+            (SELECT a2.name FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_name,
+            (SELECT a2.id FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_id,
+            al.title as album_name,
+            al.id as album_id,
+            al.cover_art_url as cover_art_url,
+            t.duration_ms,
+            COALESCE(
+                (SELECT d.file_format FROM downloads d
+                 WHERE d.track_id = t.id AND d.missing_since IS NULL
+                 LIMIT 1),
+                (SELECT ts.format FROM track_sources ts
+                 WHERE ts.track_id = t.id
+                 LIMIT 1)
+            ) as quality,
+            t.explicit
+        FROM playlist_tracks pt
+        INNER JOIN tracks t ON t.id = pt.track_id
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE pt.playlist_id = ?
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))
+}
+
+/// Return lightweight queue rows for all tracks in a playlist in one query.
+#[tauri::command]
+pub async fn get_playlist_queue_tracks(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    query_playlist_queue_tracks(&state.db, playlist_id).await
 }
 
 /// Enrich track metadata using MusicBrainz ISRC lookups (batch) with progress events
@@ -2762,6 +2889,32 @@ pub async fn get_favorite_tracks(
     limit: Option<i64>,
 ) -> Result<LibraryPage, String> {
     query_favorite_tracks(&state.db, offset, limit).await
+}
+
+/// Return all unique live favorite track IDs in a single query reusing `FAVORITE_ROWS_CTE`
+/// and `not_merged_sql`.
+pub async fn query_favorite_track_ids(db: &DbPool) -> Result<Vec<i64>, String> {
+    let live = crate::services::track_duplicates::not_merged_sql("t");
+    let sql = format!(
+        "{FAVORITE_ROWS_CTE} \
+         SELECT fr.track_id \
+         FROM favorite_rows fr \
+         JOIN tracks t ON t.id = fr.track_id \
+         WHERE {live} \
+         GROUP BY fr.track_id \
+         ORDER BY MAX(fr.favorite_at) DESC, MIN(fr.sort_title) ASC, fr.track_id ASC"
+    );
+    let rows: Vec<(i64,)> = sqlx::query_as(&sql)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Get all favorite track IDs in a single query.
+#[tauri::command]
+pub async fn get_favorite_track_ids(state: State<'_, AppState>) -> Result<Vec<i64>, String> {
+    query_favorite_track_ids(&state.db).await
 }
 
 /// Route 2 (2026-10-18): shared body of `get_favorite_tracks` so the expanded

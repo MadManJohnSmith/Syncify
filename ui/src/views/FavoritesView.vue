@@ -39,7 +39,7 @@ import { ICONS } from '@/design/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getFavoritesTracks, getAlbum, syncFavorites } from '@/api/library'
-import { getFavoritesCounts, type FavoriteKind, type FavoritesCounts } from '@/api/favorites'
+import { getFavoriteQueueTracks, getFavoritesCounts, type FavoriteKind, type FavoritesCounts } from '@/api/favorites'
 import { favoriteMark, favoriteState, seedFavorites } from '@/composables/favoriteState'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import FavoriteButton from '@/components/FavoriteButton.vue'
@@ -377,18 +377,20 @@ async function playTrack(track: FavoriteTrackItem): Promise<void> {
 }
 
 /**
- * L-86: Play all / Shuffle con todos los favoritos del filtro, no solo la
- * primera página: primero se cargan las páginas que faltan (tope de 50).
+ * L-86: Play all / Shuffle con todos los favoritos del filtro en una sola
+ * consulta ligera (sin bucle de páginas ni tope de 50 páginas).
  */
 const playingAllTracks = ref(false)
 async function playAllTracks(shuffle: boolean): Promise<void> {
   if (playingAllTracks.value) return
   playingAllTracks.value = true
   try {
-    for (let pages = 0; tracksMayHaveMore.value && !tracksError.value && pages < 50; pages++) {
-      await trackList.load('more')
-    }
-    const rows = visibleTracks.value.map(toTrackPlayerTrack)
+    const queueRows = await getFavoriteQueueTracks(serviceArg(), searchArg(), sortArg())
+    const rows = queueRows.map(track => buildPlayerTrack({
+      ...track,
+      title: track.title || 'Untitled track',
+      artist_name: track.artist_name || 'Unknown Artist',
+    }))
     if (rows.length === 0) return
     if (shuffle) {
       for (let i = rows.length - 1; i > 0; i--) {

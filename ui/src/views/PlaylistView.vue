@@ -3291,8 +3291,12 @@ async function selectedPlaylistRows(): Promise<any[]> {
   if (!hasMoreTracks.value) return playlistTracks.value
   const playlistId = selectedPlaylist.value?.id
   if (typeof playlistId !== 'number') return playlistTracks.value
-  const tracks = await fetchAllPlaylistTracks(playlistId)
-  return tracks.map((track, index) => mapToTrack(track, index))
+  const tracks = await libraryApi.getPlaylistQueueTracks(playlistId)
+  return tracks.map((track, index) => ({
+    ...track,
+    position: index,
+    rowKey: `${track.id}:p${index}`,
+  }))
 }
 
 async function runWithAllPlaylistTracks(
@@ -3420,26 +3424,9 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
   }
 }
 
-/** Fetches every page in playlist order, preserving repeated occurrences. */
-async function fetchAllPlaylistTracks(playlistId: number): Promise<LibraryTrack[]> {
-  const all: LibraryTrack[] = []
-  let offset = 0
-  while (true) {
-    const page = await fetchPlaylistPage(playlistId, offset, PLAYLIST_PAGE_SIZE)
-    if (page.tracks.length === 0) {
-      if (page.has_more) throw new Error('Playlist returned an empty page before the end')
-      break
-    }
-    all.push(...page.tracks)
-    if (!page.has_more) break
-    offset += page.tracks.length
-  }
-  return all
-}
-
 /**
- * Mode B "Download missing tracks": locally filters tracks without a current
- * download and queues them through enqueueDownloads,
+ * Mode B "Download missing tracks": resolves missing track IDs in a single
+ * backend query and queues them through enqueueDownloads,
  * with the same priority/quality as manual queueing from Library.
  * The displayed counters come straight from the engine.
  */
@@ -3448,11 +3435,7 @@ async function downloadMissingTracks() {
   if (playlistId === null) return
   isQueueingMissing.value = true
   try {
-    const tracks = await fetchAllPlaylistTracks(playlistId)
-    const missingIds = tracks
-      .filter(t => t.download_status !== 'downloaded')
-      .map(t => t.id)
-      .filter(id => Number.isFinite(id))
+    const missingIds = await libraryApi.getPlaylistMissingDownloadTrackIds(playlistId)
 
     if (missingIds.length === 0) {
       // #874: no job will close for this playlist, so the .m3u8 is written
@@ -4039,28 +4022,15 @@ async function reorderPlaylistTrack(
 ) {
   if (!canMutateSelectedPlaylist.value || isReorderingTracks.value) return
   if (oldIndex < 0 || oldIndex >= playlistTracks.value.length) return
-  // #367: el backend exige el orden completo (una entrada por ocurrencia);
-  // con páginas pendientes el payload sería parcial y se rechazaría. Mejor
-  // avisar que mandar un reorden que no representa la playlist entera.
-  // P-12: con páginas pendientes se cargan antes; el reorden las necesita todas.
-  if (hasMoreTracks.value || playlistTracks.value.length < playlistTotal.value) {
-    const seqBefore = playlistLoadSeq
-    while (hasMoreTracks.value && !tracksLoadMoreError.value && seqBefore === playlistLoadSeq) {
-      if (isLoadingMore.value) break
-      await loadMorePlaylistTracks()
-    }
-    if (seqBefore !== playlistLoadSeq) return
-    if (playlistTracks.value.length < playlistTotal.value) {
-      toast.error('Load the full playlist before reordering')
-      return
-    }
-  }
   if (newIndex < 0 || newIndex >= playlistTracks.value.length || oldIndex === newIndex) return
   if (!(await ensureConflictModeBeforeEdit())) return
 
   const previous = [...playlistTracks.value]
   const movedTrack = previous[oldIndex]
   if (!movedTrack) return
+  const fromPosition = typeof movedTrack.position === 'number' ? movedTrack.position : oldIndex
+  const targetTrack = previous[newIndex]
+  const toPosition = typeof targetTrack?.position === 'number' ? targetTrack.position : newIndex
   const tracks = moveItemInList(previous, oldIndex, newIndex)
   playlistTracks.value = tracks
   const seq = playlistLoadSeq
@@ -4069,13 +4039,7 @@ async function reorderPlaylistTrack(
 
   isReorderingTracks.value = true
   try {
-    // PL02 (#155): el payload es el orden completo y cada entrada mueve UNA
-    // ocurrencia; con repeticiones, el trackId se repite y el backend consume
-    // las ocurrencias en el orden del payload.
-    await playlistsApi.reorderPlaylistTracks(
-      playlistId,
-      tracks.map((item, index) => ({ trackId: item.id, newPosition: index })),
-    )
+    await playlistsApi.movePlaylistTrack(playlistId, fromPosition, toPosition)
     // P-11: el backend deja las posiciones en 0..n-1 en este orden; sin esto,
     // el siguiente Remove buscaba la posición vieja y fallaba (o quitaba otra
     // repetición). Si mientras tanto se abrió otra playlist, no se pisan sus filas.
@@ -4086,7 +4050,8 @@ async function reorderPlaylistTrack(
       rowKey: `${item.id}:p${index}`,
     }))
     updateLoadedPlaylistMosaic()
-    announcePlaylistTrackMove(movedTrack.title, newIndex, playlistTracks.value.length)
+    const totalCount = Math.max(playlistTotal.value, playlistTracks.value.length)
+    announcePlaylistTrackMove(movedTrack.title, newIndex, totalCount)
     isReorderingTracks.value = false
     if (focusMode) {
       const movedRowKey = `${movedTrack.id}:p${newIndex}`

@@ -730,28 +730,54 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         expect(queued.map((t) => t.id)).toEqual([2, 3])
     })
 
-    it('L-86: Play all carga las páginas que faltan y reproduce todos los favoritos', async () => {
+    it('L-86: Play all usa get_favorite_queue_tracks en una sola consulta sin bucle de páginas', async () => {
         const offsets: unknown[] = []
+        const queueCalls: unknown[] = []
         mockInvoke((cmd, args) => {
             if (cmd === 'get_favorites_tracks') {
                 offsets.push(args?.offset)
-                if (args?.offset === 0) return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
-                if (args?.offset === 100) return [favoriteTrack(101), favoriteTrack(102)]
-                return []
+                return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
+            }
+            if (cmd === 'get_favorite_queue_tracks') {
+                queueCalls.push(args)
+                return Array.from({ length: 102 }, (_, i) => ({
+                    id: i + 1,
+                    title: `Track ${i + 1}`,
+                    artist_name: `Artist ${i + 1}`,
+                    album_name: `Album ${i + 1}`,
+                    cover_art_url: null,
+                    duration_ms: 180000,
+                    explicit: false,
+                }))
             }
             return []
         })
         const { wrapper } = await mountFavorites()
         await wrapper.find('[data-testid="favorites-tracks-play-all"]').trigger('click')
         await flushPromises()
-        expect(offsets).toEqual([0, 100])
+        expect(offsets).toEqual([0])
+        expect(queueCalls).toHaveLength(1)
         const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
         expect(queued).toHaveLength(102)
         expect(queued[0].id).toBe(1)
     })
 
-    it('L-86: Shuffle pone en cola todos los favoritos visibles', async () => {
-        mockInvoke((cmd) => (cmd === 'get_favorites_tracks' ? [favoriteTrack(1), favoriteTrack(2), favoriteTrack(3)] : []))
+    it('L-86: Shuffle pone en cola todos los favoritos en una sola consulta', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_tracks') return [favoriteTrack(1), favoriteTrack(2), favoriteTrack(3)]
+            if (cmd === 'get_favorite_queue_tracks') {
+                return [1, 2, 3].map((id) => ({
+                    id,
+                    title: `Track ${id}`,
+                    artist_name: `Artist ${id}`,
+                    album_name: `Album ${id}`,
+                    cover_art_url: null,
+                    duration_ms: 180000,
+                    explicit: false,
+                }))
+            }
+            return []
+        })
         const { wrapper } = await mountFavorites()
         await wrapper.find('[data-testid="favorites-tracks-shuffle"]').trigger('click')
         await flushPromises()

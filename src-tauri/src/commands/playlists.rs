@@ -960,6 +960,163 @@ pub async fn reorder_playlist_tracks_core(
     Ok(())
 }
 
+/// Move a single playlist track occurrence from `from_position` to `to_position`
+/// without requiring the frontend to load every playlist page.
+#[tauri::command]
+pub async fn move_playlist_track(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    from_position: i64,
+    to_position: i64,
+) -> Result<(), String> {
+    move_playlist_track_core(&state.db, playlist_id, from_position, to_position).await
+}
+
+/// Testable core for `move_playlist_track`.
+///
+/// Updates only the affected `playlist_tracks.position` range inside a single
+/// `BEGIN IMMEDIATE` transaction while preserving duplicate track occurrences
+/// and contiguous `0..n-1` positions.
+pub async fn move_playlist_track_core(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    from_position: i64,
+    to_position: i64,
+) -> Result<(), String> {
+    if from_position < 0 || to_position < 0 {
+        return Err(format!(
+            "Positions ({}, {}) must be non-negative for playlist {}",
+            from_position, to_position, playlist_id
+        ));
+    }
+
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let (total,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?")
+            .bind(playlist_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to count playlist occurrences: {}", e))?;
+
+    if total == 0 || from_position >= total || to_position >= total {
+        return Err(format!(
+            "Move ({} -> {}) is out of range 0..{} for playlist {}",
+            from_position,
+            to_position,
+            total - 1,
+            playlist_id
+        ));
+    }
+
+    if from_position == to_position {
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit no-op move: {}", e))?;
+        return Ok(());
+    }
+
+    let moved_row_id: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM playlist_tracks WHERE playlist_id = ? AND position = ? ORDER BY id ASC LIMIT 1",
+    )
+    .bind(playlist_id)
+    .bind(from_position)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to locate playlist occurrence at {}: {}", from_position, e))?;
+
+    let moved_row_id = moved_row_id.map(|r| r.0).ok_or_else(|| {
+        format!(
+            "No track occurrence at position {} in playlist {}",
+            from_position, playlist_id
+        )
+    })?;
+
+    // Park the moved occurrence at -1 so shifted rows can stage at <= -2 without
+    // colliding with any UNIQUE(playlist_id, position) constraint.
+    sqlx::query("UPDATE playlist_tracks SET position = -1 WHERE id = ?")
+        .bind(moved_row_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to park moved playlist occurrence: {}", e))?;
+
+    if to_position < from_position {
+        // Shift [to_position, from_position - 1] up by +1.
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = -(position + 2) \
+             WHERE playlist_id = ? AND position >= ? AND position < ?",
+        )
+        .bind(playlist_id)
+        .bind(to_position)
+        .bind(from_position)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to stage upward shift: {}", e))?;
+
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = (-position) - 1 \
+             WHERE playlist_id = ? AND position <= -2",
+        )
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to apply upward shift: {}", e))?;
+    } else {
+        // Shift [from_position + 1, to_position] down by -1.
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = -(position + 2) \
+             WHERE playlist_id = ? AND position > ? AND position <= ?",
+        )
+        .bind(playlist_id)
+        .bind(from_position)
+        .bind(to_position)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to stage downward shift: {}", e))?;
+
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = (-position) - 3 \
+             WHERE playlist_id = ? AND position <= -2",
+        )
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to apply downward shift: {}", e))?;
+    }
+
+    sqlx::query("UPDATE playlist_tracks SET position = ? WHERE id = ?")
+        .bind(to_position)
+        .bind(moved_row_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to place moved playlist occurrence: {}", e))?;
+
+    sqlx::query("UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to update playlist timestamp: {}", e))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playlist move: {}", e))?;
+
+    if let Err(error) =
+        crate::services::playlist_push::enqueue_after_local_save(db, playlist_id, None).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "no se pudo encolar el push tras mover pista"
+        );
+    }
+
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClonePlaylistResult {
