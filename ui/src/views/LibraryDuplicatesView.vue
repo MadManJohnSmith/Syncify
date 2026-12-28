@@ -50,6 +50,7 @@ import LibraryTabs from '@/components/LibraryTabs.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ShellBanner from '@/components/ui/ShellBanner.vue'
@@ -59,6 +60,21 @@ import LibraryCatalogDedup from '@/components/LibraryCatalogDedup.vue'
 import LibraryDataRepair from '@/components/LibraryDataRepair.vue'
 
 defineOptions({ name: 'LibraryDuplicatesView' })
+
+const duplicateTrackColumns: DataTableColumn<DuplicateTrack>[] = [
+  { key: 'track', label: 'Track', headerClass: 'px-5 py-2 font-semibold', cellClass: 'px-5 py-3' },
+  { key: 'quality', label: 'Quality', headerClass: 'px-3 py-2 font-semibold', cellClass: 'px-3 py-3 text-xs text-ink-2', cellTestid: 'duplicate-track-quality' },
+  { key: 'sources', label: 'Sources', headerClass: 'px-3 py-2 font-semibold', cellClass: 'px-3 py-3 text-xs text-ink-2', cellTestid: 'duplicate-track-sources' },
+  { key: 'accounts', label: 'Accounts', headerClass: 'px-3 py-2 font-semibold', cellClass: 'px-3 py-3 text-xs text-ink-2', cellTestid: 'duplicate-track-accounts' },
+  { key: 'download', label: 'Download', headerClass: 'px-3 py-2 font-semibold', cellClass: 'px-3 py-3 text-xs text-ink-2', cellTestid: 'duplicate-track-download' },
+]
+
+const duplicateDiffColumns: DataTableColumn<DuplicateFieldDiff>[] = [
+  { key: 'field', label: 'Field', headerClass: 'py-1 pr-3 font-semibold', cellClass: 'py-1 pr-3 font-medium' },
+  { key: 'source', label: 'Source', headerClass: 'py-1 pr-3 font-semibold', cellClass: 'py-1 pr-3 break-all' },
+  { key: 'target', label: 'Target', headerClass: 'py-1 pr-3 font-semibold', cellClass: 'py-1 pr-3 break-all' },
+  { key: 'differs', label: 'Differs', headerClass: 'py-1 font-semibold', cellClass: 'py-1' },
+]
 
 const clusters = ref<DuplicateCluster[]>([])
 const merges = ref<TrackMerge[]>([])
@@ -678,60 +694,50 @@ onUnmounted(() => {
         </div>
 
         <ScrollRegion label="Duplicate tracks comparison table" class="overflow-x-auto">
-          <table class="w-full text-sm">
-            <thead class="text-left text-xs uppercase tracking-wide text-ink-2">
-              <tr>
-                <th class="px-5 py-2 font-semibold">Track</th>
-                <th class="px-3 py-2 font-semibold">Quality</th>
-                <th class="px-3 py-2 font-semibold">Sources</th>
-                <th class="px-3 py-2 font-semibold">Accounts</th>
-                <th class="px-3 py-2 font-semibold">Download</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="track in cluster.tracks"
-                :key="track.id"
-                data-testid="duplicate-track"
-                :data-track-id="track.id"
-                class="border-t border-line align-top"
-              >
-                <td class="px-5 py-3">
-                  <div class="font-semibold text-ink flex items-center gap-1 min-w-0">
-                    <span class="truncate">{{ track.title }}</span>
-                    <ExplicitBadge :explicit="track.explicit" />
-                  </div>
-                  <div class="text-xs text-ink-2">
-                    {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
-                    · {{ formatTrackDuration(track.durationMs, { rounding: 'round', showHours: false }) }}
-                  </div>
-                  <div class="mt-1 text-xs text-ink-2">
-                    <span v-if="track.isrc">ISRC {{ track.isrc }}</span>
-                    <span v-if="track.acoustidFingerprint" class="ml-2 break-all" :title="track.acoustidFingerprint">Fingerprint {{ shortFingerprint(track.acoustidFingerprint) }}</span>
-                  </div>
-                </td>
-                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-quality">
-                  {{ track.audioQuality || 'Unknown quality' }}
-                  <div v-if="track.downloadQuality">{{ track.downloadQuality }}</div>
-                </td>
-                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-sources">
-                  <div v-if="!track.sources.length">No source</div>
-                  <div v-for="source in track.sources" :key="`${track.id}-${source.serviceId}`" data-testid="duplicate-source">
-                    {{ sourceLabel(source) }}
-                  </div>
-                </td>
-                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-accounts">
-                  <div v-if="!track.accounts.length">No account</div>
-                  <div v-for="account in track.accounts" :key="`${track.id}-${account.accountId}`" data-testid="duplicate-account">
-                    {{ accountLabel(account) }}
-                  </div>
-                </td>
-                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-download">
-                  {{ downloadLabel(track.downloadStatus) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <DataTable
+            class="text-sm"
+            :caption="`Duplicate tracks in cluster ${cluster.clusterId}`"
+            :columns="duplicateTrackColumns"
+            :rows="cluster.tracks"
+            :row-key="(track) => track.id"
+            thead-class="text-left text-xs uppercase tracking-wide text-ink-2"
+            row-class="border-t border-line align-top"
+            :row-attrs="(track) => ({ 'data-testid': 'duplicate-track', 'data-track-id': track.id })"
+          >
+            <template #cell-track="{ row: track }">
+              <div class="font-semibold text-ink flex items-center gap-1 min-w-0">
+                <span class="truncate">{{ track.title }}</span>
+                <ExplicitBadge :explicit="track.explicit" />
+              </div>
+              <div class="text-xs text-ink-2">
+                {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
+                · {{ formatTrackDuration(track.durationMs, { rounding: 'round', showHours: false }) }}
+              </div>
+              <div class="mt-1 text-xs text-ink-2">
+                <span v-if="track.isrc">ISRC {{ track.isrc }}</span>
+                <span v-if="track.acoustidFingerprint" class="ml-2 break-all" :title="track.acoustidFingerprint">Fingerprint {{ shortFingerprint(track.acoustidFingerprint) }}</span>
+              </div>
+            </template>
+            <template #cell-quality="{ row: track }">
+              {{ track.audioQuality || 'Unknown quality' }}
+              <div v-if="track.downloadQuality">{{ track.downloadQuality }}</div>
+            </template>
+            <template #cell-sources="{ row: track }">
+              <div v-if="!track.sources.length">No source</div>
+              <div v-for="source in track.sources" :key="`${track.id}-${source.serviceId}`" data-testid="duplicate-source">
+                {{ sourceLabel(source) }}
+              </div>
+            </template>
+            <template #cell-accounts="{ row: track }">
+              <div v-if="!track.accounts.length">No account</div>
+              <div v-for="account in track.accounts" :key="`${track.id}-${account.accountId}`" data-testid="duplicate-account">
+                {{ accountLabel(account) }}
+              </div>
+            </template>
+            <template #cell-download="{ row: track }">
+              {{ downloadLabel(track.downloadStatus) }}
+            </template>
+          </DataTable>
         </ScrollRegion>
 
         <div class="px-5 py-4 border-t border-line space-y-3">
@@ -784,31 +790,21 @@ onUnmounted(() => {
           </div>
 
           <div v-if="diffByCluster[cluster.clusterId]" data-testid="duplicate-diff">
-            <table class="w-full text-xs">
-              <thead class="text-left uppercase tracking-wide text-ink-2">
-                <tr>
-                  <th class="py-1 pr-3 font-semibold">Field</th>
-                  <th class="py-1 pr-3 font-semibold">Source</th>
-                  <th class="py-1 pr-3 font-semibold">Target</th>
-                  <th class="py-1 font-semibold">Differs</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="row in diffByCluster[cluster.clusterId]"
-                  :key="row.field"
-                  data-testid="duplicate-diff-row"
-                  :data-diff-field="row.field"
-                  :data-differs="row.differs"
-                  :class="row.differs ? 'text-warn font-medium' : 'text-ink-2'"
-                >
-                  <td class="py-1 pr-3 font-medium">{{ row.label }}</td>
-                  <td class="py-1 pr-3 break-all">{{ row.sourceValue ?? '—' }}</td>
-                  <td class="py-1 pr-3 break-all">{{ row.targetValue ?? '—' }}</td>
-                  <td class="py-1">{{ row.differs ? 'Yes' : 'No' }}</td>
-                </tr>
-              </tbody>
-            </table>
+            <DataTable
+              class="text-xs"
+              :caption="`Field differences for cluster ${cluster.clusterId}`"
+              :columns="duplicateDiffColumns"
+              :rows="diffByCluster[cluster.clusterId]"
+              :row-key="(row) => row.field"
+              thead-class="text-left uppercase tracking-wide text-ink-2"
+              :row-class="(row) => (row.differs ? 'text-warn font-medium' : 'text-ink-2')"
+              :row-attrs="(row) => ({ 'data-testid': 'duplicate-diff-row', 'data-diff-field': row.field, 'data-differs': row.differs })"
+            >
+              <template #cell-field="{ row }">{{ row.label }}</template>
+              <template #cell-source="{ row }">{{ row.sourceValue ?? '—' }}</template>
+              <template #cell-target="{ row }">{{ row.targetValue ?? '—' }}</template>
+              <template #cell-differs="{ row }">{{ row.differs ? 'Yes' : 'No' }}</template>
+            </DataTable>
           </div>
         </div>
         </div>

@@ -1,6 +1,7 @@
 // Reglas propias de la UI (#259). Plugin local: sin dependencias nuevas y sin
 // publicar nada. Las de specs se aplican a `src/__tests__/**`; `design-scale`
 // (design-scale.js) a las pantallas rediseñadas, desde eslint.config.js.
+import accessibleTableSemantics from './accessible-table-semantics.js'
 import designScale from './design-scale.js'
 
 const QUARANTINE = /quarantine:\s*#\d+/i
@@ -153,6 +154,7 @@ export default {
     'quarantine-only': quarantineOnly,
     'no-sleep-in-tests': noSleepInTests,
     'design-scale': designScale,
+    'accessible-table-semantics': accessibleTableSemantics,
     'no-inline-error-extraction': noInlineErrorExtraction,
   },
 }

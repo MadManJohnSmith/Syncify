@@ -129,6 +129,9 @@ export default [
     // La lista canónica vive en eslint-local/screen-registry.js.
     files: CURRENT_SCREENS,
     plugins: { syncify: syncifyLocal },
-    rules: { 'syncify/design-scale': 'error' },
+    rules: {
+      'syncify/design-scale': 'error',
+      'syncify/accessible-table-semantics': 'error',
+    },
   },
 ]

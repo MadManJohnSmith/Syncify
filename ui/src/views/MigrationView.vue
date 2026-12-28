@@ -995,69 +995,61 @@
             <p class="text-sm text-ink-2 max-w-md">Completed and pending migrations will appear here. Detailed logs of matched, transferred, and skipped tracks will be recorded after running a transfer.</p>
           </div>
 
-          <table v-else class="history-table w-full">
-            <thead>
-              <tr class="border-b border-line bg-lowest/60">
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Date</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Migration</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Content</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Status</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Success Rate</th>
-                <th class="px-4 py-3 text-right text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="mig in visibleHistory"
-                :key="mig.id"
-                class="border-b border-line last:border-0 hover:bg-elevated transition-colors"
-              >
-                <td class="px-4 py-3 text-sm text-ink-2">{{ mig.date }}</td>
-                <td class="px-4 py-3">
-                  <div class="flex items-center gap-2">
-                    <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceIcon(mig.source)" />
-                    <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-                    <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceIcon(mig.dest)" />
-                    <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
-                  </div>
-                </td>
-                <td class="px-4 py-3 text-sm text-ink-2">{{ mig.totalCount }} tracks</td>
-                <td class="px-4 py-3">
-                  <span :title="mig.errorMessage || undefined" data-testid="migration-status" :class="[
-                    'px-2 py-1 rounded-full text-xs font-medium', historyStatus(mig).tone
-                  ]">
-                    {{ historyStatus(mig).label }}
-                  </span>
-                </td>
-                <td class="px-4 py-3 text-sm text-ink-2">
-                  <span :class="mig.successRate >= 95 ? 'text-ok' : mig.successRate >= 80 ? 'text-warn' : 'text-error'">{{ mig.successRate }}%</span>
-                  <span class="text-ink-2 ml-1">({{ mig.successCount }} / {{ mig.totalCount }})</span>
-                </td>
-                <td class="px-4 py-3">
-                  <div class="flex items-center justify-end gap-1">
-                    <button @click="openMigrationDetails(mig)" class="btn btn--ghost btn--compact text-accent-ink">Details</button>
-                    <button
-                      data-testid="migration-retry"
-                      :disabled="!isTerminalMigration(mig.status) || retryingJobId !== null"
-                      :title="isTerminalMigration(mig.status) ? 'Retry the items that failed, on the same destination account' : 'Available when the migration finishes'"
-                      class="btn btn--ghost btn--compact"
-                      @click="handleRetryMigration(mig)"
-                    >{{ retryingJobId === String(mig.id) ? 'Retrying…' : 'Retry failed' }}</button>
-                    <button
-                      data-testid="migration-delete"
-                      :disabled="!isTerminalMigration(mig.status)"
-                      :title="isTerminalMigration(mig.status) ? 'Delete migration' : 'Cancel the migration before deleting it'"
-                      class="btn btn--ghost btn--icon hover:text-error"
-                      aria-label="Delete migration"
-                      @click="handleDeleteMigration(String(mig.id))"
-                    >
-                      <span class="material-symbols-outlined">delete</span>
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <DataTable
+            v-else
+            class="history-table"
+            caption="Migration history"
+            :columns="historyColumns"
+            :rows="visibleHistory"
+            :row-key="(mig) => mig.id"
+            header-row-class="border-b border-line bg-lowest/60"
+            header-cell-class="px-4 py-3 text-label-sm font-semibold text-ink-2 uppercase tracking-wider"
+            row-class="border-b border-line last:border-0 hover:bg-elevated transition-colors"
+          >
+            <template #cell-date="{ row: mig }">{{ mig.date }}</template>
+            <template #cell-migration="{ row: mig }">
+              <div class="flex items-center gap-2">
+                <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceIcon(mig.source)" />
+                <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
+                <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceIcon(mig.dest)" />
+                <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
+              </div>
+            </template>
+            <template #cell-content="{ row: mig }">{{ mig.totalCount }} tracks</template>
+            <template #cell-status="{ row: mig }">
+              <span :title="mig.errorMessage || undefined" data-testid="migration-status" :class="[
+                'px-2 py-1 rounded-full text-xs font-medium', historyStatus(mig).tone
+              ]">
+                {{ historyStatus(mig).label }}
+              </span>
+            </template>
+            <template #cell-successRate="{ row: mig }">
+              <span :class="mig.successRate >= 95 ? 'text-ok' : mig.successRate >= 80 ? 'text-warn' : 'text-error'">{{ mig.successRate }}%</span>
+              <span class="text-ink-2 ml-1">({{ mig.successCount }} / {{ mig.totalCount }})</span>
+            </template>
+            <template #cell-actions="{ row: mig }">
+              <div class="flex items-center justify-end gap-1">
+                <button @click="openMigrationDetails(mig)" class="btn btn--ghost btn--compact text-accent-ink">Details</button>
+                <button
+                  data-testid="migration-retry"
+                  :disabled="!isTerminalMigration(mig.status) || retryingJobId !== null"
+                  :title="isTerminalMigration(mig.status) ? 'Retry the items that failed, on the same destination account' : 'Available when the migration finishes'"
+                  class="btn btn--ghost btn--compact"
+                  @click="handleRetryMigration(mig)"
+                >{{ retryingJobId === String(mig.id) ? 'Retrying…' : 'Retry failed' }}</button>
+                <button
+                  data-testid="migration-delete"
+                  :disabled="!isTerminalMigration(mig.status)"
+                  :title="isTerminalMigration(mig.status) ? 'Delete migration' : 'Cancel the migration before deleting it'"
+                  class="btn btn--ghost btn--icon hover:text-error"
+                  aria-label="Delete migration"
+                  @click="handleDeleteMigration(String(mig.id))"
+                >
+                  <span class="material-symbols-outlined">delete</span>
+                </button>
+              </div>
+            </template>
+          </DataTable>
 
           <!-- Load More (paginates the real history client-side) -->
           <div v-if="combinedHistory.length > visibleHistoryCount" class="px-4 py-3 border-t border-line text-center">
@@ -1496,6 +1488,7 @@ import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -1759,6 +1752,15 @@ const combinedHistory = computed(() => backendHistory.value)
 const historyPageSize = 10
 const visibleHistoryCount = ref(historyPageSize)
 const visibleHistory = computed(() => combinedHistory.value.slice(0, visibleHistoryCount.value))
+
+const historyColumns: DataTableColumn<(typeof visibleHistory.value)[number]>[] = [
+  { key: 'date', label: 'Date', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink-2' },
+  { key: 'migration', label: 'Migration', align: 'left', cellClass: 'px-4 py-3' },
+  { key: 'content', label: 'Content', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink-2' },
+  { key: 'status', label: 'Status', align: 'left', cellClass: 'px-4 py-3' },
+  { key: 'successRate', label: 'Success Rate', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink-2' },
+  { key: 'actions', label: 'Actions', align: 'right', cellClass: 'px-4 py-3' },
+]
 
 // Recent migrations dropdown: real, most recent history entries
 const showRecentDropdown = ref(false)

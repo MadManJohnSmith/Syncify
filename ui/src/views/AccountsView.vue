@@ -754,39 +754,33 @@
               <p class="text-xs text-ink-2">Sync events, imports and folder scans will appear here</p>
             </div>
 
-            <table v-else class="w-full">
-              <thead>
-                <tr class="border-b border-line bg-elevated/50">
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide w-24">Time</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide w-32">Service</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Action</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Result</th>
-                  <th class="px-4 py-3 text-center text-xs font-semibold text-ink-2 uppercase tracking-wide w-16">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr 
-                  v-for="entry in activityLog" 
-                  :key="entry.id"
-                  class="activity-entry border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
-                >
-                  <td class="px-4 py-3 text-sm text-ink-2" data-testid="activity-time">{{ formatRelativeTime(new Date(entry.at), activityNow) }}</td>
-                  <td class="px-4 py-3">
-                    <div class="flex items-center gap-2">
-                      <ServiceLogo :service="entry.service" size="sm" :fallback-icon="entry.serviceIcon" />
-                      <span class="text-sm text-ink-2" data-testid="activity-service">{{ formatServiceName(entry.service) }}</span>
-                    </div>
-                  </td>
-                  <td class="px-4 py-3 text-sm text-ink">{{ entry.action }}</td>
-                  <td class="px-4 py-3 text-sm" :class="entry.success ? 'text-ok' : 'text-error'">{{ entry.result }}</td>
-                  <td class="px-4 py-3 text-center">
-                    <span :class="['material-symbols-outlined text-[18px]', entry.success ? 'text-ok' : 'text-error']">
-                      {{ entry.success ? 'check_circle' : 'cancel' }}
-                    </span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+            <DataTable
+              v-else
+              caption="Recent account activity"
+              :columns="activityColumns"
+              :rows="activityLog"
+              :row-key="(entry) => entry.id"
+              header-row-class="border-b border-line bg-elevated/50"
+              header-cell-class="px-4 py-3 text-xs font-semibold text-ink-2 uppercase tracking-wide"
+              row-class="activity-entry border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
+            >
+              <template #cell-time="{ row: entry }">
+                {{ formatRelativeTime(new Date(entry.at), activityNow) }}
+              </template>
+              <template #cell-service="{ row: entry }">
+                <div class="flex items-center gap-2">
+                  <ServiceLogo :service="entry.service" size="sm" :fallback-icon="entry.serviceIcon" />
+                  <span class="text-sm text-ink-2" data-testid="activity-service">{{ formatServiceName(entry.service) }}</span>
+                </div>
+              </template>
+              <template #cell-action="{ row: entry }">{{ entry.action }}</template>
+              <template #cell-result="{ row: entry }">{{ entry.result }}</template>
+              <template #cell-status="{ row: entry }">
+                <span :class="['material-symbols-outlined text-[18px]', entry.success ? 'text-ok' : 'text-error']">
+                  {{ entry.success ? 'check_circle' : 'cancel' }}
+                </span>
+              </template>
+            </DataTable>
           </div>
         </Transition>
       </section>
@@ -1613,6 +1607,7 @@ import { parseSqliteUtc, formatRelativeTime } from '@/utils/statusTelemetry'
 import AccountEmail from '@/components/AccountEmail.vue'
 import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
@@ -1659,6 +1654,19 @@ import { libraryRootsApi, type LibraryRoot } from '@/api/libraryRoots'
 
 const toast = useToast()
 const eventBus = useEventBus()
+
+const activityColumns: DataTableColumn<ActivityItem>[] = [
+  { key: 'time', label: 'Time', align: 'left', headerClass: 'w-24', cellClass: 'px-4 py-3 text-sm text-ink-2', cellTestid: 'activity-time' },
+  { key: 'service', label: 'Service', align: 'left', headerClass: 'w-32', cellClass: 'px-4 py-3' },
+  { key: 'action', label: 'Action', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink' },
+  {
+    key: 'result',
+    label: 'Result',
+    align: 'left',
+    cellClass: (entry) => (entry.success ? 'px-4 py-3 text-sm text-ok' : 'px-4 py-3 text-sm text-error'),
+  },
+  { key: 'status', label: 'Status', align: 'center', headerClass: 'w-16', cellClass: 'px-4 py-3 text-center' },
+]
 
 // ---- SyncRun: corridas con estado (issue #65/#68, ADR-0006) ----
 // La ficha de cuenta muestra la corrida en vivo (cuenta, fase, progreso,
