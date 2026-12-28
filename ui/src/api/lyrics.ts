@@ -296,6 +296,31 @@ export async function getLyricsStats(): Promise<{
     };
 }
 
+export interface LyricsQualityReport {
+    invalid_timestamp_track_ids: number[];
+    missing_timestamp_track_ids: number[];
+    not_embedded_track_ids: number[];
+}
+
+function asNumberArray(raw: unknown): number[] {
+    return asArray<unknown>(raw).filter(
+        (value): value is number => typeof value === 'number' && Number.isFinite(value),
+    );
+}
+
+/**
+ * Compute library-wide lyrics quality issue track IDs in Rust without fetching
+ * full lyric bodies over IPC.
+ */
+export async function getLyricsQualityReport(): Promise<LyricsQualityReport> {
+    const raw = asRecord(await invokeCommand<unknown>('get_lyrics_quality_report'));
+    return {
+        invalid_timestamp_track_ids: asNumberArray(raw?.invalid_timestamp_track_ids),
+        missing_timestamp_track_ids: asNumberArray(raw?.missing_timestamp_track_ids),
+        not_embedded_track_ids: asNumberArray(raw?.not_embedded_track_ids),
+    };
+}
+
 
 // ==============================================
 // S200: LOCAL LYRICS HARVEST (embedded FLAC tags + sidecar files)
@@ -546,6 +571,7 @@ export const lyricsApi = {
     embedLyrics,
     batchEmbedLyrics,
     getLyricsStats,
+    getLyricsQualityReport,
     probeTrackLyrics,
     harvestMissingLyrics,
     refetchKaraokeLyrics,
