@@ -126,5 +126,20 @@ export function breadcrumbFor(path: string): Crumb[] {
   return crumbs
 }
 
+/**
+ * Canonical view title for a route path, derived from NAV_GROUPS, UTILITY_ITEMS,
+ * and SUBPAGES so document.title stays aligned with the sidebar and breadcrumbs.
+ */
+export function routeTitleFor(path: string): string {
+  const where = locate(path)
+  if (!where) return ''
+  if (path === where.item.to) return where.item.label
+  const sub = SUBPAGES.find(([re]) => re.test(path))?.[1]
+  if (sub) {
+    return path.startsWith(`${where.item.to}/`) ? `${sub} - ${where.item.label}` : sub
+  }
+  return where.item.label
+}
+
 /** La barra de progreso global pide a la barra de estado que abra «Background Processes». */
 export const OPEN_BACKGROUND_PROCESSES_EVENT = 'syncify:open-background-processes'
