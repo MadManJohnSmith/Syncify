@@ -44,3 +44,18 @@ button .font-mono,
 .is-now-playing {
   box-shadow: inset 3px 0 0 var(--accent);
 }
+
+@media (forced-colors: active) {
+  .is-now-playing {
+    position: relative;
+  }
+
+  .is-now-playing::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    border-inline-start: 3px solid Highlight;
+    pointer-events: none;
+  }
+}

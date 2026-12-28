@@ -640,7 +640,7 @@ onUnmounted(() => {
                se despliega por separado para ver sus pistas. -->
           <button
             type="button"
-            class="flex items-center gap-2 text-left target-min rounded focus-visible:ring-2 focus-visible:ring-accent outline-none"
+            class="flex items-center gap-2 text-left target-min rounded focus-visible:focus-ring"
             data-testid="duplicate-group-toggle"
             :aria-expanded="isExpanded(cluster.clusterId)"
             :aria-controls="`duplicate-group-body-${cluster.clusterId}`"

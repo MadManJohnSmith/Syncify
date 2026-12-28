@@ -7,7 +7,7 @@
         :value="modelValue"
         :aria-describedby="subtitle ? subtitleId : undefined"
         @change="handleChange"
-        class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
+        class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent appearance-none cursor-pointer"
       >
         <option v-for="opt in options" :key="typeof opt === 'string' ? opt : opt.value" :value="typeof opt === 'string' ? opt : opt.value">
           {{ typeof opt === 'string' ? opt : opt.label }}

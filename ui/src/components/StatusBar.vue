@@ -278,7 +278,7 @@ Open Accounts to Sync
       <button
         @click="openFullscreen"
         data-testid="status-bar-track-cover"
-        class="group relative w-8 h-8 rounded overflow-hidden shrink-0 cursor-pointer focus:outline-none focus:ring-1 focus:ring-accent lg:hidden"
+        class="group relative w-8 h-8 rounded overflow-hidden shrink-0 cursor-pointer focus-visible:focus-ring lg:hidden"
         title="Expand player (Fullscreen)"
         aria-label="Expand player (Fullscreen)"
       >
@@ -302,7 +302,7 @@ Open Accounts to Sync
       <button
         type="button"
         @click="openFullscreen"
-        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
+        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded focus-visible:outline-2 focus-visible:outline-transparent focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
         title="Expand player (Fullscreen)"
         data-testid="status-bar-track-info"
       >

@@ -31,7 +31,7 @@
           :placeholder="placeholder || 'Select directory...'"
           :disabled="disabled"
           :class="[
-            'w-full px-3 py-2 bg-shell border rounded-lg text-sm text-ink font-mono placeholder:text-ink-3 focus:ring-2 outline-none transition-all disabled:opacity-60 disabled:cursor-not-allowed',
+            'w-full px-3 py-2 bg-shell border rounded-lg text-sm text-ink font-mono placeholder:text-ink-3 focus:ring-2 focus-visible:outline-2 focus-visible:outline-transparent transition-all disabled:opacity-60 disabled:cursor-not-allowed',
             validationStatus && !validationStatus.valid 
               ? 'border-warn focus:ring-warn focus:border-warn' 
               : 'border-line focus:ring-accent focus:border-accent'

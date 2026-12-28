@@ -45,7 +45,7 @@
   select.form-field { cursor: pointer; }
   .form-field::placeholder { color: var(--text-3); }
   .form-field:hover:not(:disabled) { border-color: var(--border-hover); }
-  .form-field:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+  .form-field:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); border-color: var(--accent); box-shadow: var(--focus-ring); }
   .form-field:disabled { opacity: 0.6; cursor: not-allowed; }
   .form-hint { margin-top: var(--space-1); font-size: 12px; line-height: 1.45; color: var(--text-2); }
   .form-check {

@@ -76,7 +76,7 @@
           aria-describedby="multi-value-separator-tip"
           v-model="metadataSettings.settings.multi_value_separator"
           @change="metadataSettings.saveSettings()"
-          class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none"
+          class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent"
         >
           <option value=";">Semicolon (;)</option>
           <option value="/">Forward slash (/)</option>
