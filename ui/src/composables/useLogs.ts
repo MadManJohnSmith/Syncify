@@ -9,8 +9,8 @@
 import { formatActionError } from './useActionError'
 import { ref, computed, readonly, toRaw, triggerRef } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { getSystemLogs, clearSystemLogs as apiClearSystemLogs, exportSystemLogs as apiExportSystemLogs, type SystemLogEntry } from '@/api/logs'
+import { toolsApi, type DialogPathSelection } from '@/api/tools'
 import { TauriEvents, invokeCommand } from '@/api/tauri'
 import { useToast } from './useToast'
 import { copyText } from '@/utils/clipboard'
@@ -517,13 +517,14 @@ export function useLogs() {
     }
 
     /**
-     * R15: export the filtered on-disk history. The native dialog is used ONLY
-     * to pick the destination path; all feedback goes through useToast.
+     * R15: export the filtered on-disk history. The backend-mediated native
+     * dialog issues a single-use write grant for the destination path; all
+     * feedback goes through useToast.
      */
     async function exportLogHistory(filters: LogHistoryFilters): Promise<boolean> {
-        let destPath: string | null = null
+        let selection: DialogPathSelection | null = null
         try {
-            destPath = await saveDialog({
+            selection = await toolsApi.pickSaveFilePath({
                 title: 'Export log history',
                 defaultPath: `syncify-logs-history-${new Date().toISOString().slice(0, 10)}.txt`,
                 filters: [{ name: 'Text', extensions: ['txt'] }],
@@ -533,19 +534,20 @@ export function useLogs() {
             toast.error('Export Failed', 'Could not open the file dialog')
             return false
         }
-        if (!destPath) return false // User cancelled the dialog
+        if (!selection) return false // User cancelled the dialog
 
         try {
             const raw = await invokeCommand<unknown>('export_log_range', {
                 from: filters.from ?? null,
                 to: filters.to ?? null,
-                destPath,
+                destPath: selection.path,
                 level: filters.level ?? null,
                 query: filters.query ?? null,
+                grantToken: selection.grantToken,
             })
             const rec = (raw ?? {}) as Record<string, any>
             const exportedCount = typeof rec.exportedCount === 'number' ? rec.exportedCount : 0
-            toast.success('Export Successful', `Log history exported to ${rec.path || destPath} (${exportedCount} entries)`)
+            toast.success('Export Successful', `Log history exported to ${rec.path || selection.path} (${exportedCount} entries)`)
             return true
         } catch (e) {
             console.error('[useLogs] Failed to export log history:', e)

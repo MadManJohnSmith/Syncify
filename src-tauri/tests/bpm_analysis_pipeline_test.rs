@@ -323,3 +323,74 @@ async fn test_streaming_metadata_precedence_test() {
     assert_eq!(bpm_db, 128.0);
     assert_eq!(source_db, "StreamingMetadata");
 }
+
+#[test]
+fn test_analyze_and_retag_does_not_block_single_worker_tokio_runtime() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("single-worker runtime");
+
+    rt.block_on(async {
+        let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc) VALUES ('NonBlocking Track', 'USXYZ2400099') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("insert track");
+
+        let dir = tempdir().expect("tempdir");
+        let flac_path = dir.path().join("nonblocking.flac");
+        let samples = generate_rhythmic_audio_pcm(120.0, 22050, 20.0);
+        create_flac_from_pcm(&flac_path, &samples, 22050);
+        assert!(flac_path.exists(), "ffmpeg must create the test FLAC");
+
+        sqlx::query("INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, ?, 'FLAC')")
+            .bind(track_id)
+            .bind(flac_path.to_str().expect("utf8 path"))
+            .execute(&pool)
+            .await
+            .expect("insert download");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_probe = Arc::clone(&stop);
+        let probe = tokio::spawn(async move {
+            let mut max_lag = Duration::ZERO;
+            let mut ticks = 0usize;
+            while !stop_probe.load(Ordering::Relaxed) {
+                let start = Instant::now();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let elapsed = start.elapsed();
+                let lag = elapsed.saturating_sub(Duration::from_millis(20));
+                if lag > max_lag {
+                    max_lag = lag;
+                }
+                ticks += 1;
+            }
+            (max_lag, ticks)
+        });
+
+        let result = TempoAnalyzer::analyze_and_retag_track(&pool, track_id, 0.35, true)
+            .await
+            .expect("analyze_and_retag_track");
+        assert!(result.bpm.is_some(), "expected detected BPM");
+
+        TempoAnalyzer::update_track_bpm_manual(&pool, track_id, 128)
+            .await
+            .expect("update_track_bpm_manual");
+
+        stop.store(true, Ordering::Relaxed);
+        let (max_lag, ticks) = probe.await.expect("probe join");
+        assert!(ticks > 0, "probe must execute concurrently");
+        assert!(
+            max_lag < Duration::from_millis(300),
+            "single-worker Tokio runtime probe lag exceeded 300ms during BPM analysis/retag: {max_lag:?} ({ticks} ticks)"
+        );
+    });
+}

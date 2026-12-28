@@ -1519,43 +1519,46 @@ pub async fn perform_push_favorite_sync(
     Ok(())
 }
 
-/// F2-4: persistencia de un favorito-track a través del MOTOR UNIFICADO
-/// (identidad canónica A→B→C, enriquecimiento, transacciones con retry).
-/// Reemplaza la duplicación de `upsert_canonical_favorite_track` que cada
-/// servicio repetía con su propia variante de dedup.
-#[allow(clippy::too_many_arguments)]
-async fn persist_favorite_track_via_engine(
-    db: &sqlx::Pool<sqlx::Sqlite>,
-    engine: &crate::services::enrichment::EnrichmentEngine,
-    service_name: &str,
+struct FavoriteTrackSyncSpec<'a> {
+    service_name: &'a str,
     service_id: i64,
     account_id: i64,
-    service_track_id: &str,
-    title: &str,
-    artist_name: &str,
+    service_track_id: &'a str,
+    title: &'a str,
+    artist_name: &'a str,
     album_name: Option<String>,
     isrc: Option<String>,
     duration_ms: Option<i64>,
-) -> Result<crate::services::enrichment::SyncTrackResult, String> {
-    let input = crate::services::enrichment::SyncTrackInput {
+}
+
+/// F2-4: construye la entrada del MOTOR UNIFICADO para un favorito-track
+/// (identidad canónica A→B→C, enriquecimiento y persistencia por lotes vía
+/// [`crate::sync::batch::SyncTrackBatch`]).
+fn build_favorite_track_sync_input(
+    spec: FavoriteTrackSyncSpec<'_>,
+) -> crate::services::enrichment::SyncTrackInput {
+    crate::services::enrichment::SyncTrackInput {
         origin_meta: crate::services::enrichment::OriginTrackMetadata {
-            title: Some(title.to_string()),
-            artist: Some(artist_name.to_string()),
-            album: album_name.clone(),
-            album_artist: album_name.as_ref().map(|_| artist_name.to_string()),
-            isrc,
-            source_name: service_name.to_string(),
+            title: Some(spec.title.to_string()),
+            artist: Some(spec.artist_name.to_string()),
+            album: spec.album_name.clone(),
+            album_artist: spec
+                .album_name
+                .as_ref()
+                .map(|_| spec.artist_name.to_string()),
+            isrc: spec.isrc,
+            source_name: spec.service_name.to_string(),
             ..Default::default()
         },
-        service_track_id: service_track_id.to_string(),
-        service_name: service_name.to_string(),
-        service_id,
-        account_id,
+        service_track_id: spec.service_track_id.to_string(),
+        service_name: spec.service_name.to_string(),
+        service_id: spec.service_id,
+        account_id: spec.account_id,
         is_favorite: true,
         format: Some("FLAC".to_string()),
         bit_depth: Some(16),
         sample_rate: Some(44100),
-        duration_ms,
+        duration_ms: spec.duration_ms,
         audio_quality: Some(
             syncify_core_domain::quality::classify_audio_tier(
                 Some(16),
@@ -1568,8 +1571,28 @@ async fn persist_favorite_track_via_engine(
         ),
         query_musicbrainz: false,
         ..Default::default()
-    };
-    enrich_persist_with_locked_retry(engine, db, input).await
+    }
+}
+
+async fn flush_favorite_track_batch(
+    batch: &mut crate::sync::batch::SyncTrackBatch<String>,
+    engine: &crate::services::enrichment::EnrichmentEngine,
+    db: &sqlx::Pool<sqlx::Sqlite>,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let (flushed, _) = batch.flush(engine, db).await;
+    for item in flushed {
+        if let Err(e) = item.result {
+            tracing::warn!(
+                context = "persist_favorite_track_via_engine",
+                track_id = %item.context,
+                error = %e,
+                "SQLite write failed (non-fatal)"
+            );
+        }
+    }
 }
 
 /// Álbum con el mismo título (sin distinguir mayúsculas) enlazado al artista;
@@ -1914,6 +1937,7 @@ pub async fn perform_sync_favorites(
                 // F2-4: paginación completa (antes solo la página 0).
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_favorites(offset, 100).await?;
                     if reported_total.is_none() && page.total > 0 {
@@ -1973,25 +1997,27 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        // F2-4: identidad canónica vía EnrichmentEngine
-                        let _ = crate::db::write_or_log(
-                            "persist_favorite_track_via_engine",
-                            persist_favorite_track_via_engine(
-                                db,
-                                &enrichment_engine,
-                                "tidal",
+                        // F2-4: identidad canónica vía EnrichmentEngine (por lote)
+                        track_batch.push(
+                            build_favorite_track_sync_input(FavoriteTrackSyncSpec {
+                                service_name: "tidal",
                                 service_id,
                                 account_id,
-                                &track_id_str,
-                                &title,
-                                &artist_name,
-                                album_name.clone(),
-                                isrc.clone(),
+                                service_track_id: &track_id_str,
+                                title: &title,
+                                artist_name: &artist_name,
+                                album_name: album_name.clone(),
+                                isrc: isrc.clone(),
                                 duration_ms,
-                            ),
-                        )
-                        .await;
+                            }),
+                            track_id_str,
+                        );
+                        if track_batch.is_full() {
+                            flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db)
+                                .await;
+                        }
                     }
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len as i32,
@@ -2157,6 +2183,7 @@ pub async fn perform_sync_favorites(
                 // F2-4: paginación completa (antes solo la página 0).
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_favorites(offset, 100).await?;
                     if reported_total.is_none() && page.tracks.total > 0 {
@@ -2219,25 +2246,27 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        // F2-4: identidad canónica vía EnrichmentEngine
-                        let _ = crate::db::write_or_log(
-                            "persist_favorite_track_via_engine",
-                            persist_favorite_track_via_engine(
-                                db,
-                                &enrichment_engine,
-                                "qobuz",
+                        // F2-4: identidad canónica vía EnrichmentEngine (por lote)
+                        track_batch.push(
+                            build_favorite_track_sync_input(FavoriteTrackSyncSpec {
+                                service_name: "qobuz",
                                 service_id,
                                 account_id,
-                                &track_id_str,
-                                &title,
-                                &artist_name,
-                                album_name.clone(),
-                                isrc.clone(),
+                                service_track_id: &track_id_str,
+                                title: &title,
+                                artist_name: &artist_name,
+                                album_name: album_name.clone(),
+                                isrc: isrc.clone(),
                                 duration_ms,
-                            ),
-                        )
-                        .await;
+                            }),
+                            track_id_str,
+                        );
+                        if track_batch.is_full() {
+                            flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db)
+                                .await;
+                        }
                     }
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len_q as i32,
@@ -2384,6 +2413,7 @@ pub async fn perform_sync_favorites(
                 // F2-4: paginación completa (antes solo la página 0).
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_saved_tracks(offset, 50).await?;
                     if reported_total.is_none() && page.total > 0 {
@@ -2449,25 +2479,27 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        // F2-4: identidad canónica vía EnrichmentEngine
-                        let _ = crate::db::write_or_log(
-                            "persist_favorite_track_via_engine",
-                            persist_favorite_track_via_engine(
-                                db,
-                                &enrichment_engine,
-                                "spotify",
+                        // F2-4: identidad canónica vía EnrichmentEngine (por lote)
+                        track_batch.push(
+                            build_favorite_track_sync_input(FavoriteTrackSyncSpec {
+                                service_name: "spotify",
                                 service_id,
                                 account_id,
-                                &track_id_str,
-                                &title,
-                                &artist_name,
-                                album_name.clone(),
-                                isrc.clone(),
+                                service_track_id: &track_id_str,
+                                title: &title,
+                                artist_name: &artist_name,
+                                album_name: album_name.clone(),
+                                isrc: isrc.clone(),
                                 duration_ms,
-                            ),
-                        )
-                        .await;
+                            }),
+                            track_id_str,
+                        );
+                        if track_batch.is_full() {
+                            flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db)
+                                .await;
+                        }
                     }
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len_s as i32,
@@ -2632,6 +2664,7 @@ pub async fn perform_sync_favorites(
             if type_filter == "all" || type_filter == "tracks" {
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let (page, total) = client
                         .get_favorites_public(&user_id, offset, DEEZER_PAGE)
@@ -2687,24 +2720,26 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        let _ = crate::db::write_or_log(
-                            "persist_favorite_track_via_engine",
-                            persist_favorite_track_via_engine(
-                                db,
-                                &enrichment_engine,
-                                "deezer",
+                        track_batch.push(
+                            build_favorite_track_sync_input(FavoriteTrackSyncSpec {
+                                service_name: "deezer",
                                 service_id,
                                 account_id,
-                                &track_id_str,
-                                &title,
-                                &artist_name,
+                                service_track_id: &track_id_str,
+                                title: &title,
+                                artist_name: &artist_name,
                                 album_name,
                                 isrc,
-                                duration_ms.map(|s| s * 1000),
-                            ),
-                        )
-                        .await;
+                                duration_ms: duration_ms.map(|s| s * 1000),
+                            }),
+                            track_id_str,
+                        );
+                        if track_batch.is_full() {
+                            flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db)
+                                .await;
+                        }
                     }
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
 
                     match crate::services::import_pagination::next_offset(
                         offset,
@@ -2859,6 +2894,7 @@ pub async fn perform_sync_favorites(
                 // SoundCloud exposes exactly one liked collection (tracks), so
                 // there is nothing to fetch for the albums/artists filters.
                 let mut next: Option<String> = None;
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_likes(next.as_deref()).await?;
                     let items_len = page.collection.len() as i32;
@@ -2927,24 +2963,26 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        let _ = crate::db::write_or_log(
-                            "persist_favorite_track_via_engine",
-                            persist_favorite_track_via_engine(
-                                db,
-                                &enrichment_engine,
-                                "soundcloud",
+                        track_batch.push(
+                            build_favorite_track_sync_input(FavoriteTrackSyncSpec {
+                                service_name: "soundcloud",
                                 service_id,
                                 account_id,
-                                &track_id_str,
-                                &title,
-                                &artist_name,
+                                service_track_id: &track_id_str,
+                                title: &title,
+                                artist_name: &artist_name,
                                 album_name,
                                 isrc,
                                 duration_ms,
-                            ),
-                        )
-                        .await;
+                            }),
+                            track_id_str,
+                        );
+                        if track_batch.is_full() {
+                            flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db)
+                                .await;
+                        }
                     }
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
 
                     if !has_next {
                         break;
@@ -2978,6 +3016,7 @@ pub async fn perform_sync_favorites(
 
             if type_filter == "all" || type_filter == "tracks" {
                 let mut offset: i32 = 0;
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client
                         .get_library_songs(offset, APPLE_MUSIC_FAV_PAGE)
@@ -3044,24 +3083,26 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        let _ = crate::db::write_or_log(
-                            "persist_favorite_track_via_engine",
-                            persist_favorite_track_via_engine(
-                                db,
-                                &enrichment_engine,
-                                "apple_music",
+                        track_batch.push(
+                            build_favorite_track_sync_input(FavoriteTrackSyncSpec {
+                                service_name: "apple_music",
                                 service_id,
                                 account_id,
-                                &track_id_str,
-                                &title,
-                                &artist_name,
+                                service_track_id: &track_id_str,
+                                title: &title,
+                                artist_name: &artist_name,
                                 album_name,
                                 isrc,
                                 duration_ms,
-                            ),
-                        )
-                        .await;
+                            }),
+                            track_id_str,
+                        );
+                        if track_batch.is_full() {
+                            flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db)
+                                .await;
+                        }
                     }
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
 
                     let total = page.meta.as_ref().and_then(|m| m.total);
                     match crate::services::import_pagination::next_apple_music_offset(

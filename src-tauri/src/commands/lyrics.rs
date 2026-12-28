@@ -1226,52 +1226,28 @@ pub async fn get_lyrics_stats(state: State<'_, AppState>) -> Result<LyricsStats,
         .await
         .map_err(|e| e.to_string())?;
 
-    // Tracks with any lyrics: union of both stores (LY08b).
-    let with_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql("");
-    let with_lyrics: (i64,) = sqlx::query_as(&with_sql)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // Tracks with synced lyrics: the active union level is line or finer.
-    let synced_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql(
-        " WHERE c.sync_level IN ('syllable', 'word', 'line')",
-    );
-    let synced: (i64,) = sqlx::query_as(&synced_sql)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // Tracks with embedded lyrics.
-    let embedded_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql(
-        " WHERE c.embedded_in_file = 1",
-    );
-    let embedded: (i64,) = sqlx::query_as(&embedded_sql)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let level_rows: Vec<(i64, i64)> =
-        sqlx::query_as(&crate::services::lyrics_versions::unified_best_level_counts_sql())
-            .fetch_all(&state.db)
-            .await
-            .map_err(|e| e.to_string())?;
-    let level_count = |rank: i64| {
-        level_rows
-            .iter()
-            .find(|(best, _)| *best == rank)
-            .map_or(0, |(_, count)| *count)
-    };
+    // Single-pass aggregation across `lyrics_versions` and `lyrics` (LY08b / PL-64).
+    let stats = crate::services::lyrics_versions::fetch_unified_lyrics_stats(&state.db).await?;
 
     Ok(LyricsStats {
         total_tracks: total.0,
-        with_lyrics: with_lyrics.0,
-        synced_lyrics: synced.0,
-        embedded_lyrics: embedded.0,
-        syllable_tracks: level_count(0),
-        word_tracks: level_count(1),
-        line_tracks: level_count(2),
+        with_lyrics: stats.with_lyrics,
+        synced_lyrics: stats.synced_lyrics,
+        embedded_lyrics: stats.embedded_lyrics,
+        syllable_tracks: stats.syllable_tracks,
+        word_tracks: stats.word_tracks,
+        line_tracks: stats.line_tracks,
     })
+}
+
+/// Compute library-wide lyrics quality issue track IDs in Rust without sending
+/// full lyric bodies over IPC or capping at 5,000 rows.
+#[tauri::command]
+pub async fn get_lyrics_quality_report(
+    state: State<'_, AppState>,
+) -> Result<crate::services::lyrics_versions::LyricsQualityReport, String> {
+    tracing::info!("get_lyrics_quality_report");
+    crate::services::lyrics_versions::compute_lyrics_quality_report(&state.db).await
 }
 
 // ==============================================

@@ -513,7 +513,10 @@ async def enrich_metadata(
     artist: str,
     title: str,
     lastfm_api_key: str | None = None,
-    album: str | None = None
+    album: str | None = None,
+    *,
+    mb_enricher: MusicBrainzEnricher | None = None,
+    lastfm_enricher: LastFmEnricher | None = None,
 ) -> EnrichedMetadata:
     """
     Enrich metadata using MusicBrainz and Last.fm.
@@ -526,6 +529,10 @@ async def enrich_metadata(
         album: Album name (optional); selects the MusicBrainz release whose title
             matches it instead of blindly taking the first one returned by the
             ISRC search.
+        mb_enricher: Optional already-entered MusicBrainzEnricher to reuse across
+            a batch without recreating its aiohttp.ClientSession.
+        lastfm_enricher: Optional already-entered LastFmEnricher to reuse across
+            a batch without recreating its aiohttp.ClientSession.
 
     Returns:
         EnrichedMetadata object with additional metadata
@@ -535,32 +542,39 @@ async def enrich_metadata(
     # Query MusicBrainz by ISRC
     if isrc:
         try:
-            async with MusicBrainzEnricher() as mb:
-                mb_data = await mb.query_by_isrc(isrc)
-                if mb_data:
-                    enriched.musicbrainz_recording_id = mb_data.get('recording_id')
+            if mb_enricher is not None:
+                mb_data = await mb_enricher.query_by_isrc(isrc)
+            else:
+                async with MusicBrainzEnricher() as mb:
+                    mb_data = await mb.query_by_isrc(isrc)
+            if mb_data:
+                enriched.musicbrainz_recording_id = mb_data.get('recording_id')
 
-                    # Language and country come from the release that matches the
-                    # album the user actually has (not an arbitrary edition).
-                    release = select_release_for_album(mb_data.get('releases', []), album)
-                    if release:
-                        enriched.country = release.get('country')
-                        enriched.language = release.get('language')
-                        enriched.musicbrainz_release_id = release.get('id')
+                # Language and country come from the release that matches the
+                # album the user actually has (not an arbitrary edition).
+                release = select_release_for_album(mb_data.get('releases', []), album)
+                if release:
+                    enriched.country = release.get('country')
+                    enriched.language = release.get('language')
+                    enriched.musicbrainz_release_id = release.get('id')
         except Exception as e:
             logging.error(f"MusicBrainz enrichment failed: {e}")
-    
+
     # Query Last.fm for tags
-    if lastfm_api_key:
+    if lastfm_enricher is not None or lastfm_api_key:
         try:
-            async with LastFmEnricher(lastfm_api_key) as lastfm:
-                tags_data = await lastfm.get_track_tags(artist, title)
-                if tags_data:
-                    enriched.mood_tags = tags_data.get('mood', [])
-                    enriched.occasion_tags = tags_data.get('occasion', [])
-                    enriched.style_tags = tags_data.get('style', [])
-                    enriched.lastfm_tags = tags_data.get('all', [])
+            if lastfm_enricher is not None:
+                tags_data = await lastfm_enricher.get_track_tags(artist, title)
+            else:
+                assert lastfm_api_key is not None
+                async with LastFmEnricher(lastfm_api_key) as lastfm:
+                    tags_data = await lastfm.get_track_tags(artist, title)
+            if tags_data:
+                enriched.mood_tags = tags_data.get('mood', [])
+                enriched.occasion_tags = tags_data.get('occasion', [])
+                enriched.style_tags = tags_data.get('style', [])
+                enriched.lastfm_tags = tags_data.get('all', [])
         except Exception as e:
             logging.error(f"Last.fm enrichment failed: {e}")
-    
+
     return enriched
