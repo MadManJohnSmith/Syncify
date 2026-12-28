@@ -283,7 +283,7 @@
         <div class="h-20 w-20 rounded-full bg-elevated flex items-center justify-center mb-4">
           <span class="material-symbols-outlined text-5xl text-ink-2">lyrics</span>
         </div>
-        <h3 class="text-xl font-semibold text-ink mb-2">Select a Track</h3>
+        <SectionHeading class="text-xl font-semibold text-ink mb-2">Select a Track</SectionHeading>
         <p class="text-ink-2 max-w-md">Choose a track from the list to view and edit its lyrics</p>
       </div>
       
@@ -832,7 +832,7 @@
 
           <!-- Sync Level Breakdown -->
           <div class="mb-6" v-if="reportData.withLyrics > 0">
-            <h5 class="font-semibold text-ink mb-3">Sync Level Breakdown</h5>
+            <SectionHeading class="font-semibold text-ink mb-3">Sync Level Breakdown</SectionHeading>
             <div class="space-y-2">
               <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
                 <span class="text-sm text-ink">Syllable-level</span>
@@ -855,7 +855,7 @@
 
           <!-- Issues Found -->
           <div class="mb-6">
-            <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
+            <SectionHeading class="font-semibold text-ink mb-3">Issues Found</SectionHeading>
             <div class="space-y-2">
               <button @click="filterByIssue('invalid-ts')" :disabled="reportData.invalidTs === 0" class="w-full flex items-center justify-between p-3 bg-warn/5 border border-warn/20 rounded-lg hover:bg-warn/10 transition-colors disabled:opacity-40 disabled:cursor-default">
                 <span class="text-sm text-ink">Invalid or out-of-order timestamps (LRC)</span>
@@ -874,7 +874,7 @@
 
           <!-- Recommendations -->
           <div>
-            <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
+            <SectionHeading class="font-semibold text-ink mb-3">Recommendations</SectionHeading>
             <div class="space-y-3">
               <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
                 <span class="material-symbols-outlined text-info">download</span>
@@ -920,7 +920,7 @@
       <div>
         <!-- Provider List -->
         <div class="mb-6">
-          <h5 class="text-sm font-medium text-ink mb-3">Priority Order (first = highest priority)</h5>
+          <SectionHeading class="text-sm font-medium text-ink mb-3">Priority Order (first = highest priority)</SectionHeading>
           <div class="provider-list space-y-2">
             <div v-for="(provider, pi) in providers" :key="provider.provider_id" class="flex items-center gap-2 p-3 bg-elevated rounded-lg">
               <div class="flex flex-col gap-0.5">
@@ -956,7 +956,7 @@
 
         <!-- Preferences -->
         <div class="mb-6" v-if="providerForm">
-          <h5 class="text-sm font-medium text-ink mb-3">Preferences</h5>
+          <SectionHeading class="text-sm font-medium text-ink mb-3">Preferences</SectionHeading>
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label :for="`${formId}-preferred-language`" class="form-label">Preferred language</label>
@@ -1029,7 +1029,7 @@
           <!-- Header -->
           <div class="px-6 py-4 border-b border-line flex items-center justify-between bg-shell">
             <div class="flex items-center gap-4">
-              <h3 id="lyrics-sync-editor-title" class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
+              <SectionHeading id="lyrics-sync-editor-title" class="text-lg font-semibold text-ink">Advanced Sync Editor</SectionHeading>
               <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
@@ -1128,7 +1128,7 @@
             
             <!-- Tools Sidebar -->
             <div class="w-64 border-l border-line bg-shell p-4 overflow-y-auto custom-scrollbar">
-              <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
+              <SectionHeading :level="3" class="text-sm font-medium text-ink-2 mb-4">Tools</SectionHeading>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
                   <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
@@ -1151,7 +1151,7 @@
                 </button>
               </div>
               
-              <h5 class="text-sm font-medium text-ink-2 mt-6 mb-3">Keyboard Shortcuts</h5>
+              <SectionHeading :level="3" class="text-sm font-medium text-ink-2 mt-6 mb-3">Keyboard Shortcuts</SectionHeading>
               <div class="space-y-2 text-xs">
                 <div class="flex justify-between text-ink-2">
                   <span>Mark timestamp</span>
@@ -1368,6 +1368,7 @@ import { nextFormId } from '@/utils/formId'
 
 const formId = nextFormId('lyrics-view')
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { useDensity } from '@/composables/useDensity'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'

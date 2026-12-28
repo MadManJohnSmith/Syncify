@@ -318,7 +318,7 @@
                   <span class="material-symbols-outlined text-[20px]">database</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">MusicBrainz Lookup</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">MusicBrainz Lookup</SectionHeading>
                   <p class="text-xs text-ink-2 mt-1">Fetch canonical metadata using ISRC</p>
                   <p class="text-xs text-ok mt-1">Available for {{ tracksWithIsrcNoMb }} tracks with ISRC</p>
                 </div>
@@ -349,7 +349,7 @@
                   <span class="material-symbols-outlined text-[20px]">fingerprint</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">AcoustID Fingerprint</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">AcoustID Fingerprint</SectionHeading>
                   <p class="text-xs text-ink-2 mt-1">Identify tracks using audio fingerprint · up to 25 per run</p>
                   <p :class="['text-xs mt-1', unidentifiedWithFiles > 0 ? 'text-warn' : 'text-ok']">
                     {{ unidentifiedWithFiles }} track(s) without MBID with a local file
@@ -373,7 +373,7 @@
                   <span class="material-symbols-outlined text-[20px]">sell</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">Last.fm Tags</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">Last.fm Tags</SectionHeading>
                   <p class="text-xs text-ink-2 mt-1">Fetch community genre tags for the whole library</p>
                   <p class="text-xs mt-1" :class="tracksWithoutGenre > 0 ? 'text-warn' : 'text-ok'">
                     {{ tracksWithoutGenre }} track(s) without genre · only fills empty ones
@@ -424,7 +424,7 @@
                   <span class="material-symbols-outlined text-[20px]">image</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">Album Art Search</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">Album Art Search</SectionHeading>
                   <p class="text-xs text-ink-2 mt-0.5">Cover Art Archive via ISRC → release-group · whole library, up to 100 albums per run</p>
                   <p :class="['text-xs mt-1', tracksWithoutArt > 0 ? 'text-error' : 'text-ok']">
                     {{ tracksWithoutArt }} track(s) without album art
@@ -448,7 +448,7 @@
                   <span class="material-symbols-outlined text-[20px]">build</span>
                 </div>
                 <div class="flex-1">
-                  <h5 class="font-medium text-ink text-sm">Fix Common Issues</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">Fix Common Issues</SectionHeading>
                   <p class="text-xs text-ink-2 mt-0.5">
                     Auto-correct over {{ fixTargets.length }} track(s) ({{ selectedTracks.length > 0 ? 'selection' : 'filtered list' }})
                   </p>
@@ -486,7 +486,7 @@
         <div class="h-20 w-20 rounded-full bg-elevated flex items-center justify-center mb-4">
           <span class="material-symbols-outlined text-5xl text-ink-2">edit_note</span>
         </div>
-        <h3 class="text-xl font-semibold text-ink mb-2">Select a Track</h3>
+        <SectionHeading class="text-xl font-semibold text-ink mb-2">Select a Track</SectionHeading>
         <p class="text-ink-2 max-w-md">Choose a track from the list to view and edit its metadata</p>
       </div>
 
@@ -500,7 +500,7 @@
                 <span class="material-symbols-outlined text-accent text-2xl">library_music</span>
               </div>
               <div>
-                <h3 class="text-lg font-semibold text-ink">Editing {{ selectedTracks.length }} tracks</h3>
+                <SectionHeading class="text-lg font-semibold text-ink">Editing {{ selectedTracks.length }} tracks</SectionHeading>
                 <p class="text-sm text-ink-2">Changes will apply to all selected tracks</p>
               </div>
             </div>
@@ -509,10 +509,10 @@
           <!-- Batch Fields -->
           <div class="editor-form space-y-6">
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">album</span>
                 Common Fields
-              </h4>
+              </SectionHeading>
               <div class="space-y-4">
                 <div class="flex items-start gap-3">
                   <input type="checkbox" v-model="batchFields.album" aria-label="Apply Album to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
@@ -599,10 +599,10 @@
 
             <!-- Basic Info -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">info</span>
                 Basic Info
-              </h4>
+              </SectionHeading>
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-title`" class="block text-xs text-ink-2 mb-1">Title</label>
@@ -640,10 +640,10 @@
 
             <!-- Details -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">tune</span>
                 Details
-              </h4>
+              </SectionHeading>
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-genre`" class="block text-xs text-ink-2 mb-1">Genre</label>
@@ -682,10 +682,10 @@
 
             <!-- Audio Analysis -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">equalizer</span>
                 Audio Analysis
-              </h4>
+              </SectionHeading>
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-bpm`" class="block text-xs text-ink-2 mb-1">BPM</label>
@@ -749,10 +749,10 @@
 
             <!-- Identifiers -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">fingerprint</span>
                 Identifiers
-              </h4>
+              </SectionHeading>
               <div class="space-y-4">
                 <div class="flex gap-2">
                   <div class="flex-1">
@@ -787,10 +787,10 @@
             <!-- Provider Provenance & Availability -->
             <div class="form-section">
               <div class="flex items-center justify-between mb-3">
-                <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                <SectionHeading :level="3" class="text-sm font-semibold text-ink flex items-center gap-2">
                   <span class="material-symbols-outlined text-[18px] text-ink-3">hub</span>
                   Provider Provenance &amp; Availability
-                </h4>
+                </SectionHeading>
               </div>
 
               <div class="fluid-card-pad bg-elevated rounded-xl space-y-4">
@@ -850,10 +850,10 @@
 
             <!-- Audio Info (Read-only) -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">graphic_eq</span>
                 Audio Info
-              </h4>
+              </SectionHeading>
               <div class="fluid-card-pad bg-elevated rounded-xl">
                 <div class="grid grid-cols-3 gap-4">
                   <div>
@@ -903,10 +903,10 @@
           <!-- S191: File Tag Editor (FLAC facets written by the container) -->
           <div class="form-section mt-8 fluid-card-pad border border-line rounded-xl">
             <div class="flex items-center justify-between mb-3">
-              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">sell</span>
                 File Tags
-              </h4>
+              </SectionHeading>
               <button @click="readTrackFileTags" :disabled="isReadingFileTags || !currentTrack?.filePath" :title="currentTrack?.filePath ? undefined : NEEDS_FILE" data-testid="read-file-tags" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
                 <span v-if="isReadingFileTags" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 <span v-else class="material-symbols-outlined text-[14px]">visibility</span>
@@ -1103,7 +1103,7 @@
             </div>
           </div>
           <div>
-            <h4 class="text-xl font-semibold text-ink">Overall Quality</h4>
+            <SectionHeading class="text-xl font-semibold text-ink">Overall Quality</SectionHeading>
             <p class="text-ink-2 mt-1">{{ qualityReportData.averageScore >= 80 ? 'Your library metadata is in great shape!' : qualityReportData.averageScore >= 60 ? 'Your library has some metadata gaps that can be improved' : 'Your library needs metadata attention' }}</p>
             <div class="flex items-center gap-4 mt-3">
               <span class="flex items-center gap-1 text-sm text-ok"><span class="w-2 h-2 rounded-full bg-ok"></span> {{ qualityReportData.complete }} complete</span>
@@ -1115,7 +1115,7 @@
 
         <!-- Issues Breakdown -->
         <div class="mb-8">
-          <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
+          <SectionHeading class="font-semibold text-ink mb-3">Issues Found</SectionHeading>
           <div class="space-y-2">
             <button @click="setQualityFilter('no-art')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-highest transition-colors">
               <div class="flex items-center gap-3">
@@ -1157,7 +1157,7 @@
 
         <!-- Recommendations -->
         <div class="mb-6">
-          <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
+          <SectionHeading class="font-semibold text-ink mb-3">Recommendations</SectionHeading>
           <div class="space-y-3">
             <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
               <span class="material-symbols-outlined text-info">database</span>
@@ -1528,6 +1528,7 @@ const formId = nextFormId('metadata-view')
 import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes'
 import { useCopy } from '@/composables/useCopy'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import AppBadge from '@/components/ui/AppBadge.vue'

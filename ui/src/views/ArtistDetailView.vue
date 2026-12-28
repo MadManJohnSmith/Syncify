@@ -171,7 +171,7 @@
                 rounded="rounded-lg mb-2"
                 icon="album"
               />
-              <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">{{ album.title }}</h4>
+              <SectionHeading :level="3" class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">{{ album.title }}</SectionHeading>
               <p class="text-xs text-ink-2">
                 {{ album.release_year || 'Year unknown' }} • {{ formatAlbumTrackCount(album.track_count, album.declared_tracks, album.is_stub) }}
               </p>
@@ -430,7 +430,7 @@ import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
 import { useTablist } from '@/composables/useTablist'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
-import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, ShellBanner } from '@/components/ui'
+import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, SectionHeading, ShellBanner } from '@/components/ui'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'

@@ -824,7 +824,7 @@
               <!-- General Tab (C-09 / Q-01: Manage accounts & add accounts directly from service tab) -->
               <div v-if="activeSettingsTab === 'general'" v-bind="modalSettingsTabs.getPanelAttrs('general')" class="space-y-6">
                 <div>
-                  <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
+                  <SectionHeading class="text-sm font-semibold text-ink mb-3">Account</SectionHeading>
                   <div class="p-4 bg-elevated/60 rounded-lg space-y-3 min-w-0 overflow-x-hidden">
                     <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <span class="text-sm text-ink-2">Connected as:</span>
@@ -1169,7 +1169,7 @@
                   >Retry</button>
                 </div>
                 <div v-else class="space-y-4">
-                  <h4 class="text-sm font-semibold text-ink">What will be imported:</h4>
+                  <SectionHeading class="text-sm font-semibold text-ink">What will be imported:</SectionHeading>
                   <p class="text-xs text-ink-2">An account's Sync profile can override favorites, playlists, albums and artists.</p>
                   <div class="space-y-2.5">
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1617,6 +1617,7 @@ import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'

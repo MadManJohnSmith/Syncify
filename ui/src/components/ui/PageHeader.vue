@@ -10,6 +10,7 @@
 import { provide } from 'vue'
 import AppIcon from './AppIcon.vue'
 import type { IconName } from '@/design/icons'
+import { provideHeadingLevel } from '@/composables/useHeadingLevel'
 import { PLAIN_COUNTS_KEY } from './plainCounts'
 
 // #19 (pruebas v0.6.6): ninguna cabecera lleva píldoras de conteo. Lo que una
@@ -17,7 +18,7 @@ import { PLAIN_COUNTS_KEY } from './plainCounts'
 // AppBadge/StatusPill dentro de la cabecera se ven sin fondo ni borde.
 provide(PLAIN_COUNTS_KEY, true)
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     icon: IconName
     title: string
@@ -30,6 +31,8 @@ withDefaults(
   }>(),
   { eyebrow: null, subtitle: null, level: 1, titleId: undefined },
 )
+
+provideHeadingLevel(() => props.level)
 </script>
 
 <template>

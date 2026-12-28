@@ -2,6 +2,7 @@
 // publicar nada. Las de specs se aplican a `src/__tests__/**`; `design-scale`
 // (design-scale.js) a las pantallas rediseñadas, desde eslint.config.js.
 import designScale from './design-scale.js'
+import noSkippedHeadingLevels from './no-skipped-heading-levels.js'
 
 const QUARANTINE = /quarantine:\s*#\d+/i
 const SUITE_CALLEES = new Set(['it', 'test', 'describe', 'suite'])
@@ -154,5 +155,6 @@ export default {
     'no-sleep-in-tests': noSleepInTests,
     'design-scale': designScale,
     'no-inline-error-extraction': noInlineErrorExtraction,
+    'no-skipped-heading-levels': noSkippedHeadingLevels,
   },
 }

@@ -1264,7 +1264,7 @@
         <div v-if="migrationJournal.length > 0" class="mt-4" data-testid="migration-journal">
           <div class="flex items-start justify-between gap-3 mb-2">
             <div>
-              <h4 class="font-medium text-ink">Created on the destination</h4>
+              <SectionHeading class="font-medium text-ink">Created on the destination</SectionHeading>
               <p class="text-xs text-ink-2 mt-1">What this job wrote, with its destination account. Undo only removes objects this job created; anything that already existed stays.</p>
               <p v-if="journalLoading" class="text-xs text-ink-2 mt-1">Loading journal…</p>
             </div>
@@ -1494,6 +1494,7 @@
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'

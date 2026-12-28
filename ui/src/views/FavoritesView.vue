@@ -21,6 +21,7 @@ import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import FavoriteOriginLogos from '@/components/FavoriteOriginLogos.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -869,7 +870,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               />
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1 min-w-0">
-                  <h4 class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</h4>
+                  <SectionHeading class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</SectionHeading>
                   <ExplicitBadge :explicit="track.explicit" />
                 </div>
                 <p class="text-xs text-ink-2 truncate">
@@ -982,9 +983,9 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                   icon="album"
                 />
                 <div :class="viewMode === 'grid' ? 'min-w-0' : 'min-w-0 flex-1'">
-                  <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
+                  <SectionHeading class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
                     {{ album.title || 'Untitled album' }}
-                  </h4>
+                  </SectionHeading>
                   <p class="text-xs text-ink-2 truncate">
                     {{ album.artist || 'Unknown artist' }}
                     <span v-if="typeof album.total_tracks === 'number' && album.total_tracks > 0"> · {{ album.total_tracks }} tracks</span>
@@ -1107,9 +1108,9 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                   :rounded="viewMode === 'grid' ? 'rounded-full shadow-card mb-2.5' : 'rounded-full'"
                   icon="person"
                 />
-                <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
+                <SectionHeading class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
                   {{ artist.name || 'Unknown artist' }}
-                </h4>
+                </SectionHeading>
               </div>
               <div :class="viewMode === 'grid' ? 'flex items-center justify-center gap-2 mt-2' : 'flex items-center gap-3 shrink-0'">
                 <FavoriteOriginLogos

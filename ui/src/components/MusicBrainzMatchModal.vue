@@ -11,7 +11,7 @@
     <div class="flex flex-col gap-4 md:flex-row">
       <!-- Search Panel -->
       <div class="flex w-full flex-col gap-4 rounded-xl border border-line bg-elevated p-4 md:w-72 md:shrink-0">
-        <h4 class="text-sm font-semibold text-ink">Search Parameters</h4>
+        <SectionHeading class="text-sm font-semibold text-ink">Search Parameters</SectionHeading>
         <div class="space-y-3">
           <div>
             <label class="form-label" for="mb-artist">Artist</label>
@@ -33,7 +33,7 @@
 
         <!-- Current Metadata Summary -->
         <div class="border-t border-line pt-4">
-          <h4 class="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-2">Current Metadata</h4>
+          <SectionHeading class="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-2">Current Metadata</SectionHeading>
           <dl class="space-y-2 text-sm">
             <div>
               <dt class="text-xs text-ink-2">Artist:</dt>
@@ -59,7 +59,7 @@
       <div class="min-w-0 flex-1">
         <template v-if="hasSearched">
           <div class="mb-4 flex items-center justify-between">
-            <h4 class="font-semibold text-ink">Found {{ results.length }} matches</h4>
+            <SectionHeading class="font-semibold text-ink">Found {{ results.length }} matches</SectionHeading>
             <span class="text-xs text-ink-2">Sorted by relevance</span>
           </div>
 
@@ -86,7 +86,7 @@
                 </div>
 
                 <div class="min-w-0 flex-1">
-                  <h4 class="mb-0.5 truncate text-base font-semibold text-ink">{{ result.title }}</h4>
+                  <SectionHeading :offset="1" class="mb-0.5 truncate text-base font-semibold text-ink">{{ result.title }}</SectionHeading>
                   <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
                     <span class="font-medium text-ink">{{ result.artist }}</span>
                     <span class="text-ink-3">•</span>
@@ -137,6 +137,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { ICONS } from '@/design/icons'
 import { metadataApi } from '@/api/metadata'
 import { libraryApi } from '@/api/library'
