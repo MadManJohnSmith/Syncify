@@ -741,11 +741,35 @@ mod tests {
         assert!(!hidden_txt.exists());
 
         // 7. Protected system folder
+        #[cfg(unix)]
+        let protected_path = "/etc/syncify-export.txt";
+        #[cfg(windows)]
+        let protected_path = r"C:\Windows\syncify-export.txt";
+        assert!(crate::commands::path_confinement::is_protected_system_path(
+            Path::new(r"C:\Windows\syncify-export.txt")
+        ));
         let err = export_log_range(
             grants.clone(),
             None,
             None,
-            "/etc/syncify-export.txt".to_string(),
+            protected_path.to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("protected system folder"),
+            "unexpected error: {err}"
+        );
+
+        let protected_ssh_path = outside_dir.join(".ssh").join("syncify-export.txt");
+        let err = export_log_range(
+            grants.clone(),
+            None,
+            None,
+            protected_ssh_path.to_string_lossy().to_string(),
             None,
             None,
             None,
