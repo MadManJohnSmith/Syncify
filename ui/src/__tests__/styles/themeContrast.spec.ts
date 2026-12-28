@@ -266,3 +266,99 @@ describe('global keyboard focus ring and scroll-padding-bottom (main.css)', () =
     expect(baseLayer).toMatch(/#page-content[\s\S]*?scroll-padding-bottom:\s*calc\(var\(--status-bar-h,\s*48px\)\s*\+\s*12px\)/)
   })
 })
+
+function collectSourceFiles(dir: string): string[] {
+  const results: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '__tests__') continue
+    const full = resolve(dir, entry.name)
+    if (entry.isDirectory()) {
+      results.push(...collectSourceFiles(full))
+    } else if (entry.name.endsWith('.css') || entry.name.endsWith('.vue')) {
+      results.push(full)
+    }
+  }
+  return results
+}
+
+describe('forced-colors support and native focus outline guardrails (WCAG 2.2 SC 2.4.7 & SC 1.4.11)', () => {
+  const srcRoot = resolve(__dirname, '../..')
+  const mainCss = readFileSync(resolve(srcRoot, 'styles/main.css'), 'utf8')
+  const tokensCss = readFileSync(resolve(srcRoot, 'styles/tokens.css'), 'utf8')
+  const selectionCss = readFileSync(resolve(srcRoot, 'styles/selection.css'), 'utf8')
+  const baseToggleVue = readFileSync(resolve(srcRoot, 'components/settings/BaseToggle.vue'), 'utf8')
+
+  it('main.css defines @media (forced-colors: active) with 2px solid Highlight :focus-visible outline and 2px offset', () => {
+    const forcedColorsMatch = mainCss.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'main.css must define @media (forced-colors: active)').not.toBeNull()
+    const block = forcedColorsMatch![1]
+    const focusRule = block.match(/:focus-visible\s*\{([^}]*)\}/)
+    expect(focusRule, '@media (forced-colors: active) must define :focus-visible').not.toBeNull()
+    expect(focusRule![1]).toMatch(/outline:\s*2px\s+solid\s+Highlight/)
+    expect(focusRule![1]).toMatch(/outline-offset:\s*2px/)
+  })
+
+  it('tokens.css @utility focus-ring uses native outline tokens instead of outline: none', () => {
+    const utilMatch = tokensCss.match(/@utility\s+focus-ring\s*\{([^}]*)\}/)
+    expect(utilMatch).not.toBeNull()
+    expect(utilMatch![1]).not.toMatch(/\boutline\s*:\s*(?:none|0\b)/)
+    expect(utilMatch![1]).toMatch(/outline:\s*var\(--focus-outline\)/)
+    expect(utilMatch![1]).toMatch(/outline-offset:\s*var\(--focus-outline-offset\)/)
+  })
+
+  it('selection.css adds a Forced Colors border-inline-start Highlight indicator for .is-now-playing', () => {
+    const forcedColorsMatch = selectionCss.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'selection.css must define @media (forced-colors: active)').not.toBeNull()
+    expect(forcedColorsMatch![1]).toMatch(/\.is-now-playing(?:::before)?\s*\{[\s\S]*?border-inline-start:\s*3px\s+solid\s+Highlight/)
+  })
+
+  it('BaseToggle.vue defines Forced Colors ButtonText and Highlight borders for the switch track and thumb', () => {
+    const forcedColorsMatch = baseToggleVue.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'BaseToggle.vue must define @media (forced-colors: active)').not.toBeNull()
+    const block = forcedColorsMatch![1]
+    expect(block).toMatch(/ButtonText/)
+    expect(block).toMatch(/Highlight/)
+  })
+
+  it('rejects raw outline: none / outline: 0 and outline-none without a transparent or forced-colors outline fallback across ui/src/', () => {
+    const offenders: string[] = []
+    for (const file of collectSourceFiles(srcRoot)) {
+      const rel = file.slice(srcRoot.length + 1)
+      const raw = readFileSync(file, 'utf8')
+      const stripped = raw
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+
+      // Check CSS blocks (.css files or <style> sections in .vue files)
+      const cssBlocks = file.endsWith('.css')
+        ? [stripped]
+        : [...stripped.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1])
+      for (const css of cssBlocks) {
+        for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+          const body = match[2]
+          if (/\boutline\s*:\s*(?:none|0(?:\s|;|!|$))/i.test(body)) {
+            const hasFallback = /\boutline(?:-color)?\s*:\s*[^;]*transparent/i.test(body)
+            if (!hasFallback) {
+              offenders.push(`${rel} [css]: ${match[1].trim()}`)
+            }
+          }
+        }
+      }
+
+      // Check Vue templates for outline-none / focus:outline-none / focus-visible:outline-none
+      if (file.endsWith('.vue')) {
+        const template = stripped.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+        for (const match of template.matchAll(/:?class="([^"]*)"/g)) {
+          const cls = match[1]
+          if (/\b(?:[\w-]+:)*outline-none\b/.test(cls)) {
+            const hasFallback = /\b(?:[\w-]+:)*outline-transparent\b|\bforced-colors:outline\b/.test(cls)
+            if (!hasFallback) {
+              offenders.push(`${rel} [template]: ${cls.trim().slice(0, 80)}`)
+            }
+          }
+        }
+      }
+    }
+    expect(offenders).toEqual([])
+  })
+})

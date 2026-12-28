@@ -248,7 +248,7 @@
               <div
                 v-for="row in visibleRows"
                 :key="row.id"
-                :class="['queue-grid queue-row cursor-pointer border-b border-line/50 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
+                :class="['queue-grid queue-row cursor-pointer border-b border-line/50 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
                 :data-testid="row.status === 'downloading' ? `active-download-${row.id}` : `download-row-${row.id}`"
                 :data-row-id="row.id"
                 :style="{ height: rowHeight + 'px' }"

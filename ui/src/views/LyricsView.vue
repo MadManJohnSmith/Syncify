@@ -508,7 +508,7 @@
                   type="text"
                   :aria-label="`Line ${idx + 1} timestamp`"
                   placeholder="00:00.00"
-                  class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+                  class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus-visible:focus-ring"
                 />
                 <button
                   type="button"
@@ -540,7 +540,7 @@
                   type="text"
                   :aria-label="`Line ${idx + 1} lyrics text`"
                   placeholder="Verse text..."
-                  class="flex-1 px-3 py-1 bg-surface border border-line rounded text-sm text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+                  class="flex-1 px-3 py-1 bg-surface border border-line rounded text-sm text-ink focus-visible:focus-ring"
                 />
                 <button
                   type="button"
@@ -579,7 +579,7 @@
               v-model="editableLyrics"
               aria-label="Lyrics text"
               @input="onTextareaInput"
-              class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus:outline-none focus:ring-2 focus:ring-accent/50"
+              class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus-visible:focus-ring"
               placeholder="Enter lyrics here... (use [mm:ss.xx] for synced lyrics — Ctrl+S saves)"
             ></textarea>
           </div>
@@ -1116,13 +1116,13 @@
                     :value="line.t !== null ? formatClock(line.t) : '—'"
                     :aria-label="`Timestamp for line ${index + 1}`"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
-                    class="relative z-10 w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="relative z-10 w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus-visible:focus-ring"
                   >
                   <input 
                     type="text" 
                     v-model="line.text"
                     :aria-label="`Lyric text for line ${index + 1}`"
-                    class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus-visible:focus-ring"
                   >
                   <button type="button" @click.stop="markLineAtPlayhead(index)" class="relative z-10 p-2 text-ink-2 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100" title="Mark at current position (Space)" :aria-label="`Mark line ${index + 1} at current position`">
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">play_arrow</span>
@@ -1143,7 +1143,7 @@
               <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
-                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus-visible:focus-ring">
                   <button @click="shiftAllTimestamps" class="flex-1 flex items-center gap-2 px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-sm font-medium transition-colors">
                     <span class="material-symbols-outlined text-[18px]">schedule</span>
                     Shift all

@@ -194,7 +194,7 @@ useEscapeLayer(() => open.value, () => {
   background: var(--surface-1);
   color: var(--text-1);
   box-shadow: var(--shadow-pop);
-  outline: none;
+  outline: 2px solid transparent;
 }
 .modal-card.is-sm { max-width: var(--modal-w-sm); }
 .modal-card.is-md { max-width: var(--modal-w-md); }

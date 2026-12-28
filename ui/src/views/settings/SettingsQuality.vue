@@ -19,7 +19,7 @@
               v-model="globalCeiling"
               @change="handleGlobalCeilingChange"
               data-testid="global-max-quality-select"
-              class="w-full px-3 py-2.5 bg-lowest border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
+              class="w-full px-3 py-2.5 bg-lowest border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent appearance-none cursor-pointer"
             >
               <option value="any">No ceiling (default)</option>
               <option v-for="tier in QUALITY_TIER_OPTIONS" :key="tier.value" :value="tier.value">{{ tier.text }}</option>
@@ -81,7 +81,7 @@
                 :id="`${formId}-service-${pref.service_name}`"
                 :value="normalizeServiceQuality(pref.max_quality)"
                 @change="handleQualityChange(pref.service_name, getEventValue($event), pref.preferred_format, $event, normalizeServiceQuality(pref.max_quality))"
-                class="w-full px-3 py-2 bg-lowest border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none transition-all"
+                class="w-full px-3 py-2 bg-lowest border border-line rounded-lg text-ink text-sm focus-visible:focus-ring transition-all"
               >
                 <!-- AQ-05: options come from services.max_quality via
                      get_available_qualities_for_service, not from a fixed list:

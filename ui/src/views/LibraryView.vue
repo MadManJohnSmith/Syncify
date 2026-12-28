@@ -505,7 +505,7 @@
             type="text"
             aria-label="Path to the MusicBrainz mbdump"
             placeholder="Path to the MusicBrainz mbdump (tar with recording/isrc/artist/artist_credit_name)"
-            class="flex-1 min-w-[220px] h-8 px-3 bg-elevated border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent transition-all"
+            class="flex-1 min-w-[220px] h-8 px-3 bg-elevated border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus-visible:focus-ring transition-all"
             :disabled="mbDumpImporting"
           >
           <button
@@ -976,7 +976,7 @@
               @drop="onColDrop(colIdx, $event)"
               @dragend="onColDragEnd"
               :class="[
-                'column-header relative group flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all rounded outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                'column-header relative group flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all rounded focus-visible:focus-ring',
                 col.widthClass,
                 col.hideBreakpoint || '',
                 col.align === 'center' ? 'justify-center text-center' : col.align === 'right' ? 'justify-end text-right' : 'justify-start text-left',

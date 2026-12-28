@@ -475,7 +475,8 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   font-size: 13px;
 }
 .dialog-input:focus-visible {
-  outline: none;
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
 }

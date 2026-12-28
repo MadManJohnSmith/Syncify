@@ -564,7 +564,7 @@
                   type="text"
                   aria-label="Streaming track URL"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
-                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
+                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus-visible:focus-ring text-sm"
                   :disabled="importUrlLoading"
                   @keyup.enter="handleImportUrl"
                 >
@@ -850,7 +850,7 @@
                             type="text"
                             aria-label="Account name"
                             maxlength="128"
-                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus:outline-none focus:border-accent"
+                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus-visible:focus-ring focus:border-accent"
                             placeholder="Account name"
                             :data-testid="`account-rename-input-${acct.id}`"
                             @keyup.enter="saveAccountRename(acct.id)"
