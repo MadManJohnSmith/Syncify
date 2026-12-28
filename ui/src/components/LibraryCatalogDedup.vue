@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * LibraryCatalogDedup.vue — #815/#816: álbumes y artistas repetidos.
  *
@@ -48,7 +49,7 @@ async function find(): Promise<void> {
   try {
     preview.value = await previewLibraryDedup()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     busy.value = false
   }
@@ -75,7 +76,7 @@ async function confirm(): Promise<void> {
     preview.value = await previewLibraryDedup()
   } catch (e) {
     // La lista pudo cambiar bajo la vista previa: se vuelve a leer.
-    const message = e instanceof Error ? e.message : String(e)
+    const message = formatActionError(e)
     pending.value = null
     try {
       preview.value = await previewLibraryDedup()

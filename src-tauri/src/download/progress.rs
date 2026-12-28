@@ -207,7 +207,7 @@ impl DownloadProgress {
         }
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/download_progress_event_contract_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn phase_update(
         item_id: &str,
         service: Option<&str>,
@@ -536,7 +536,7 @@ impl DownloadPhaseTracker {
         }
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/batch_100_pilot_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_queue_wait(queue_wait_ms: u64) -> Self {
         let mut tracker = Self::new();
         tracker.queue_wait_ms = queue_wait_ms;
@@ -676,67 +676,11 @@ impl DownloadPhaseTracker {
             phases: self.phases.clone(),
         }
     }
-
-    #[allow(dead_code)] // Cubierta por `tests/download_phase_telemetry_test.rs`.
-    pub fn finish_failed(&mut self) -> DownloadPhaseTimings {
-        self.start_phase(DownloadPhase::Failed);
-        self.end_current_phase();
-
-        let total_wall_ms = self.origin_instant.elapsed().as_millis() as u64 + self.queue_wait_ms;
-        DownloadPhaseTimings {
-            queue_wait_ms: self.queue_wait_ms,
-            auth_ms: self.auth_ms,
-            resolve_stream_ms: self.resolve_stream_ms,
-            transfer_ms: self.transfer_ms,
-            stream_duration_ms: self.transfer_ms,
-            validate_audio_ms: self.validate_audio_ms,
-            metadata_duration_ms: self.metadata_duration_ms,
-            lyrics_duration_ms: self.lyrics_duration_ms,
-            cover_duration_ms: self.cover_duration_ms,
-            tagging_duration_ms: self.tagging_duration_ms,
-            promotion_duration_ms: self.promotion_duration_ms,
-            persisting_duration_ms: self.persisting_duration_ms,
-            total_duration_ms: total_wall_ms,
-            transfer_source: self.transfer_source.clone(),
-            bytes_transferred: self.bytes_transferred,
-            throughput_mibps: 0.0,
-            cache_hits: self.cache_hits.clone(),
-            phases: self.phases.clone(),
-        }
-    }
-
-    #[allow(dead_code)] // Cubierta por `tests/download_phase_telemetry_test.rs`.
-    pub fn finish_cancelled(&mut self) -> DownloadPhaseTimings {
-        self.start_phase(DownloadPhase::Cancelled);
-        self.end_current_phase();
-
-        let total_wall_ms = self.origin_instant.elapsed().as_millis() as u64 + self.queue_wait_ms;
-        DownloadPhaseTimings {
-            queue_wait_ms: self.queue_wait_ms,
-            auth_ms: self.auth_ms,
-            resolve_stream_ms: self.resolve_stream_ms,
-            transfer_ms: self.transfer_ms,
-            stream_duration_ms: self.transfer_ms,
-            validate_audio_ms: self.validate_audio_ms,
-            metadata_duration_ms: self.metadata_duration_ms,
-            lyrics_duration_ms: self.lyrics_duration_ms,
-            cover_duration_ms: self.cover_duration_ms,
-            tagging_duration_ms: self.tagging_duration_ms,
-            promotion_duration_ms: self.promotion_duration_ms,
-            persisting_duration_ms: self.persisting_duration_ms,
-            total_duration_ms: total_wall_ms,
-            transfer_source: self.transfer_source.clone(),
-            bytes_transferred: self.bytes_transferred,
-            throughput_mibps: 0.0,
-            cache_hits: self.cache_hits.clone(),
-            phases: self.phases.clone(),
-        }
-    }
 }
 
 /// Global progress calculation state with stable denominator
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[allow(dead_code)] // Cubierta por `tests/queue_global_progress_test.rs`.
 pub struct QueueGlobalProgress {
     pub total_selected: usize,
     pub preflight_excluded: usize,
@@ -753,8 +697,8 @@ pub struct QueueGlobalProgress {
     pub eta_seconds: Option<u64>,
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
 impl QueueGlobalProgress {
-    #[allow(dead_code)] // Cubierta por `tests/live_network_pilot_10_audit.rs`, `tests/live_network_pilot_20_audit.rs`.
     pub fn compute(
         total_selected: usize,
         preflight_excluded: usize,
@@ -1044,7 +988,7 @@ impl ProgressTracker {
         *guard = Some(Arc::new(emitter));
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/download_progress_stream_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn clear_emitter(&self) {
         let mut guard = match self.emitter.write() {
             Ok(g) => g,
@@ -1094,7 +1038,7 @@ impl ProgressTracker {
         }
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/animated_cover_security_test.rs`, `tests/artists_tags_roundtrip_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn get(&self, item_id: &str) -> Option<DownloadProgress> {
         let items = match self.items.read() {
             Ok(guard) => guard,
@@ -1106,7 +1050,7 @@ impl ProgressTracker {
         items.get(item_id).map(|(p, _)| p.clone())
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/animated_cover_mp4_sidecar_test.rs`, `tests/batch_50_audit_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn remove(&self, item_id: &str) {
         let mut items = match self.items.write() {
             Ok(guard) => guard,
@@ -1118,7 +1062,7 @@ impl ProgressTracker {
         items.remove(item_id);
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/dead_commands_hygiene_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn clear_completed(&self) {
         let mut items = match self.items.write() {
             Ok(guard) => guard,

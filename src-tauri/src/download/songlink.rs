@@ -129,7 +129,7 @@ impl TrackAvailability {
     }
 
     /// Parse SongLink JSON response or serialized TrackAvailability
-    #[allow(dead_code)] // Cubierta por `tests/songlink_native_engines_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn parse_from_json(json_str: &str) -> Result<Self> {
         // 1. Try parsing directly as TrackAvailability (roundtrip check)
         if let Ok(avail) = serde_json::from_str::<TrackAvailability>(json_str) {
@@ -159,13 +159,13 @@ impl SongLinkClient {
         }
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/service_import_pagination_and_purchases_test.rs`, `tests/songlink_native_engines_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_base_url(mut self, base_url: String) -> Self {
         self.base_url = base_url;
         self
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/s197_live_isrc_resolution_test.rs`, `tests/songlink_native_engines_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn base_url(&self) -> &str {
         &self.base_url
     }

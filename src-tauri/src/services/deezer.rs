@@ -49,18 +49,12 @@ pub struct DeezerTrack {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeezerApiResponse {
     pub results: Option<DeezerResults>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub error: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeezerResults {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub data: Option<Vec<DeezerTrack>>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub total: Option<i32>,
     #[serde(rename = "checkForm")]
     pub check_form: Option<String>,
@@ -88,11 +82,7 @@ pub struct DeezerUser {
 pub struct DeezerAlbumSummary {
     pub id: String,
     pub title: String,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub nb_tracks: Option<i32>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub cover: Option<String>,
     pub artist_name: Option<String>,
 }
@@ -209,14 +199,14 @@ impl DeezerClient {
 
     /// S189 test seam: redirect the gw-light endpoint (init/auth).
     /// Production never calls this; mirrors the S187 Tidal injectable base URL.
-    #[allow(dead_code)] // Cubierta por `tests/s189_deezer_unified_engine_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_api_base(mut self, base: String) -> Self {
         self.api_base = base;
         self
     }
 
     /// S189 test seam: redirect the public API endpoint.
-    #[allow(dead_code)] // Cubierta por `tests/s189_deezer_unified_engine_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_public_api_base(mut self, base: String) -> Self {
         self.public_api_base = base;
         self
@@ -518,10 +508,6 @@ impl DeezerClient {
         }
         #[derive(Deserialize)]
         struct PublicArtist {
-            // Campo del contrato de la API pública de Deezer: lo puebla la
-            // deserialización de la respuesta, no el código Rust.
-            #[allow(dead_code)]
-            id: i64,
             name: String,
         }
         #[derive(Deserialize)]
@@ -1009,25 +995,12 @@ impl DeezerClient {
     ) -> Result<Option<DeezerSearchResult>, String> {
         let query = format!("{} {}", artist, title);
         let results = self.search_track(&query, 10).await?;
-
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(&r.title);
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     /// Add a track to user's favorites
@@ -1046,17 +1019,20 @@ impl DeezerClient {
     /// transient-error criterion, whatever the direction of the change.
     async fn favorite_song(&self, method: &str, track_id: &str) -> Result<(), String> {
         let api_token = self.api_token.as_ref().ok_or("Not initialized")?;
+        let operation = format!("Deezer {}", method);
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "deezer",
+            operation: &operation,
+            error_prefix: &operation,
+            non_transient_format:
+                crate::services::http_retry::NonTransientErrorFormat::FailedWithStatus {
+                    prefix: &operation,
+                    max_bytes: 200,
+                },
+        };
 
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
-
-        for attempt in 0..max_attempts {
-            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
-                .acquire("deezer")
-                .await;
-
-            let response = self
-                .client
+        crate::services::http_retry::send_with_retry(&options, || {
+            self.client
                 .post(&self.api_base)
                 .query(&[
                     ("method", method),
@@ -1068,64 +1044,11 @@ impl DeezerClient {
                     "SNG_ID": track_id
                 }))
                 .send()
-                .await;
+        })
+        .await?;
 
-            match response {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        tracing::info!("Deezer {} applied to track {}", method, track_id);
-                        return Ok(());
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        crate::services::rate_limiter::penalize_on_rate_limit(
-                            "deezer",
-                            status,
-                            resp.headers(),
-                        )
-                        .await;
-                        let text = resp.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "Deezer {} attempt {} failed ({}), retrying...",
-                            method,
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        let text = resp.text().await.unwrap_or_default();
-                        return Err(format!(
-                            "Deezer {} failed ({}): {}",
-                            method,
-                            status,
-                            &text[..text.len().min(200)]
-                        ));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "Deezer {} attempt {} failed: {}, retrying...",
-                        method,
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Deezer {} failed after {} attempts: {}",
-            method, max_attempts, last_error
-        ))
+        tracing::info!("Deezer {} applied to track {}", method, track_id);
+        Ok(())
     }
 }
 

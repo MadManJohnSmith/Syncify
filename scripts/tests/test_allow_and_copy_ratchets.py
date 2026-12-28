@@ -18,9 +18,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # --- Ratchet 1: `#[allow(` en codigo Rust de produccion -----------------------
 
-# Suelo medido el 2026-12-11 sobre `src-tauri/src` y `crates/*/src`, sin
-# ficheros de test ni items `#[cfg(test)]`. Cuenta `#[allow(` y `#![allow(`.
-ALLOW_BASELINE = 297
+# Suelo medido sobre `src-tauri/src` y `crates/*/src`, sin ficheros de test ni
+# items `#[cfg(test)]`. Cuenta `#[allow(` y `#![allow(`.
+ALLOW_BASELINE = 87
 ALLOW_PATTERN = re.compile(r"#\s*!?\s*\[\s*allow\s*\(")
 CFG_TEST_PATTERN = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b")
 CFG_TEST_OUT_OF_LINE_MOD = re.compile(

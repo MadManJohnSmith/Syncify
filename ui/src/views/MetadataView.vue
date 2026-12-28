@@ -870,11 +870,11 @@
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">Duration</span>
-                    <p class="text-sm font-medium text-ink">{{ formatDuration(currentTrack?.durationMs) }}</p>
+                    <p class="text-sm font-medium text-ink">{{ formatTrackDuration(currentTrack?.durationMs, { showHours: false }) }}</p>
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">File Size</span>
-                    <p class="text-sm font-medium text-ink">{{ formatFileSize(currentTrack?.fileSize) }}</p>
+                    <p class="text-sm font-medium text-ink">{{ formatBytes(currentTrack?.fileSize, { empty: '—', minUnit: 'B' }) }}</p>
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">Sample Rate</span>
@@ -1520,6 +1520,8 @@
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import { formatTrackDuration } from '@/utils/playerTrack'
+import { formatBytes } from '@/utils/downloadRow'
 import { nextFormId } from '@/utils/formId'
 
 const formId = nextFormId('metadata-view')
@@ -1573,7 +1575,7 @@ import {
   normalizeText,
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard'
-import { reportActionError } from '@/composables/useActionError'
+import { formatActionError, reportActionError } from '@/composables/useActionError'
 import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
 import type { MetadataIssueFilter } from '@/api/types/library'
 import MetadataEditModal from '@/components/MetadataEditModal.vue'
@@ -2051,7 +2053,7 @@ async function loadMetadataReviews() {
     }
   } catch (error) {
     if (!isMounted) return
-    metadataReviewsError.value = error instanceof Error ? error.message : String(error)
+    metadataReviewsError.value = formatActionError(error)
   } finally {
     if (isMounted) metadataReviewsLoading.value = false
   }
@@ -2134,7 +2136,7 @@ async function resolveMetadataReview(
     }
   } catch (error) {
     if (!isMounted) return
-    metadataReviewsError.value = error instanceof Error ? error.message : String(error)
+    metadataReviewsError.value = formatActionError(error)
   } finally {
     if (isMounted) metadataReviewResolvingId.value = null
   }
@@ -2518,7 +2520,7 @@ async function readTrackFileTags() {
     editableFileTags['bpm'] = first('BPM')
   } catch (err) {
     console.error('Failed to read file tags:', err)
-    fileTagsError.value = err instanceof Error ? err.message : String(err)
+    fileTagsError.value = formatActionError(err)
   } finally {
     isReadingFileTags.value = false
   }
@@ -2572,7 +2574,7 @@ async function writeTrackFileTags() {
     tagVerification.value = verification
   } catch (err) {
     console.error('Failed to write file tags:', err)
-    fileTagsError.value = err instanceof Error ? err.message : String(err)
+    fileTagsError.value = formatActionError(err)
   } finally {
     isWritingFileTags.value = false
   }
@@ -2598,7 +2600,7 @@ async function planCountryTagRepair() {
     countryRepairReport.value = await metadataApi.planCountryTagRepair(currentTrack.value.id)
   } catch (err) {
     console.error('Failed to plan country tag repair:', err)
-    fileTagsError.value = err instanceof Error ? err.message : String(err)
+    fileTagsError.value = formatActionError(err)
   } finally {
     isPlanningCountryRepair.value = false
   }
@@ -2614,7 +2616,7 @@ async function applyCountryTagRepair() {
     await readTrackFileTags()
   } catch (err) {
     console.error('Failed to apply country tag repair:', err)
-    fileTagsError.value = err instanceof Error ? err.message : String(err)
+    fileTagsError.value = formatActionError(err)
   } finally {
     isApplyingCountryRepair.value = false
   }
@@ -2719,7 +2721,7 @@ async function runLastfmEnrichment() {
     await loadTracks(true)
   } catch (error) {
     console.error('Last.fm enrichment failed:', error)
-    showToast(error instanceof Error ? error.message : String(error), 'error')
+    showToast(formatActionError(error), 'error')
   } finally {
     isLastfmRunning.value = false
   }
@@ -2746,7 +2748,7 @@ async function saveLastfmKey() {
     await loadLastfmKeyStatus()
     showToast('Last.fm API key saved — you can now fetch genres', 'success')
   } catch (err) {
-    showToast(err instanceof Error ? err.message : String(err), 'error')
+    showToast(formatActionError(err), 'error')
   } finally {
     isSavingLastfmKey.value = false
   }
@@ -2763,7 +2765,7 @@ async function fetchMissingArtwork() {
     showToast(`Album art: ${res.updated} updated, ${res.skipped} unavailable, ${res.failed} errors`, res.updated > 0 ? 'success' : 'info')
   } catch (error) {
     console.error('Cover art backfill failed:', error)
-    showToast(error instanceof Error ? error.message : String(error), 'error')
+    showToast(formatActionError(error), 'error')
   } finally {
     isFetchingArt.value = false
   }
@@ -2782,7 +2784,7 @@ async function reconcileMbTags() {
     await loadTracks(true)
   } catch (error) {
     console.error('MusicBrainz tag reconciliation failed:', error)
-    showToast(error instanceof Error ? error.message : String(error), 'error')
+    showToast(formatActionError(error), 'error')
   } finally {
     isReconcilingMbTags.value = false
   }
@@ -2921,7 +2923,7 @@ async function exportSelectedMetadata() {
     showToast(`${items.length} track(s) exported (${bytes} bytes) → ${target.path}`, 'success')
   } catch (error) {
     console.error('Metadata export failed:', error)
-    showToast(error instanceof Error ? error.message : String(error), 'error')
+    showToast(formatActionError(error), 'error')
   } finally {
     isExportingMetadata.value = false
   }
@@ -2936,7 +2938,7 @@ async function openInFolder() {
     await libraryApi.showInFolder(currentTrack.value.id)
   } catch (err) {
     console.error('Failed to reveal file:', err)
-    showToast(err instanceof Error ? err.message : String(err), 'error')
+    showToast(formatActionError(err), 'error')
   }
 }
 
@@ -3295,7 +3297,7 @@ async function saveTrackMetadata() {
         await syncLibraryEditToFile(trackId, { ...formSnapshot, ...identityTags, title: titleChanged ? formSnapshot.title : '' })
         showToast('Saved to the library and the audio file', 'success')
       } catch (fileError) {
-        showToast(`Saved to the library, but the audio file could not be updated: ${fileError instanceof Error ? fileError.message : String(fileError)}`, 'warning')
+        showToast(`Saved to the library, but the audio file could not be updated: ${formatActionError(fileError)}`, 'warning')
       }
     } else {
       showToast('Saved to the library. The track is not downloaded, so there is no file to update yet.', 'success')
@@ -3538,7 +3540,7 @@ async function identifyWithAcoustID() {
     // ACOUSTID_API_KEY); se pinta tal cual en vez de un genérico. Un fallo de
     // configuración esperado no ensucia la consola como error.
     console.warn('AcoustID identification failed:', error)
-    showToast(error instanceof Error ? error.message : String(error), 'error')
+    showToast(formatActionError(error), 'error')
   } finally {
     isIdentifying.value = false
   }
@@ -3663,7 +3665,7 @@ async function runCoverSweep(): Promise<void> {
     )
   } catch (err) {
     console.error('Animated cover sweep failed:', err)
-    showToast(err instanceof Error ? err.message : String(err), 'error')
+    showToast(formatActionError(err), 'error')
   } finally {
     if (coverSweepUnlisten) {
       coverSweepUnlisten()
@@ -3697,28 +3699,10 @@ function getScoreBackground(score: number): string {
   return 'bg-error/10 text-error'
 }
 
-// Format duration from milliseconds to mm:ss
-function formatDuration(ms: number | null | undefined): string {
-  if (!ms) return '—'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
-}
-
 // Format bitrate to kbps
 function formatBitrate(bitrate: number | null | undefined): string {
   if (!bitrate) return '—'
   return `${bitrate.toLocaleString()} kbps`
-}
-
-// Format file size from bytes to human readable
-function formatFileSize(bytes: number | null | undefined): string {
-  if (!bytes) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 // Format sample rate to Hz
@@ -3885,7 +3869,7 @@ async function openComparison() {
     comparisonFileTags.value = await metadataApi.readTrackTags(currentTrack.value.id)
   } catch (err) {
     console.error('Failed to read file tags for comparison:', err)
-    comparisonError.value = err instanceof Error ? err.message : String(err)
+    comparisonError.value = formatActionError(err)
   } finally {
     isComparingSources.value = false
   }

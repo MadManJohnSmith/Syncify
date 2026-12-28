@@ -45,7 +45,7 @@
         <div v-if="notEnoughSpace" class="notice-banner is-warn" data-testid="bulk-download-space-warning">
           <AppIcon :name="ICONS.status.warning" size="md" />
           <p>
-            This may not fit: about {{ formatSizeMb(totalSizeMb) }} needed and {{ formatBytes(freeBytes) }} free in {{ freePath || 'the download folder' }}.
+            This may not fit: about {{ formatSizeMb(totalSizeMb) }} needed and {{ formatSizeMb(freeBytes / (1024 * 1024)) }} free in {{ freePath || 'the download folder' }}.
           </p>
         </div>
 
@@ -112,6 +112,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * Descarga masiva real (decisión del 2026-12-25, docs/features/download-pipeline.md):
  * un mismo flujo para «canciones favoritas» y «biblioteca completa». Sincroniza
@@ -138,6 +139,7 @@ import { enqueueDownloads, isAlreadyQueued } from '@/api/downloadEnqueue'
 import { syncFavorites } from '@/api/library'
 import { getAccounts } from '@/api/accounts'
 import { getGlobalMaxQuality } from '@/api/settings'
+import { formatSizeMb } from '@/utils/downloadRow'
 import { qualityName, type JobQuality } from '@/utils/downloadQuality'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { useToast } from '@/composables/useToast'
@@ -271,7 +273,7 @@ async function prepare(): Promise<void> {
     phase.value = 'ready'
   } catch (e) {
     if (seq !== prepareSeq) return
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
     phase.value = 'idle'
   }
 }
@@ -281,7 +283,7 @@ async function saveAutoDownload(): Promise<void> {
     autoDownload.value = await setAutoDownloadNewFavorites(autoDownload.value)
   } catch (e) {
     autoDownload.value = !autoDownload.value
-    toast.error('Could not save the setting', e instanceof Error ? e.message : String(e))
+    toast.error('Could not save the setting', formatActionError(e))
   }
 }
 
@@ -329,7 +331,7 @@ async function start(): Promise<void> {
     emit('started', jobIds)
     close()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     isStarting.value = false
   }
@@ -344,16 +346,6 @@ function close(): void {
 function openAdvanced(): void {
   close()
   emit('advanced')
-}
-
-function formatSizeMb(mb: number): string {
-  if (!mb || mb <= 0) return '0 MB'
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`
-  return `${Math.round(mb)} MB`
-}
-
-function formatBytes(bytes: number): string {
-  return formatSizeMb(bytes / (1024 * 1024))
 }
 
 watch(

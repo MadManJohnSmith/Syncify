@@ -11,7 +11,6 @@ use std::sync::Mutex;
 
 /// Página servida por el proveedor falso; el fallo programado se consume una
 /// sola vez (un `Retryable` reintentado deja de fallar a la segunda).
-#[allow(dead_code)] // Cubierta por `tests/sync_run_job_fake_source_test.rs` y `tests/sync_run_qobuz_parity_test.rs` (seam 1 del spec: pruebas del job sin red).
 struct FakeState {
     pages_served: usize,
     /// Fallo programado por índice de petición absoluta: `(n, error)` falla la
@@ -20,7 +19,6 @@ struct FakeState {
     offsets_seen: Vec<i64>,
 }
 
-#[allow(dead_code)] // Cubierta por `tests/sync_run_job_fake_source_test.rs` y `tests/sync_run_qobuz_parity_test.rs` (seam 1 del spec: pruebas del job sin red).
 pub struct FakeLibrarySource {
     service: String,
     pages: Vec<FavoritesPage>,
@@ -32,7 +30,6 @@ pub struct FakeLibrarySource {
     on_page_served: Option<std::sync::Arc<dyn Fn(usize) + Send + Sync>>,
 }
 
-#[allow(dead_code)] // Cubierta por `tests/sync_run_job_fake_source_test.rs` y `tests/sync_run_qobuz_parity_test.rs`.
 impl FakeLibrarySource {
     /// Proveedor falso con las páginas dadas en orden; el total reportado por
     /// defecto es la suma de ítems (el contrato exige asignarlo una vez, no

@@ -196,6 +196,7 @@ import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { syncSchedulerApi } from '@/api/syncScheduler'
 import { reportSaveError } from '@/api/saveStatus'
+import { formatActionError } from '@/composables/useActionError'
 import type {
   SyncSchedulerPauseCause,
   SyncSchedulerState,
@@ -230,7 +231,7 @@ async function setGlobalFlag(key: 'autoSyncEnabled' | 'pauseOnMetered' | 'pauseO
     if (key === 'autoSyncEnabled') await loadSchedulerState()
   } catch (err) {
     syncSettings.globalSettings[key] = previous
-    reportSaveError(`Could not save automatic sync: ${describeError(err)}`)
+    reportSaveError(`Could not save automatic sync: ${formatActionError(err)}`)
   } finally {
     globalSaving.value = false
   }
@@ -248,7 +249,7 @@ async function setServiceFlag(service: string, flag: ServiceFlag, event: Event) 
   } catch (err) {
     settings[flag] = previous
     input.checked = previous
-    reportSaveError(`Could not save sync settings: ${describeError(err)}`)
+    reportSaveError(`Could not save sync settings: ${formatActionError(err)}`)
   }
 }
 
@@ -280,10 +281,6 @@ const schedulerStatusLabel = computed(() => {
     : 'Paused'
 })
 
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
-
 function formatNextRun(nextRun: string | null): string {
   if (!nextRun) return 'Not scheduled'
   const date = parseSqliteUtc(nextRun)
@@ -297,7 +294,7 @@ async function loadSchedulerState() {
   try {
     scheduler.value = await syncSchedulerApi.getSyncSchedulerState()
   } catch (err) {
-    schedulerError.value = `Could not load scheduler state: ${describeError(err)}`
+    schedulerError.value = `Could not load scheduler state: ${formatActionError(err)}`
   } finally {
     schedulerLoading.value = false
   }
@@ -314,7 +311,7 @@ async function toggleSchedulerPause() {
       ? await syncSchedulerApi.resumeAutoSync()
       : await syncSchedulerApi.pauseAutoSync()
   } catch (err) {
-    schedulerError.value = `Could not update automatic sync: ${describeError(err)}`
+    schedulerError.value = `Could not update automatic sync: ${formatActionError(err)}`
   } finally {
     schedulerPending.value = false
   }

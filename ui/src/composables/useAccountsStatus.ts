@@ -18,10 +18,11 @@ import { formatServiceName } from '@/composables/useGlobalTasks'
  * only ever sees and renders the masked address.
  */
 
-import { parseSqliteUtc } from '@/utils/statusTelemetry'
+import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
 import { ref, computed } from 'vue'
 import { accountsApi } from '@/api/accounts'
 import { useToast } from '@/composables/useToast'
+import { formatActionError } from './useActionError'
 import type { Service, Account, ServiceStatus, StoredCredentialState, SubscriptionValidity, AccountPause } from '@/api/types'
 
 // Service icon/style mappings.
@@ -556,7 +557,9 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
         accountCounts,
         favoriteTracks: (status.favorites_count ?? 0).toLocaleString(), // real total, active account
         playlists: (status.playlists_count ?? 0).toLocaleString(), // real total, active account
-        lastSync: status.last_synced ? formatTimeAgo(status.last_synced) : 'Never',
+        lastSync: status.last_synced
+          ? formatRelativeTime(parseSqliteUtc(status.last_synced), Date.now(), { style: 'hours' })
+          : 'Never',
         accounts: serviceAccounts,
         invalidReason: status.invalid_reason,
         lastAuthError: status.last_auth_error,
@@ -576,19 +579,6 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
 
   function getServiceBgClass(name: string): string {
     return SERVICE_BG_CLASSES[name.toLowerCase()] || 'bg-elevated text-ink-2'
-  }
-
-  function formatTimeAgo(dateStr: string): string {
-    // C-29/S-27: SQLite guarda UTC sin zona; new Date() lo leía como hora local.
-    const date = parseSqliteUtc(dateStr) ?? new Date(NaN)
-    const now = new Date()
-    const diff = now.getTime() - date.getTime()
-    const hours = Math.floor(diff / (1000 * 60 * 60))
-    if (hours < 1) return 'Just now'
-    if (hours < 24) return `${hours}h ago`
-    const days = Math.floor(hours / 24)
-    if (days === 1) return '1 day ago'
-    return `${days} days ago`
   }
 
   /** Fetch all service data from backend with reactive error handling */
@@ -614,9 +604,7 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
       accountPauses.value = pauseData
       error.value = null
     } catch (e: unknown) {
-      const errorMessage = e instanceof Error 
-        ? e.message 
-        : (typeof e === 'string' ? e : 'Error loading account status')
+      const errorMessage = formatActionError(e, 'Error loading account status')
       error.value = errorMessage
       console.error('Failed to fetch accounts data:', e)
       toast.error('Error loading accounts', errorMessage)
@@ -670,7 +658,6 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     accountsForService,
     getServiceIcon,
     getServiceBgClass,
-    formatTimeAgo,
     NO_IDENTITY_LABEL,
     resolveAccountIdentity,
     formatAccountLabel,

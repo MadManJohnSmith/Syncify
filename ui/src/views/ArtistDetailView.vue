@@ -283,7 +283,7 @@
             </div>
             <span v-if="track.role" class="artist-appears__role text-xs text-ink-2 capitalize w-20 shrink-0">{{ track.role }}</span>
             <FavoriteButton :id="track.id" :name="track.title" size="sm" />
-            <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
+            <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
           </div>
         </section>
 
@@ -375,7 +375,7 @@
                     >{{ source.serviceName }}</AppBadge>
                   </div>
                   <FavoriteButton :id="track.id" :name="track.title" size="sm" />
-                  <span class="artist-row__duration text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs) }}</span>
+                  <span class="artist-row__duration text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs, { empty: '0:00', showHours: false }) }}</span>
                   <button
                     type="button"
                     class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
@@ -405,6 +405,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
@@ -433,7 +434,7 @@ import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, ShellBanner
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
-import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
+import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
 import { favoriteState } from '@/composables/favoriteState'
@@ -523,7 +524,7 @@ async function loadMoreTracks(): Promise<void> {
     tracksTotal.value = result.total
   } catch (e) {
     if (seq !== tracksRequestSeq) return
-    tracksError.value = e instanceof Error ? e.message : String(e)
+    tracksError.value = formatActionError(e)
   } finally {
     if (seq === tracksRequestSeq) tracksLoadingMore.value = false
   }
@@ -841,7 +842,7 @@ async function handleToggleFavorite() {
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle artist favorite:', err)
-    toast.error('Could not update the favorite', err instanceof Error ? err.message : String(err))
+    toast.error('Could not update the favorite', formatActionError(err))
   }
 }
 
@@ -850,14 +851,6 @@ function goBack() {
   // historial; entonces Back lleva a la lista correspondiente de Library.
   if (typeof window !== 'undefined' && window.history.state?.back) router.back()
   else router.push('/library/artists')
-}
-
-function formatTrackDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
 function navigateToAlbum(albumId: number, event?: Event) {
@@ -900,7 +893,7 @@ async function loadDiscography(forceRefresh = false) {
     discographyTruncated.value = result.truncated === true
   } catch (e) {
     if (request !== discographyRequest || id !== artistId.value) return
-    discographyError.value = e instanceof Error ? e.message : String(e)
+    discographyError.value = formatActionError(e)
   } finally {
     if (request === discographyRequest) discographyLoading.value = false
   }
@@ -924,7 +917,7 @@ async function addRelease(release: MissingRelease, open: boolean) {
     if (result) artist.value = result
     await loadDiscography()
   } catch (e) {
-    toast.error('Could not add the album', e instanceof Error ? e.message : String(e))
+    toast.error('Could not add the album', formatActionError(e))
   } finally {
     const next = new Set(addingReleases.value)
     next.delete(key)
@@ -969,7 +962,7 @@ async function loadArtist() {
     }
   } catch (e) {
     if (request !== artistRequest) return
-    error.value = e instanceof Error ? e.message : 'Failed to load artist'
+    error.value = formatActionError(e, 'Failed to load artist')
     console.error('Failed to load artist:', e)
   } finally {
     if (request === artistRequest) isLoading.value = false

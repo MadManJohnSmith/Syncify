@@ -12,44 +12,18 @@
 //! con el techo de `rate_limiter`; el resto de fallos transitorios se
 //! devuelven como `Retryable` para el backoff del job.
 
-use super::source::{CollectionPage, FavoritesPage, LibrarySource, SourceError, SourceErrorKind};
+use super::source::{
+    classify_provider_error, serialize_source_items, source_error_from_message, CollectionPage,
+    FavoritesPage, LibrarySource, SourceError, SourceErrorKind,
+};
 
 /// Tamaño de página de Spotify para favoritos, álbumes y playlists (el máximo
 /// que acepta la API; `/me/following` usa el mismo límite).
 pub const SPOTIFY_PAGE_SIZE: i64 = 50;
 
-/// Estado HTTP embebido en los errores de `SpotifyClient` (`Spotify API error
-/// (401 Unauthorized): …`). Un mensaje sin estado es transporte o parseo.
-fn spotify_error_status(message: &str) -> Option<u16> {
-    let rest = message.strip_prefix("Spotify API error (")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
 /// Taxonomía del contrato para los errores de Spotify.
 pub fn classify_spotify_error(message: &str) -> SourceErrorKind {
-    match spotify_error_status(message) {
-        Some(401 | 403) => SourceErrorKind::AuthExpired,
-        Some(400 | 404 | 422) => SourceErrorKind::Permanent,
-        _ => SourceErrorKind::Retryable,
-    }
-}
-
-fn source_error(message: String) -> SourceError {
-    SourceError::new(classify_spotify_error(&message), message)
-}
-
-fn serialized_items<T: serde::Serialize>(
-    items: Vec<T>,
-) -> Result<Vec<serde_json::Value>, SourceError> {
-    items
-        .into_iter()
-        .map(|item| {
-            serde_json::to_value(item).map_err(|error| {
-                SourceError::permanent(format!("Spotify item serialization failed: {}", error))
-            })
-        })
-        .collect()
+    classify_provider_error(message, "Spotify API error (", &[])
 }
 
 pub struct SpotifyLibrarySource<'a> {
@@ -68,9 +42,9 @@ impl<'a> SpotifyLibrarySource<'a> {
             .client
             .get_saved_albums(offset as i32, SPOTIFY_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_spotify_error))?;
         Ok(CollectionPage {
-            items: serialized_items(page.items)?,
+            items: serialize_source_items("Spotify", page.items)?,
             reported_total: (page.total >= 0).then_some(page.total as i64),
             fingerprints: Vec::new(),
             next_cursor: None,
@@ -86,32 +60,30 @@ impl<'a> SpotifyLibrarySource<'a> {
             .client
             .get_followed_artists(after, SPOTIFY_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_spotify_error))?;
         let artists = response.artists;
         Ok(CollectionPage {
-            items: serialized_items(artists.items)?,
+            items: serialize_source_items("Spotify", artists.items)?,
             reported_total: artists.total.map(i64::from),
             fingerprints: Vec::new(),
             next_cursor: artists.cursors.and_then(|cursor| cursor.after),
         })
     }
 
-    #[allow(dead_code)]
-    // Huella de playlist: la cubren los tests de #66 y el sync de playlists la adoptará; el bin aún no la llama.
     /// Página de playlists del usuario con su `snapshot_id` (A-02).
     pub async fn fetch_playlists_page(&self, offset: i64) -> Result<CollectionPage, SourceError> {
         let page = self
             .client
             .get_playlists(offset as i32, SPOTIFY_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_spotify_error))?;
         let fingerprints = page
             .items
             .iter()
             .map(|playlist| playlist.snapshot_id.clone())
             .collect();
         Ok(CollectionPage {
-            items: serialized_items(page.items)?,
+            items: serialize_source_items("Spotify", page.items)?,
             reported_total: (page.total >= 0).then_some(page.total as i64),
             fingerprints,
             next_cursor: None,
@@ -133,13 +105,39 @@ impl LibrarySource for SpotifyLibrarySource<'_> {
             .client
             .get_saved_tracks(offset as i32, SPOTIFY_PAGE_SIZE as i32)
             .await
-            .map_err(source_error)?;
+            .map_err(|e| source_error_from_message(e, classify_spotify_error))?;
         Ok(FavoritesPage {
-            items: serialized_items(page.items)?,
+            items: serialize_source_items("Spotify", page.items)?,
             reported_total: (page.total >= 0).then_some(page.total as i64),
         })
     }
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_requires_auth_and_three_digit_statuses() {
+        assert_eq!(
+            classify_spotify_error("RequiresAuth: Spotify token expired"),
+            SourceErrorKind::AuthExpired
+        );
+        assert_eq!(
+            classify_spotify_error("Spotify API error (401 Unauthorized): expired"),
+            SourceErrorKind::AuthExpired
+        );
+        assert_eq!(
+            classify_spotify_error("Spotify API error (404 Not Found): missing"),
+            SourceErrorKind::Permanent
+        );
+        assert_eq!(
+            classify_spotify_error("Spotify API error (4012): non-three-digit"),
+            SourceErrorKind::Retryable
+        );
+        assert_eq!(
+            classify_spotify_error("Spotify parse error: track 401"),
+            SourceErrorKind::Retryable
+        );
+    }
+}

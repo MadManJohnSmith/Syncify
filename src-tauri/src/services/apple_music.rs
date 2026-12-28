@@ -296,10 +296,8 @@ impl AppleMusicClient {
         }
     }
 
-    // Seam de test explícito: redirige la API en
-    // `tests/service_import_pagination_and_purchases_test.rs` y
-    // `tests/apple_music_storefront_pagination_and_migration_test.rs`.
-    #[allow(dead_code)]
+    // Seam de test explícito: redirige la API en tests de integración.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_base_url(mut self, base_url: String) -> Self {
         self.base_url = base_url;
         self
@@ -406,15 +404,16 @@ impl AppleMusicClient {
         body: Option<&Value>,
     ) -> Result<reqwest::Response, String> {
         let url = self.absolute_url(path_or_url);
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "apple_music",
+            operation: "Apple Music request",
+            error_prefix: "Apple Music request",
+            non_transient_format: crate::services::http_retry::NonTransientErrorFormat::ApiError {
+                prefix: "Apple Music API error",
+            },
+        };
 
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
-
-        for attempt in 0..max_attempts {
-            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
-                .acquire("apple_music")
-                .await;
-
+        crate::services::http_retry::send_with_retry(&options, || {
             let mut request = self
                 .client
                 .request(method.clone(), &url)
@@ -430,54 +429,9 @@ impl AppleMusicClient {
                 request = request.json(body);
             }
 
-            match request.send().await {
-                Ok(response) => {
-                    let status = response.status();
-                    if status.is_success() {
-                        return Ok(response);
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        crate::services::rate_limiter::penalize_on_rate_limit(
-                            "apple_music",
-                            status,
-                            response.headers(),
-                        )
-                        .await;
-                        let text = response.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "Apple Music request attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        let text = response.text().await.unwrap_or_default();
-                        return Err(format!("Apple Music API error {}: {}", status, text));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "Apple Music request attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Apple Music request failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+            request.send()
+        })
+        .await
     }
 
     /// Get user's library songs (paginated)
@@ -625,7 +579,6 @@ impl AppleMusicClient {
     }
 
     /// Import all library songs to database
-    #[allow(dead_code)] // Cubierta por `tests/backup_restore_e2e_test.rs`, `tests/service_import_pagination_and_purchases_test.rs`.
     pub async fn import_library(
         &self,
         db: &SqlitePool,
@@ -1515,27 +1468,12 @@ impl AppleMusicClient {
     ) -> Result<Option<AppleMusicSearchResult>, String> {
         let query = format!("{} {}", artist, title);
         let results = self.search_track(&query, 10).await?;
-
-        // Normalize for comparison
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        // Find best match
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(&r.title);
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     // Helper methods for database operations

@@ -116,6 +116,12 @@ export default [
     },
   },
   {
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/composables/useActionError.ts', 'src/api/resilience.ts'],
+    plugins: { syncify: syncifyLocal },
+    rules: { 'syncify/no-inline-error-extraction': 'error' },
+  },
+  {
     // Escala del sistema de diseno Syncify Default (tokens en
     // src/styles/tokens.css): colores por token, sin dark: / paletas crudas /
     // alias legacy, espaciado 4/8/10/12/14/16/20/24/32, radios 4/8/12, texto

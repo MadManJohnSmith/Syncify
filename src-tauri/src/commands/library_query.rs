@@ -1361,7 +1361,7 @@ pub async fn query_library_counts(
 /// `idx_track_sources_*`) y los de L00 en `library_memberships`
 /// (`idx_library_memberships_track_added`, `idx_library_memberships_account_track`,
 /// 0112). Esta función es el punto de re-verificación del plan.
-#[allow(dead_code)] // Cubierta por `tests/library_query_test.rs` (el IPC no la expone).
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn query_plan(db: &SqlitePool, query: &LibraryQuery) -> Result<Vec<String>, String> {
     let (where_all, binds) = build_where(query, Dimension::All)?;
     let sql =
@@ -1709,7 +1709,6 @@ pub struct TrackDetailQuarantine {
 /// Contrato del panel para el grupo de duplicados. La identidad ISRC∪huella
 /// llega con L10 (#73): `duplicate_group` es `None` hoy y la UI muestra la
 /// sección deshabilitada con su motivo. No se agrupa por título/artista.
-#[allow(dead_code)] // Contrato IPC del panel; L10 (#73) es quien lo construye.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackDetailDuplicateGroup {

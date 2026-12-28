@@ -5,6 +5,7 @@
  * guardando, guardado o error. Las escrituras de `api/` pasan por
  * `trackSave`, de modo que ninguna pestaña tiene que informar por su cuenta.
  */
+import { formatActionError } from '@/composables/useActionError'
 import { computed, readonly, ref } from 'vue'
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
@@ -20,7 +21,7 @@ const status = computed<SaveStatus>(() => {
 })
 
 function messageOf(error: unknown): string {
-    return error instanceof Error ? error.message : String(error)
+    return formatActionError(error)
 }
 
 /** Un valor rechazado antes de guardar, o un fallo que no pasó por `trackSave`. */

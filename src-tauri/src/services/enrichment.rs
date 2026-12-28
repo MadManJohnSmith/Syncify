@@ -14,8 +14,6 @@ pub use syncify_metadata_domain::{
 
 /// Origin streaming track metadata passed into the enrichment engine
 #[derive(Debug, Clone, Default)]
-// Cubierto por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
 pub struct OriginTrackMetadata {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -86,8 +84,7 @@ pub fn clean_primary_genre(genre_raw: &str) -> Option<String> {
 
 /// Checks if an iterator of artist names represents a multi-artist compilation release
 /// (more than 1 distinct non-empty artist).
-// Cubierta por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn is_multi_artist_compilation<S: AsRef<str>, I: IntoIterator<Item = S>>(artists: I) -> bool {
     let mut set = std::collections::HashSet::new();
     for a in artists {
@@ -103,8 +100,7 @@ pub fn is_multi_artist_compilation<S: AsRef<str>, I: IntoIterator<Item = S>>(art
 }
 
 /// Detects if a slice of origin track metadata represents a compilation release.
-// Cubierta por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn detect_compilation_from_origin_tracks(tracks: &[OriginTrackMetadata]) -> bool {
     if tracks.is_empty() {
         return false;
@@ -143,8 +139,7 @@ pub fn detect_compilation_from_origin_tracks(tracks: &[OriginTrackMetadata]) -> 
 }
 
 /// Unifies album artist and compilation flags across origin tracks belonging to the same album.
-// Cubierta por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn unify_origin_album_tracks(
     tracks: &mut [OriginTrackMetadata],
     album_artist_override: Option<&str>,
@@ -241,9 +236,7 @@ impl EnrichmentEngine {
     /// - Fuses `COMPOSER` and `PERFORMER`.
     /// - Sets `BPM` only if provided by origin or audio analysis without fabricating placeholders.
     /// - Follows strict precedence: Manual > StreamingMetadata (Qobuz/Tidal) > MusicBrainz > SpotifyMetadata > LocalAudioAnalysis.
-    // Cubierta por `tests/exhaustive_enrichment_{country,genre,language}_test.rs`,
-    // `tests/enrichment_no_early_exit_test.rs` y `tests/mbid_validation_gate_test.rs`.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn resolve_exhaustive_track_metadata(
         &self,
         artist: &str,
@@ -1545,10 +1538,7 @@ impl EnrichmentEngine {
     /// 2. Resolves metadata with MusicBrainz (ISRC first, then text search; the AcoustID
     ///    fingerprint from step 1 is not used as a lookup key).
     /// 3. Merges all fields with strict precedence rules into `EnrichedMetadata`.
-    // Cubierta por los tests unitarios de este módulo (`#[cfg(test)] mod tests`) y por
-    // `DownloadOrchestrator::enrich_staging_audio`, que la exercise desde su propio
-    // test unitario (`orchestrator.rs`, fixture FLAC no decodificable).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn resolve_and_enrich_staging_audio(
         &self,
         staging_file: &std::path::Path,
@@ -1576,8 +1566,7 @@ impl EnrichmentEngine {
     }
 
     /// Safely persist resolved metadata to SQLite adhering to all relational safety invariants.
-    // Cubierta por `tests/metadata_parity_test.rs` y `tests/musicbrainz_artist_credit_test.rs`.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn apply_to_database(
         &self,
         db: &sqlx::SqlitePool,
@@ -3901,8 +3890,6 @@ impl EnrichmentEngine {
 
 /// Determines the appropriate enrichment_status ('enriched', 'partial', or 'error')
 /// based on key metadata and acoustic fields.
-// Cubierta por `tests/enrichment_status_gate_test.rs`.
-#[allow(dead_code)]
 pub fn evaluate_enrichment_status(
     has_bpm: bool,
     has_key: bool,
@@ -3920,9 +3907,7 @@ pub fn evaluate_enrichment_status(
 }
 
 /// Input payload for sync-time pre-enrichment and persistence
-// Cubierto por `tests/sync_pre_enrichment_test.rs` y `tests/tidal_sync_persistence_test.rs`.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)]
 pub struct SyncTrackInput {
     pub origin_meta: OriginTrackMetadata,
     pub service_track_id: String,
@@ -3942,14 +3927,10 @@ pub struct SyncTrackInput {
     /// S198: the ALBUM this track belongs to is a provider favorite
     /// (favorite-albums phase). Marks `albums.is_favorite` on the album row
     /// resolved/created by this track — never touches per-track favorites.
-    // Los cubren `tests/sync_pre_enrichment_test.rs` y `tests/tidal_sync_persistence_test.rs`.
-    #[allow(dead_code)]
     pub album_is_favorite: bool,
     /// S198: provider-side album id (e.g. Qobuz album id as string) to persist
     /// into the matching provider column (`albums.qobuz_id`) with a guarded,
     /// idempotent update. Empty/None = skip.
-    // Los cubren los tests de sincronía de álbum (`tests/tidal_sync_persistence_test.rs`).
-    #[allow(dead_code)]
     pub album_provider_track_id: Option<String>,
     /// SB03 (#198): `sync_include_appearances`. Cuando es `true`, el artista
     /// del track que no es el artista primario del álbum también se registra
@@ -3960,9 +3941,6 @@ pub struct SyncTrackInput {
 
 /// Result returned from sync-time pre-enrichment
 #[derive(Debug, Clone)]
-// Lo construye `EnrichmentEngine::apply_to_database`, cubierta por
-// `tests/metadata_parity_test.rs`; además es tipo de retorno de comandos vivos.
-#[allow(dead_code)]
 pub struct SyncTrackResult {
     pub track_id: i64,
     pub artist_id: i64,
@@ -3978,9 +3956,6 @@ pub struct SyncTrackResult {
 
 /// Result of ReplayGain / EBU R128 calculation
 #[derive(Debug, Clone, Default, PartialEq)]
-// Cubierto por `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`
-// (vía `AudioAnalyzer::analyze_file`).
-#[allow(dead_code)]
 pub struct ReplayGainAnalysis {
     pub track_gain: Option<String>,
     pub track_peak: Option<String>,
@@ -3992,9 +3967,6 @@ pub struct ReplayGainAnalysis {
 
 /// Result of acoustic feature extraction
 #[derive(Debug, Clone, Default, PartialEq)]
-// Cubierto por `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`
-// (vía `AudioAnalyzer::extract_acoustic_features`).
-#[allow(dead_code)]
 pub struct AcousticAnalysis {
     pub bpm: Option<u32>,
     pub key: Option<String>,
@@ -4004,9 +3976,6 @@ pub struct AcousticAnalysis {
 
 /// Result of audio fingerprinting
 #[derive(Debug, Clone, Default, PartialEq)]
-// Cubierto por `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`
-// (vía `AudioAnalyzer::calculate_fingerprint`).
-#[allow(dead_code)]
 pub struct FingerprintAnalysis {
     pub duration_sec: f64,
     pub fingerprint: String,
@@ -4016,15 +3985,8 @@ pub struct FingerprintAnalysis {
 /// Audio analyzer for ReplayGain (EBU R128), Acoustic Features (BPM, Key, Energy, Danceability),
 /// and Audio Fingerprinting (Chromaprint / fpcalc).
 // Unit-struct que nunca se construye: solo se usan sus funciones asociadas
-// (`analyze_file`, `extract_acoustic_features`, `calculate_fingerprint`), consumidas por
-// `download/orchestrator.rs` y `services/incremental_enrichment.rs`, y cubiertas por
-// `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`.
-#[allow(dead_code)]
 pub struct AudioAnalyzer;
 
-// Análisis (ReplayGain/EBU R128, BPM/Key y fingerprint): cubierto por
-// `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`.
-#[allow(dead_code)]
 impl AudioAnalyzer {
     /// Analyze an audio file (e.g. in .staging) and return extracted metrics.
     pub async fn analyze_file(file_path: &std::path::Path) -> Result<AudioAnalysisMetrics, String> {
@@ -4197,10 +4159,8 @@ impl AudioAnalyzer {
 }
 
 /// Diagnostic report generated by `backfill_social_metadata` (TASK-113).
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-// Tipo de retorno de `backfill_social_metadata`, cubierta por
-// `tests/social_metadata_backfill_test.rs`.
-#[allow(dead_code)]
 pub struct SocialMetadataBackfillReport {
     pub total_tracks_scanned: usize,
     pub genres_backfilled: usize,
@@ -4215,8 +4175,7 @@ pub struct SocialMetadataBackfillReport {
 /// 1. Infers missing album `release_date` from `MIN(tracks.release_year)`, track ISRCs, or populated counterpart albums.
 /// 2. Canonically derives `tracks.release_year` from parent `albums.release_date`, reconciling divergent track years.
 /// 3. Backfills `tracks.genre` prioritizing album siblings and artist dominant genre.
-// Cubierta por `tests/social_metadata_backfill_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn backfill_social_metadata(
     db: &sqlx::SqlitePool,
 ) -> Result<SocialMetadataBackfillReport, String> {
@@ -4859,6 +4818,7 @@ const INSERT_PISTA_SQL: &str = r#"
                 "#;
 
 /// Título que trae el proveedor; no pisa el que una persona aceptó en Reviews.
+#[cfg(any(test, feature = "test-helpers"))]
 const UPDATE_TITULO_SQL: &str = r#"
     UPDATE tracks SET title = ?
     WHERE id = ? AND NOT EXISTS (

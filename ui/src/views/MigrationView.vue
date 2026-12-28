@@ -1508,7 +1508,7 @@ import { useTablist } from '@/composables/useTablist'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
-import { reportActionError } from '../composables/useActionError'
+import { formatActionError, reportActionError } from '../composables/useActionError'
 import { accountsApi } from '../api/accounts'
 import { toolsApi } from '../api/tools'
 import { exportMigrationUnmatchedCsv, getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
@@ -1841,7 +1841,7 @@ async function exportUnmatchedCsv() {
       `${res.item_count} items (${res.failed_count} failed, ${res.skipped_count} skipped) saved to ${res.file_path}`,
     )
   } catch (error: unknown) {
-    toast.error('Could not export unmatched CSV', error instanceof Error ? error.message : String(error ?? ''))
+    toast.error('Could not export unmatched CSV', formatActionError(error))
   } finally {
     isExportingUnmatched.value = false
   }

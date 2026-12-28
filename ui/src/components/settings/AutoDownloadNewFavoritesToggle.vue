@@ -9,6 +9,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /** Opción apagada al inicio (decisión del 2026-12-25, download-pipeline.md). */
 import { onMounted, ref } from 'vue'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
@@ -22,7 +23,7 @@ async function toggle() {
   try {
     enabled.value = await setAutoDownloadNewFavorites(!enabled.value)
   } catch (e) {
-    toast.error('Could not save the setting', e instanceof Error ? e.message : String(e))
+    toast.error('Could not save the setting', formatActionError(e))
   }
 }
 

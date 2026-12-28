@@ -82,6 +82,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { accountsApi } from '@/api/accounts'
 import { TauriEvents } from '@/api/tauri'
 import { useToast } from '@/composables/useToast'
+import { formatActionError } from '@/composables/useActionError'
 import { copyText } from '@/utils/clipboard'
 
 const props = defineProps<{ profileKey: string }>()
@@ -98,7 +99,7 @@ let unlistenFallback: UnlistenFn | null = null
 
 // Conserva el mensaje del IPC, pero nunca pinta URLs ni credenciales.
 function safeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown error'
+  const message = formatActionError(error, 'Unknown error')
   return message
     .replace(/https?:\/\/\S+/gi, '[URL hidden]')
     .replace(/\b(?:Bearer\s+|access_token\s*[=:]\s*|refresh_token\s*[=:]\s*|client_secret\s*[=:]\s*)\S+/gi, '[credential hidden]')

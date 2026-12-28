@@ -104,7 +104,7 @@ impl LogBuffer {
     }
 
     /// Record a manual log entry directly
-    #[allow(dead_code)] // Cubierta por `tests/dev_file_logging_test.rs`, `tests/file_confinement_security_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn log(&self, level: &str, target: &str, module: &str, message: &str) {
         let entry = SystemLogEntry {
             id: String::new(),

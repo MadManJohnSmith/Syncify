@@ -434,21 +434,16 @@ fn classify_provider_message(message: &str) -> (PlaylistWriteErrorKind, Option<u
 }
 
 fn provider_http_status(message: &str) -> Option<u16> {
-    for marker in [
-        "Qobuz API error (",
-        "Spotify API error (",
-        "Tidal API error ",
-        "HTTP status ",
-        "HTTP ",
-    ] {
-        if let Some(rest) = message.split_once(marker) {
-            let token: String = rest.1.chars().take_while(char::is_ascii_digit).collect();
-            if let Ok(status) = token.parse() {
-                return Some(status);
-            }
-        }
-    }
-    None
+    super::source::extract_http_status_after_markers(
+        message,
+        &[
+            "Qobuz API error (",
+            "Spotify API error (",
+            "Tidal API error ",
+            "HTTP status ",
+            "HTTP ",
+        ],
+    )
 }
 
 /// Seam de proveedor. Cada adaptador envuelve un cliente ya autenticado;

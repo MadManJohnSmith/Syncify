@@ -1,5 +1,6 @@
 // Chameleon tint: extracts the dominant hue from the cover art and publishes it
 // as --tint-h (hue) and --tint-k (intensity) on <html>.
+import { formatActionError } from './useActionError'
 import { ref } from "vue";
 import { setCoverColor } from "./useDynamicAccent";
 import type { Rgb } from "@/utils/colorContrast";
@@ -217,7 +218,7 @@ async function coverPixels(url: string): Promise<Uint8ClampedArray | null> {
     objectUrl = await fetchObjectUrl(url);
     return readPixels(await loadMedia(objectUrl, video, false));
   } catch (err) {
-    const name = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    const name = (e: unknown) => formatActionError(e);
     console.warn(`[tint] cover unreadable (${name(directError)}; ${name(err)}): theme accent used`);
     return null;
   } finally {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * LibraryDuplicatesView.vue — 107b (issue #447): vista de duplicados de la
  * biblioteca.
@@ -17,6 +18,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { duplicatesSnapshot, invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
+import { formatTrackDuration } from '@/utils/playerTrack'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
@@ -236,7 +238,7 @@ async function confirmProposals(): Promise<void> {
   } catch (e) {
     // La lista pudo cambiar bajo la vista previa: se vuelve a leer para que
     // la siguiente confirmación sea sobre lo que hay.
-    const message = e instanceof Error ? e.message : String(e)
+    const message = formatActionError(e)
     proposalConfirmation.value = null
     invalidateDuplicatesSnapshot()
     await reload()
@@ -305,7 +307,7 @@ async function compare(cluster: DuplicateCluster): Promise<void> {
   try {
     diffByCluster.value[cluster.clusterId] = await getTrackDuplicateDiff(source.id, target.id)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
     delete diffByCluster.value[cluster.clusterId]
   } finally {
     diffLoading.value[cluster.clusterId] = false
@@ -332,7 +334,7 @@ async function confirmMerge(): Promise<void> {
     invalidateDuplicatesSnapshot()
     await reload()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     busy.value = false
   }
@@ -360,7 +362,7 @@ async function runDismissalChange(change: () => Promise<string>): Promise<void> 
   try {
     message = await change()
   } catch (e) {
-    failure = e instanceof Error ? e.message : String(e)
+    failure = formatActionError(e)
   }
   invalidateDuplicatesSnapshot()
   await reload()
@@ -403,7 +405,7 @@ async function requestUndo(merge: TrackMerge): Promise<void> {
     delete undoBlockers.value[merge.id]
     undoConfirmation.value = merge
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     busy.value = false
   }
@@ -422,7 +424,7 @@ async function confirmUndo(): Promise<void> {
     invalidateDuplicatesSnapshot()
     await reload()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     busy.value = false
   }
@@ -452,18 +454,10 @@ async function reload(options?: { silent?: boolean }): Promise<void> {
     for (const cluster of nextClusters) initializeSelection(cluster)
   } catch (e) {
     loadFailed.value = true
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     loading.value = false
   }
-}
-
-function formatDuration(durationMs: number | null): string {
-  if (durationMs === null) return '—'
-  const totalSeconds = Math.round(durationMs / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
 function sourceLabel(source: DuplicateTrackSource): string {
@@ -605,7 +599,7 @@ onUnmounted(() => {
                   data-testid="merge-proposal-rule"
                 >Same song, different ISRC: check it is not another mix</AppBadge>
                 · {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
-                · {{ formatDuration(track.durationMs) }} · {{ track.isrc ? `ISRC ${track.isrc}` : 'no ISRC' }}
+                · {{ formatTrackDuration(track.durationMs, { rounding: 'round', showHours: false }) }} · {{ track.isrc ? `ISRC ${track.isrc}` : 'no ISRC' }}
                 · {{ rowSources(track) }}
               </li>
             </ul>
@@ -708,7 +702,7 @@ onUnmounted(() => {
                   </div>
                   <div class="text-xs text-ink-2">
                     {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
-                    · {{ formatDuration(track.durationMs) }}
+                    · {{ formatTrackDuration(track.durationMs, { rounding: 'round', showHours: false }) }}
                   </div>
                   <div class="mt-1 text-xs text-ink-2">
                     <span v-if="track.isrc">ISRC {{ track.isrc }}</span>

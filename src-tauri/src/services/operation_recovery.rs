@@ -12,8 +12,10 @@ use sqlx::{Row, SqlitePool};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(any(test, feature = "test-helpers"))]
+use syncify_core_domain::LibraryLayout;
 use syncify_core_domain::{
-    AudioByteValidator, ErrorTaxonomy, LibraryLayout, OperationJournalEntry, OperationPhase,
+    AudioByteValidator, ErrorTaxonomy, OperationJournalEntry, OperationPhase,
     OperationRecoveryDetail, OperationStatus, OperationType, RecoveryAction, RecoveryAuditSummary,
 };
 use tracing::{info, warn};
@@ -2230,9 +2232,8 @@ pub async fn sanitize_timed_out_downloads(
 }
 
 /// Summary of canonical disk layout and downloads ledger reconciliation (TASK-110).
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
-#[allow(dead_code)] // Lo devuelve `resolve_canonical_track_path_from_db`, cubierta por
-                    // `tests/disk_layout_normalization_test.rs`.
 pub struct CanonicalPathNormalizationReport {
     pub scanned_downloads: usize,
     pub updated_records: usize,
@@ -2241,7 +2242,7 @@ pub struct CanonicalPathNormalizationReport {
 }
 
 /// Resolves the canonical track destination path for a given `track_id` based on library settings and track/album metadata.
-#[allow(dead_code)] // Cubierta por `tests/disk_layout_normalization_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn resolve_canonical_track_path_from_db(
     db: &SqlitePool,
     track_id: i64,
@@ -2318,7 +2319,7 @@ pub async fn resolve_canonical_track_path_from_db(
 
 /// Normalizes and reconciles physical audio paths and the SQLite `downloads` ledger
 /// to conform to the canonical `[{Year}] {Album}` and `Various Artists` layout (TASK-110).
-#[allow(dead_code)] // Cubierta por `tests/disk_layout_normalization_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn reconcile_canonical_download_records(
     db: &SqlitePool,
     dry_run: bool,

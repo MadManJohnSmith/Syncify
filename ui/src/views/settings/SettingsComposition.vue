@@ -85,6 +85,7 @@
 </template>
 
 <script lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 // S-20: el modo con el que arrancó este proceso es el primero que se leyó en la
 // sesión; guardar y volver a la pestaña no lo cambia.
 let runningMode: import('@/api/types').CompositionMode | null = null
@@ -118,7 +119,7 @@ function modeLabel(mode: CompositionMode): string {
 }
 
 function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+  return formatActionError(err)
 }
 
 onMounted(async () => {

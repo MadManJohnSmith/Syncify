@@ -2,6 +2,7 @@ import { computed, getCurrentInstance, onBeforeUnmount, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { accountsApi, type AccountLoginStart } from '@/api/accounts'
 import { TauriEvents } from '@/api/tauri'
+import { formatActionError } from './useActionError'
 
 /**
  * Desenlace del intento de login en WebView.
@@ -53,12 +54,7 @@ const KNOWN_RECORDED_OUTCOMES: ReadonlySet<string> = new Set([
  * query parameters, or credential-bearing provider responses in a toast/banner.
  */
 export function safeAuthError(error: unknown): string {
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof error === 'string'
-        ? error
-        : 'Unknown authentication error'
+  const message = formatActionError(error, 'Unknown authentication error')
   return message
     .replace(/https?:\/\/\S+/gi, '[URL hidden]')
     .replace(

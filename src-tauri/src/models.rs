@@ -184,23 +184,6 @@ pub struct ServiceHealthInfo {
     pub rate_limit_reset_at: Option<String>,
 }
 
-/// Extended album info for detail view
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/tracks_query_schema_alignment_test.rs`.
-pub struct AlbumDetail {
-    pub id: i64,
-    pub title: String,
-    pub artist_name: String,
-    pub release_year: Option<i32>,
-    pub genre: Option<String>,
-    pub label: Option<String>,
-    pub track_count: i64,
-    pub total_duration_ms: i64,
-    pub artwork_url: Option<String>,
-    pub quality: Option<String>,
-    pub source_service: Option<String>,
-}
-
 // ==============================================
 // SPRINT 5: ADVANCED SETTINGS & POLISH
 // ==============================================

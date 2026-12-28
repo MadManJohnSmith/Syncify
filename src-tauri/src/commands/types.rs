@@ -141,7 +141,6 @@ pub struct SyncProgressEvent {
 }
 
 impl SyncProgressEvent {
-    #[allow(dead_code)] // Cubierta por `tests/account_credentials_ipc_hygiene_test.rs`, `tests/accounts_auth_status_test.rs`.
     pub fn new(
         service: impl Into<String>,
         account_id: Option<i64>,
@@ -966,7 +965,6 @@ pub enum DownloadPreflightStatus {
 }
 
 impl DownloadPreflightStatus {
-    #[allow(dead_code)] // Cubierta por `tests/batch_100_pilot_test.rs`, `tests/download_settings_canonical_test.rs`.
     pub fn is_eligible(&self) -> bool {
         matches!(
             self,

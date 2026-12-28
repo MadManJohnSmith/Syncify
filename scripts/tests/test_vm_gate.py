@@ -134,15 +134,19 @@ class VmGateTests(unittest.TestCase):
             "npm --prefix ui run test:run",
             ".venv/bin/python -m unittest discover -s scripts/tests",
             ".venv/bin/python -m unittest discover -s tools/identity_audio_bench/tests",
-            "cargo clippy --workspace --all-targets --locked -- -D warnings",
-            "cargo nextest run --workspace --locked --no-run",
-            "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --offline'",
+            "cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings",
+            "cargo nextest run --workspace --locked --features syncify-tauri/test-helpers --no-run",
+            "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --offline'",
             "cargo test --workspace --locked --doc",
-            "cargo test --locked --test batch_50_audit_test -- --test-threads=1",
+            "cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1",
             "tools/update-agents-claims.sh --check",
         ]
         self.assertEqual(cmds, expected)
-        build_nextest_cmds = [cmd for cmd in cmds if "cargo nextest run --workspace --locked --no-run" == cmd]
+        build_nextest_cmds = [
+            cmd
+            for cmd in cmds
+            if "cargo nextest run --workspace --locked --features syncify-tauri/test-helpers --no-run" == cmd
+        ]
         exec_nextest_cmds = [cmd for cmd in cmds if "nextest" in cmd and "--no-run" not in cmd]
         self.assertEqual(len(build_nextest_cmds), 1)
         self.assertEqual(len(exec_nextest_cmds), 1)
@@ -165,11 +169,11 @@ class VmGateTests(unittest.TestCase):
                 "areas=rust",
                 [
                     "cargo fmt --all -- --check",
-                    "cargo clippy --workspace --all-targets --locked -- -D warnings",
-                    "cargo nextest run --workspace --locked --no-run",
-                    "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --offline'",
+                    "cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings",
+                    "cargo nextest run --workspace --locked --features syncify-tauri/test-helpers --no-run",
+                    "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --offline'",
                     "cargo test --workspace --locked --doc",
-                    "cargo test --locked --test batch_50_audit_test -- --test-threads=1",
+                    "cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1",
                     "tools/update-agents-claims.sh --check",
                 ],
             ),
@@ -299,8 +303,8 @@ class PrepushCheckTests(unittest.TestCase):
                 self._commands(proc.stdout),
                 [
                     "cargo fmt --all -- --check",
-                    "cargo clippy --workspace --all-targets --locked -- -D warnings",
-                    "cargo nextest run --workspace --locked --no-fail-fast",
+                    "cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings",
+                    "cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers",
                     "cargo test --workspace --locked --doc",
                 ],
             )
@@ -310,7 +314,10 @@ class PrepushCheckTests(unittest.TestCase):
             self.assertEqual(forced.returncode, 0, forced.stderr)
             cmds = self._commands(forced.stdout)
             self.assertIn("cargo fmt --all -- --check", cmds)
-            self.assertIn("cargo clippy --workspace --all-targets --locked -- -D warnings", cmds)
+            self.assertIn(
+                "cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings",
+                cmds,
+            )
 
 
 if __name__ == "__main__":

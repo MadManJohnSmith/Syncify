@@ -3786,7 +3786,7 @@ async fn prefetch_local_destination_artist_matches(
 /// previous migration job toward the exact destination account. Legacy NULL
 /// jobs only match a NULL destination; a concrete account must not inherit
 /// an unscoped choice made by a different user.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn find_manual_match(
     db: &sqlx::SqlitePool,
     source_track_id: &str,
@@ -6282,9 +6282,51 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     // cancelled stopped early, so writing 'completed' here would claim a
     // transfer that never finished (and the UI would show it as finished).
     let cancelled = cancelled || album_cancelled || artist_cancelled || playlist_cancelled;
+    if !tracks_requested {
+        let standalone_failed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND kind = 'track' AND status = 'failed'",
+        )
+        .bind(&job_id)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+        if standalone_failed > 0 {
+            counters.failed += standalone_failed;
+            closing_total += standalone_failed;
+        }
+    }
     let processed = counters.processed();
     if let Some(error) = scheduled_playlist_error {
+        let _ = crate::db::write_or_log(
+            "migration_runner_scheduled_failed_counters",
+            sqlx::query(
+                "UPDATE migration_jobs \
+                 SET total_items = ?, completed_items = ?, failed_items = ?, skipped_items = ? \
+                 WHERE id = ? AND status IN ('pending', 'running')",
+            )
+            .bind(closing_total)
+            .bind(counters.completed)
+            .bind(counters.failed)
+            .bind(counters.skipped)
+            .bind(&job_id)
+            .execute(db),
+        )
+        .await;
         fail_migration_job(db, &job_id, &error).await;
+        let mut failed_progress = build_migration_progress(
+            started_at.elapsed().as_secs_f64(),
+            &job_id,
+            processed,
+            closing_total,
+            error.clone(),
+            "Migration failed".to_string(),
+            "failed",
+            counters.completed,
+            counters.failed,
+            counters.skipped,
+        );
+        failed_progress.preexisting_count = Some(counters.preexisting);
+        let _ = app.emit("migration-progress", failed_progress);
         return Err(error);
     }
     let requested_status = if cancelled { "cancelled" } else { "completed" };

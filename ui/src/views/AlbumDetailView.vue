@@ -266,7 +266,7 @@
               <div v-if="row.service" class="album-row__badge-wrap">
                 <AppBadge class="album-row__badge" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
               </div>
-              <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
+              <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms, { empty: '0:00', showHours: false }) }}</span>
               <button
                 type="button"
                 class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
@@ -365,7 +365,7 @@
                 <option v-for="version in row.versions" :key="version.trackId" :value="String(version.trackId)">{{ versionLabel(version) }}</option>
               </select>
               <FavoriteButton v-if="row.ownId" :id="row.ownId" :name="row.title" />
-              <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
+              <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms, { empty: '0:00', showHours: false }) }}</span>
               <button
                 type="button"
                 class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
@@ -402,6 +402,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
@@ -439,7 +440,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { useDensity } from '@/composables/useDensity'
-import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
+import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
 import { favoriteState } from '@/composables/favoriteState'
@@ -609,7 +610,7 @@ async function loadFullTracklist(forceRefresh = false) {
     fullError.value = list.error
   } catch (e) {
     if (request !== fullRequest || albumId !== albumIdRef.value) return
-    fullError.value = e instanceof Error ? e.message : String(e)
+    fullError.value = formatActionError(e)
   } finally {
     if (request === fullRequest) fullLoading.value = false
   }
@@ -632,7 +633,7 @@ async function saveEditions(change: { mode?: EditionMode; baseAlbumId?: number |
   try {
     await setAlbumEditionSettings(current.albumId, next.mode, next.baseAlbumId, next.exportLayout)
   } catch (e) {
-    toast.error('Could not save the edition choice', e instanceof Error ? e.message : String(e))
+    toast.error('Could not save the edition choice', formatActionError(e))
   }
   await loadEditions()
   if (change.exportLayout === undefined) await loadFullTracklist()
@@ -653,14 +654,14 @@ async function chooseVersion(row: AlbumRow, event: Event) {
   try {
     await setAlbumTrackVersion(albumIdRef.value, row.slotKey, value ? Number(value) : null)
   } catch (e) {
-    toast.error('Could not switch the version', e instanceof Error ? e.message : String(e))
+    toast.error('Could not switch the version', formatActionError(e))
   }
   await loadEditions()
   await loadFullTracklist()
 }
 
 function versionLabel(version: TrackVersion): string {
-  const parts = [version.albumTitle, version.explicit ? 'Explicit' : 'Not explicit', formatTrackDuration(version.durationMs)]
+  const parts = [version.albumTitle, version.explicit ? 'Explicit' : 'Not explicit', formatTrackDuration(version.durationMs, { empty: '0:00', showHours: false })]
   if (!version.downloaded) parts.push('not downloaded')
   return parts.join(' · ')
 }
@@ -678,7 +679,7 @@ async function playMissingTrack(row: AlbumRow) {
       coverUrl: album.value?.cover_art_url ?? null,
     })
   } catch (e) {
-    toast.error('Could not play the track', e instanceof Error ? e.message : String(e))
+    toast.error('Could not play the track', formatActionError(e))
   }
 }
 
@@ -715,7 +716,7 @@ async function addTracks(targets: AlbumRow[]) {
       toast.success(report.added > 0 ? 'Added to your library' : 'Already in your library', parts.join(', '))
     }
   } catch (e) {
-    toast.error('Could not add to your library', e instanceof Error ? e.message : String(e))
+    toast.error('Could not add to your library', formatActionError(e))
   } finally {
     markAdding(keys, false)
     if (albumId === albumIdRef.value) await loadAlbum({ silent: true })
@@ -764,10 +765,10 @@ async function favoriteMissingTrack(row: AlbumRow) {
         toast.success('Added to your library', `${row.title} is a favorite on ${formatServiceName(row.service)}.`)
       }
     } catch (e) {
-      toast.warning('Added, but not marked as favorite', e instanceof Error ? e.message : String(e))
+      toast.warning('Added, but not marked as favorite', formatActionError(e))
     }
   } catch (e) {
-    toast.error('Could not add the track', e instanceof Error ? e.message : String(e))
+    toast.error('Could not add the track', formatActionError(e))
   } finally {
     markAdding([row.key], false)
     if (albumId === albumIdRef.value) await loadAlbum({ silent: true })
@@ -884,7 +885,7 @@ async function handleToggleFavorite() {
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle album favorite:', err)
-    toast.error('Could not update the favorite', err instanceof Error ? err.message : String(err))
+    toast.error('Could not update the favorite', formatActionError(err))
   }
 }
 
@@ -905,14 +906,6 @@ function formatDuration(ms: number | undefined): string {
     return `${hours}h ${minutes}m`
   }
   return `${minutes} min`
-}
-
-function formatTrackDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
 /** Solo la última carga del álbum pinta. */
@@ -947,7 +940,7 @@ async function loadAlbum({ silent = false }: { silent?: boolean } = {}) {
     }
   } catch (e) {
     if (request !== albumRequest || albumId !== albumIdRef.value) return
-    error.value = e instanceof Error ? e.message : 'Failed to load album'
+    error.value = formatActionError(e, 'Failed to load album')
     console.error('Failed to load album:', e)
   } finally {
     if (request === albumRequest) isLoading.value = false
@@ -981,7 +974,7 @@ async function refreshTracklist() {
       }
     }
   } catch (e) {
-    toast.error('Could not refresh album', e instanceof Error ? e.message : String(e))
+    toast.error('Could not refresh album', formatActionError(e))
   } finally {
     if (albumId === albumIdRef.value) await loadFullTracklist(true)
     isRefreshingTracklist.value = false

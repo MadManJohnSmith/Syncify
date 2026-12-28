@@ -148,7 +148,6 @@ impl TidalAlbum {
 
 /// Helper to construct a high-resolution Tidal cover image URL from an image ID or direct URL.
 /// Defaults to standard 1280x1280 resolution.
-#[allow(dead_code)] // Cubierta por `tests/cover_art_resolution_upgrade_test.rs`.
 pub fn get_tidal_cover_url(cover_id_or_url: &str, width: u32, height: u32) -> String {
     if cover_id_or_url.starts_with("http") {
         cover_id_or_url.to_string()
@@ -404,8 +403,6 @@ pub struct TidalPlaylistTracksResponse {
 pub struct TidalPlaylistTrackItem {
     pub item: TidalTrack,
     #[serde(rename = "type")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub item_type: String,
 }
 
@@ -436,8 +433,6 @@ impl TidalSearchResponse {
 pub struct TidalSearchTracks {
     pub items: Vec<TidalTrack>,
     #[serde(rename = "totalNumberOfItems", default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub total: i32,
 }
 
@@ -532,9 +527,7 @@ pub struct TidalSearchResult {
 }
 
 /// Detailed report for single playlist scoped import (S164)
-// Tipo de retorno de `TidalClient::import_single_playlist_scoped`, cubierta por
-// `tests/s164_fresh_import_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TidalSinglePlaylistImportReport {
     pub account_id: i64,
@@ -561,8 +554,6 @@ pub struct TidalSinglePlaylistImportReport {
 /// field is optional — Tidal omits what it does not want to expose.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TidalUserProfile {
-    #[allow(dead_code)]
-    // contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub id: Option<i64>,
     pub username: Option<String>,
     pub email: Option<String>,
@@ -1378,7 +1369,6 @@ impl TidalClient {
     }
 
     /// Get tracks in an album (paginated)
-    #[allow(dead_code)] // Cubierta por `tests/dead_commands_hygiene_test.rs`, `tests/queries_consistency_test.rs`.
     pub async fn get_album_tracks(
         &self,
         album_id: i64,
@@ -2479,7 +2469,7 @@ impl TidalClient {
     }
 
     /// Import a single Tidal playlist scoped up to `max_tracks` (S164)
-    #[allow(dead_code)] // Cubierta por `tests/s164_fresh_import_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn import_single_playlist_scoped(
         &self,
         db: &SqlitePool,
@@ -3172,69 +3162,29 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
 
         let url = format!("{}/users/{}/favorites/tracks", self.base_url, user_id);
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "tidal",
+            operation: "Tidal add_to_favorites",
+            error_prefix: "Add to favorites",
+            non_transient_format:
+                crate::services::http_retry::NonTransientErrorFormat::FailedWithStatus {
+                    prefix: "Add to favorites",
+                    max_bytes: 200,
+                },
+        };
 
-        for attempt in 0..max_attempts {
-            let response = self
-                .client
+        crate::services::http_retry::send_with_retry(&options, || {
+            self.client
                 .post(&url)
                 .bearer_auth(&self.access_token)
                 .query(&[("countryCode", &self.country_code)])
                 .form(&[("trackIds", track_id)])
                 .send()
-                .await;
+        })
+        .await?;
 
-            match response {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        tracing::debug!("Added track {} to Tidal favorites", track_id);
-                        return Ok(());
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        // Rate limited or server error - retry
-                        let text = resp.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "Tidal add_to_favorites attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        // Client error - don't retry
-                        let text = resp.text().await.unwrap_or_default();
-                        return Err(format!(
-                            "Add to favorites failed ({}): {}",
-                            status,
-                            &text[..text.len().min(200)]
-                        ));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "Tidal add_to_favorites attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            // Exponential backoff: 500ms, 1s, 2s
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Add to favorites failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+        tracing::debug!("Added track {} to Tidal favorites", track_id);
+        Ok(())
     }
 
     /// Match a track by metadata (fallback when no ISRC)
@@ -3245,25 +3195,12 @@ impl TidalClient {
     ) -> Result<Option<TidalSearchResult>, String> {
         let query = format!("{} {}", artist, title);
         let results = self.search_track(&query, 10).await?;
-
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(&r.title);
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 }
 

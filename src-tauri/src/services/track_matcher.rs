@@ -3,16 +3,16 @@
 //! Provides shared logic for finding or creating tracks using ISRC as primary key.
 //! These utilities are designed to be used by service importers for consistent track handling.
 
+#[cfg(any(test, feature = "test-helpers"))]
 use sqlx::SqlitePool;
+#[cfg(any(test, feature = "test-helpers"))]
 use syncify_core_domain::metadata::{is_placeholder_title, ProviderTrackIdentity};
 
+#[cfg(any(test, feature = "test-helpers"))]
 use crate::services::track_identity::{self, normalize_isrc};
 
 /// Result of a track lookup or creation
 #[derive(Debug, Clone)]
-// Construido por `find_or_create_track_with_identity`, que solo la exercise
-// `tests/catalog_identity_and_import_prevention_test.rs`.
-#[allow(dead_code)]
 pub struct TrackMatch {
     pub track_id: i64,
     pub is_new: bool,
@@ -21,8 +21,6 @@ pub struct TrackMatch {
 /// Check if an explicit requirement is compatible with an existing track's explicit flag.
 /// Explicit is a hard discrimination criterion: an explicit track must not collapse onto a clean track,
 /// and a clean track must not collapse onto an explicit track.
-// Cubierta por `tests/duplicates_level2_3_merge_test.rs`.
-#[allow(dead_code)]
 pub fn is_explicit_compatible(req_explicit: Option<bool>, db_explicit: Option<i32>) -> bool {
     match (req_explicit, db_explicit) {
         (Some(true), Some(0)) => false,
@@ -32,8 +30,7 @@ pub fn is_explicit_compatible(req_explicit: Option<bool>, db_explicit: Option<i3
 }
 
 /// Check if two tracks match by normalized title (via clean_title) and duration tolerance ± 2000 ms.
-// Cubierta por `tests/duplicates_level2_3_merge_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn is_fuzzy_track_match(
     title_a: &str,
     dur_a: Option<i64>,
@@ -56,6 +53,7 @@ pub fn is_fuzzy_track_match(
 /// Primero usa el índice (`isrc = ? COLLATE NOCASE`). Si no hay fila, compara
 /// la forma canónica del valor guardado: un proveedor pudo persistirlo con
 /// guiones o espacios después de la 0064.
+#[cfg(any(test, feature = "test-helpers"))]
 async fn find_track_by_isrc(db: &SqlitePool, isrc: &str) -> Option<(i64, Option<i32>)> {
     let exact = sqlx::query_as::<_, (i64, Option<i32>)>(
         "SELECT id, explicit FROM tracks WHERE isrc = ? COLLATE NOCASE LIMIT 1",
@@ -83,8 +81,7 @@ async fn find_track_by_isrc(db: &SqlitePool, isrc: &str) -> Option<(i64, Option<
 
 /// Find an existing track by (service_id, service_track_id) first, then valid ISRC with explicit check,
 /// then normalized fuzzy matching within album/artist, or create a new one.
-// Cubierta por `tests/catalog_identity_and_import_prevention_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn find_or_create_track_with_identity(
     db: &SqlitePool,
     identity: &ProviderTrackIdentity,
@@ -298,8 +295,77 @@ pub async fn find_or_create_track_with_identity(
     })
 }
 
+fn normalize_metadata_text(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect()
+}
+
+/// Select the first candidate matching target metadata (title and artist).
+///
+/// Normalizes text by lowercasing and keeping only alphanumeric and whitespace
+/// characters without collapsing repeated spaces.
+pub fn select_best_metadata_match<T, I, F>(
+    results: I,
+    title: &str,
+    artist: &str,
+    fields: F,
+) -> Option<T>
+where
+    I: IntoIterator<Item = T>,
+    F: Fn(&T) -> (&str, &str),
+{
+    let target_title = normalize_metadata_text(title);
+    let target_artist = normalize_metadata_text(artist);
+
+    results.into_iter().find(|r| {
+        let (raw_title, raw_artist) = fields(r);
+        let r_title = normalize_metadata_text(raw_title);
+        let r_artist = normalize_metadata_text(raw_artist);
+        r_title.contains(&target_title)
+            || target_title.contains(&r_title)
+            || (r_artist.contains(&target_artist) && !r_title.is_empty())
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    // Integration tests would require a test database
-    // See migration_tests.rs for examples
+    use super::{normalize_metadata_text, select_best_metadata_match};
+
+    fn pick(items: Vec<(u8, &str, &str)>, title: &str, artist: &str) -> Option<u8> {
+        select_best_metadata_match(items, title, artist, |c| (c.1, c.2)).map(|c| c.0)
+    }
+
+    #[test]
+    fn normalize_lowercases_filters_punctuation_and_preserves_spaces() {
+        assert_eq!(normalize_metadata_text("Hello,  World!"), "hello  world");
+        assert_eq!(normalize_metadata_text("A - B (Live)"), "a  b live");
+        assert_eq!(normalize_metadata_text("Café 123"), "café 123");
+    }
+
+    #[test]
+    fn matches_all_three_predicate_branches() {
+        let b1 = vec![(1, "Bohemian Rhapsody (Live!)", "Other")];
+        assert_eq!(pick(b1, "Bohemian Rhapsody", "Queen"), Some(1));
+
+        let b2 = vec![(2, "Dreams", "Other")];
+        assert_eq!(pick(b2, "Dreams (Remaster)", "Fleetwood Mac"), Some(2));
+
+        let b3 = vec![(3, "Other Song", "Daft Punk feat. Pharrell")];
+        assert_eq!(pick(b3, "Get Lucky", "Daft Punk"), Some(3));
+    }
+
+    #[test]
+    fn preserves_whitespace_precedence_and_no_match() {
+        assert_eq!(pick(vec![(1, "A  B", "Other")], "A B", "Queen"), None);
+
+        let items = vec![
+            (1, "No Match", "Nobody"),
+            (2, "Hit (Live)", "Someone"),
+            (3, "Hit", "Target"),
+        ];
+        assert_eq!(pick(items, "Hit", "Target"), Some(2));
+        assert_eq!(pick(Vec::new(), "Any", "Any"), None);
+    }
 }

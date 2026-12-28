@@ -46,7 +46,6 @@ pub mod rejection_retention;
 // `edition_gate` usa ED-03 (`select_edition`); el resto de la API de
 // descubrimiento sigue sin cablear en el binario, que compila estos módulos
 // aparte de lib.rs.
-#[allow(dead_code)]
 pub mod resolver;
 pub mod songlink;
 pub mod soundcloud;

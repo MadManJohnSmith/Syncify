@@ -38,7 +38,7 @@ CI runs all of these; running them locally saves a round trip.
 `cargo nextest run --workspace --locked --no-fail-fast` also runs `batch_50_audit_test`, serialized
 by `.config/nextest.toml`; CI runs it again on its own with `--test-threads=1`. If it only fails under
 parallel load, reproduce it with
-`cargo test --locked --test batch_50_audit_test -- --test-threads=1`.
+`cargo test --locked --features test-helpers --test batch_50_audit_test -- --test-threads=1`.
 
 New files in `src-tauri/tests/` must be declared in one of the suites in
 `src-tauri/tests/suites/`; see [`src-tauri/tests/README.md`](src-tauri/tests/README.md).
@@ -107,7 +107,7 @@ CI corre todos; correrlos en local ahorra una vuelta.
 `cargo nextest run --workspace --locked --no-fail-fast` también corre `batch_50_audit_test`,
 serializado por `.config/nextest.toml`; CI lo repite por separado con `--test-threads=1`. Si solo falla bajo carga
 paralela, reprodúcelo con
-`cargo test --locked --test batch_50_audit_test -- --test-threads=1`.
+`cargo test --locked --features test-helpers --test batch_50_audit_test -- --test-threads=1`.
 
 Los ficheros nuevos de `src-tauri/tests/` se declaran en una de las suites de
 `src-tauri/tests/suites/`; ver [`src-tauri/tests/README.md`](src-tauri/tests/README.md).

@@ -11,7 +11,9 @@ use metaflac::Tag;
 use std::path::{Path, PathBuf};
 use syncify_core_domain::byte_validators::WebpByteValidator;
 use syncify_core_domain::cover_rules::CoverType;
-use tracing::{debug, info, warn};
+#[cfg(any(test, feature = "test-helpers"))]
+use tracing::info;
+use tracing::{debug, warn};
 
 /// Check if a sidecar file exists, is a regular file, and has positive byte length (> 0).
 pub fn is_valid_sidecar<P: AsRef<Path>>(path: P) -> bool {
@@ -23,8 +25,6 @@ pub fn is_valid_sidecar<P: AsRef<Path>>(path: P) -> bool {
 #[derive(Debug, Clone)]
 pub struct FlacPictureInfo {
     pub mime_type: String,
-    // Verificado por `tests/sidecar_zero_byte_guard_test.rs`.
-    #[allow(dead_code)]
     pub picture_type: PictureType,
     pub data: Vec<u8>,
     pub cover_type: CoverType,
@@ -183,7 +183,7 @@ pub fn ensure_flac_sidecars_intact<P: AsRef<Path>, Q: AsRef<Path>>(
 /// `PICTURE` block from the first FLAC track found.
 ///
 /// Returns the list of repaired sidecar paths.
-#[allow(dead_code)] // Cubierta por `tests/sidecar_zero_byte_guard_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn scan_and_repair_album_sidecars<P: AsRef<Path>>(
     album_dir: P,
 ) -> Result<Vec<PathBuf>, String> {

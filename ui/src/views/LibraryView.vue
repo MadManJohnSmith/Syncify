@@ -1780,7 +1780,7 @@ import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
 import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
 import { useToast, confirm as askConfirm, prompt } from '@/composables/useToast'
-import { reportActionError } from '@/composables/useActionError'
+import { formatActionError, reportActionError } from '@/composables/useActionError'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
@@ -3588,7 +3588,7 @@ const metadataEditSelectedCount = computed(
 )
 
 function metadataEditErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return formatActionError(error)
 }
 
 function toggleMetadataEditField(key: LibraryMetadataEditField, enabled: boolean): void {
@@ -4865,7 +4865,7 @@ async function startMbDumpImport() {
     mbDumpMessage.value = `Catalog imported: ${counts.recording} recordings · ${counts.artist_credit_name} artist credits · ${counts.isrc} isrcs · ${counts.artist} artists`
   } catch (e) {
     mbDumpError.value = true
-    mbDumpMessage.value = `Import failed: ${e instanceof Error ? e.message : String(e)}`
+    mbDumpMessage.value = `Import failed: ${formatActionError(e)}`
   } finally {
     mbDumpImporting.value = false
     getMbDumpImportState()

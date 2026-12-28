@@ -1078,7 +1078,6 @@ struct SourceRow {
     availability_status: Option<String>,
     supports_download: Option<i64>,
     service_priority: Option<i64>,
-    track_id: i64,
     isrc: Option<String>,
 }
 
@@ -1418,7 +1417,6 @@ async fn build_candidates(
                COALESCE(s.supports_download, 0) as supports_download,
                (SELECT COALESCE(sp.priority, 999) FROM service_preferences sp
                  WHERE sp.service_name = s.name) as service_priority,
-               ts.track_id,
                t.isrc
         FROM track_sources ts
         JOIN services s ON s.id = ts.service_id

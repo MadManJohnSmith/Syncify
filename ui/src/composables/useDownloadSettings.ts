@@ -16,6 +16,7 @@ import {
     normalizeServiceQuality
 } from '@/api/settings'
 import { playerListOutputDevices, playerSetOutputDevice } from '@/api/player'
+import { formatActionError } from '@/composables/useActionError'
 import { useEventBus } from '@/composables/useEventBus'
 import type {
     QualityPreference,
@@ -765,7 +766,7 @@ async function refreshAudioOutputDevices() {
         if (state) applyAudioOutputState(state)
         return state
     } catch (e) {
-        outputDeviceError.value = e instanceof Error ? e.message : String(e)
+        outputDeviceError.value = formatActionError(e)
         console.error('Failed to refresh audio output devices:', e)
         throw e
     } finally {
@@ -785,7 +786,7 @@ async function setAudioOutputDevice(deviceId: string | null) {
         return updated
     } catch (e) {
         audioOutputState.selected_device_id = previous
-        outputDeviceError.value = e instanceof Error ? e.message : String(e)
+        outputDeviceError.value = formatActionError(e)
         console.error('Failed to switch audio output device:', e)
         throw e
     } finally {

@@ -115,7 +115,6 @@ impl HttpRetryPolicy {
     }
 
     /// Create a policy with custom config
-    #[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs`, `tests/layout_sidecars_test.rs`.
     pub fn with_config(config: RetryConfig) -> Self {
         Self { config }
     }
@@ -128,59 +127,24 @@ impl HttpRetryPolicy {
         )
     }
 
-    /// Helper to parse HTTP-date (IMF-fixdate / RFC 2822 / RFC 1123) without external crates
+    /// Helper to parse HTTP-date (IMF-fixdate / RFC 2822 / RFC 1123) via `chrono`
     fn parse_http_date_to_secs(date_str: &str) -> Option<i64> {
-        let parts: Vec<&str> = date_str.split_whitespace().collect();
-        let (day_str, month_str, year_str, time_str) = match parts.len() {
-            6 => (parts[1], parts[2], parts[3], parts[4]), // Sun, 06 Nov 1994 08:49:37 GMT
-            5 => (parts[0], parts[1], parts[2], parts[3]), // 06 Nov 1994 08:49:37 GMT
-            _ => return None,
-        };
-
-        let day: u32 = day_str.parse().ok()?;
-        let year: i32 = year_str.parse().ok()?;
-        let month = match month_str {
-            "Jan" => 1,
-            "Feb" => 2,
-            "Mar" => 3,
-            "Apr" => 4,
-            "May" => 5,
-            "Jun" => 6,
-            "Jul" => 7,
-            "Aug" => 8,
-            "Sep" => 9,
-            "Oct" => 10,
-            "Nov" => 11,
-            "Dec" => 12,
-            _ => return None,
-        };
-
-        let time_parts: Vec<&str> = time_str.split(':').collect();
-        if time_parts.len() != 3 {
-            return None;
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(date_str) {
+            return Some(dt.timestamp());
         }
-        let hour: u32 = time_parts[0].parse().ok()?;
-        let min: u32 = time_parts[1].parse().ok()?;
-        let sec: u32 = time_parts[2].parse().ok()?;
 
-        let mut days = 0i64;
-        for y in 1970..year {
-            let is_leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
-            days += if is_leap { 366 } else { 365 };
+        if let Ok(naive) =
+            chrono::NaiveDateTime::parse_from_str(date_str, "%a, %d %b %Y %H:%M:%S GMT")
+        {
+            return Some(naive.and_utc().timestamp());
         }
-        let is_current_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-        let days_in_months = if is_current_leap {
-            [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-        } else {
-            [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-        };
-        for m in 1..(month as usize) {
-            days += days_in_months[m - 1] as i64;
-        }
-        days += (day as i64) - 1;
 
-        let total_secs = days * 86400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64);
-        Some(total_secs)
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(date_str, "%d %b %Y %H:%M:%S GMT")
+        {
+            return Some(naive.and_utc().timestamp());
+        }
+
+        None
     }
 
     /// Parses a `Retry-After` header value into a `Duration`.
@@ -322,6 +286,131 @@ impl Default for HttpRetryPolicy {
     }
 }
 
+/// Formatting for permanent (non-transient) HTTP error responses returned by [`send_with_retry`].
+#[derive(Debug, Clone, Copy)]
+pub enum NonTransientErrorFormat<'a> {
+    /// `"{prefix} failed ({status}): {truncated_body}"` with body truncated to `max_bytes`.
+    FailedWithStatus { prefix: &'a str, max_bytes: usize },
+    /// `"{prefix} {status}: {body}"` without truncation.
+    ApiError { prefix: &'a str },
+}
+
+/// Options controlling rate-limiting, logging, and error formatting for [`send_with_retry`].
+#[derive(Debug, Clone, Copy)]
+pub struct ClientRetryOptions<'a> {
+    /// Registered profile key in `GLOBAL_RATE_LIMITER` (e.g. `"apple_music"`, `"tidal"`, `"qobuz"`).
+    pub service: &'a str,
+    /// Human-readable operation label used in retry warning logs.
+    pub operation: &'a str,
+    /// Prefix used when retries are exhausted: `"{error_prefix} failed after {max_attempts} attempts: {last_error}"`.
+    pub error_prefix: &'a str,
+    /// How permanent (non-transient) HTTP error responses are formatted.
+    pub non_transient_format: NonTransientErrorFormat<'a>,
+}
+
+/// UTF-8-safe truncation to at most `max_bytes` bytes.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Shared async retry loop for streaming service clients.
+///
+/// Acquires `GLOBAL_RATE_LIMITER` before each attempt, penalizes on transient
+/// rate-limit responses via `penalize_on_rate_limit`, retries transient HTTP
+/// statuses (`is_transient_status`) and transport failures up to
+/// `network_settings::max_attempts(3)` with `500 * (1 << attempt)` ms backoff
+/// scaled by `network_settings::delay`, and fails fast on permanent client errors.
+pub async fn send_with_retry<F, Fut>(
+    options: &ClientRetryOptions<'_>,
+    mut build_and_send: F,
+) -> Result<reqwest::Response, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+{
+    let max_attempts = crate::services::network_settings::max_attempts(3);
+    let mut last_error = String::new();
+
+    for attempt in 0..max_attempts {
+        crate::services::rate_limiter::GLOBAL_RATE_LIMITER
+            .acquire(options.service)
+            .await;
+
+        match build_and_send().await {
+            Ok(response) => {
+                let status = response.status();
+                if status.is_success() {
+                    return Ok(response);
+                } else if is_transient_status(status) {
+                    crate::services::rate_limiter::penalize_on_rate_limit(
+                        options.service,
+                        status,
+                        response.headers(),
+                    )
+                    .await;
+                    let text = response.text().await.unwrap_or_default();
+                    last_error = format!(
+                        "API error ({}): {}",
+                        status,
+                        truncate_utf8_bytes(&text, 100)
+                    );
+                    tracing::warn!(
+                        "{} attempt {} failed ({}), retrying...",
+                        options.operation,
+                        attempt + 1,
+                        status
+                    );
+                } else {
+                    let text = response.text().await.unwrap_or_default();
+                    let err = match options.non_transient_format {
+                        NonTransientErrorFormat::FailedWithStatus { prefix, max_bytes } => {
+                            format!(
+                                "{} failed ({}): {}",
+                                prefix,
+                                status,
+                                truncate_utf8_bytes(&text, max_bytes)
+                            )
+                        }
+                        NonTransientErrorFormat::ApiError { prefix } => {
+                            format!("{} {}: {}", prefix, status, text)
+                        }
+                    };
+                    return Err(err);
+                }
+            }
+            Err(e) => {
+                last_error = format!("Request failed: {}", e);
+                tracing::warn!(
+                    "{} attempt {} failed: {}, retrying...",
+                    options.operation,
+                    attempt + 1,
+                    e
+                );
+            }
+        }
+
+        if attempt + 1 < max_attempts {
+            let delay_ms = 500u64.saturating_mul(1u64 << attempt.min(62));
+            tokio::time::sleep(crate::services::network_settings::delay(
+                Duration::from_millis(delay_ms),
+            ))
+            .await;
+        }
+    }
+
+    Err(format!(
+        "{} failed after {} attempts: {}",
+        options.error_prefix, max_attempts, last_error
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +455,30 @@ mod tests {
 
         let delay = HttpRetryPolicy::parse_retry_after_header(date_str, now);
         assert_eq!(delay, Some(Duration::from_secs(30)));
+
+        // IMF-fixdate without weekday
+        let no_weekday = "06 Nov 1994 08:49:37 GMT";
+        assert_eq!(
+            HttpRetryPolicy::parse_retry_after_header(no_weekday, now),
+            Some(Duration::from_secs(30))
+        );
+
+        // Past HTTP-date clamps to 0s
+        let after = SystemTime::UNIX_EPOCH + Duration::from_secs((target_secs + 5) as u64);
+        assert_eq!(
+            HttpRetryPolicy::parse_retry_after_header(date_str, after),
+            Some(Duration::from_secs(0))
+        );
+
+        // Integer seconds and invalid values
+        assert_eq!(
+            HttpRetryPolicy::parse_retry_after_header(" 120 ", now),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            HttpRetryPolicy::parse_retry_after_header("not-a-date", now),
+            None
+        );
     }
 
     #[test]
@@ -474,5 +587,108 @@ mod tests {
         assert_eq!(b1, Duration::from_millis(200)); // 200ms
         assert_eq!(b2, Duration::from_millis(300)); // Capped at 300ms
         assert_eq!(b3, Duration::from_millis(300)); // Capped at 300ms
+    }
+
+    #[test]
+    fn test_truncate_utf8_bytes_respects_char_boundaries() {
+        assert_eq!(truncate_utf8_bytes("hello", 10), "hello");
+        assert_eq!(truncate_utf8_bytes("hello world", 5), "hello");
+        // "é" is 2 bytes in UTF-8; cutting at byte 2 must back off to byte 1.
+        assert_eq!(truncate_utf8_bytes("aé", 2), "a");
+        assert_eq!(truncate_utf8_bytes("aé", 3), "aé");
+    }
+
+    #[tokio::test]
+    async fn test_send_with_retry_recovers_from_transient_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        tokio::spawn(async move {
+            for i in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = if i == 0 {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{}/retry", addr);
+        let options = ClientRetryOptions {
+            service: "test_send_with_retry",
+            operation: "Test op",
+            error_prefix: "Test op",
+            non_transient_format: NonTransientErrorFormat::FailedWithStatus {
+                prefix: "Test op",
+                max_bytes: 200,
+            },
+        };
+
+        let resp = send_with_retry(&options, || client.get(&url).send())
+            .await
+            .expect("should recover on second attempt");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_send_with_retry_fails_fast_on_non_transient_status() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let body = "x".repeat(250);
+                let resp = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{}/auth", addr);
+        let options = ClientRetryOptions {
+            service: "test_send_with_retry_fast_fail",
+            operation: "Test op",
+            error_prefix: "Test op",
+            non_transient_format: NonTransientErrorFormat::FailedWithStatus {
+                prefix: "Test op",
+                max_bytes: 200,
+            },
+        };
+
+        let err = send_with_retry(&options, || client.get(&url).send())
+            .await
+            .expect_err("401 should fail fast");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(err.starts_with("Test op failed (401 Unauthorized): "));
+        assert_eq!(err.len(), "Test op failed (401 Unauthorized): ".len() + 200);
     }
 }

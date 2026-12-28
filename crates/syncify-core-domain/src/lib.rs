@@ -25,7 +25,6 @@ pub mod library_signals;
 pub mod manifest;
 pub mod metadata;
 pub mod operation_recovery;
-pub mod parity;
 pub mod process;
 pub mod quality;
 pub mod repair;
@@ -71,11 +70,6 @@ pub use metadata::{
 pub use operation_recovery::{
     OperationJournalEntry, OperationPhase, OperationRecoveryDetail, OperationStatus, OperationType,
     RecoveryAction, RecoveryAuditSummary,
-};
-pub use parity::{
-    build_parity_report, compare_snapshots, get_expected_intentional_difference_registry,
-    NormalizedOutputSnapshot, ParityCaseId, ParityClassification, ParityDifferenceRegistryItem,
-    ParityExecutionResult, ParityReport,
 };
 pub use process::{
     configure_hidden, join_stderr_drain, spawn_stderr_drain, StderrDrainReport,

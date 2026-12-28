@@ -236,7 +236,7 @@ static MB_RECORDING_DETAIL_CACHE: RwLock<Option<HashMap<String, MusicBrainzRecor
     RwLock::new(None);
 
 /// Clear MusicBrainz in-memory cache
-#[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn clear_musicbrainz_cache() {
     if let Ok(mut guard) = MB_QUERY_CACHE.write() {
         *guard = Some(HashMap::new());
@@ -247,7 +247,6 @@ pub fn clear_musicbrainz_cache() {
 }
 
 /// Set a cached entry in the MusicBrainz query cache
-#[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`.
 pub fn set_cached_musicbrainz_recording(key: &str, recording: Option<MusicBrainzRecording>) {
     if let Ok(mut guard) = MB_QUERY_CACHE.write() {
         let cache = guard.get_or_insert_with(HashMap::new);

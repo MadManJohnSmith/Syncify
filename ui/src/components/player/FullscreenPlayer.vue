@@ -384,7 +384,7 @@
                   <span class="text-ink-2">Label</span>
                   <span class="text-ink truncate">{{ metadata?.label || '—' }}</span>
                   <span class="text-ink-2">Duration</span>
-                  <span class="text-ink font-mono tabular-nums">{{ formatDurationLabel(metadata?.duration_ms ?? durationSec * 1000) }}</span>
+                  <span class="text-ink font-mono tabular-nums">{{ formatTrackDuration(metadata?.duration_ms ?? durationSec * 1000, { rounding: 'round' }) }}</span>
                   <span class="text-ink-2">Explicit</span>
                   <span class="text-ink">{{ metadata?.explicit === null || metadata?.explicit === undefined ? '—' : (metadata.explicit ? 'Yes' : 'No') }}</span>
                   <span class="text-ink-2">Added from</span>
@@ -433,9 +433,9 @@
                   <span class="text-ink-2">Sample rate</span>
                   <span :class="['font-mono', metadata?.sample_rate && metadata.sample_rate > 48000 ? 'text-quality-gold font-semibold' : 'text-ink']">{{ metadata?.sample_rate ? `${(metadata.sample_rate / 1000).toFixed(1)} kHz` : '—' }}</span>
                   <span class="text-ink-2">File size</span>
-                  <span class="text-ink font-mono">{{ formatFileSize(metadata?.file_size_bytes) }}</span>
+                  <span class="text-ink font-mono">{{ formatBytes(metadata?.file_size_bytes, { empty: '—', minUnit: 'KB', maxUnit: 'MB', decimals: { KB: 0, MB: 1 } }) }}</span>
                   <span class="text-ink-2">Downloaded at</span>
-                  <span class="text-ink font-mono">{{ formatTimestamp(metadata?.downloaded_at) }}</span>
+                  <span class="text-ink font-mono">{{ metadata?.downloaded_at ? (parseSqliteUtc(metadata.downloaded_at)?.toLocaleString() ?? metadata.downloaded_at) : '—' }}</span>
                   <span class="text-ink-2">Cover type</span>
                   <span class="text-ink font-mono">{{ coverKindLabel }}</span>
                 </div>
@@ -987,6 +987,8 @@ import { useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { usePlayer, projectMetadata, type PlayerTrack } from '../../composables/usePlayer'
 import { formatTrackDuration } from '../../utils/playerTrack'
+import { formatBytes } from '../../utils/downloadRow'
+import { parseSqliteUtc } from '../../utils/statusTelemetry'
 import { isSelectAllShortcut } from '../../utils/selectAllShortcut'
 import { useDensity } from '../../composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '../../design/system'
@@ -1475,31 +1477,6 @@ const fileTagEntries = computed<Array<{ key: string; value: string }>>(() => {
   }
   return entries
 })
-
-function formatDurationLabel(ms: number | null | undefined): string {
-  if (!ms || !Number.isFinite(ms) || ms <= 0) return '—'
-  const totalSec = Math.round(ms / 1000)
-  const h = Math.floor(totalSec / 3600)
-  const m = Math.floor((totalSec % 3600) / 60)
-  const s = totalSec % 60
-  return h > 0
-    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-    : `${m}:${String(s).padStart(2, '0')}`
-}
-
-function formatFileSize(bytes: number | null | undefined): string {
-  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '—'
-  const mb = bytes / (1024 * 1024)
-  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`
-}
-
-function formatTimestamp(value: string | null | undefined): string {
-  if (!value) return '—'
-  // SQLite CURRENT_TIMESTAMP is `YYYY-MM-DD HH:MM:SS` (UTC); Date parses it.
-  const date = new Date(value.includes('T') ? value : value.replace(' ', 'T') + 'Z')
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString()
-}
 
 function isVideoPath(path: string | null | undefined): boolean {
   return !!path && /\.(mp4|m4v|webm|mov)$/i.test(path)
