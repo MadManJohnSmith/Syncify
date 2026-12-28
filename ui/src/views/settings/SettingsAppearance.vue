@@ -117,6 +117,7 @@
             max="100"
             step="1"
             :value="tintPercent"
+            :aria-valuetext="formatPercentValuetext(tintPercent)"
             class="w-full mt-1 h-1 accent-accent cursor-pointer"
             aria-label="Chameleon tint intensity"
             @input="onTintInput"
@@ -244,6 +245,7 @@ import { computed } from 'vue'
 import { useTheme } from '@/composables/useTheme'
 import { useDensity } from '@/composables/useDensity'
 import { tintIntensity, setTintIntensity } from '@/composables/useTint'
+import { formatPercentValuetext } from '@/utils/sliderValuetext'
 
 const PALETTE_TOKENS = [
   '--bg-base',
