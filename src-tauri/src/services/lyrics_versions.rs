@@ -1035,3 +1035,93 @@ pub fn unified_distinct_tracks_sql(filter: &str) -> String {
         filter = filter
     )
 }
+
+/// Cobertura de letras agregada en una sola pasada sobre `lyrics_versions` y
+/// `lyrics`, agrupada por `track_id`.
+///
+/// Reúne en una única lectura las métricas que necesitan `get_lyrics_stats` y
+/// `get_dashboard_snapshot` (`snap_tracks_with_lyrics`), proyectando solo
+/// columnas enteras pequeñas en vez del blob `content` completo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRow)]
+pub struct UnifiedLyricsStats {
+    /// Pistas distintas con al menos una fila en `lyrics_versions` o `lyrics`.
+    pub with_lyrics: i64,
+    /// Pistas distintas cuyo mejor nivel normalizado es `syllable`, `word` o `line`.
+    pub synced_lyrics: i64,
+    /// Pistas distintas con al menos una fila con `embedded_in_file = 1`.
+    pub embedded_lyrics: i64,
+    /// Pistas cuyo mejor nivel es `syllable` (rango 0).
+    pub syllable_tracks: i64,
+    /// Pistas cuyo mejor nivel es `word` (rango 1).
+    pub word_tracks: i64,
+    /// Pistas cuyo mejor nivel es `line` (rango 2).
+    pub line_tracks: i64,
+    /// Pistas distintas con al menos una fila con `content IS NOT NULL AND content != ''`
+    /// (semántica de `library_snapshots.tracks_with_lyrics`).
+    pub with_non_empty_content: i64,
+}
+
+/// Consulta CTE de una sola pasada sobre `lyrics_versions UNION ALL lyrics`.
+///
+/// Proyecta únicamente `(track_id, sync_rank, is_embedded, has_content)` para
+/// evitar copiar el texto completo de `content` y metadatos innecesarios al
+/// árbol B temporal del `GROUP BY track_id`. Conserva las reglas de respaldo
+/// del almacén histórico `lyrics` (`lrc`/`ttml` → `line` solo cuando
+/// `sync_level` no es un valor reconocido).
+pub fn unified_lyrics_stats_sql() -> &'static str {
+    r#"
+WITH per_track AS (
+    SELECT
+        track_id,
+        MIN(sync_rank) AS best_rank,
+        MAX(is_embedded) AS has_embedded,
+        MAX(has_content) AS has_content
+    FROM (
+        SELECT
+            track_id,
+            CASE sync_level
+                WHEN 'syllable' THEN 0
+                WHEN 'word' THEN 1
+                WHEN 'line' THEN 2
+                ELSE 3
+            END AS sync_rank,
+            CASE WHEN embedded_in_file = 1 THEN 1 ELSE 0 END AS is_embedded,
+            CASE WHEN content IS NOT NULL AND content != '' THEN 1 ELSE 0 END AS has_content
+        FROM lyrics_versions
+        UNION ALL
+        SELECT
+            track_id,
+            CASE
+                WHEN LOWER(TRIM(sync_level)) = 'syllable' THEN 0
+                WHEN LOWER(TRIM(sync_level)) = 'word' THEN 1
+                WHEN LOWER(TRIM(sync_level)) = 'line' THEN 2
+                WHEN LOWER(TRIM(sync_level)) = 'none' THEN 3
+                WHEN LOWER(TRIM(format)) IN ('lrc', 'ttml') THEN 2
+                ELSE 3
+            END AS sync_rank,
+            CASE WHEN embedded_in_file = 1 THEN 1 ELSE 0 END AS is_embedded,
+            CASE WHEN content IS NOT NULL AND content != '' THEN 1 ELSE 0 END AS has_content
+        FROM lyrics
+        WHERE track_id IS NOT NULL
+    )
+    GROUP BY track_id
+)
+SELECT
+    COUNT(*) AS with_lyrics,
+    COALESCE(SUM(CASE WHEN best_rank < 3 THEN 1 ELSE 0 END), 0) AS synced_lyrics,
+    COALESCE(SUM(has_embedded), 0) AS embedded_lyrics,
+    COALESCE(SUM(CASE WHEN best_rank = 0 THEN 1 ELSE 0 END), 0) AS syllable_tracks,
+    COALESCE(SUM(CASE WHEN best_rank = 1 THEN 1 ELSE 0 END), 0) AS word_tracks,
+    COALESCE(SUM(CASE WHEN best_rank = 2 THEN 1 ELSE 0 END), 0) AS line_tracks,
+    COALESCE(SUM(has_content), 0) AS with_non_empty_content
+FROM per_track
+"#
+}
+
+/// Ejecuta la agregación en una sola pasada sobre `lyrics_versions` y `lyrics`.
+pub async fn fetch_unified_lyrics_stats(db: &SqlitePool) -> Result<UnifiedLyricsStats, String> {
+    sqlx::query_as::<_, UnifiedLyricsStats>(unified_lyrics_stats_sql())
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
