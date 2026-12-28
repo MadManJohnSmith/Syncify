@@ -194,6 +194,14 @@ export async function fetchMissingLyrics(limit?: number): Promise<BatchLyricsRes
     return normalizeBatchResult(await invokeCommand<unknown>('fetch_missing_lyrics', { limit }));
 }
 
+/**
+ * Return all live track IDs missing active lyrics in a single query.
+ */
+export async function getMissingLyricsTrackIds(): Promise<number[]> {
+    const raw = await invokeCommand<unknown>('get_missing_lyrics_track_ids');
+    return asArray<number>(raw).filter((id): id is number => typeof id === 'number' && Number.isFinite(id));
+}
+
 // ==============================================
 // LYRICS MANAGEMENT
 // ==============================================

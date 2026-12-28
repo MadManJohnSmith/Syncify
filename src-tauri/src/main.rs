@@ -1265,6 +1265,8 @@ fn main() {
             // L08 (#105): pestaña de artistas y detalle paginado de pistas.
             commands::query_library_artists,
             commands::query_library_artist_tracks,
+            commands::get_artist_track_ids,
+            commands::get_artist_queue_tracks,
             // L05 (#102): vista previa y runner de acciones por lotes.
             commands::preview_library_action,
             commands::run_library_action,
@@ -1286,6 +1288,7 @@ fn main() {
             commands::delete_playlist,
             commands::remove_from_playlist,
             commands::reorder_playlist_tracks,
+            commands::move_playlist_track,
             commands::clone_playlist,
             commands::merge_playlists,
             commands::split_playlist,
@@ -1301,7 +1304,9 @@ fn main() {
             commands::toggle_favorite,
             commands::set_track_favorite,
             commands::get_favorite_tracks,
+            commands::get_favorite_track_ids,
             commands::get_favorites_tracks,
+            commands::get_favorite_queue_tracks,
             commands::get_favorites_albums,
             commands::get_favorites_artists,
             commands::sync_favorites,
@@ -1470,6 +1475,7 @@ fn main() {
             commands::batch_fetch_lyrics_with_progress,
             commands::cancel_batch_fetch_lyrics,
             commands::fetch_missing_lyrics,
+            commands::get_missing_lyrics_track_ids,
             commands::embed_lyrics,
             commands::batch_embed_lyrics,
             // S202: karaoke refetch + animated covers
@@ -1550,6 +1556,8 @@ fn main() {
             commands::batch_enrich_metadata,
             // Playlist Commands
             commands::get_playlist_tracks,
+            commands::get_playlist_missing_download_track_ids,
+            commands::get_playlist_queue_tracks,
             commands::fetch_remote_playlist_tracks,
             commands::export_playlist,
             commands::match_playlist_to_service,

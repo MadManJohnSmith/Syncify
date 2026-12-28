@@ -42,7 +42,7 @@ import { ICONS } from '@/design/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getFavoritesTracks, getAlbum, syncFavorites } from '@/api/library'
-import { getFavoritesCounts, type FavoriteKind, type FavoritesCounts } from '@/api/favorites'
+import { getFavoriteQueueTracks, getFavoritesCounts, type FavoriteKind, type FavoritesCounts } from '@/api/favorites'
 import { favoriteMark, favoriteState, seedFavorites } from '@/composables/favoriteState'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import FavoriteButton from '@/components/FavoriteButton.vue'
@@ -73,7 +73,6 @@ import { getScrollPosition, saveScrollPosition } from '@/utils/scrollMemory'
 defineOptions({ name: 'FavoritesView' })
 
 const PAGE_SIZE = 100
-const PLAY_ALL_MAX_EXTRA = 50 * PAGE_SIZE
 const TRACK_VIRTUAL_OVERSCAN = 8
 const COLLECTION_VIRTUAL_OVERSCAN = 4
 const GRID_MIN_CARD_PX = 210
@@ -512,39 +511,22 @@ async function playTrack(track: FavoriteTrackItem): Promise<void> {
 }
 
 /**
- * L-86: Play all / Shuffle con todos los favoritos del filtro, no solo la
- * primera página: las páginas restantes se leen en un búfer local sin mutar
- * la lista montada en el DOM (hasta PLAY_ALL_MAX_EXTRA pistas adicionales).
+ * L-86: Play all / Shuffle con todos los favoritos del filtro en una sola
+ * consulta ligera (sin bucle de páginas ni mutar la lista montada en el DOM).
  */
 const playingAllTracks = ref(false)
 async function playAllTracks(shuffle: boolean): Promise<void> {
   if (playingAllTracks.value) return
   playingAllTracks.value = true
   try {
-    const collected: FavoriteTrackItem[] = [...visibleTracks.value]
-    const seen = new Set<number>(collected.map((t) => t.id))
-    let hasMore = tracksMayHaveMore.value && !tracksError.value
-    let offset = collected.length
-    let fetchedExtra = 0
-    const svc = serviceArg()
-    const query = searchArg()
-    const sort = sortArg()
-
-    while (hasMore && fetchedExtra < PLAY_ALL_MAX_EXTRA) {
-      const limit = Math.min(MAX_PAGE, PLAY_ALL_MAX_EXTRA - fetchedExtra)
-      const page = (await getFavoritesTracks(svc, offset, limit, query, sort)) ?? []
-      for (const track of page) {
-        if (favoriteState('track', track.id) !== false && !seen.has(track.id)) {
-          seen.add(track.id)
-          collected.push(track)
-        }
-      }
-      offset += page.length
-      fetchedExtra += page.length
-      hasMore = page.length === limit
-    }
-
-    const rows = collected.map(toTrackPlayerTrack)
+    const queueRows = await getFavoriteQueueTracks(serviceArg(), searchArg(), sortArg())
+    const rows = queueRows
+      .filter((track) => favoriteState('track', track.id) !== false)
+      .map((track) => buildPlayerTrack({
+        ...track,
+        title: track.title || 'Untitled track',
+        artist_name: track.artist_name || 'Unknown Artist',
+      }))
     if (rows.length === 0) return
     if (shuffle) {
       for (let i = rows.length - 1; i > 0; i--) {
