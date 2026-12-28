@@ -3414,7 +3414,7 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
     )
     showDownloadModal.value = false
   } catch (error: unknown) {
-    toast.error(`Could not export ${format.toUpperCase()}`, error instanceof Error ? error.message : String(error ?? ''))
+    toast.error(`Could not export ${format.toUpperCase()}`, formatActionError(error))
   } finally {
     isExportingFile.value = false
   }
@@ -3711,15 +3711,22 @@ function openMergeModal(playlist: Playlist | null) {
 async function submitMergePlaylists() {
   const anchor = mergeAnchorPlaylist.value
   if (!anchor || isMergingPlaylists.value || !canSubmitMerge.value) return
-  if (mergeMode.value === 'append' && !(await ensureConflictModeBeforeEdit(anchor))) return
+  const mode = mergeMode.value
+  const sourcePlaylistIds = [...mergeSourceIds.value]
+  const newName = mergeNewName.value.trim() || null
+  const deduplicate = mergeDeduplicate.value
   isMergingPlaylists.value = true
   try {
+    if (mode === 'append') {
+      const approved = await ensureConflictModeBeforeEdit(anchor)
+      if (!approved || !showMergeModal.value || mergeAnchorPlaylist.value?.id !== anchor.id) return
+    }
     const result = await playlistsApi.mergePlaylists({
-      mode: mergeMode.value,
-      sourcePlaylistIds: mergeSourceIds.value,
-      targetPlaylistId: mergeMode.value === 'append' ? anchor.id : null,
-      newName: mergeMode.value === 'join' ? mergeNewName.value.trim() || null : null,
-      deduplicate: mergeDeduplicate.value,
+      mode,
+      sourcePlaylistIds,
+      targetPlaylistId: mode === 'append' ? anchor.id : null,
+      newName: mode === 'join' ? newName : null,
+      deduplicate,
     })
     showMergeModal.value = false
     await loadPlaylists()
@@ -3731,7 +3738,7 @@ async function submitMergePlaylists() {
     }
     const skippedNote = result.duplicatesSkipped > 0 ? ` (${result.duplicatesSkipped} duplicates skipped)` : ''
     toast.success(
-      mergeMode.value === 'append'
+      mode === 'append'
         ? `Added ${result.addedCount} tracks to “${result.name}”${skippedNote}`
         : `Created “${result.name}” with ${result.trackCount} tracks${skippedNote}`,
     )
@@ -3834,15 +3841,15 @@ async function cloneTargetPlaylist(playlist: Playlist | null) {
 async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
   const playlist = selectedPlaylist.value
   if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
-  if (!(await ensureConflictModeBeforeEdit(playlist))) return
-  let direction: PlaylistTrackSortDirection = 'asc'
-  if (sortBy !== 'shuffle') {
-    if (activeTrackSort.value?.by === sortBy && activeTrackSort.value.direction === 'asc') {
-      direction = 'desc'
-    }
-  }
   isSortingPlaylist.value = true
   try {
+    if (!(await ensureConflictModeBeforeEdit(playlist))) return
+    let direction: PlaylistTrackSortDirection = 'asc'
+    if (sortBy !== 'shuffle') {
+      if (activeTrackSort.value?.by === sortBy && activeTrackSort.value.direction === 'asc') {
+        direction = 'desc'
+      }
+    }
     await playlistsApi.sortPlaylistTracks(playlist.id, sortBy, direction)
     activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
     await selectPlaylist(playlist)

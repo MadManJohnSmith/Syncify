@@ -634,6 +634,7 @@ pub async fn flush_scrobble_queue_with_endpoints(
     listenbrainz_base_url: Option<&str>,
 ) -> Result<FlushReport, String> {
     let config = load_scrobble_config(db).await?;
+    let flush_started = std::time::Instant::now();
     let mut report = FlushReport::default();
 
     if config.lastfm_ready() && !config.lastfm_auth_paused {
@@ -647,7 +648,7 @@ pub async fn flush_scrobble_queue_with_endpoints(
             if let Some(base) = lastfm_base_url {
                 client = client.with_base_url(base);
             }
-            flush_lastfm_queue(db, &client, &config, now_ts, &mut report).await?;
+            flush_lastfm_queue(db, &client, &config, now_ts, flush_started, &mut report).await?;
         }
     }
 
@@ -657,7 +658,8 @@ pub async fn flush_scrobble_queue_with_endpoints(
             if let Some(base) = listenbrainz_base_url {
                 client = client.with_base_url(base);
             }
-            flush_listenbrainz_queue(db, &client, &config, now_ts, &mut report).await?;
+            flush_listenbrainz_queue(db, &client, &config, now_ts, flush_started, &mut report)
+                .await?;
         }
     }
 
@@ -745,6 +747,7 @@ async fn flush_lastfm_queue(
     client: &LastFmClient,
     initial_config: &ScrobbleConfig,
     now_ts: i64,
+    flush_started: std::time::Instant,
     report: &mut FlushReport,
 ) -> Result<(), String> {
     let mut first_batch = true;
@@ -791,7 +794,8 @@ async fn flush_lastfm_queue(
                 break;
             }
             Err(err @ LastFmError::Retryable(_)) | Err(err @ LastFmError::AuthError { .. }) => {
-                defer_queue_rows(db, &batch, now_ts, &err.to_string()).await?;
+                let failed_at = now_ts + flush_started.elapsed().as_secs() as i64;
+                defer_queue_rows(db, &batch, failed_at, &err.to_string()).await?;
                 report.lastfm_deferred += batch.len();
                 break;
             }
@@ -810,6 +814,7 @@ async fn flush_listenbrainz_queue(
     client: &ListenBrainzClient,
     initial_config: &ScrobbleConfig,
     now_ts: i64,
+    flush_started: std::time::Instant,
     report: &mut FlushReport,
 ) -> Result<(), String> {
     let mut first_batch = true;
@@ -868,7 +873,8 @@ async fn flush_listenbrainz_queue(
                 break;
             }
             Err(err @ ListenBrainzError::Retryable(_)) => {
-                defer_queue_rows(db, &batch, now_ts, &err.to_string()).await?;
+                let failed_at = now_ts + flush_started.elapsed().as_secs() as i64;
+                defer_queue_rows(db, &batch, failed_at, &err.to_string()).await?;
                 report.listenbrainz_deferred += batch.len();
                 break;
             }
