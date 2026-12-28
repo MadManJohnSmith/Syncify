@@ -436,6 +436,69 @@ pub struct TidalSearchTracks {
     pub total: i32,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct TidalAlbumSearchItems {
+    #[serde(default)]
+    items: Vec<TidalAlbum>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TidalAlbumSearchResponse {
+    #[serde(default)]
+    albums: Option<TidalAlbumSearchItems>,
+    #[serde(default)]
+    items: Option<Vec<TidalAlbum>>,
+}
+
+impl TidalAlbumSearchResponse {
+    fn into_items(self) -> Vec<TidalAlbum> {
+        match self.albums {
+            Some(albums) if !albums.items.is_empty() => albums.items,
+            _ => self.items.unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TidalArtistSearchItems {
+    #[serde(default)]
+    items: Vec<TidalArtist>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TidalArtistSearchResponse {
+    #[serde(default)]
+    artists: Option<TidalArtistSearchItems>,
+    #[serde(default)]
+    items: Option<Vec<TidalArtist>>,
+}
+
+impl TidalArtistSearchResponse {
+    fn into_items(self) -> Vec<TidalArtist> {
+        match self.artists {
+            Some(artists) if !artists.items.is_empty() => artists.items,
+            _ => self.items.unwrap_or_default(),
+        }
+    }
+}
+
+/// Album candidate returned by Tidal catalogue search (`/search/albums`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TidalAlbumSearchResult {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub upc: Option<String>,
+    pub total_tracks: Option<i32>,
+}
+
+/// Artist candidate returned by Tidal catalogue search (`/search/artists`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TidalArtistSearchResult {
+    pub id: String,
+    pub name: String,
+}
+
 /// Simplified search result for migration matching
 #[derive(Debug, Clone, Serialize)]
 pub struct TidalSearchResult {
@@ -2847,6 +2910,86 @@ impl TidalClient {
             .await
     }
 
+    /// Search the Tidal catalogue for albums (`/search/albums`).
+    pub async fn search_albums(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<Vec<TidalAlbumSearchResult>, String> {
+        let url = format!("{}/search/albums", self.base_url);
+        let limit_str = limit.to_string();
+        let response = self
+            .send_get_with_429_retry(
+                "album search",
+                &url,
+                &[
+                    ("query", query),
+                    ("limit", limit_str.as_str()),
+                    ("countryCode", self.country_code.as_str()),
+                ],
+            )
+            .await?;
+
+        let parsed: TidalAlbumSearchResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse Tidal album search response: {}", e))?;
+
+        Ok(parsed
+            .into_items()
+            .into_iter()
+            .map(|album| {
+                let artist = album.release_artist().unwrap_or_default();
+                let upc = album
+                    .upc
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty());
+                TidalAlbumSearchResult {
+                    id: album.tidal_id.to_string(),
+                    title: album.title,
+                    artist,
+                    upc,
+                    total_tracks: album.total_tracks,
+                }
+            })
+            .collect())
+    }
+
+    /// Search the Tidal catalogue for artists (`/search/artists`).
+    pub async fn search_artists(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<Vec<TidalArtistSearchResult>, String> {
+        let url = format!("{}/search/artists", self.base_url);
+        let limit_str = limit.to_string();
+        let response = self
+            .send_get_with_429_retry(
+                "artist search",
+                &url,
+                &[
+                    ("query", query),
+                    ("limit", limit_str.as_str()),
+                    ("countryCode", self.country_code.as_str()),
+                ],
+            )
+            .await?;
+
+        let parsed: TidalArtistSearchResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse Tidal artist search response: {}", e))?;
+
+        Ok(parsed
+            .into_items()
+            .into_iter()
+            .map(|artist| TidalArtistSearchResult {
+                id: artist.id.to_string(),
+                name: artist.name,
+            })
+            .collect())
+    }
+
     /// Pistas del catálogo con este ISRC: `GET /v1/tracks?isrc=…`.
     ///
     /// Es el filtro del catálogo, no la búsqueda de texto: la búsqueda libre no
@@ -3760,5 +3903,111 @@ mod search_response_shape_tests {
         let parsed: TidalSearchResponse = serde_json::from_value(body).unwrap();
         let ids: Vec<i64> = parsed.into_items().iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![490308791, 178244753]);
+    }
+
+    #[tokio::test]
+    async fn search_albums_and_artists_parse_candidates_and_retry_429() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let album_calls = Arc::new(AtomicUsize::new(0));
+        let album_calls_server = Arc::clone(&album_calls);
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let album_calls_req = Arc::clone(&album_calls_server);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = raw
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+
+                    let (status_line, extra_headers, body) = if target.starts_with("/search/albums")
+                    {
+                        let attempt = album_calls_req.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            (
+                                "HTTP/1.1 429 Too Many Requests",
+                                "Retry-After: 0\r\n",
+                                r#"{"userMessage":"Too Many Requests"}"#.to_string(),
+                            )
+                        } else {
+                            (
+                                "HTTP/1.1 200 OK",
+                                "",
+                                serde_json::json!({
+                                    "items": [{
+                                        "id": 99123,
+                                        "title": "Discovery (Remastered)",
+                                        "numberOfTracks": 14,
+                                        "upc": "0724384960650",
+                                        "artist": {"id": 501, "name": "Daft Punk"}
+                                    }]
+                                })
+                                .to_string(),
+                            )
+                        }
+                    } else if target.starts_with("/search/artists") {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "",
+                            serde_json::json!({
+                                "artists": {
+                                    "items": [
+                                        {"id": 501, "name": "Daft Punk"}
+                                    ]
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        ("HTTP/1.1 404 Not Found", "", "{}".to_string())
+                    };
+
+                    let response = format!(
+                        "{status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = super::TidalClient::new("test-token".to_string())
+            .with_user("1".to_string(), "US".to_string())
+            .with_base_url(base);
+
+        let albums = client
+            .search_albums("Daft Punk Discovery", 10)
+            .await
+            .unwrap();
+        assert_eq!(album_calls.load(Ordering::SeqCst), 2, "retried once on 429");
+        assert_eq!(
+            albums,
+            vec![super::TidalAlbumSearchResult {
+                id: "99123".to_string(),
+                title: "Discovery (Remastered)".to_string(),
+                artist: "Daft Punk".to_string(),
+                upc: Some("0724384960650".to_string()),
+                total_tracks: Some(14),
+            }]
+        );
+
+        let artists = client.search_artists("Daft Punk", 10).await.unwrap();
+        assert_eq!(
+            artists,
+            vec![super::TidalArtistSearchResult {
+                id: "501".to_string(),
+                name: "Daft Punk".to_string(),
+            }]
+        );
     }
 }

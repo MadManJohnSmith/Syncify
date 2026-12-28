@@ -77,8 +77,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     group: 'media',
     name: 'Audio Processing',
     icon: ICONS.settings.processing,
-    desc: 'Normalization and transcoding',
-    keywords: ['replaygain', 'normalization', 'transcoding', 'ffmpeg', 'dsp'],
+    desc: 'Output device, normalization, EQ and crossfade',
+    keywords: ['output device', 'audio device', 'dac', 'speakers', 'headphones', 'sink', 'replaygain', 'normalization', 'transcoding', 'ffmpeg', 'dsp', 'equalizer', 'crossfade'],
   },
   {
     id: 'folders',

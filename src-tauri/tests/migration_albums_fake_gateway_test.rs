@@ -111,6 +111,8 @@ fn album(external_id: &str, title: &str) -> MigrationSourceAlbum {
         external_id: external_id.to_string(),
         title: title.to_string(),
         artist: "Fixture Artist".to_string(),
+        upc: None,
+        total_tracks: None,
     }
 }
 
@@ -539,44 +541,56 @@ async fn test_collections_gating_refuses_undeclared_or_unknown_requests() {
     assert_eq!(jobs, 0, "no gating refusal leaves a job row behind");
 }
 
-/// Una petición `collections: ["playlists"]` a solas se rechaza antes de
-/// existir el job: el espejo de listas se alimenta de los ítems de pista
-/// transferidos por el propio job, así que sin la lectura de favoritos de
-/// pistas no hay nada que leer ni que espejar y el job cerraría como
-/// "completed" vacío (antes de M01 ese mismo clic migraba los favoritos, así
-/// que la ruta visible no puede quedarse en un éxito hueco). El invariante
-/// vive en el servidor para cubrir también una UI obsoleta que no lo calcule.
+/// Standalone `playlists` requests are allowed without `tracks` for
+/// destinations that declare `Playlists` (Qobuz, Tidal, Spotify) and never
+/// write track favorites; Phase 2 destinations (Deezer, SoundCloud, Apple Music)
+/// are still refused before any job row is created.
 #[tokio::test]
-async fn test_playlists_collection_alone_is_refused_before_the_job_exists() {
+async fn test_playlists_collection_alone_is_allowed_for_supported_destinations_and_refused_for_phase2(
+) {
     let pool = setup_test_db().await;
     let account = seed_albums_fixture(&pool).await;
     let app = test_app(pool.clone());
 
-    // Qobuz declara Playlists, así que la petición pasa el gating de matriz y
-    // llega al invariante de combinación: el rechazo es por la combinación,
-    // no por capacidad.
-    let result = start_albums_job(
-        &app,
-        "qobuz",
-        Some(account),
-        None,
-        vec!["playlists"],
-        albums_options(),
-    )
-    .await;
-    let error = result.expect_err("playlists alone must not start a job");
-    assert!(
-        error.contains("cannot run on its own") && error.contains("'tracks'"),
-        "the refusal names the missing collection, got: {error}"
-    );
+    for phase2 in ["deezer", "soundcloud", "apple_music"] {
+        let mut opts = albums_options();
+        opts.create_playlists = true;
+        let error = start_albums_job(&app, phase2, None, None, vec!["playlists"], opts)
+            .await
+            .expect_err(&format!(
+                "{phase2} must reject standalone playlists before Phase 2"
+            ));
+        assert!(
+            error.contains("does not support") && error.contains("playlists"),
+            "unexpected refusal for {phase2}: {error}"
+        );
+    }
 
-    let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM migration_jobs")
+    let jobs_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM migration_jobs")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(
-        jobs, 0,
-        "the refusal happens before the job row, so nothing can close empty"
+        jobs_before, 0,
+        "refused Phase 2 destinations leave no job rows"
+    );
+
+    let mut opts = albums_options();
+    opts.create_playlists = true;
+    let job_id = start_albums_job(&app, "qobuz", Some(account), None, vec!["playlists"], opts)
+        .await
+        .expect("qobuz must accept standalone playlists without tracks");
+
+    let track_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND kind = 'track'",
+    )
+    .bind(&job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        track_items, 0,
+        "standalone playlist job must not create or transfer track favorite items"
     );
 }
 

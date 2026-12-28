@@ -361,6 +361,8 @@ pub struct QobuzAlbum {
     pub release_type: Option<String>,
     #[serde(default, deserialize_with = "deserialize_tracks_container")]
     pub tracks: Option<QobuzTracksContainer>,
+    #[serde(default)]
+    pub tracks_count: Option<i32>,
     // FIX 2026-08-25 (matriz de metadatos): la API de Qobuz trae el género del
     // álbum; antes ni se deserializaba y `tracks.genre` quedaba NULL al 100%.
     #[serde(default)]

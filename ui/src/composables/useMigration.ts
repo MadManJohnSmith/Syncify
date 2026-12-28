@@ -32,6 +32,7 @@ import type {
     MigrationJob,
     MigrationItem,
     MigrationTemplate,
+    MigrationTemplateScheduleInput,
     MigrationOptions,
     MigrationPreviewProgress,
     MigrationPreviewResult,
@@ -399,10 +400,11 @@ export function useMigration() {
         description: string | null,
         sourceService: string,
         destinationService: string,
-        options: MigrationOptions = defaultOptions
+        options: MigrationOptions = defaultOptions,
+        schedule?: MigrationTemplateScheduleInput
     ): Promise<boolean> {
         try {
-            await saveMigrationTemplate(name, description, sourceService, destinationService, options);
+            await saveMigrationTemplate(name, description, sourceService, destinationService, options, schedule);
             await loadTemplates();
             return true;
         } catch (e) {

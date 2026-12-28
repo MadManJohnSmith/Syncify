@@ -178,6 +178,27 @@ export interface PlayerEqSettings {
     bands: PlayerEqBand[];
 }
 
+/**
+ * Available OS audio output device reported by `player_list_output_devices`.
+ */
+export interface AudioOutputDevice {
+    id: string;
+    name: string;
+    is_default: boolean;
+}
+
+/**
+ * Complete output device selection and active sink status from the native player.
+ */
+export interface AudioOutputDevicesState {
+    devices: AudioOutputDevice[];
+    selected_device_id: string | null;
+    active_device_id: string | null;
+    active_device_name: string | null;
+    using_default: boolean;
+    fallback_reason: string | null;
+}
+
 // ==============================================
 // SPRINT 5: ADVANCED SETTINGS & POLISH
 // ==============================================

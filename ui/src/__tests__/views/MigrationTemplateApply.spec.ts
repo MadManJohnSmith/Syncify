@@ -68,4 +68,64 @@ describe('aplicar un preset de Migrate', () => {
     expect(toastMocks.warning).toHaveBeenCalledTimes(1)
     expect(String(toastMocks.warning.mock.calls[0][1])).toMatch(/Qobuz account is no longer connected/)
   })
+
+  it('muestra la insignia de cadencia y guarda la programación recurrente al editar un preset', async () => {
+    const savedCalls: Array<{ cmd: string; args: Record<string, unknown> }> = []
+    const scheduledTemplate = {
+      ...template(2),
+      schedule_enabled: true,
+      schedule_interval_hours: 168,
+      source_account_id: 1,
+      destination_account_id: 2,
+      playlist_ids: JSON.stringify(['pl-1']),
+    }
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_accounts') return accounts
+      if (cmd === 'get_migration_destinations') return ['qobuz']
+      if (cmd === 'get_migration_capabilities') return []
+      if (cmd === 'get_migration_templates') return [scheduledTemplate]
+      if (cmd === 'save_migration_template') {
+        savedCalls.push({ cmd, args: (args ?? {}) as Record<string, unknown> })
+        return 7
+      }
+      return []
+    })
+
+    const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
+    await flushPromises()
+
+    const badge = wrapper.find('[data-testid="template-schedule-badge"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toMatch(/Weekly sync/)
+
+    // Edit opens the modal prefilled with the saved weekly schedule
+    const editBtn = wrapper.findAll('.template-item button')[0]
+    await editBtn.trigger('click')
+    await flushPromises()
+
+    const toggle = wrapper.find('[data-testid="template-schedule-enabled"]')
+    expect((toggle.element as HTMLInputElement).checked).toBe(true)
+    const cadence = wrapper.find('[data-testid="template-schedule-cadence"]')
+    expect((cadence.element as HTMLSelectElement).value).toBe('weekly')
+
+    // Switch to custom 12h cadence and save
+    await cadence.setValue('custom')
+    await flushPromises()
+    const customHours = wrapper.find('[data-testid="template-schedule-custom-hours"]')
+    await customHours.setValue('12')
+    await flushPromises()
+
+    const saveBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Save Preset')
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(savedCalls).toHaveLength(1)
+    expect(savedCalls[0].args.scheduleEnabled).toBe(true)
+    expect(savedCalls[0].args.scheduleIntervalHours).toBe(12)
+    expect(savedCalls[0].args.sourceAccountId).toBe(1)
+    expect(savedCalls[0].args.destinationAccountId).toBe(2)
+    expect(savedCalls[0].args.playlistIds).toEqual(['pl-1'])
+  })
 })

@@ -788,4 +788,81 @@ describe('PlaylistView smart playlist builder (#430)', () => {
 
         wrapper.unmount();
     });
+
+    it('exports portable CSV, JSON, and TXT playlists and ignores cancelled save dialogs', async () => {
+        const invokeCalls: { cmd: string; args: unknown }[] = [];
+        const playlists = [{ id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 }];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        let saveResponse: { path: string; grantToken: string } | null = {
+            path: '/tmp/Chill Vibes.csv',
+            grantToken: 'grant-csv-1',
+        };
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_playlists') return playlists;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'pick_save_file_path') return saveResponse;
+            if (cmd === 'export_playlist_file') {
+                const rec = (args ?? {}) as Record<string, unknown>;
+                const filePath = String(rec.filePath ?? '');
+                return {
+                    playlist_id: Number(rec.playlistId ?? 1),
+                    playlist_name: 'Chill Vibes',
+                    format: filePath.split('.').pop() ?? 'csv',
+                    track_count: 2,
+                    file_path: filePath,
+                    bytes_written: 128,
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const playlistItem = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        expect(playlistItem).toBeDefined();
+        await playlistItem!.trigger('click');
+        await flushPromises();
+        const openBtn = wrapper.findAll('button').find((b) => b.text().includes('Download Playlist'));
+        expect(openBtn).toBeDefined();
+        await openBtn!.trigger('click');
+        await flushPromises();
+
+        const csvBtn = document.body.querySelector('[data-testid="export-playlist-csv"]') as HTMLButtonElement | null;
+        const jsonBtn = document.body.querySelector('[data-testid="export-playlist-json"]') as HTMLButtonElement | null;
+        const txtBtn = document.body.querySelector('[data-testid="export-playlist-txt"]') as HTMLButtonElement | null;
+        expect(csvBtn).not.toBeNull();
+        expect(jsonBtn).not.toBeNull();
+        expect(txtBtn).not.toBeNull();
+
+        csvBtn!.click();
+        await flushPromises();
+
+        const exportCall = invokeCalls.find(c => c.cmd === 'export_playlist_file');
+        expect(exportCall?.args).toEqual({
+            playlistId: 1,
+            filePath: '/tmp/Chill Vibes.csv',
+            grantToken: 'grant-csv-1',
+        });
+
+        // Re-open modal and cancel save dialog -> export_playlist_file must not be called again.
+        await openBtn!.trigger('click');
+        await flushPromises();
+
+        saveResponse = null;
+        const jsonBtn2 = document.body.querySelector('[data-testid="export-playlist-json"]') as HTMLButtonElement | null;
+        jsonBtn2!.click();
+        await flushPromises();
+
+        expect(invokeCalls.filter(c => c.cmd === 'export_playlist_file')).toHaveLength(1);
+    });
 });

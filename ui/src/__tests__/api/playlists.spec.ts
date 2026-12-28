@@ -28,7 +28,13 @@ import {
     refreshPlaylist,
     getPlaylistDuplicates,
     resolvePlaylistDuplicate,
+    clonePlaylist,
+    mergePlaylists,
+    splitPlaylist,
+    sortPlaylistTracks,
+    playlistsApi,
 } from '@/api/playlists';
+import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation';
 import { mockInvoke, resetMocks } from '../setup';
 
 describe('playlists_handles_missing_fields_test', () => {
@@ -229,5 +235,150 @@ describe('playlist_push_api_test (#422, #888)', () => {
             last_sent_at: null,
             last_error: null,
         }]);
+    });
+});
+
+describe('playlist manipulation tools (clone, merge, split, sort)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('clonePlaylist invokes clone_playlist with payload and invalidates playlist cache', async () => {
+        const calls: Array<{ cmd: string; args: unknown }> = [];
+        const invalidated: string[] = [];
+        const stop = onLibraryPagesInvalidated((reason) => invalidated.push(reason));
+        try {
+            mockInvoke((cmd, args) => {
+                calls.push({ cmd, args });
+                return { playlistId: 42, name: 'Roadtrip (Copy)', trackCount: 12 };
+            });
+
+            const res = await clonePlaylist(7, 'Roadtrip (Copy)');
+            expect(res).toEqual({ playlistId: 42, name: 'Roadtrip (Copy)', trackCount: 12 });
+            expect(calls).toEqual([
+                { cmd: 'clone_playlist', args: { playlistId: 7, newName: 'Roadtrip (Copy)' } },
+            ]);
+            expect(invalidated).toEqual(['playlist']);
+            expect(playlistsApi.clonePlaylist).toBe(clonePlaylist);
+        } finally {
+            stop();
+        }
+    });
+
+    it('mergePlaylists invokes merge_playlists for append and join and invalidates playlist cache', async () => {
+        const calls: Array<{ cmd: string; args: unknown }> = [];
+        const invalidated: string[] = [];
+        const stop = onLibraryPagesInvalidated((reason) => invalidated.push(reason));
+        try {
+            mockInvoke((cmd, args) => {
+                calls.push({ cmd, args });
+                return {
+                    playlistId: 99,
+                    name: 'Combined',
+                    trackCount: 15,
+                    addedCount: 15,
+                    duplicatesSkipped: 2,
+                };
+            });
+
+            const res = await mergePlaylists({
+                mode: 'join',
+                sourcePlaylistIds: [1, 2],
+                newName: 'Combined',
+                deduplicate: true,
+            });
+            expect(res).toEqual({
+                playlistId: 99,
+                name: 'Combined',
+                trackCount: 15,
+                addedCount: 15,
+                duplicatesSkipped: 2,
+            });
+            expect(calls).toEqual([
+                {
+                    cmd: 'merge_playlists',
+                    args: {
+                        mode: 'join',
+                        sourcePlaylistIds: [1, 2],
+                        targetPlaylistId: null,
+                        newName: 'Combined',
+                        deduplicate: true,
+                    },
+                },
+            ]);
+            expect(invalidated).toEqual(['playlist']);
+            expect(playlistsApi.mergePlaylists).toBe(mergePlaylists);
+        } finally {
+            stop();
+        }
+    });
+
+    it('splitPlaylist invokes split_playlist with mode and value and invalidates playlist cache', async () => {
+        const calls: Array<{ cmd: string; args: unknown }> = [];
+        const invalidated: string[] = [];
+        const stop = onLibraryPagesInvalidated((reason) => invalidated.push(reason));
+        try {
+            mockInvoke((cmd, args) => {
+                calls.push({ cmd, args });
+                return {
+                    parts: [
+                        { playlistId: 101, name: 'Set (Part 1/2)', trackCount: 10 },
+                        { playlistId: 102, name: 'Set (Part 2/2)', trackCount: 10 },
+                    ],
+                };
+            });
+
+            const res = await splitPlaylist({
+                playlistId: 5,
+                mode: 'by_part_count',
+                value: 2,
+                namePrefix: 'Set',
+            });
+            expect(res.parts).toEqual([
+                { playlistId: 101, name: 'Set (Part 1/2)', trackCount: 10 },
+                { playlistId: 102, name: 'Set (Part 2/2)', trackCount: 10 },
+            ]);
+            expect(calls).toEqual([
+                {
+                    cmd: 'split_playlist',
+                    args: {
+                        playlistId: 5,
+                        mode: 'by_part_count',
+                        value: 2,
+                        namePrefix: 'Set',
+                    },
+                },
+            ]);
+            expect(invalidated).toEqual(['playlist']);
+            expect(playlistsApi.splitPlaylist).toBe(splitPlaylist);
+        } finally {
+            stop();
+        }
+    });
+
+    it('sortPlaylistTracks invokes sort_playlist_tracks and invalidates playlist cache', async () => {
+        const calls: Array<{ cmd: string; args: unknown }> = [];
+        const invalidated: string[] = [];
+        const stop = onLibraryPagesInvalidated((reason) => invalidated.push(reason));
+        try {
+            mockInvoke((cmd, args) => {
+                calls.push({ cmd, args });
+                return { playlistId: 7, trackCount: 25 };
+            });
+
+            const res = await sortPlaylistTracks(7, 'duration', 'desc');
+            expect(res).toEqual({ playlistId: 7, trackCount: 25 });
+            expect(calls).toEqual([
+                {
+                    cmd: 'sort_playlist_tracks',
+                    args: { playlistId: 7, sortBy: 'duration', direction: 'desc' },
+                },
+            ]);
+            expect(invalidated).toEqual(['playlist']);
+            expect(playlistsApi.sortPlaylistTracks).toBe(sortPlaylistTracks);
+        } finally {
+            stop();
+        }
     });
 });

@@ -338,6 +338,18 @@ pub struct MigrationTemplate {
     pub source_service: String,
     pub destination_service: String,
     pub options: String, // JSON
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    #[serde(default)]
+    pub schedule_interval_hours: Option<i64>,
+    #[serde(default)]
+    pub source_account_id: Option<i64>,
+    #[serde(default)]
+    pub destination_account_id: Option<i64>,
+    #[serde(default)]
+    pub playlist_ids: Option<String>, // JSON array of playlist IDs
+    #[serde(default)]
+    pub last_run_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

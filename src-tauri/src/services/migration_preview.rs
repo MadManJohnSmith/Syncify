@@ -776,14 +776,6 @@ fn capability_issues(
             )));
         }
     }
-    if collections.contains(&MigrationCollection::Playlists)
-        && !collections.contains(&MigrationCollection::Tracks)
-    {
-        issues.push(MigrationPreflightIssue::capability(
-            "the 'playlists' collection cannot run on its own: it is mirrored from the job's transferred track items, so the migration must also request 'tracks'; the migration was not started"
-                .to_string(),
-        ));
-    }
     if options.create_playlists
         && !migration_supports_collection(&service, MigrationCollection::Playlists)
     {

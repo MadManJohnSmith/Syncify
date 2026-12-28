@@ -3,7 +3,11 @@
 
 use serde_json::json;
 use sqlx::sqlite::SqlitePoolOptions;
-use syncify_tauri_lib::commands::migration::perform_save_migration_template;
+use syncify_tauri_lib::commands::migration::{
+    perform_save_migration_template, perform_save_migration_template_with_schedule,
+    MigrationTemplateScheduleConfig,
+};
+use syncify_tauri_lib::models::MigrationTemplate;
 
 #[tokio::test]
 async fn el_preset_guarda_contenido_destinos_y_cuentas() {
@@ -52,4 +56,210 @@ async fn un_preset_sin_las_opciones_basicas_se_rechaza() {
     .await
     .unwrap_err();
     assert!(err.contains("Invalid migration template options"), "{err}");
+}
+
+#[tokio::test]
+async fn scheduled_template_persists_and_defaults_manual_presets_to_disabled() {
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+
+    let options = json!({
+        "match_threshold": 0.85,
+        "skip_unmatched": true,
+        "create_playlists": true,
+        "merge_existing": true,
+        "download_matched": false
+    });
+
+    perform_save_migration_template(
+        &db,
+        "Manual Preset",
+        Some("manual"),
+        "spotify",
+        "qobuz",
+        options.clone(),
+    )
+    .await
+    .expect("save manual preset");
+
+    let manual: MigrationTemplate =
+        sqlx::query_as("SELECT * FROM migration_templates WHERE name = 'Manual Preset'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(!manual.schedule_enabled);
+    assert_eq!(manual.schedule_interval_hours, None);
+    assert_eq!(manual.source_account_id, None);
+    assert_eq!(manual.destination_account_id, None);
+    assert_eq!(manual.playlist_ids, None);
+    assert_eq!(manual.last_run_at, None);
+
+    let spotify_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'spotify'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let qobuz_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let src_account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'Spotify Test', 1) RETURNING id",
+    )
+    .bind(spotify_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let dst_account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'Qobuz Test', 1) RETURNING id",
+    )
+    .bind(qobuz_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    perform_save_migration_template_with_schedule(
+        &db,
+        "Daily Mix",
+        Some("recurring sync"),
+        "spotify",
+        "qobuz",
+        options.clone(),
+        &MigrationTemplateScheduleConfig {
+            schedule_enabled: true,
+            schedule_interval_hours: Some(24),
+            source_account_id: Some(src_account_id),
+            destination_account_id: Some(dst_account_id),
+            playlist_ids: Some(vec!["101".into(), "202".into()]),
+        },
+    )
+    .await
+    .expect("save scheduled preset");
+
+    let scheduled: MigrationTemplate =
+        sqlx::query_as("SELECT * FROM migration_templates WHERE name = 'Daily Mix'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(scheduled.schedule_enabled);
+    assert_eq!(scheduled.schedule_interval_hours, Some(24));
+    assert_eq!(scheduled.source_account_id, Some(src_account_id));
+    assert_eq!(scheduled.destination_account_id, Some(dst_account_id));
+    assert_eq!(scheduled.playlist_ids.as_deref(), Some(r#"["101","202"]"#));
+    assert_eq!(scheduled.last_run_at, None);
+
+    // Updating the same preset disables scheduling cleanly.
+    perform_save_migration_template_with_schedule(
+        &db,
+        "Daily Mix",
+        Some("paused"),
+        "spotify",
+        "qobuz",
+        options,
+        &MigrationTemplateScheduleConfig {
+            schedule_enabled: false,
+            schedule_interval_hours: None,
+            source_account_id: Some(src_account_id),
+            destination_account_id: Some(dst_account_id),
+            playlist_ids: None,
+        },
+    )
+    .await
+    .expect("disable scheduled preset");
+
+    let updated: MigrationTemplate =
+        sqlx::query_as("SELECT * FROM migration_templates WHERE name = 'Daily Mix'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(!updated.schedule_enabled);
+    assert_eq!(updated.schedule_interval_hours, None);
+    assert_eq!(updated.playlist_ids, None);
+}
+
+#[tokio::test]
+async fn scheduled_template_rejects_non_positive_interval() {
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+
+    let options = json!({
+        "match_threshold": 0.85,
+        "skip_unmatched": true,
+        "create_playlists": true,
+        "merge_existing": true,
+        "download_matched": false
+    });
+
+    let err = perform_save_migration_template_with_schedule(
+        &db,
+        "Broken Schedule",
+        None,
+        "spotify",
+        "qobuz",
+        options.clone(),
+        &MigrationTemplateScheduleConfig {
+            schedule_enabled: true,
+            schedule_interval_hours: Some(0),
+            source_account_id: None,
+            destination_account_id: None,
+            playlist_ids: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("schedule_interval_hours"), "{err}");
+
+    let err_neg = perform_save_migration_template_with_schedule(
+        &db,
+        "Broken Schedule Negative",
+        None,
+        "spotify",
+        "qobuz",
+        options.clone(),
+        &MigrationTemplateScheduleConfig {
+            schedule_enabled: true,
+            schedule_interval_hours: Some(-6),
+            source_account_id: None,
+            destination_account_id: None,
+            playlist_ids: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_neg.contains("schedule_interval_hours"), "{err_neg}");
+
+    // Enabling a schedule without an explicit interval defaults to 24 hours.
+    perform_save_migration_template_with_schedule(
+        &db,
+        "Default Interval Schedule",
+        None,
+        "spotify",
+        "qobuz",
+        options,
+        &MigrationTemplateScheduleConfig {
+            schedule_enabled: true,
+            schedule_interval_hours: None,
+            source_account_id: None,
+            destination_account_id: None,
+            playlist_ids: None,
+        },
+    )
+    .await
+    .expect("default interval schedule");
+
+    let defaulted: MigrationTemplate = sqlx::query_as(
+        "SELECT * FROM migration_templates WHERE name = 'Default Interval Schedule'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(defaulted.schedule_enabled);
+    assert_eq!(defaulted.schedule_interval_hours, Some(24));
 }

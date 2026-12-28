@@ -2086,6 +2086,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     // Reproducción ligada a pistas
     "player_queue_entries",
     "playback_listens",
+    "scrobble_queue",
     // Entidades núcleo
     "track_sources",
     "track_artists",

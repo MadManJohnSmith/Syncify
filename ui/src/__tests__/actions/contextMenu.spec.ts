@@ -69,6 +69,16 @@ describe('menú contextual central (#49)', () => {
     expect(pl[3].danger).toBe(true)
     pl[3].run?.()
     expect(onRemove).toHaveBeenCalledTimes(1)
+
+    const toolsPl = playlistMenu({
+      play: () => {},
+      clone: () => {},
+      merge: () => {},
+      split: () => {},
+      canSplit: false,
+    })
+    expect(ids(toolsPl)).toEqual(['play', 'clone', 'merge', 'split'])
+    expect(toolsPl[3].disabled).toBe(true)
   })
 
     it('C-39: álbum y artista dicen lo que hará el corazón', () => {
