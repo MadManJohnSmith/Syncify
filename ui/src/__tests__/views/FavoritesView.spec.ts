@@ -855,7 +855,7 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
             return []
         })
 
-        const { wrapper } = await mountFavorites()
+        const { wrapper } = await mountFavorites('/favorites?tab=albums')
         await wrapper.find('[data-testid="favorites-album-queue"]').trigger('click')
         await flushPromises()
 
