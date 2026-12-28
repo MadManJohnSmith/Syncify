@@ -42,18 +42,18 @@
       <button
         @click="scanDiskForLyrics"
         :disabled="isHarvestingLyrics"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
       >
         <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
         {{ isHarvestingLyrics ? `Scanning ${sweepLabel('lyrics')}` : 'Scan disk' }}
       </button>
-      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
+      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
       <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
       <button
         @click="openKaraokeDialog"
         :disabled="isKaraokeRunning"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
       >
         <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
@@ -63,24 +63,24 @@
       <button
         @click="materializeLrcSidecars"
         :disabled="isMaterializingSidecars"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
         {{ isMaterializingSidecars ? `Sidecars ${sweepLabel('lrc_sidecars')}` : 'Sidecars .lrc' }}
       </button>
-      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
+      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
       <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
       <button
         @click="materializeCoverSidecars"
         :disabled="isMaterializingCovers"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
         {{ isMaterializingCovers ? `Covers ${sweepLabel('covers')}` : 'Cover sidecars' }}
       </button>
-      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
+      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
     </div>
     </div>
     <div class="lyrics-split flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line" :data-has-selection="selectedTrackId ? 'true' : 'false'">
@@ -579,7 +579,7 @@
               v-model="editableLyrics"
               aria-label="Lyrics text"
               @input="onTextareaInput"
-              class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus:outline-none focus:ring-2 focus:ring-accent/50"
+              class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus:outline-none focus:ring-2 focus:ring-accent"
               placeholder="Enter lyrics here... (use [mm:ss.xx] for synced lyrics — Ctrl+S saves)"
             ></textarea>
           </div>
@@ -1104,13 +1104,13 @@
                     :value="line.t !== null ? formatClock(line.t) : '—'"
                     :aria-label="`Timestamp for line ${index + 1}`"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
-                    class="relative z-10 w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="relative z-10 w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent"
                   >
                   <input 
                     type="text" 
                     v-model="line.text"
                     :aria-label="`Lyric text for line ${index + 1}`"
-                    class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
                   >
                   <button type="button" @click.stop="markLineAtPlayhead(index)" class="relative z-10 p-2 text-ink-2 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100" title="Mark at current position (Space)" :aria-label="`Mark line ${index + 1} at current position`">
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">play_arrow</span>
@@ -1119,7 +1119,7 @@
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
                   </button>
                 </div>
-                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
+                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line-control rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
                   <span class="material-symbols-outlined text-[18px]">add</span>
                   Add Line
                 </button>
@@ -1131,7 +1131,7 @@
               <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
-                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent">
                   <button @click="shiftAllTimestamps" class="flex-1 flex items-center gap-2 px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-sm font-medium transition-colors">
                     <span class="material-symbols-outlined text-[18px]">schedule</span>
                     Shift all

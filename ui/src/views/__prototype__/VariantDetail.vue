@@ -86,7 +86,7 @@ onUnmounted(() => window.clearTimeout(timer))
               v-for="fact in facts"
               :key="fact.service.key"
               class="w-full rounded-xl border p-3 text-left transition-colors"
-              :class="selected === fact.service.key ? 'border-accent/40 bg-accent/[0.06]' : 'border-line bg-surface/50 hover:bg-surface'"
+              :class="selected === fact.service.key ? 'border-accent/40 bg-accent/[0.06]' : 'border-line-control bg-surface/50 hover:bg-surface'"
               @click="chooseService(fact.service.key)"
             >
               <div class="flex items-center gap-2.5">
@@ -110,7 +110,7 @@ onUnmounted(() => window.clearTimeout(timer))
               <p class="mt-1.5 text-[10px] text-ink-3">{{ fact.scannedAccounts }}/{{ fact.totalAccounts }} cuentas escaneadas · {{ fact.service.library.playlists }} playlists</p>
             </button>
           </div>
-          <button class="mt-2 rounded-xl border border-dashed border-line px-3 py-2.5 text-left text-[11px] text-ink-3 hover:border-accent/40 hover:text-ink" @click="announce('Añadir conexión')">
+          <button class="mt-2 rounded-xl border border-dashed border-line-control px-3 py-2.5 text-left text-[11px] text-ink-3 hover:border-accent/40 hover:text-ink" @click="announce('Añadir conexión')">
             <span class="material-symbols-outlined align-[-4px] text-[15px]">add</span> Otra conexión
           </button>
         </aside>

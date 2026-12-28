@@ -144,7 +144,7 @@
             type="button"
             data-testid="concurrency-less"
             aria-label="Fewer parallel downloads"
-            class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            class="h-8 w-8 rounded-lg bg-lowest border border-line-control text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             :disabled="currentConcurrency <= DOWNLOAD_CONCURRENCY.min"
             @click="setConcurrency(currentConcurrency - 1)"
           >−</button>
@@ -152,7 +152,7 @@
             type="button"
             data-testid="concurrency-more"
             aria-label="More parallel downloads"
-            class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            class="h-8 w-8 rounded-lg bg-lowest border border-line-control text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             :disabled="currentConcurrency >= DOWNLOAD_CONCURRENCY.max"
             @click="setConcurrency(currentConcurrency + 1)"
           >+</button>

@@ -25,7 +25,7 @@
          It does not announce active downloads: those are checked in DownloadsView. -->
     <button
       type="button"
-      class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors shrink-0"
+      class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line-control hover:bg-surface cursor-pointer transition-colors shrink-0"
       aria-haspopup="dialog"
       :aria-expanded="showSyncPopover"
       @click="toggleSyncPopover"
@@ -193,7 +193,7 @@ Open Accounts to Sync
       <div class="relative">
         <button
           type="button"
-          class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors appearance-none bg-transparent text-left"
+          class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line-control hover:bg-surface cursor-pointer transition-colors appearance-none bg-transparent text-left"
           @click="toggleNetworkPopover"
           data-testid="status-bar-network"
           title="Network status"
@@ -266,7 +266,7 @@ Open Accounts to Sync
         v-if="qualityBadge"
         type="button"
         @click="openFullscreen"
-        class="hidden lg:inline-flex items-center gap-2 h-8 px-3 rounded-full bg-surface border border-line text-xs font-medium text-ink-2 hover:border-line-strong hover:text-ink tabular-nums whitespace-nowrap transition-colors shrink-0"
+        class="hidden lg:inline-flex items-center gap-2 h-8 px-3 rounded-full bg-surface border border-line-control text-xs font-medium text-ink-2 hover:border-line-strong hover:text-ink tabular-nums whitespace-nowrap transition-colors shrink-0"
         :title="`Playback quality · ${qualityBadge.service} · ${qualityBadge.label}`"
         data-testid="status-bar-quality"
       >
@@ -414,7 +414,7 @@ Open Accounts to Sync
           'inline-flex items-center justify-center gap-2 h-8 px-3 rounded-full border text-xs font-semibold tracking-wide whitespace-nowrap transition-colors',
           isUtilityActive(item)
             ? 'bg-accent-soft border-line-strong text-ink'
-            : 'bg-surface border-line text-ink-2 hover:border-line-strong hover:text-ink',
+            : 'bg-surface border-line-control text-ink-2 hover:border-line-strong hover:text-ink',
         ]"
         @click.prevent="goTo(item.to)"
       >
@@ -428,7 +428,7 @@ Open Accounts to Sync
          right-3. -->
     <button
       type="button"
-      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0 appearance-none text-left"
+      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line-control bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0 appearance-none text-left"
       @click="toggleStoragePopover"
       title="Storage usage"
       aria-haspopup="dialog"

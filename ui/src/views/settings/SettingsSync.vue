@@ -95,7 +95,7 @@
           type="button"
           data-testid="scheduler-toggle"
           :disabled="schedulerLoading || schedulerPending || !scheduler"
-          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
           @click="toggleSchedulerPause"
         >
           {{ schedulerUserPaused ? 'Resume automatic sync' : 'Pause automatic sync' }}

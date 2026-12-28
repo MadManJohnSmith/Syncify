@@ -101,7 +101,7 @@
           data-testid="library-filters-toggle"
           :class="[
             'h-8 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-            showFiltersMenu || secondaryFilterCount > 0 ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line text-ink-2 hover:text-ink'
+            showFiltersMenu || secondaryFilterCount > 0 ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line-control text-ink-2 hover:text-ink'
           ]"
           title="Status, quarantine, download state and grouping"
         >
@@ -225,7 +225,7 @@
             :aria-expanded="showSortDropdown"
             aria-haspopup="listbox"
             :aria-label="`Sort by ${sortLabel}, ${sortDirection === 'desc' ? 'descending' : 'ascending'}`"
-            class="h-8 flex items-center gap-2 px-2.5 bg-elevated border border-line rounded-[8px] text-xs font-medium text-ink hover:border-line-strong transition-colors cursor-pointer whitespace-nowrap"
+            class="h-8 flex items-center gap-2 px-2.5 bg-elevated border border-line-control rounded-[8px] text-xs font-medium text-ink hover:border-line-strong transition-colors cursor-pointer whitespace-nowrap"
           >
             <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">sort</span>
             <span>{{ sortLabel }}</span>
@@ -246,7 +246,7 @@
         data-testid="library-queue-toggle"
         :class="[
           'h-8 shrink-0 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-          showQueueDetails ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line text-ink-2 hover:text-ink'
+          showQueueDetails ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line-control text-ink-2 hover:text-ink'
         ]"
         title="Toggle queue reconciliation and telemetry details"
       >
@@ -283,7 +283,7 @@
           data-testid="library-more"
           :class="[
             'w-8 h-8 flex items-center justify-center rounded-[8px] border transition-colors cursor-pointer',
-            showMoreMenu ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line text-ink-2 hover:text-ink'
+            showMoreMenu ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line-control text-ink-2 hover:text-ink'
           ]"
           title="More actions"
         >
@@ -443,7 +443,7 @@
         <button
           type="button"
           @click="toggleFilter('downloaded')"
-          class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2 hover:text-ink cursor-pointer target-min"
+          class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line-control text-ink-2 hover:text-ink cursor-pointer target-min"
           title="Completed downloads (click to filter)"
         >
           <span class="material-symbols-outlined text-[14px] text-ok" aria-hidden="true">check_circle</span>
@@ -885,7 +885,7 @@
         <button
           type="button"
           @click="loadLibrary()"
-          class="h-9 px-4 bg-elevated hover:border-line-strong text-ink border border-line rounded-[8px] text-sm font-medium transition-colors flex items-center gap-2 cursor-pointer"
+          class="h-9 px-4 bg-elevated hover:border-line-strong text-ink border border-line-control rounded-[8px] text-sm font-medium transition-colors flex items-center gap-2 cursor-pointer"
         >
           <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
           Refresh Library
@@ -903,7 +903,7 @@
           <button
             type="button"
             @click="router.push('/accounts')"
-            class="h-9 px-4 bg-elevated border border-line hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer"
+            class="h-9 px-4 bg-elevated border border-line-control hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer"
           >
             Scan Local Files
           </button>
@@ -925,7 +925,7 @@
         </div>
         <h3 class="text-lg font-semibold text-ink mb-1">No tracks match your filters</h3>
         <p class="text-sm text-ink-2 mb-6">Try adjusting your search or filters</p>
-        <button type="button" @click="clearAllFilters" class="h-9 px-4 bg-elevated border border-line hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer">
+        <button type="button" @click="clearAllFilters" class="h-9 px-4 bg-elevated border border-line-control hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer">
           Clear All Filters
         </button>
       </div>
@@ -1104,7 +1104,7 @@
                     <button
                       v-if="track.playlistCount > 0"
                       type="button"
-                      class="track-meta-badge relative z-10 inline-flex items-center gap-1 px-1 text-xs font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums cursor-pointer hover:text-accent hover:border-accent/40"
+                      class="track-meta-badge relative z-10 inline-flex items-center gap-1 px-1 text-xs font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line-control shrink-0 tabular-nums cursor-pointer hover:text-accent hover:border-accent/40"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
                       :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} · click to see which`"

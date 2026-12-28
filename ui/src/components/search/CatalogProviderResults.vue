@@ -206,7 +206,7 @@
                 v-for="artist in items(provider.artists)"
                 :key="artist.id"
                 type="button"
-                class="flex items-center gap-2 rounded-full border border-line bg-base pl-1 pr-3 py-1 hover:border-line-hover transition-colors target-min"
+                class="flex items-center gap-2 rounded-full border border-line-control bg-base pl-1 pr-3 py-1 hover:border-line-hover transition-colors target-min"
                 data-testid="catalog-artist"
                 @click="emit('openArtist', artist, provider)"
               >

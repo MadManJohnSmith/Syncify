@@ -53,7 +53,7 @@
           v-for="album in albums"
           :key="album.id"
           type="button"
-          class="flex items-center gap-2 rounded-md border border-line bg-base p-2 text-left hover:border-line-hover transition-colors target-min"
+          class="flex items-center gap-2 rounded-md border border-line-control bg-base p-2 text-left hover:border-line-hover transition-colors target-min"
           data-testid="catalog-detail-album"
           @click="emit('openAlbum', album)"
         >

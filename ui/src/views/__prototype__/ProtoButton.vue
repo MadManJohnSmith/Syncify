@@ -18,7 +18,7 @@ withDefaults(
       size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3.5 text-[13px]',
       variant === 'primary' && 'bg-accent text-on-accent hover:bg-accent-hover',
       variant === 'secondary' && 'bg-elevated text-ink hover:bg-accent/10',
-      variant === 'ghost' && 'border border-line bg-transparent text-ink-2 hover:bg-surface hover:text-ink',
+      variant === 'ghost' && 'border border-line-control bg-transparent text-ink-2 hover:bg-surface hover:text-ink',
       variant === 'danger' && 'text-error hover:bg-error/10',
       variant === 'text' && 'px-1 text-ink-3 hover:text-ink',
       active && 'ring-1 ring-accent/60 bg-accent/10 text-accent',

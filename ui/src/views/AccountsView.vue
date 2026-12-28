@@ -564,7 +564,7 @@
                   type="text"
                   aria-label="Streaming track URL"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
-                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
+                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent text-sm"
                   :disabled="importUrlLoading"
                   @keyup.enter="handleImportUrl"
                 >

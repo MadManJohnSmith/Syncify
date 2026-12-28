@@ -108,7 +108,7 @@
               <button
                 type="button"
                 class="w-full h-full text-left p-3 rounded-lg border transition-colors flex flex-col justify-between gap-2"
-                :class="step.done ? 'border-ok/40 bg-ok/5 hover:border-ok/60' : 'border-line hover:border-line-strong'"
+                :class="step.done ? 'border-ok/40 bg-ok/5 hover:border-ok/60' : 'border-line-control hover:border-line-strong'"
                 :data-testid="`setup-${step.id}`"
                 :data-completed="String(step.done)"
                 @click="router.push(step.to)"

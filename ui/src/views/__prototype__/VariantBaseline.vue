@@ -69,7 +69,7 @@ function simulate(label: string) {
         <p class="mt-1 text-[13px] text-ink-2">Réplica de la pantalla actual con los mismos datos de la captura.</p>
       </div>
       <div class="flex items-center gap-2">
-        <button class="rounded-lg border border-line px-3 py-2 text-xs font-medium text-ink-2" @click="simulate('Credenciales Spotify')">Spotify Credentials</button>
+        <button class="rounded-lg border border-line-control px-3 py-2 text-xs font-medium text-ink-2" @click="simulate('Credenciales Spotify')">Spotify Credentials</button>
         <button class="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-on-accent" @click="simulate('Añadir conexión')">Add Connection</button>
       </div>
     </div>
