@@ -197,6 +197,12 @@ export interface PlaylistMenuHandlers {
     editRules?: () => unknown
     rename?: () => unknown
     canRename?: boolean
+    clone?: () => unknown
+    canClone?: boolean
+    merge?: () => unknown
+    canMerge?: boolean
+    split?: () => unknown
+    canSplit?: boolean
     send?: () => unknown
     canSend?: boolean
     remove?: () => unknown
@@ -210,7 +216,10 @@ export function playlistMenu(h: PlaylistMenuHandlers): MenuItem[] {
         item('open', 'Open', h.open, { icon: 'queue_music' }),
         item('edit-smart', 'Edit rules', h.editRules, { icon: 'tune' }),
         item('rename', 'Rename', h.rename, { icon: 'edit', disabled: h.canRename === false }),
-        item('send', 'Send to account…', h.send, { icon: 'ios_share', disabled: h.canSend === false }),
+        item('clone', 'Clone playlist', h.clone, { icon: 'content_copy', separatorBefore: true, disabled: h.canClone === false }),
+        item('merge', 'Merge playlists…', h.merge, { icon: 'call_merge', disabled: h.canMerge === false }),
+        item('split', 'Split playlist…', h.split, { icon: 'call_split', disabled: h.canSplit === false }),
+        item('send', 'Send to account…', h.send, { icon: 'ios_share', separatorBefore: true, disabled: h.canSend === false }),
         item('delete', 'Delete', h.remove, { icon: 'delete', danger: true, separatorBefore: true, disabled: h.canRemove === false }),
     ])
 }

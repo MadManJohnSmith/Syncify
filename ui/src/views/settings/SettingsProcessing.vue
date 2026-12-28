@@ -12,6 +12,71 @@
         <span class="text-sm">Loading audio settings...</span>
       </div>
       <div v-else class="space-y-6">
+        <!-- Audio Output Device -->
+        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+          <div class="flex items-start justify-between gap-3 pb-2 border-b border-line">
+            <div>
+              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                <span>Output Device</span>
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">
+                  Playback
+                </span>
+              </h4>
+              <p class="text-xs text-ink-2 mt-0.5">Route playback to System Default or a specific audio interface / USB DAC in shared mode. Switching preserves your current track position and DSP settings.</p>
+            </div>
+            <button
+              type="button"
+              data-testid="output-device-refresh"
+              class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated shrink-0"
+              :disabled="isLoadingOutputDevices || isSwitchingOutputDevice"
+              @click="refreshOutputDevices"
+            >{{ isLoadingOutputDevices ? 'Refreshing…' : 'Refresh' }}</button>
+          </div>
+
+          <div>
+            <label :for="`${formId}-output-device`" class="block text-xs font-medium text-ink-2 mb-1">Audio output device</label>
+            <select
+              :id="`${formId}-output-device`"
+              data-testid="output-device-select"
+              :value="selectedOutputDeviceValue"
+              :disabled="isSwitchingOutputDevice"
+              @change="onSelectOutputDevice(getEventValue($event))"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-xs text-ink disabled:opacity-60"
+            >
+              <option value="">System Default</option>
+              <option
+                v-if="disconnectedSavedDeviceId"
+                :value="disconnectedSavedDeviceId"
+              >{{ disconnectedSavedDeviceId }} (Disconnected)</option>
+              <option
+                v-for="device in audioOutput.devices"
+                :key="device.id"
+                :value="device.id"
+              >{{ device.name }}{{ device.is_default ? ' (System Default)' : '' }}</option>
+            </select>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="text-ink-2">Active output</span>
+            <span data-testid="output-device-status" class="font-medium text-ink">{{ activeOutputLabel }}</span>
+          </div>
+
+          <p
+            v-if="audioOutput.fallback_reason"
+            role="status"
+            aria-live="polite"
+            data-testid="output-device-fallback"
+            class="p-2.5 rounded-lg bg-warn/10 border border-warn/30 text-xs text-ink"
+          >{{ audioOutput.fallback_reason }}</p>
+
+          <p
+            v-if="outputDeviceError"
+            role="alert"
+            data-testid="output-device-error"
+            class="p-2.5 rounded-lg bg-error/10 border border-error/30 text-xs text-error"
+          >{{ outputDeviceError }}</p>
+        </div>
+
         <!-- #197 (SB02): la transcodificación se oculta — la feature no
              existe aún (el worker no consume sus ajustes); reapertura en la
              matriz. -->
@@ -409,6 +474,25 @@ const DEFAULT_CROSSFADE_SECONDS = 6
 
 const downloadSettings = useDownloadSettings()
 const audioProcessing = computed(() => downloadSettings.audioProcessingSettings)
+const audioOutput = computed(() => downloadSettings.audioOutputState)
+const isLoadingOutputDevices = computed(() => downloadSettings.isLoadingOutputDevices.value)
+const isSwitchingOutputDevice = computed(() => downloadSettings.isSwitchingOutputDevice.value)
+const outputDeviceError = computed(() => downloadSettings.outputDeviceError.value)
+const selectedOutputDeviceValue = computed(() => audioOutput.value.selected_device_id ?? '')
+const disconnectedSavedDeviceId = computed(() => {
+  const saved = audioOutput.value.selected_device_id
+  if (!saved) return null
+  const exists = audioOutput.value.devices.some((d) => d.id === saved || d.name === saved)
+  return exists ? null : saved
+})
+const activeOutputLabel = computed(() => {
+  if (isSwitchingOutputDevice.value) return 'Switching…'
+  const name = audioOutput.value.active_device_name
+  if (name) {
+    return audioOutput.value.using_default ? `${name} (System Default)` : name
+  }
+  return audioOutput.value.using_default ? 'System Default' : 'Unavailable'
+})
 const crossfadeSeconds = computed(() => downloadSettings.crossfadeSettings.seconds)
 const playbackGain = computed(() => downloadSettings.playbackGainSettings)
 const eqBands = computed(() => downloadSettings.playerEqSettings.bands)
@@ -425,6 +509,22 @@ const eqStateLabel = computed(() => {
   if (count === 0) return 'Flat'
   return `${count} band${count === 1 ? '' : 's'}`
 })
+
+async function refreshOutputDevices() {
+  try {
+    await downloadSettings.refreshAudioOutputDevices()
+  } catch {
+    // Error is already surfaced via outputDeviceError.
+  }
+}
+
+async function onSelectOutputDevice(value: string) {
+  try {
+    await downloadSettings.setAudioOutputDevice(value || null)
+  } catch {
+    // Selection rolled back and error surfaced via outputDeviceError.
+  }
+}
 
 async function toggleEmbedLyrics() {
   downloadSettings.audioProcessingSettings.embed_lyrics = !downloadSettings.audioProcessingSettings.embed_lyrics

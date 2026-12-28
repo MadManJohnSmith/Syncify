@@ -34,6 +34,20 @@ const runningState: SyncSchedulerState = {
             consecutive_failures: 2,
         },
     ],
+    templates: [
+        {
+            template_id: 7,
+            name: 'Daily Mix',
+            source_service: 'spotify',
+            destination_service: 'qobuz',
+            next_run: '2026-12-01T12:00:00Z',
+            paused: false,
+            pause_cause: null,
+            consecutive_failures: 0,
+            last_failure: null,
+            needs_reauth: false,
+        },
+    ],
 };
 
 const pausedState: SyncSchedulerState = {

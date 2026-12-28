@@ -24,5 +24,7 @@ mod eq_test;
 mod gain_test;
 #[path = "../gapless_test.rs"]
 mod gapless_test;
+#[path = "../output_device_test.rs"]
+mod output_device_test;
 #[path = "../output_sample_rate_test.rs"]
 mod output_sample_rate_test;

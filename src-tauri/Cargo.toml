@@ -166,6 +166,8 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["crypto-rust", "windows-native"] }
+# SMTC y teclas multimedia nativas en Windows (equivalente a zbus/MPRIS en Linux).
+souvlaki = { version = "0.9", default-features = false }
 
 
 

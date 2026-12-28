@@ -160,6 +160,150 @@ pub fn player_set_rate(state: State<'_, PlayerState>, rate: f64) -> Result<(), S
     state.set_rate(rate)
 }
 
+/// Dispositivo de salida de audio disponible en el sistema operativo.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct AudioOutputDeviceDto {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Estado completo de la salida de audio expuesto a Settings.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct AudioOutputDevicesStateDto {
+    pub devices: Vec<AudioOutputDeviceDto>,
+    pub selected_device_id: Option<String>,
+    pub active_device_id: Option<String>,
+    pub active_device_name: Option<String>,
+    pub using_default: bool,
+    pub fallback_reason: Option<String>,
+}
+
+fn build_output_devices_state_dto(
+    devices: Vec<syncify_player::OutputDeviceInfo>,
+    selected_device_id: Option<String>,
+    status: syncify_player::OutputDeviceStatus,
+) -> AudioOutputDevicesStateDto {
+    AudioOutputDevicesStateDto {
+        devices: devices
+            .into_iter()
+            .map(|dev| AudioOutputDeviceDto {
+                id: dev.id,
+                name: dev.name,
+                is_default: dev.is_default,
+            })
+            .collect(),
+        selected_device_id,
+        active_device_id: status.active_id,
+        active_device_name: status.active_name,
+        using_default: status.using_default,
+        fallback_reason: status.fallback_reason,
+    }
+}
+
+/// Enumera los dispositivos de salida de audio disponibles (fuera del hilo UI)
+/// y devuelve el dispositivo seleccionado, el activo y cualquier aviso de
+/// fallback.
+#[tauri::command]
+pub async fn player_list_output_devices(
+    state: State<'_, PlayerState>,
+    app_state: State<'_, crate::AppState>,
+) -> Result<AudioOutputDevicesStateDto, String> {
+    let selected_device_id =
+        crate::commands::settings::perform_get_player_output_device(&app_state.db).await?;
+
+    let devices = tauri::async_runtime::spawn_blocking(syncify_player::list_output_devices)
+        .await
+        .map_err(|e| format!("Failed to enumerate audio output devices: {e}"))?
+        .unwrap_or_else(|err| {
+            tracing::warn!("player: failed to enumerate audio output devices: {err}");
+            Vec::new()
+        });
+
+    let (engine_running, runtime_status) = state.output_device_runtime_state()?;
+    let status = if engine_running && runtime_status.requested_id == selected_device_id {
+        if runtime_status.fallback_reason.is_none() {
+            if let Some(req_id) = selected_device_id.as_deref() {
+                let still_present = devices.iter().any(|d| d.id == req_id || d.name == req_id);
+                if !still_present && !devices.is_empty() {
+                    syncify_player::resolve_output_device_status(Some(req_id), &devices)
+                } else {
+                    runtime_status
+                }
+            } else {
+                runtime_status
+            }
+        } else {
+            runtime_status
+        }
+    } else {
+        syncify_player::resolve_output_device_status(selected_device_id.as_deref(), &devices)
+    };
+
+    Ok(build_output_devices_state_dto(
+        devices,
+        selected_device_id,
+        status,
+    ))
+}
+
+/// Persiste el dispositivo de salida elegido (`None` = System Default) y, si
+/// el motor de audio ya está abierto, cambia el sink en caliente preservando
+/// pista, posición, DSP y estado de pausa/reproducción.
+#[tauri::command]
+pub async fn player_set_output_device<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PlayerState>,
+    app_state: State<'_, crate::AppState>,
+    device_id: Option<String>,
+) -> Result<AudioOutputDevicesStateDto, String> {
+    let saved_id = crate::commands::settings::perform_set_player_output_device(
+        &app_state.db,
+        device_id.as_deref(),
+    )
+    .await?;
+
+    let (engine_running, _) = state.output_device_runtime_state()?;
+    let target_for_worker = saved_id.clone();
+
+    let (devices, opened) = tauri::async_runtime::spawn_blocking(move || {
+        let devices = syncify_player::list_output_devices().unwrap_or_else(|err| {
+            tracing::warn!("player: failed to enumerate audio output devices: {err}");
+            Vec::new()
+        });
+        let opened = if engine_running {
+            Some(syncify_player::open_output_backend(
+                target_for_worker.as_deref(),
+            ))
+        } else {
+            None
+        };
+        (devices, opened)
+    })
+    .await
+    .map_err(|e| format!("Failed to switch audio output device: {e}"))?;
+
+    let opened_backend = match opened {
+        Some(Ok(pair)) => Some(pair),
+        Some(Err(err)) => return Err(err.to_string()),
+        None => None,
+    };
+
+    let probed_status = syncify_player::resolve_output_device_status(saved_id.as_deref(), &devices);
+    let (active_status, prefetch_seq) =
+        state.apply_output_device(saved_id.clone(), opened_backend, probed_status)?;
+
+    if let Some(seq) = prefetch_seq {
+        crate::services::playback_session::spawn_gapless_prefetch(app.clone(), seq);
+    }
+
+    Ok(build_output_devices_state_dto(
+        devices,
+        saved_id,
+        active_status,
+    ))
+}
+
 /// Arranca el ticker de eventos del player (se llama una vez en `setup`).
 /// Cada paso consume `PlayerState::tick()` y emite, en orden: los estados de
 /// stream que la frontera haya producido, la actualización de MPRIS,
@@ -192,6 +336,19 @@ pub fn spawn_player_ticker<R: tauri::Runtime>(app: &AppHandle<R>) {
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!("no se pudieron reintentar promociones efímeras: {error}")
+                    }
+                }
+                match crate::services::scrobbler::flush_scrobble_queue(&db).await {
+                    Ok(report) if report.total_sent() > 0 => tracing::info!(
+                        lastfm = report.lastfm_sent,
+                        listenbrainz = report.listenbrainz_sent,
+                        "scrobbles pendientes enviados al arrancar el player"
+                    ),
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            "no se pudo vaciar la cola de scrobbling al arrancar: {error}"
+                        )
                     }
                 }
             });
@@ -239,6 +396,13 @@ pub fn spawn_player_ticker<R: tauri::Runtime>(app: &AppHandle<R>) {
             if let Some(advanced) = out.gapless_advanced {
                 // #136: el motor ya encadenó la siguiente sin hueco; aquí solo
                 // se aplica la transición del agregado y se publica el avance.
+                if let Some(app_state) = app.try_state::<crate::AppState>() {
+                    let db = app_state.db.clone();
+                    let target = advanced.target.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::services::scrobbler::send_now_playing_for_target(&db, &target).await;
+                    });
+                }
                 crate::services::playback_advance::spawn_gapless_advance(app.clone(), advanced);
             }
             if let Some(credit) = out.listen_credit {
@@ -269,6 +433,14 @@ pub fn spawn_player_ticker<R: tauri::Runtime>(app: &AppHandle<R>) {
                             target = ?credit.target,
                             "no se pudo procesar la escucha: {error}"
                         ),
+                    }
+                    if let Ok(outcome) = &result {
+                        crate::services::scrobbler::handle_listen_credit_outcome(
+                            &db,
+                            outcome,
+                            &credit.listen_session_id,
+                        )
+                        .await;
                     }
                     if let (Some(entry_id), Some(event_app)) = (provider_entry_id, event_app) {
                         match crate::commands::playback_queue::perform_get_queue_entry(
