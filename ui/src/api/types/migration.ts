@@ -44,6 +44,26 @@ export interface MigrationItem {
     created_at: string;
 }
 
+/** Filter predicate accepted by `get_migration_items_page`. */
+export type MigrationItemFilter = 'all' | 'matched' | 'failed' | 'skipped' | 'manual_matched';
+
+/** Bounded page of migration items returned by `get_migration_items_page`. */
+export interface MigrationItemsPage {
+    items: MigrationItem[];
+    total: number;
+    has_more: boolean;
+}
+
+/** Lightweight SQLite aggregate counts for a migration job's items. */
+export interface MigrationItemSummary {
+    total: number;
+    matched: number;
+    failed: number;
+    skipped: number;
+    manual_matched: number;
+    transferred_by_kind: Record<string, number>;
+}
+
 /** Destination collection of one journal row (M07b #426). */
 export type MigrationJournalCollection = 'tracks' | 'albums' | 'artists' | 'playlists' | 'playlist_tracks';
 

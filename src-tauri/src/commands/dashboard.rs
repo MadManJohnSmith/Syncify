@@ -62,7 +62,7 @@ pub struct UnifiedLibraryCounts {
 
 /// LY08b (#411): la cobertura de letras del snapshot suma la unión de
 /// `lyrics_versions` y `lyrics`, no solo la tabla histórica.
-fn unified_library_counts_sql() -> String {
+fn unified_library_counts_sql(lyrics_expr: &str) -> String {
     format!(
         r#"
 SELECT ls.*,
@@ -74,22 +74,38 @@ SELECT ls.*,
          SELECT 1 FROM album_artists aa WHERE aa.artist_id = art.id
      ) OR art.is_favorite = 1 OR art.favorite_at IS NOT NULL) as snap_total_artists,
     (SELECT COALESCE(SUM(file_size_bytes), 0) FROM downloads) as snap_total_size_bytes,
-    ({lyrics}) as snap_tracks_with_lyrics,
+    ({lyrics_expr}) as snap_tracks_with_lyrics,
     (SELECT COUNT(*) FROM tracks WHERE audio_quality = 'lossless') as snap_tracks_lossless,
     (SELECT COUNT(*) FROM tracks WHERE audio_quality = 'hires') as snap_tracks_hires
 FROM library_stats ls
-"#,
-        lyrics = crate::services::lyrics_versions::unified_distinct_tracks_sql(
-            " WHERE c.content IS NOT NULL AND c.content != ''"
-        )
+"#
     )
+}
+
+/// Lectura unificada reutilizando un conteo de letras ya calculado en una sola
+/// pasada (`get_dashboard_snapshot`), evitando volver a escanear `lyrics_versions`
+/// y `lyrics`.
+async fn read_unified_library_counts_with_lyrics(
+    db: &crate::db::DbPool,
+    snap_tracks_with_lyrics: i64,
+) -> Result<UnifiedLibraryCounts, String> {
+    let sql = unified_library_counts_sql("?");
+    sqlx::query_as::<_, UnifiedLibraryCounts>(&sql)
+        .bind(snap_tracks_with_lyrics)
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("Unified dashboard counts error: {}", e))
 }
 
 /// pub para los tests de contrato: ejercitan la lectura unificada directa.
 pub async fn read_unified_library_counts(
     db: &crate::db::DbPool,
 ) -> Result<UnifiedLibraryCounts, String> {
-    let sql = unified_library_counts_sql();
+    let sql = unified_library_counts_sql(
+        &crate::services::lyrics_versions::unified_distinct_tracks_sql(
+            " WHERE c.content IS NOT NULL AND c.content != ''",
+        ),
+    );
     sqlx::query_as::<_, UnifiedLibraryCounts>(&sql)
         .fetch_one(db)
         .await
@@ -200,12 +216,24 @@ pub async fn get_dashboard_snapshot(
 ) -> Result<DashboardSnapshotRead, String> {
     tracing::info!("get_dashboard_snapshot: {} days", days);
 
-    let counts = read_unified_library_counts(&state.db).await?;
+    let lyrics_coverage =
+        crate::services::lyrics_versions::fetch_unified_lyrics_stats(&state.db).await?;
+    let counts =
+        read_unified_library_counts_with_lyrics(&state.db, lyrics_coverage.with_non_empty_content)
+            .await?;
     let stats = counts.to_library_stats();
     let snapshot = upsert_library_snapshot(&state.db, &counts).await?;
     let snapshots = get_library_snapshots(state.clone(), days).await?;
     let metadata = get_metadata_stats(state.clone()).await?;
-    let lyrics = get_lyrics_stats(state.clone()).await?;
+    let lyrics = LyricsStats {
+        total_tracks: counts.total_tracks,
+        with_lyrics: lyrics_coverage.with_lyrics,
+        synced_lyrics: lyrics_coverage.synced_lyrics,
+        embedded_lyrics: lyrics_coverage.embedded_lyrics,
+        syllable_tracks: lyrics_coverage.syllable_tracks,
+        word_tracks: lyrics_coverage.word_tracks,
+        line_tracks: lyrics_coverage.line_tracks,
+    };
 
     Ok(DashboardSnapshotRead {
         stats,

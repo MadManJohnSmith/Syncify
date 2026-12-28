@@ -3,7 +3,7 @@
 //! La UI no debería reconstruir la forma de un evento leyendo al productor:
 //! cada evento vive aquí con su nombre canónico y su tipo serializable.
 
-use crate::services::incremental_enrichment::EnrichmentJobSummary;
+use crate::services::incremental_enrichment::{EnrichmentJobSummary, EnrichmentProgress};
 use serde::Serialize;
 
 /// Nombre canónico del canal de progreso de enriquecimiento.
@@ -33,6 +33,8 @@ pub struct MusicBrainzProgress {
 pub enum EnrichmentEvent {
     #[serde(rename = "musicbrainz")]
     MusicBrainz(MusicBrainzProgress),
+    #[serde(rename = "incrementalProgress")]
+    IncrementalProgress(EnrichmentProgress),
     #[serde(rename = "incrementalSummary")]
     IncrementalSummary(EnrichmentJobSummary),
 }
@@ -100,5 +102,70 @@ mod tests {
         assert_eq!(json["totalTracks"], 900);
         assert_eq!(json["processedTracks"], 3);
         assert_eq!(json["status"], "running");
+    }
+
+    #[test]
+    fn incremental_progress_event_serializes_only_scalar_fields_and_omits_items() {
+        use crate::services::incremental_enrichment::{
+            EnrichmentJobSummary, JobStatus, TrackEnrichmentReportItem, TrackEnrichmentStatus,
+        };
+        use std::collections::HashMap;
+
+        let summary = EnrichmentJobSummary {
+            job_id: "job-42".to_string(),
+            mode: Default::default(),
+            status: JobStatus::Running,
+            total_tracks: 10_000,
+            processed_tracks: 250,
+            modified_tracks: 120,
+            skipped_complete_tracks: 100,
+            skipped_precedence_tracks: 25,
+            failed_tracks: 5,
+            current_track: Some("Artist - Song".to_string()),
+            current_phase: Some("Enriching".to_string()),
+            items: vec![TrackEnrichmentReportItem {
+                track_id: 1,
+                track_title: "Song".to_string(),
+                artist_name: "Artist".to_string(),
+                requested_fields: vec!["genre".to_string()],
+                modified_fields: vec!["genre".to_string()],
+                previous_provenance: HashMap::new(),
+                new_provenance: HashMap::new(),
+                provider: "MusicBrainz".to_string(),
+                confidence: 0.95,
+                duration_ms: 12,
+                error: None,
+                status: TrackEnrichmentStatus::Persisted,
+            }],
+            available_sources: vec!["MusicBrainz".to_string(), "Qobuz".to_string()],
+            started_at: "2026-11-05T00:00:00Z".to_string(),
+            completed_at: None,
+        };
+
+        let event = EnrichmentEvent::IncrementalProgress(summary.to_progress());
+        let json = serde_json::to_value(&event).expect("serialize");
+
+        assert_eq!(json["kind"], "incrementalProgress");
+        assert_eq!(json["jobId"], "job-42");
+        assert_eq!(json["mode"], "incomplete_only");
+        assert_eq!(json["status"], "running");
+        assert_eq!(json["totalTracks"], 10_000);
+        assert_eq!(json["processedTracks"], 250);
+        assert_eq!(json["modifiedTracks"], 120);
+        assert_eq!(json["skippedCompleteTracks"], 100);
+        assert_eq!(json["skippedPrecedenceTracks"], 25);
+        assert_eq!(json["failedTracks"], 5);
+        assert_eq!(json["currentTrack"], "Artist - Song");
+        assert_eq!(json["currentPhase"], "Enriching");
+        assert_eq!(
+            json["availableSources"],
+            serde_json::json!(["MusicBrainz", "Qobuz"])
+        );
+        assert_eq!(json["startedAt"], "2026-11-05T00:00:00Z");
+        assert!(json["completedAt"].is_null());
+        assert!(
+            json.get("items").is_none(),
+            "live progress events must never serialize the items vector"
+        );
     }
 }
