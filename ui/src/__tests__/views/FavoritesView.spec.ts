@@ -137,7 +137,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             if (cmd === 'get_favorites_artists') return [];
             return null;
         });
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1);
         albumCalls.length = 0;
 
@@ -177,9 +177,9 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(3);
-        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(0);
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('3 albums');
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('1 artists');
 
@@ -194,6 +194,9 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(origins.attributes('title')).toBe('Favorite on Qobuz, Tidal');
         expect(origins.findAll('[data-service-logo]').map(l => l.attributes('data-service-logo'))).toEqual(['qobuz', 'tidal']);
         // L-65: un corazón que ningún servicio aceptó se marca como «Local favorite».
+        await wrapper.find('[data-testid="favorites-tab-artists"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
         const artistBadge = wrapper.find('[data-testid="favorites-artist-service"]');
         expect(artistBadge.attributes('data-local-favorite')).toBe('true');
 
@@ -246,7 +249,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
         await flushPromises();
 
@@ -259,7 +262,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             if (cmd === 'get_favorites_artists') return [favoriteArtist(7)];
             return null;
         });
-        const { wrapper, router } = await mountFavorites();
+        const { wrapper, router } = await mountFavorites('/favorites?tab=albums');
         const card = wrapper.find('[data-testid="favorites-album-card"]');
         const trigger = card.find('button[type="button"]');
         expect(trigger.exists()).toBe(true);
@@ -313,7 +316,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             }
             return null;
         });
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
         await flushPromises();
         const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ artist: string }>;
@@ -349,7 +352,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         // La píldora muestra el nombre del servicio; al backend viaja su clave («qobuz», abajo).
         const filterText = wrapper.find('[data-testid="favorites-filter-service"]').text();
         expect(filterText).toContain('Qobuz');
@@ -382,7 +385,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('100+ albums');
         expect(wrapper.find('[data-testid="favorites-albums-more"]').exists()).toBe(true);
 
@@ -445,7 +448,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
         await flushPromises();
 
@@ -489,7 +492,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper, router } = await mountFavorites();
+        const { wrapper, router } = await mountFavorites('/favorites?tab=albums');
         const before = router.currentRoute.value.fullPath;
         await wrapper.find('[data-testid="favorites-album-download-quality"]').trigger('click');
         await flushPromises();
@@ -512,7 +515,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
         await flushPromises();
 
@@ -539,7 +542,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
         await flushPromises();
 
@@ -563,7 +566,7 @@ describe('FavoritesView — pestañas Álbumes / Artistas (#743)', () => {
     })
 
     const shown = (wrapper: Awaited<ReturnType<typeof mountFavorites>>['wrapper'], section: string) =>
-        (wrapper.find(`[data-testid="favorites-${section}-section"]`).element as HTMLElement).style.display !== 'none'
+        wrapper.find(`[data-testid="favorites-${section}-section"]`).exists()
 
     it('muestra una sección cada vez y la pestaña de artistas llega con un clic', async () => {
         const { wrapper, router } = await mountFavorites()
@@ -710,7 +713,12 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
             return []
         })
         const { wrapper } = await mountFavorites()
-        for (const card of ['favorites-album-card', 'favorites-artist-card']) {
+        for (const [tab, card] of [
+            ['albums', 'favorites-album-card'],
+            ['artists', 'favorites-artist-card'],
+        ] as const) {
+            await wrapper.find(`[data-testid="favorites-tab-${tab}"]`).trigger('click')
+            await flushPromises()
             await wrapper.find(`[data-testid="${card}"] [data-testid="favorite-button"]`).trigger('click')
             await flushPromises()
             expect(wrapper.find(`[data-testid="${card}"]`).exists()).toBe(false)
@@ -793,5 +801,156 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         const toast = useToast().toasts.value.find((t) => t.title === 'Favorites sync incomplete')
         expect(toast?.description).toMatch(/tidal \(reconnect it in Accounts\)/)
         expect(toast?.description?.includes('local')).toBe(false)
+    })
+})
+
+describe('FavoritesView — virtualización de pestañas y Play all desacoplado', () => {
+    beforeEach(() => {
+        resetMocks()
+        vi.clearAllMocks()
+        clearScrollPositionsForTests()
+        for (const t of [...useToast().toasts.value]) useToast().dismiss(t.id)
+        document.body.innerHTML = ''
+    })
+
+    it('virtualiza la lista de pistas con 1.000 filas cargadas y conserva el índice al desplazarse', async () => {
+        const allTracks = Array.from({ length: 1000 }, (_, i) => favoriteTrack(i + 1))
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') {
+                const offset = Number(args?.offset ?? 0)
+                const limit = Number(args?.limit ?? 100)
+                return allTracks.slice(offset, offset + limit)
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=tracks')
+        for (let page = 1; page < 10; page++) {
+            await wrapper.find('[data-testid="favorites-tracks-more"]').trigger('click')
+            await flushPromises()
+        }
+
+        // Con 1.000 pistas cargadas en un viewport de 800 px solo se monta la ventana virtual.
+        const initialRows = wrapper.findAll('[data-testid="favorites-track-row"]')
+        expect(initialRows.length).toBeGreaterThan(0)
+        expect(initialRows.length).toBeLessThanOrEqual(40)
+        expect(initialRows[0].attributes('data-track-id')).toBe('1')
+        expect(initialRows[0].find('span').text()).toBe('1')
+
+        // Desplazar el contenedor actualiza la ventana y el índice visible (startIndex + index + 1).
+        const mainEl = wrapper.find('main').element as HTMLElement
+        Object.defineProperty(mainEl, 'clientHeight', { configurable: true, get: () => 800 })
+        mainEl.scrollTop = 56 * 200
+        await wrapper.find('main').trigger('scroll')
+        await flushPromises()
+
+        const scrolledRows = wrapper.findAll('[data-testid="favorites-track-row"]')
+        expect(scrolledRows.length).toBeGreaterThan(0)
+        expect(scrolledRows.length).toBeLessThanOrEqual(40)
+        const firstVisibleIndex = Number(scrolledRows[0].find('span').text())
+        expect(firstVisibleIndex).toBeGreaterThan(180)
+        expect(scrolledRows[0].attributes('data-track-id')).toBe(String(firstVisibleIndex))
+    })
+
+    it('desmonta las pestañas inactivas con v-if y no retiene nodos DOM al cambiar de pestaña', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_tracks') return [favoriteTrack(1), favoriteTrack(2)]
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(10), favoriteAlbum(11)]
+            if (cmd === 'get_favorites_artists') return [favoriteArtist(20), favoriteArtist(21)]
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=tracks')
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(2)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(0)
+
+        await wrapper.find('[data-testid="favorites-tab-albums"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(0)
+
+        await wrapper.find('[data-testid="favorites-tab-artists"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(2)
+    })
+
+    it('Play all y Shuffle leen páginas con MAX_PAGE=500 en un búfer local sin aumentar filas montadas', async () => {
+        const allTracks = Array.from({ length: 650 }, (_, i) => favoriteTrack(i + 1))
+        const trackCalls: Array<{ offset: number; limit: number }> = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') {
+                const offset = Number(args?.offset ?? 0)
+                const limit = Number(args?.limit ?? 100)
+                trackCalls.push({ offset, limit })
+                return allTracks.slice(offset, offset + limit)
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=tracks')
+        const mountedBefore = wrapper.findAll('[data-testid="favorites-track-row"]').length
+        expect(mountedBefore).toBeLessThanOrEqual(40)
+
+        await wrapper.find('[data-testid="favorites-tracks-play-all"]').trigger('click')
+        await flushPromises()
+
+        expect(trackCalls).toEqual([
+            { offset: 0, limit: 100 },
+            { offset: 100, limit: 500 },
+            { offset: 600, limit: 500 },
+        ])
+        const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
+        expect(queued).toHaveLength(650)
+        expect(queued[0].id).toBe(1)
+        expect(queued[649].id).toBe(650)
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(mountedBefore)
+    })
+
+    it('virtualiza Álbumes y Artistas en modo cuadrícula y modo lista', async () => {
+        const allAlbums = Array.from({ length: 200 }, (_, i) => favoriteAlbum(i + 1))
+        const allArtists = Array.from({ length: 200 }, (_, i) => favoriteArtist(i + 1))
+        mockInvoke((cmd, args) => {
+            const offset = Number(args?.offset ?? 0)
+            const limit = Number(args?.limit ?? 100)
+            if (cmd === 'get_favorites_albums') return allAlbums.slice(offset, offset + limit)
+            if (cmd === 'get_favorites_artists') return allArtists.slice(offset, offset + limit)
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=albums')
+        await wrapper.find('[data-testid="favorites-albums-more"]').trigger('click')
+        await flushPromises()
+
+        // Modo cuadrícula: acotado a filas visibles + overscan (muy por debajo de 200).
+        const albumGridCards = wrapper.findAll('[data-testid="favorites-album-card"]')
+        expect(albumGridCards.length).toBeGreaterThan(0)
+        expect(albumGridCards.length).toBeLessThan(60)
+
+        // Modo lista: acotado a filas visibles + overscan.
+        await wrapper.find('[data-testid="favorites-view-list"]').trigger('click')
+        await flushPromises()
+        const albumListRows = wrapper.findAll('[data-testid="favorites-album-card"]')
+        expect(albumListRows.length).toBeGreaterThan(0)
+        expect(albumListRows.length).toBeLessThanOrEqual(25)
+
+        // Pestaña de artistas en modo lista y cuadrícula.
+        await wrapper.find('[data-testid="favorites-tab-artists"]').trigger('click')
+        await flushPromises()
+        await wrapper.find('[data-testid="favorites-artists-more"]').trigger('click')
+        await flushPromises()
+
+        const artistListRows = wrapper.findAll('[data-testid="favorites-artist-card"]')
+        expect(artistListRows.length).toBeGreaterThan(0)
+        expect(artistListRows.length).toBeLessThanOrEqual(25)
+
+        await wrapper.find('[data-testid="favorites-view-grid"]').trigger('click')
+        await flushPromises()
+        const artistGridCards = wrapper.findAll('[data-testid="favorites-artist-card"]')
+        expect(artistGridCards.length).toBeGreaterThan(0)
+        expect(artistGridCards.length).toBeLessThan(60)
     })
 })
