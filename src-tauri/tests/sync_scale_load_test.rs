@@ -26,11 +26,14 @@ use std::time::{Duration, Instant};
 use syncify_metadata_domain::EnrichmentCompleteness;
 use syncify_tauri_lib::commands::progress::SyncCallback;
 use syncify_tauri_lib::commands::{upsert_playlist_and_source, ImportPreferences};
-use syncify_tauri_lib::services::enrichment::{SyncTrackInput, SyncTrackResult};
+use syncify_tauri_lib::services::enrichment::{
+    EnrichmentEngine, OriginTrackMetadata, SyncTrackInput, SyncTrackResult,
+};
 use syncify_tauri_lib::services::sync_quarantine::{self, CollectionScope, QuarantineFilter};
 use syncify_tauri_lib::services::track_appearances::record_playlist_appearances;
 use syncify_tauri_lib::sync::batch::{
-    FlushReport, PlaylistMembershipBatch, RunTrackMemo, MEMBERSHIP_CHUNK_ROWS, STATEMENTS_PER_CHUNK,
+    FlushReport, PlaylistMembershipBatch, RunTrackMemo, SyncTrackBatch, ENRICHMENT_CHUNK_SIZE,
+    MEMBERSHIP_CHUNK_ROWS, STATEMENTS_PER_CHUNK,
 };
 use syncify_tauri_lib::sync::events::{SyncRunEmitter, SyncRunEvent};
 use syncify_tauri_lib::sync::fake::FakeLibrarySource;
@@ -623,4 +626,156 @@ async fn la_ui_recibe_progreso_lee_y_cancela_durante_la_corrida() {
     );
     let run = runs::get_run(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(run.status, "cancelled");
+}
+
+#[tokio::test]
+async fn idx_albums_upc_is_used_by_barcode_lookup_query_plan() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = file_pool(&dir).await;
+
+    // Verify the index exists after running migrations.
+    let idx_name: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_albums_upc'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("sqlite_master lookup");
+    assert_eq!(idx_name.as_deref(), Some("idx_albums_upc"));
+
+    // Seed several albums with distinct UPCs so SQLite's planner evaluates the index.
+    for i in 0..50 {
+        sqlx::query("INSERT INTO albums (title, upc) VALUES (?, ?)")
+            .bind(format!("Barcode Album {i}"))
+            .bind(format!("0001234567{:02}", i))
+            .execute(&pool)
+            .await
+            .expect("seed album");
+    }
+
+    let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN \
+         SELECT id FROM albums WHERE upc = ? AND title = ? COLLATE NOCASE ORDER BY id LIMIT 1",
+    )
+    .bind("000123456725")
+    .bind("Barcode Album 25")
+    .fetch_all(&pool)
+    .await
+    .expect("EXPLAIN QUERY PLAN");
+
+    let details: Vec<String> = plan_rows.into_iter().map(|(_, _, _, d)| d).collect();
+    assert!(
+        details
+            .iter()
+            .any(|d| d.contains("SEARCH albums USING INDEX idx_albums_upc")),
+        "expected barcode lookup to use idx_albums_upc, got query plan: {:?}",
+        details
+    );
+    assert!(
+        !details.iter().any(|d| d.contains("SCAN albums")),
+        "barcode lookup must not fall back to full table scan: {:?}",
+        details
+    );
+
+    // Upgrade idempotency check: dropping the index and re-applying the DDL recreates it cleanly.
+    sqlx::query("DROP INDEX idx_albums_upc")
+        .execute(&pool)
+        .await
+        .expect("drop index");
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_albums_upc ON albums(upc)")
+        .execute(&pool)
+        .await
+        .expect("recreate index");
+    let recreated: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_albums_upc'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("sqlite_master lookup after recreate");
+    assert_eq!(recreated.as_deref(), Some("idx_albums_upc"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_track_batch_enriches_1k_and_5k_tracks_in_bounded_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = file_pool(&dir).await;
+    let (account_id, service_id) = seed_account(&pool).await;
+    let engine = EnrichmentEngine::new();
+
+    for (run_label, total_tracks, id_offset) in [
+        ("1k", 1_000usize, 100_000usize),
+        ("5k", 5_000usize, 200_000usize),
+    ] {
+        let mut batch = SyncTrackBatch::<usize>::new();
+        for i in 0..total_tracks {
+            let track_num = id_offset + i;
+            let album_idx = i / 10;
+            let input = SyncTrackInput {
+                origin_meta: OriginTrackMetadata {
+                    title: Some(format!("Batch Track {track_num}")),
+                    artist: Some(format!("Batch Artist {}", album_idx % 200)),
+                    album: Some(format!("Batch Album {run_label}-{album_idx}")),
+                    album_artist: Some(format!("Batch Artist {}", album_idx % 200)),
+                    track_number: Some((i % 10) as u32 + 1),
+                    disc_number: Some(1),
+                    isrc: Some(format!("USBT{:08}", track_num)),
+                    barcode: Some(format!("88000{:08}", id_offset + album_idx)),
+                    source_name: "qobuz".to_string(),
+                    ..Default::default()
+                },
+                service_track_id: format!("batch-{run_label}-{track_num}"),
+                service_name: "qobuz".to_string(),
+                service_id,
+                account_id,
+                include_appearances: false,
+                is_favorite: true,
+                is_purchased: false,
+                format: Some("FLAC".to_string()),
+                bit_depth: Some(16),
+                sample_rate: Some(44_100),
+                quality_score: Some(80),
+                audio_quality: Some("lossless".to_string()),
+                cover_art_url: None,
+                duration_ms: Some(120_000 + ((i as i64 * 1_733) % 300_000)),
+                query_musicbrainz: false,
+                album_is_favorite: false,
+                album_provider_track_id: None,
+            };
+            batch.push(input, i);
+        }
+
+        let started = Instant::now();
+        let (flushed, report) = batch.flush(&engine, &pool).await;
+        let elapsed_ms = started.elapsed().as_millis();
+        let expected_commits = total_tracks.div_ceil(ENRICHMENT_CHUNK_SIZE);
+
+        eprintln!(
+            "[sync-batch-bench] {run_label} ({total_tracks} tracks): {} ms, {} commits (chunk_size={})",
+            elapsed_ms, report.commits, ENRICHMENT_CHUNK_SIZE
+        );
+
+        assert_eq!(flushed.len(), total_tracks);
+        assert_eq!(report.total, total_tracks);
+        assert_eq!(report.persisted, total_tracks);
+        assert_eq!(report.failed, 0);
+        assert_eq!(
+            report.commits, expected_commits,
+            "expected O(tracks / chunk_size) commits for {run_label}"
+        );
+    }
+
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM tracks").await,
+        6_000,
+        "all 1k + 5k tracks persisted"
+    );
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM track_sources").await,
+        6_000,
+        "all 1k + 5k track_sources persisted"
+    );
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM library_entries").await,
+        6_000,
+        "all 1k + 5k library_entries persisted"
+    );
 }

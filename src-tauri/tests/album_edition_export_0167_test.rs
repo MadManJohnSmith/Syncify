@@ -1007,3 +1007,109 @@ async fn every_mp4_album_artist_survives_apply_and_undo() {
     undo_export(db, result.operation_id).await.expect("undo");
     assert_eq!(artists(&m4a), ["Band", "Guest"]);
 }
+
+#[test]
+fn apply_and_undo_export_do_not_block_single_worker_tokio_runtime() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use syncify_tauri_lib::services::repair_guardrail::compute_bytes_sha256;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("single-worker runtime");
+
+    rt.block_on(async {
+        let library = library().await;
+        let db = &library.db;
+
+        // Replace bonus FLAC with a 16 MiB FLAC so synchronous hashing/tagging would
+        // visibly stall a single-worker runtime if run on the Tokio worker thread.
+        let bonus_path = library.root.join("Band/Album (Deluxe)/02 - Bonus.flac");
+        let mut big_flac = synthetic_media::build_flac(4_096);
+        big_flac.resize(16 * 1024 * 1024, 0xA5);
+        std::fs::write(&bonus_path, big_flac).expect("write 16 MiB flac");
+        let mut tag = metaflac::Tag::read_from_path(&bonus_path).expect("tag");
+        let comments = tag.vorbis_comments_mut();
+        comments.set("ALBUM", vec!["Album (Deluxe)"]);
+        comments.set("ALBUMARTIST", vec!["Band"]);
+        comments.set("TRACKNUMBER", vec!["2"]);
+        tag.save().expect("save tags");
+
+        let initial_bytes = std::fs::read(&bonus_path).expect("read initial bonus");
+        sqlx::query(
+            "UPDATE downloads SET file_size_bytes = ?, file_hash = ? WHERE track_id = ?",
+        )
+        .bind(initial_bytes.len() as i64)
+        .bind(compute_bytes_sha256(&initial_bytes))
+        .bind(library.bonus)
+        .execute(db)
+        .await
+        .expect("seed download fingerprint");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_probe = Arc::clone(&stop);
+        let probe = tokio::spawn(async move {
+            let mut max_lag = Duration::ZERO;
+            let mut ticks = 0usize;
+            while !stop_probe.load(Ordering::Relaxed) {
+                let start = Instant::now();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let elapsed = start.elapsed();
+                let lag = elapsed.saturating_sub(Duration::from_millis(20));
+                if lag > max_lag {
+                    max_lag = lag;
+                }
+                ticks += 1;
+            }
+            (max_lag, ticks)
+        });
+
+        let plan = plan_export(db, library.standard, "unified", &library.root, None)
+            .await
+            .expect("plan");
+        let applied = apply_export(
+            db,
+            library.standard,
+            "unified",
+            &library.root,
+            None,
+            &plan.token,
+        )
+        .await
+        .expect("apply");
+
+        let exported_path = library.root.join("Band/Album/04 - Bonus.flac");
+        let exported_bytes = std::fs::read(&exported_path).expect("read exported bonus");
+        let (applied_size, applied_hash): (i64, String) =
+            sqlx::query_as("SELECT file_size_bytes, file_hash FROM downloads WHERE track_id = ?")
+                .bind(library.bonus)
+                .fetch_one(db)
+                .await
+                .expect("applied fingerprint");
+        assert_eq!(applied_size, exported_bytes.len() as i64);
+        assert_eq!(applied_hash, compute_bytes_sha256(&exported_bytes));
+
+        undo_export(db, applied.operation_id).await.expect("undo");
+
+        let restored_bytes = std::fs::read(&bonus_path).expect("read restored bonus");
+        let (restored_size, restored_hash): (i64, String) =
+            sqlx::query_as("SELECT file_size_bytes, file_hash FROM downloads WHERE track_id = ?")
+                .bind(library.bonus)
+                .fetch_one(db)
+                .await
+                .expect("restored fingerprint");
+        assert_eq!(restored_size, restored_bytes.len() as i64);
+        assert_eq!(restored_hash, compute_bytes_sha256(&restored_bytes));
+
+        stop.store(true, Ordering::Relaxed);
+        let (max_lag, ticks) = probe.await.expect("probe join");
+        assert!(ticks > 0, "probe must execute concurrently");
+        assert!(
+            max_lag < Duration::from_millis(300),
+            "single-worker Tokio runtime probe lag exceeded 300ms during album export: {max_lag:?} ({ticks} ticks)"
+        );
+    });
+}

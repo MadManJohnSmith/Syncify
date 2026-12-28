@@ -326,3 +326,83 @@ async fn test_recording_mbid_is_not_derived_as_display_title() {
     );
     assert_eq!(file_disambiguator, None);
 }
+
+#[tokio::test]
+async fn test_progress_events_are_throttled_scalar_and_preserve_final_summary_items() {
+    use std::sync::{Arc, Mutex};
+    use syncify_tauri_lib::events::EnrichmentEvent;
+    use syncify_tauri_lib::services::incremental_enrichment::EnrichmentProgress;
+
+    let (pool, _temp) = setup_test_db().await;
+
+    const TRACK_COUNT: usize = 50;
+    for i in 1..=TRACK_COUNT {
+        sqlx::query(
+            "INSERT INTO tracks (id, title, source_title, release_year, genre, enrichment_status)
+             VALUES (?, ?, ?, 2000, 'Electronic', 'manual')",
+        )
+        .bind(800 + i as i64)
+        .bind(format!("Manual Track {}", i))
+        .bind(format!("Manual Track {}", i))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let emitted: Arc<Mutex<Vec<EnrichmentProgress>>> = Arc::new(Mutex::new(Vec::new()));
+    let emitted_cb = Arc::clone(&emitted);
+
+    let service = IncrementalEnrichmentService::new();
+    let summary = service
+        .start_enrichment(
+            &pool,
+            EnrichmentMode::RevalidateAll,
+            None,
+            move |progress| {
+                emitted_cb.lock().unwrap().push(progress.clone());
+            },
+        )
+        .await
+        .unwrap();
+
+    let events = emitted.lock().unwrap();
+    assert!(
+        events.len() >= 2,
+        "start and finish transitions must always be emitted immediately"
+    );
+    assert!(
+        events.len() < TRACK_COUNT,
+        "fast skip loop should be throttled well below 2N+2 emissions (got {})",
+        events.len()
+    );
+
+    assert_eq!(events.first().unwrap().status, JobStatus::Running);
+    assert_eq!(
+        events.first().unwrap().current_phase.as_deref(),
+        Some("Resolving")
+    );
+
+    let last = events.last().unwrap();
+    assert_eq!(last.status, JobStatus::Completed);
+    assert_eq!(last.processed_tracks, TRACK_COUNT);
+    assert_eq!(last.skipped_precedence_tracks, TRACK_COUNT);
+    assert_eq!(last.current_phase.as_deref(), Some("Finished"));
+    assert!(last.completed_at.is_some());
+
+    for progress in events.iter() {
+        let json = serde_json::to_value(EnrichmentEvent::IncrementalProgress(progress.clone()))
+            .expect("serialize progress event");
+        assert_eq!(json["kind"], "incrementalProgress");
+        assert!(
+            json.get("items").is_none(),
+            "live progress event must not serialize items"
+        );
+    }
+
+    assert_eq!(summary.items.len(), TRACK_COUNT);
+    let stored = service
+        .get_job_status()
+        .expect("active_job should retain final summary");
+    assert_eq!(stored.items.len(), TRACK_COUNT);
+    assert_eq!(stored.status, JobStatus::Completed);
+}

@@ -8,7 +8,10 @@ requiring a live browser.
 """
 
 from contextlib import asynccontextmanager
+import os
+import stat
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -19,6 +22,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from services._browser_auth_session import (  # noqa: E402
+    BROWSER_PROFILES_DIR_ENV,
     DEFAULT_CHROME_ARGS,
     DEFAULT_CLOSED_MESSAGE,
     DEFAULT_USER_AGENT,
@@ -28,6 +32,7 @@ from services._browser_auth_session import (  # noqa: E402
     BrowserAuthSession,
     PlaywrightNotInstalledError,
     open_browser_auth_session,
+    resolve_browser_profiles_root,
 )
 
 
@@ -208,9 +213,14 @@ class BrowserAuthSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["args"], list(DEFAULT_CHROME_ARGS))
         self.assertEqual(call["viewport"], DEFAULT_VIEWPORT)
         self.assertEqual(call["ignore_default_args"], ["--enable-automation"])
-        self.assertTrue(
-            Path(call["user_data_dir"]).parts[-2:] == ("syncify_browser_profiles", "apple")
+        user_data_dir = Path(call["user_data_dir"])
+        self.assertEqual(user_data_dir.parts[-3:], ("syncify", "browser_profiles", "apple"))
+        self.assertFalse(
+            user_data_dir.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
         )
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(user_data_dir.stat().st_mode) & 0o077, 0)
+            self.assertEqual(stat.S_IMODE(user_data_dir.parent.stat().st_mode) & 0o077, 0)
         self.assertEqual(chromium.context.page.init_scripts, [])
         self.assertIn("Launching Chrome...", logs)
         self.assertEqual(events[-1], "context.close")
@@ -372,6 +382,207 @@ class BrowserAuthSessionTests(unittest.IsolatedAsyncioTestCase):
                     raise RuntimeError("boom")
 
         self.assertEqual(events[-2:], ["context.close", "browser.close"])
+
+    @unittest.skipIf(os.name != "posix", "POSIX directory mode checks require POSIX")
+    async def test_persistent_profile_enforces_0700_permissions_under_permissive_umask(self):
+        events = []
+        chromium = _FakeChromium(events)
+        old_umask = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                profiles_root = Path(tmp) / "profiles"
+                # Pre-create loose 0o755 parent and profile dirs to ensure tightening works too.
+                profiles_root.mkdir(mode=0o755)
+                os.chmod(profiles_root, 0o755)
+                existing_profile = profiles_root / "apple"
+                existing_profile.mkdir(mode=0o755)
+                os.chmod(existing_profile, 0o755)
+
+                with (
+                    patch.dict(os.environ, {BROWSER_PROFILES_DIR_ENV: str(profiles_root)}),
+                    patch.dict(sys.modules, _make_fake_playwright_modules(chromium)),
+                ):
+                    async with open_browser_auth_session(profile_name="apple"):
+                        pass
+                    async with open_browser_auth_session(profile_name="deezer"):
+                        pass
+
+                for profile_name in ("apple", "deezer"):
+                    profile_dir = profiles_root / profile_name
+                    self.assertEqual(stat.S_IMODE(profile_dir.stat().st_mode), 0o700)
+                    self.assertEqual(stat.S_IMODE(profile_dir.parent.stat().st_mode), 0o700)
+        finally:
+            os.umask(old_umask)
+
+    @unittest.skipIf(os.name != "posix", "POSIX symlink checks require POSIX")
+    async def test_persistent_profile_rejects_symlink_at_profile_or_parent_dir(self):
+        events = []
+        chromium = _FakeChromium(events)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            target_dir = tmp_path / "attacker_target"
+            target_dir.mkdir(mode=0o755)
+
+            # Case 1: pre-existing symlink at the profile directory itself.
+            profiles_root = tmp_path / "profiles"
+            profiles_root.mkdir(mode=0o700)
+            symlink_profile = profiles_root / "apple"
+            os.symlink(target_dir, symlink_profile)
+
+            with (
+                patch.dict(os.environ, {BROWSER_PROFILES_DIR_ENV: str(profiles_root)}),
+                patch.dict(sys.modules, _make_fake_playwright_modules(chromium)),
+            ):
+                with self.assertRaises(PermissionError):
+                    async with open_browser_auth_session(profile_name="apple"):
+                        pass
+
+            # Case 2: pre-existing symlink at the profiles root directory.
+            symlink_root = tmp_path / "profiles_link"
+            os.symlink(target_dir, symlink_root)
+
+            with (
+                patch.dict(os.environ, {BROWSER_PROFILES_DIR_ENV: str(symlink_root)}),
+                patch.dict(sys.modules, _make_fake_playwright_modules(chromium)),
+            ):
+                with self.assertRaises(PermissionError):
+                    async with open_browser_auth_session(profile_name="apple"):
+                        pass
+
+        self.assertEqual(chromium.persistent_calls, [])
+
+    async def test_persistent_profile_rejects_non_directory_path(self):
+        events = []
+        chromium = _FakeChromium(events)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profiles_root = Path(tmp) / "profiles"
+            profiles_root.mkdir(mode=0o700)
+            (profiles_root / "apple").write_text("not a dir", encoding="utf-8")
+
+            with (
+                patch.dict(os.environ, {BROWSER_PROFILES_DIR_ENV: str(profiles_root)}),
+                patch.dict(sys.modules, _make_fake_playwright_modules(chromium)),
+            ):
+                with self.assertRaises(NotADirectoryError):
+                    async with open_browser_auth_session(profile_name="apple"):
+                        pass
+
+        self.assertEqual(chromium.persistent_calls, [])
+
+    @unittest.skipIf(os.name != "posix", "POSIX ownership checks require geteuid")
+    async def test_persistent_profile_rejects_foreign_owner_on_posix(self):
+        events = []
+        chromium = _FakeChromium(events)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profiles_root = Path(tmp) / "profiles"
+            profiles_root.mkdir(mode=0o700)
+            foreign_uid = os.geteuid() + 1
+            fake_stat = types.SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o700,
+                st_uid=foreign_uid,
+            )
+
+            with (
+                patch.dict(os.environ, {BROWSER_PROFILES_DIR_ENV: str(profiles_root)}),
+                patch.dict(sys.modules, _make_fake_playwright_modules(chromium)),
+                patch("services._browser_auth_session.os.lstat", return_value=fake_stat),
+            ):
+                with self.assertRaises(PermissionError):
+                    async with open_browser_auth_session(profile_name="apple"):
+                        pass
+
+        self.assertEqual(chromium.persistent_calls, [])
+
+    async def test_persistent_profile_rejects_invalid_profile_names(self):
+        events = []
+        chromium = _FakeChromium(events)
+        invalid_names = [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "apple/sub",
+            "apple\\sub",
+            "apple\n",
+            "apple profile",
+            "apple.music",
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch.dict(os.environ, {BROWSER_PROFILES_DIR_ENV: tmp}),
+                patch.dict(sys.modules, _make_fake_playwright_modules(chromium)),
+            ):
+                for bad_name in invalid_names:
+                    with self.subTest(profile_name=bad_name):
+                        with self.assertRaises(ValueError):
+                            async with open_browser_auth_session(profile_name=bad_name):
+                                pass
+
+        self.assertEqual(chromium.persistent_calls, [])
+
+    def test_profile_root_resolution_per_platform_and_env_override(self):
+        base_abs = Path(tempfile.gettempdir()).resolve()
+        fake_home = base_abs / "fake_home"
+        fake_xdg = base_abs / "xdg_cache"
+        fake_localappdata = base_abs / "localappdata"
+        fake_override = base_abs / "custom_profiles"
+
+        with patch.dict(os.environ, {BROWSER_PROFILES_DIR_ENV: str(fake_override)}, clear=True):
+            self.assertEqual(resolve_browser_profiles_root(), fake_override)
+
+        with (
+            patch("services._browser_auth_session.sys.platform", "linux"),
+            patch("services._browser_auth_session.Path.home", return_value=fake_home),
+            patch.dict(os.environ, {"XDG_CACHE_HOME": str(fake_xdg)}, clear=True),
+        ):
+            self.assertEqual(
+                resolve_browser_profiles_root(),
+                fake_xdg / "syncify" / "browser_profiles",
+            )
+
+        with (
+            patch("services._browser_auth_session.sys.platform", "linux"),
+            patch("services._browser_auth_session.Path.home", return_value=fake_home),
+            patch.dict(os.environ, {"XDG_CACHE_HOME": "relative/cache"}, clear=True),
+        ):
+            self.assertEqual(
+                resolve_browser_profiles_root(),
+                fake_home / ".cache" / "syncify" / "browser_profiles",
+            )
+
+        with (
+            patch("services._browser_auth_session.sys.platform", "darwin"),
+            patch("services._browser_auth_session.Path.home", return_value=fake_home),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            self.assertEqual(
+                resolve_browser_profiles_root(),
+                fake_home / "Library" / "Caches" / "syncify" / "browser_profiles",
+            )
+
+        with (
+            patch("services._browser_auth_session.sys.platform", "win32"),
+            patch("services._browser_auth_session.Path.home", return_value=fake_home),
+            patch.dict(os.environ, {"LOCALAPPDATA": str(fake_localappdata)}, clear=True),
+        ):
+            self.assertEqual(
+                resolve_browser_profiles_root(),
+                fake_localappdata / "syncify" / "browser_profiles",
+            )
+
+        with (
+            patch("services._browser_auth_session.sys.platform", "win32"),
+            patch("services._browser_auth_session.Path.home", return_value=fake_home),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            self.assertEqual(
+                resolve_browser_profiles_root(),
+                fake_home / "AppData" / "Local" / "syncify" / "browser_profiles",
+            )
 
 
 class ProviderSessionWiringTests(unittest.IsolatedAsyncioTestCase):

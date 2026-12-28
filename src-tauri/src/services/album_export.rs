@@ -23,7 +23,8 @@ use crate::services::album_editions::{
 };
 use crate::services::catalog_search::CatalogAlbumTrack;
 use crate::services::enriched_file_tags::{
-    mp3_audio_hash, refresh_file_fingerprint, replace_atomically_checking,
+    mp3_audio_hash, persist_file_fingerprint, refresh_file_fingerprint,
+    replace_atomically_checking, FileFingerprint,
 };
 use crate::services::repair_guardrail::{
     compute_bytes_sha256, extract_audio_content_hash_from_bytes,
@@ -112,6 +113,36 @@ pub struct ExportOperation {
 
 fn db_error(e: sqlx::Error) -> String {
     format!("Database error during the album export: {e}")
+}
+
+async fn spawn_blocking_result<T, F>(label: &'static str, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("{label}: {e}"))?
+}
+
+#[cfg(test)]
+static REFRESH_FINGERPRINT_FALLBACK_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+async fn update_moved_fingerprints(
+    db: &DbPool,
+    moved: &[(i64, String)],
+    fingerprints: &HashMap<i64, FileFingerprint>,
+) {
+    for (download_id, path) in moved {
+        if let Some(fingerprint) = fingerprints.get(download_id) {
+            persist_file_fingerprint(db, *download_id, fingerprint).await;
+        } else {
+            #[cfg(test)]
+            REFRESH_FINGERPRINT_FALLBACK_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            refresh_file_fingerprint(db, *download_id, Path::new(path)).await;
+        }
+    }
 }
 
 /// La última exportación del álbum que se puede deshacer.
@@ -211,7 +242,11 @@ fn read_tags(path: &Path, container: Container) -> Result<TagSnapshot, String> {
 
 /// Deja exactamente `snapshot` en las claves que la exportación toca. El audio
 /// se comprueba idéntico antes de sustituir el fichero.
-fn write_tags(path: &Path, container: Container, snapshot: &TagSnapshot) -> Result<(), String> {
+fn write_tags(
+    path: &Path,
+    container: Container,
+    snapshot: &TagSnapshot,
+) -> Result<Option<FileFingerprint>, String> {
     let all = |key: &str| {
         snapshot
             .iter()
@@ -286,9 +321,9 @@ fn write_tags(path: &Path, container: Container, snapshot: &TagSnapshot) -> Resu
         }
     };
     match container {
-        Container::Mp3 => replace_atomically_checking(path, mp3_audio_hash, apply).map(|_| ()),
+        Container::Mp3 => replace_atomically_checking(path, mp3_audio_hash, apply).map(Some),
         _ => replace_atomically_checking(path, extract_audio_content_hash_from_bytes, apply)
-            .map(|_| ()),
+            .map(Some),
     }
 }
 
@@ -673,7 +708,7 @@ async fn movable_files(
             warnings.push(format!("{name}: a download is in progress, left in place"));
             continue;
         }
-        let Ok(real) = std::fs::canonicalize(path) else {
+        let Ok(real) = tokio::fs::canonicalize(path).await else {
             warnings.push(format!("{name}: the file is missing on disk"));
             continue;
         };
@@ -722,8 +757,12 @@ pub async fn plan_export(
     if !LAYOUTS.contains(&layout) {
         return Err(format!("Unknown export layout: {layout}"));
     }
-    let real_root = std::fs::canonicalize(library_root)
-        .map_err(|e| format!("The library folder is not available: {e}"))?;
+    let root_to_canonicalize = library_root.to_path_buf();
+    let real_root = spawn_blocking_result("Failed to resolve library folder", move || {
+        std::fs::canonicalize(&root_to_canonicalize)
+            .map_err(|e| format!("The library folder is not available: {e}"))
+    })
+    .await?;
     let context = load_context(db, album_id).await?;
     let spaces = replacement_for_spaces(db).await?;
     let spaces = spaces.as_deref();
@@ -800,23 +839,31 @@ pub async fn plan_export(
         folders.insert(placement.folder.to_string_lossy().into_owned());
 
         let (old_tags, new_tags, changes) = match container_of(old) {
-            Some(container) => match read_tags(old, container) {
-                Ok(current) => {
-                    let changes = tag_changes(
-                        &current,
-                        &placement.album_tag,
-                        &artist,
-                        placement.number,
-                        placement.disc,
-                    );
-                    let new_tags = (!changes.is_empty()).then(|| retagged(&current, &changes));
-                    (new_tags.is_some().then_some(current), new_tags, changes)
+            Some(container) => {
+                let old_path = old.clone();
+                match spawn_blocking_result(
+                    "Failed to read audio tags during export plan",
+                    move || read_tags(&old_path, container),
+                )
+                .await
+                {
+                    Ok(current) => {
+                        let changes = tag_changes(
+                            &current,
+                            &placement.album_tag,
+                            &artist,
+                            placement.number,
+                            placement.disc,
+                        );
+                        let new_tags = (!changes.is_empty()).then(|| retagged(&current, &changes));
+                        (new_tags.is_some().then_some(current), new_tags, changes)
+                    }
+                    Err(error) => {
+                        warnings.push(error);
+                        (None, None, Vec::new())
+                    }
                 }
-                Err(error) => {
-                    warnings.push(error);
-                    (None, None, Vec::new())
-                }
-            },
+            }
             None => {
                 warnings.push(format!("{title}: this format is moved without retagging"));
                 (None, None, Vec::new())
@@ -897,7 +944,14 @@ pub async fn plan_export(
             continue;
         }
         if target.exists() {
-            if !same_content_blocking(&source, &target) {
+            let source_cmp = source.clone();
+            let target_cmp = target.clone();
+            let same = tokio::task::spawn_blocking(move || {
+                same_content_blocking(&source_cmp, &target_cmp)
+            })
+            .await
+            .map_err(|e| format!("Failed to compare cover files: {e}"))?;
+            if !same {
                 warnings.push(format!(
                     "{} already has another cover, kept",
                     target.display()
@@ -1160,7 +1214,10 @@ pub async fn apply_export(
         });
     }
     rewrite_playlists(db, &playlists, &root, &mut warnings).await;
-    prune_empty(plan.items.iter().map(|i| i.old_path.clone()), &root);
+    let old_paths: Vec<String> = plan.items.iter().map(|i| i.old_path.clone()).collect();
+    let prune_root = root.clone();
+    let _ =
+        tokio::task::spawn_blocking(move || prune_empty(old_paths.into_iter(), &prune_root)).await;
     Ok(ExportResult {
         operation_id,
         files: plan.items.len(),
@@ -1171,31 +1228,48 @@ pub async fn apply_export(
 async fn perform_apply(db: &DbPool, operation_id: i64, plan: &ExportPlan) -> Result<(), String> {
     let mut items = journal_items(db, operation_id).await?;
     for item in items.iter_mut().filter(|i| i.kind != "cover") {
-        move_file(
-            Path::new(&item.old_path),
-            &temp_path(&item.old_path, item.id),
-        )?;
+        let from = PathBuf::from(&item.old_path);
+        let to = temp_path(&item.old_path, item.id);
+        spawn_blocking_result("Failed to stage export file", move || move_file(&from, &to)).await?;
         set_state(db, item, "staged").await?;
     }
     // Las filas del diario se insertaron en el orden del plan.
+    let mut fingerprints: HashMap<i64, FileFingerprint> = HashMap::new();
     for (item, planned) in items.iter_mut().zip(&plan.items) {
         let new = PathBuf::from(&item.new_path);
-        let new = new.as_path();
         if item.kind == "cover" {
-            if let Some(parent) = new.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            if new.exists() {
-                return Err(format!("{} already exists", new.display()));
-            }
-            crate::download::promotion::copy_verified_uncancelled(Path::new(&item.old_path), new)
-                .map_err(|e| format!("Could not copy the cover: {e}"))?;
+            let old_cover = PathBuf::from(&item.old_path);
+            let new_cover = new.clone();
+            spawn_blocking_result("Failed to copy export cover", move || {
+                if let Some(parent) = new_cover.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                if new_cover.exists() {
+                    return Err(format!("{} already exists", new_cover.display()));
+                }
+                crate::download::promotion::copy_verified_uncancelled(&old_cover, &new_cover)
+                    .map_err(|e| format!("Could not copy the cover: {e}"))
+            })
+            .await?;
         } else {
-            move_file(&temp_path(&item.old_path, item.id), new)?;
+            let staged = temp_path(&item.old_path, item.id);
+            let target = new.clone();
+            spawn_blocking_result("Failed to move export file", move || {
+                move_file(&staged, &target)
+            })
+            .await?;
         }
         set_state(db, item, "moved").await?;
-        if let (Some(tags), Some(container)) = (&planned.new_tags, container_of(new)) {
-            write_tags(new, container, tags)?;
+        if let (Some(tags), Some(container)) = (&planned.new_tags, container_of(&new)) {
+            let target = new.clone();
+            let tags_to_write = tags.clone();
+            let fingerprint = spawn_blocking_result("Failed to write export tags", move || {
+                write_tags(&target, container, &tags_to_write)
+            })
+            .await?;
+            if let (Some(download_id), Some(fp)) = (item.download_id, fingerprint) {
+                fingerprints.insert(download_id, fp);
+            }
         }
     }
     let moved: Vec<(i64, String)> = items
@@ -1210,9 +1284,7 @@ async fn perform_apply(db: &DbPool, operation_id: i64, plan: &ExportPlan) -> Res
         .await
         .map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
-    for (download_id, path) in &moved {
-        refresh_file_fingerprint(db, *download_id, Path::new(path)).await;
-    }
+    update_moved_fingerprints(db, &moved, &fingerprints).await;
     Ok(())
 }
 
@@ -1275,15 +1347,20 @@ async fn restore(db: &DbPool, operation_id: i64) -> Result<usize, String> {
         return Err(format!("Cannot undo: {}", blocked.join("; ")));
     }
 
+    let mut fingerprints: HashMap<i64, FileFingerprint> = HashMap::new();
     for item in items.iter_mut() {
         if item.kind == "cover" {
             // Solo se retira la copia que hizo la exportación, sin cambios.
-            let new = Path::new(&item.new_path);
-            if item.state == "moved"
-                && new.is_file()
-                && same_content_blocking(Path::new(&item.old_path), new)
-            {
-                std::fs::remove_file(new).map_err(|e| e.to_string())?;
+            if item.state == "moved" {
+                let old_cover = PathBuf::from(&item.old_path);
+                let new_cover = PathBuf::from(&item.new_path);
+                spawn_blocking_result("Failed to remove exported cover during undo", move || {
+                    if new_cover.is_file() && same_content_blocking(&old_cover, &new_cover) {
+                        std::fs::remove_file(&new_cover).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })
+                .await?;
             }
             set_state(db, item, "restored").await?;
             continue;
@@ -1292,22 +1369,42 @@ async fn restore(db: &DbPool, operation_id: i64) -> Result<usize, String> {
         if let Some(tags) = &item.old_tags {
             let tags: TagSnapshot = serde_json::from_str(tags).map_err(|e| e.to_string())?;
             if let Some(container) = container_of(Path::new(&item.old_path)) {
-                if read_tags(&now, container)? != tags {
-                    write_tags(&now, container, &tags)?;
+                let target = now.clone();
+                let fingerprint =
+                    spawn_blocking_result("Failed to restore audio tags during undo", move || {
+                        if read_tags(&target, container)? != tags {
+                            write_tags(&target, container, &tags)
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .await?;
+                if let (Some(download_id), Some(fp)) = (item.download_id, fingerprint) {
+                    fingerprints.insert(download_id, fp);
                 }
             }
         }
         let temp = temp_path(&item.old_path, item.id);
         if now != temp && now != Path::new(&item.old_path) {
-            move_file(&now, &temp)?;
+            let from = now.clone();
+            let to = temp.clone();
+            spawn_blocking_result("Failed to stage file during export undo", move || {
+                move_file(&from, &to)
+            })
+            .await?;
             set_state(db, item, "returning").await?;
         }
     }
     for item in items.iter_mut().filter(|i| i.kind != "cover") {
         let temp = temp_path(&item.old_path, item.id);
-        if temp.exists() {
-            move_file(&temp, Path::new(&item.old_path))?;
-        }
+        let old_path = PathBuf::from(&item.old_path);
+        spawn_blocking_result("Failed to restore file during export undo", move || {
+            if temp.exists() {
+                move_file(&temp, &old_path)?;
+            }
+            Ok(())
+        })
+        .await?;
         set_state(db, item, "restored").await?;
     }
 
@@ -1326,10 +1423,11 @@ async fn restore(db: &DbPool, operation_id: i64) -> Result<usize, String> {
     .await
     .map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
-    for (download_id, path) in &restored {
-        refresh_file_fingerprint(db, *download_id, Path::new(path)).await;
-    }
-    prune_empty(items.iter().map(|i| i.new_path.clone()), Path::new(&root));
+    update_moved_fingerprints(db, &restored, &fingerprints).await;
+    let new_paths: Vec<String> = items.iter().map(|i| i.new_path.clone()).collect();
+    let prune_root = PathBuf::from(&root);
+    let _ =
+        tokio::task::spawn_blocking(move || prune_empty(new_paths.into_iter(), &prune_root)).await;
     Ok(items.len())
 }
 
@@ -1375,4 +1473,93 @@ pub async fn undo_export(db: &DbPool, operation_id: i64) -> Result<ExportResult,
         files,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn update_moved_fingerprints_reuses_precomputed_fingerprint_without_refresh() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let retagged_path = dir.path().join("retagged.flac");
+        let moved_only_path = dir.path().join("moved_only.flac");
+        std::fs::write(&retagged_path, b"retagged-audio-payload").expect("write retagged");
+        std::fs::write(&moved_only_path, b"moved-only-audio-payload").expect("write moved_only");
+
+        let t1: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T1') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .expect("t1");
+        let t2: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T2') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .expect("t2");
+
+        let d1: i64 = sqlx::query_scalar(
+            "INSERT INTO downloads (track_id, file_path, file_format, file_size_bytes, file_hash) \
+             VALUES (?, ?, 'FLAC', 1, 'old-hash-1') RETURNING id",
+        )
+        .bind(t1)
+        .bind(retagged_path.to_string_lossy().as_ref())
+        .fetch_one(&pool)
+        .await
+        .expect("d1");
+        let d2: i64 = sqlx::query_scalar(
+            "INSERT INTO downloads (track_id, file_path, file_format, file_size_bytes, file_hash) \
+             VALUES (?, ?, 'FLAC', 1, 'old-hash-2') RETURNING id",
+        )
+        .bind(t2)
+        .bind(moved_only_path.to_string_lossy().as_ref())
+        .fetch_one(&pool)
+        .await
+        .expect("d2");
+
+        let precomputed = FileFingerprint {
+            size_bytes: 22,
+            sha256: "precomputed-sha256".to_string(),
+        };
+        let mut fingerprints = HashMap::new();
+        fingerprints.insert(d1, precomputed.clone());
+
+        let before_calls = REFRESH_FINGERPRINT_FALLBACK_CALLS.load(Ordering::SeqCst);
+        update_moved_fingerprints(
+            &pool,
+            &[
+                (d1, retagged_path.to_string_lossy().into_owned()),
+                (d2, moved_only_path.to_string_lossy().into_owned()),
+            ],
+            &fingerprints,
+        )
+        .await;
+        let after_calls = REFRESH_FINGERPRINT_FALLBACK_CALLS.load(Ordering::SeqCst);
+
+        assert_eq!(
+            after_calls - before_calls,
+            1,
+            "refresh_file_fingerprint must only run for tracks without a precomputed FileFingerprint"
+        );
+
+        let (d1_size, d1_hash): (i64, String) =
+            sqlx::query_as("SELECT file_size_bytes, file_hash FROM downloads WHERE id = ?")
+                .bind(d1)
+                .fetch_one(&pool)
+                .await
+                .expect("d1 row");
+        assert_eq!(d1_size, precomputed.size_bytes);
+        assert_eq!(d1_hash, precomputed.sha256);
+
+        let expected_d2_bytes = std::fs::read(&moved_only_path).expect("read moved_only");
+        let (d2_size, d2_hash): (i64, String) =
+            sqlx::query_as("SELECT file_size_bytes, file_hash FROM downloads WHERE id = ?")
+                .bind(d2)
+                .fetch_one(&pool)
+                .await
+                .expect("d2 row");
+        assert_eq!(d2_size, expected_d2_bytes.len() as i64);
+        assert_eq!(d2_hash, compute_bytes_sha256(&expected_d2_bytes));
+    }
 }

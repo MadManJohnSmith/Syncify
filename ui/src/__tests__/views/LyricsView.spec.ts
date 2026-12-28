@@ -751,3 +751,160 @@ describe('LyricsView error and empty states', () => {
         expect(filteredWrapper.findAll('.lyrics-track-list input[type="checkbox"]')).toHaveLength(1);
     });
 });
+
+describe('Lyrics Quality Report (Rust backend)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    it('invokes get_lyrics_quality_report and get_lyrics_stats without calling get_all_lyrics, and refreshes on bulk actions', async () => {
+        const invokedCommands: string[] = [];
+        const embeddedBatches: number[][] = [];
+        let reportCalls = 0;
+
+        mockInvoke((cmd, args) => {
+            invokedCommands.push(cmd);
+            if (cmd === 'get_library') {
+                return {
+                    tracks: [
+                        createTestTrack({ id: 101, title: 'Track A', lyrics_type: 'synced', download_status: 'downloaded' }),
+                        createTestTrack({ id: 102, title: 'Track B', lyrics_type: 'plain', download_status: 'downloaded' }),
+                    ],
+                    total: 2,
+                    offset: 0,
+                    limit: 500,
+                    has_more: false,
+                };
+            }
+            if (cmd === 'get_lyrics_stats') {
+                return {
+                    total_tracks: 2,
+                    with_lyrics: 2,
+                    synced_lyrics: 1,
+                    embedded_lyrics: 0,
+                    syllable_tracks: 0,
+                    word_tracks: 0,
+                    line_tracks: 1,
+                };
+            }
+            if (cmd === 'get_lyrics_quality_report') {
+                reportCalls++;
+                return reportCalls === 1
+                    ? {
+                        invalid_timestamp_track_ids: [101],
+                        missing_timestamp_track_ids: [102],
+                        not_embedded_track_ids: [101, 102],
+                    }
+                    : {
+                        invalid_timestamp_track_ids: [101],
+                        missing_timestamp_track_ids: [],
+                        not_embedded_track_ids: [],
+                    };
+            }
+            if (cmd === 'batch_embed_lyrics') {
+                embeddedBatches.push((args as { trackIds: number[] }).trackIds);
+                return { embedded: 2, failed: 0, skipped: 0 };
+            }
+            if (cmd === 'fetch_missing_lyrics') {
+                return { fetched: 0, failed: 0, skipped: 0, cancelled: false };
+            }
+            if (cmd === 'fetch_and_save_lyrics') return null;
+            if (cmd === 'get_lyrics') return null;
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView, { attachTo: document.body });
+        await flushPromises();
+
+        // Open Lyrics Quality Report modal
+        const reportBtn = wrapper.find('button[title="Lyrics Quality Report"]');
+        expect(reportBtn.exists()).toBe(true);
+        await reportBtn.trigger('click');
+        await flushPromises();
+
+        expect(invokedCommands.includes('get_lyrics_quality_report')).toBe(true);
+        expect(invokedCommands.includes('get_lyrics_stats')).toBe(true);
+        expect(invokedCommands.includes('get_all_lyrics')).toBe(false);
+
+        const bodyText = document.body.textContent ?? '';
+        expect(bodyText.includes('1 tracks')).toBe(true);
+        expect(bodyText.includes('2 tracks')).toBe(true);
+
+        // Trigger "Embed 2 lyrics into their files" -> Run button
+        const embedRunBtn = Array.from(document.body.querySelectorAll('button'))
+            .find((b) => b.textContent?.trim() === 'Run' && b.parentElement?.textContent?.includes('Embed'));
+        expect(embedRunBtn).toBeTruthy();
+        embedRunBtn!.click();
+        await flushPromises();
+
+        expect(embeddedBatches).toEqual([[101, 102]]);
+        expect(reportCalls).toBe(2);
+        expect(invokedCommands.includes('get_all_lyrics')).toBe(false);
+
+        // Trigger "Auto-Fix All"
+        const autoFixBtn = Array.from(document.body.querySelectorAll('button'))
+            .find((b) => b.textContent?.includes('Auto-Fix All'));
+        expect(autoFixBtn).toBeTruthy();
+        autoFixBtn!.click();
+        await flushPromises();
+
+        expect(reportCalls).toBe(3);
+        expect(invokedCommands.includes('get_all_lyrics')).toBe(false);
+
+        wrapper.unmount();
+    });
+
+    it('lazily loads get_lyrics_quality_report when activating Timestamp issues filter before opening the modal', async () => {
+        const invokedCommands: string[] = [];
+
+        mockInvoke((cmd) => {
+            invokedCommands.push(cmd);
+            if (cmd === 'get_library') {
+                return {
+                    tracks: [
+                        createTestTrack({ id: 201, title: 'Valid Track', lyrics_type: 'synced' }),
+                        createTestTrack({ id: 202, title: 'Broken TS Track', lyrics_type: 'synced' }),
+                    ],
+                    total: 2,
+                    offset: 0,
+                    limit: 500,
+                    has_more: false,
+                };
+            }
+            if (cmd === 'get_lyrics_stats') {
+                return { total_tracks: 2, with_lyrics: 2, synced_lyrics: 2, embedded_lyrics: 2 };
+            }
+            if (cmd === 'get_lyrics_quality_report') {
+                return {
+                    invalid_timestamp_track_ids: [202],
+                    missing_timestamp_track_ids: [],
+                    not_embedded_track_ids: [],
+                };
+            }
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+
+        // Report has not been fetched on initial mount
+        expect(invokedCommands.includes('get_lyrics_quality_report')).toBe(false);
+
+        // Activate "Timestamp issues" filter tab before ever opening the quality report modal
+        await wrapper.find('[data-testid="lyrics-filter-invalid-ts"]').trigger('click');
+        await flushPromises();
+
+        expect(invokedCommands.includes('get_lyrics_quality_report')).toBe(true);
+        expect(invokedCommands.includes('get_all_lyrics')).toBe(false);
+
+        const rowsText = wrapper.find('.lyrics-track-list').text();
+        expect(rowsText.includes('Broken TS Track')).toBe(true);
+        expect(rowsText.includes('Valid Track')).toBe(false);
+    });
+});
