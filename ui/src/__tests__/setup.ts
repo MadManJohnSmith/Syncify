@@ -4,10 +4,15 @@
  */
 import { afterEach, vi } from 'vitest';
 import { enableAutoUnmount } from '@vue/test-utils';
+import { invalidateStorageStatsCache } from '@/api/storage';
 
 if (typeof window !== 'undefined') {
     enableAutoUnmount(afterEach);
 }
+
+afterEach(() => {
+    invalidateStorageStatsCache();
+});
 
 // Type definitions for mock utilities
 export interface MockInvokeHandler {
@@ -68,6 +73,7 @@ export function emitMockEvent(eventName: string, payload: unknown): void {
 export function resetMocks(): void {
     invokeHandler = defaultInvokeHandler;
     listeners.clear();
+    invalidateStorageStatsCache();
     if (typeof document !== 'undefined' && document.documentElement) {
         document.documentElement.dataset.density = 'cozy';
         document.documentElement.classList.remove('density-compact');

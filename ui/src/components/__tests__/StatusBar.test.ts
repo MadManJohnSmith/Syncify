@@ -41,6 +41,7 @@ vi.mock('../../api/storage', () => ({
     path: '/tmp/music',
     breakdown: [],
   }),
+  invalidateStorageStatsCache: vi.fn(),
 }))
 
 vi.mock('../../api/accounts', () => ({
@@ -68,11 +69,13 @@ vi.mock('../../composables/useToast', () => ({
 import StatusBar from '../StatusBar.vue'
 import { useGlobalTasks, resetGlobalTasks } from '../../composables/useGlobalTasks'
 import { getServiceStatuses, syncService } from '../../api/accounts'
+import { getStorageStats, type StorageStats } from '../../api/storage'
 import { emitMockEvent } from '../../__tests__/setup'
 import { TauriEvents } from '../../api/tauri'
 
 const mockedGetServiceStatuses = vi.mocked(getServiceStatuses)
 const mockedSyncService = vi.mocked(syncService)
+const mockedGetStorageStats = vi.mocked(getStorageStats)
 
 function sqliteTimestamp(msAgo: number): string {
   const d = new Date(Date.now() - msAgo)
@@ -539,3 +542,98 @@ describe('StatusBar Background Processes popover actions', () => {
     expect(wrapper.find('.status-popover').exists()).toBe(false)
   })
 })
+
+describe('StatusBar storage polling guards', () => {
+  const defaultStats: StorageStats = {
+    used_bytes: 1024 * 1024 * 1024,
+    total_bytes: 1024 * 1024 * 1024 * 10,
+    available_bytes: 1024 * 1024 * 1024 * 9,
+    path: '/tmp/music',
+    breakdown: [],
+  }
+
+  function setDocumentHidden(hidden: boolean) {
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    })
+  }
+
+  it('skips 60s timer polls while document.hidden is true and refreshes on visibilitychange when stale', async () => {
+    vi.useFakeTimers()
+    setDocumentHidden(false)
+    mockedGetStorageStats.mockReset()
+    mockedGetStorageStats.mockResolvedValue(defaultStats)
+
+    try {
+      const wrapper = await mountStatusBar()
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(1)
+
+      // Hide the window and advance past multiple 60s polling intervals.
+      setDocumentHidden(true)
+      await vi.advanceTimersByTimeAsync(180_000)
+      await flushPromises()
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(1)
+
+      // Return window to foreground: stale state triggers one guarded refresh.
+      setDocumentHidden(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(2)
+
+      // Another visibilitychange immediately after (not stale) does not re-fetch.
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(2)
+
+      wrapper.unmount()
+    } finally {
+      setDocumentHidden(false)
+      vi.useRealTimers()
+    }
+  })
+
+  it('prevents overlapping getStorageStats calls while a previous fetch is still pending', async () => {
+    vi.useFakeTimers()
+    setDocumentHidden(false)
+    mockedGetStorageStats.mockReset()
+
+    let resolveSecond!: (value: StorageStats) => void
+    const pendingSecond = new Promise<StorageStats>((resolve) => {
+      resolveSecond = resolve
+    })
+
+    mockedGetStorageStats
+      .mockResolvedValueOnce(defaultStats)
+      .mockReturnValueOnce(pendingSecond)
+      .mockResolvedValue(defaultStats)
+
+    try {
+      const wrapper = await mountStatusBar()
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(1)
+
+      // Trigger a slow timer poll (call #2 stays pending).
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(2)
+
+      // Another timer tick AND opening the storage popover while #2 is still pending must not overlap.
+      await vi.advanceTimersByTimeAsync(60_000)
+      await wrapper.find('.storage-info').trigger('click')
+      await nextTick()
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(2)
+
+      // Once #2 resolves, the next 60s poll proceeds normally.
+      resolveSecond(defaultStats)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+      expect(mockedGetStorageStats).toHaveBeenCalledTimes(3)
+
+      wrapper.unmount()
+    } finally {
+      setDocumentHidden(false)
+      vi.useRealTimers()
+    }
+  })
+})
+

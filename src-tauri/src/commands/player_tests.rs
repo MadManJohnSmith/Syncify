@@ -191,6 +191,7 @@ fn mock_player_app_with_resolver(
         enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
     app
 }

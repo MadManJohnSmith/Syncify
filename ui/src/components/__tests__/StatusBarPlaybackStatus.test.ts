@@ -16,6 +16,7 @@ vi.mock('../../api/storage', () => ({
   getStorageStats: vi.fn().mockResolvedValue({
     used_bytes: 0, total_bytes: 1, available_bytes: 1, path: '/tmp/music', breakdown: [],
   }),
+  invalidateStorageStatsCache: vi.fn(),
 }))
 vi.mock('../../api/accounts', () => ({
   getServiceStatuses: vi.fn().mockResolvedValue([]),

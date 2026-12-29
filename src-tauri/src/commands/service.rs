@@ -1567,6 +1567,7 @@ pub async fn service_save_settings(
         )
         .bind(trimmed)
         .execute(&state.db)).await;
+        state.storage_stats_cache.invalidate_all();
     }
 
     sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('preferred_quality', ?)")
