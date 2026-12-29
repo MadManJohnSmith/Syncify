@@ -27,7 +27,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, watch, type Ref } from 'vue'
+import { computed, nextTick, onMounted, watch, type Ref } from 'vue'
 import { textDirection } from '../../utils/lyricsPresentation'
 
 export interface SyncedLyricDisplayLine {
@@ -73,13 +73,17 @@ function setLineRef(el: unknown, index: number): void {
   else lineRefs.delete(index)
 }
 
-watch(activeLineIndex, async (idx) => {
+async function scrollToActiveLine(idx: number, behavior: ScrollBehavior): Promise<void> {
   if (!props.autoScroll || idx < 0) return
   await nextTick()
   const el = lineRefs.get(props.lines.findIndex(line => line.t === props.lines[idx]?.t))
   // jsdom (tests) does not implement scrollIntoView
   if (el && typeof el.scrollIntoView === 'function') {
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.scrollIntoView({ behavior, block: 'center' })
   }
-})
+}
+
+watch(activeLineIndex, (idx) => scrollToActiveLine(idx, 'smooth'))
+// En pausa no llega ningún tick: al abrir la letra hay que ir ya a la línea activa.
+onMounted(() => scrollToActiveLine(activeLineIndex.value, 'auto'))
 </script>
