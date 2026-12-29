@@ -40,7 +40,7 @@ cargo fmt --all -- --check
 cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers   # 26 objetivos de test: recuento real
 python3 scripts/ci/run_doctests_if_present.py   # nextest no corre doctests; solo ejecuta cargo test --doc si hay doctests ejecutables
 cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 333 ficheros de test UI
+npm --prefix ui run build && npm --prefix ui run test:run                  # 335 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelos bidireccionales por regla (no-explicit-any: 379, no-unused-vars: 291)
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
 .venv/bin/python -m unittest discover -s scripts/tests                    # 529 tests (2 skipped)
