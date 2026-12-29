@@ -134,9 +134,6 @@ def _doc_text(relative: str) -> str:
 #: como el comando que ejecuta el runner, no como una línea que empieza por
 #: `run:`.
 RUST_REQUIRED_RUNS = {
-    "cargo check --workspace --all-targets --locked": (
-        "cargo check --workspace --all-targets --locked"
-    ),
     "Compilar binarios de test sin ejecutar (base del manifiesto comctl32)": (
         "cargo test --workspace --locked --no-run --features syncify-tauri/test-helpers"
     ),
@@ -150,7 +147,17 @@ RUST_REQUIRED_RUNS = {
         " --locked --no-fail-fast --features syncify-tauri/test-helpers"
         " --profile ci --failure-output final --status-level fail --offline'"
     ),
-    "Doctests": "cargo test --workspace --locked --doc",
+    "Doctests": (
+        "if python3 --version >/dev/null 2>&1; then\n"
+        "  python3 scripts/ci/run_doctests_if_present.py\n"
+        "else\n"
+        "  python scripts/ci/run_doctests_if_present.py\n"
+        "fi\n"
+    ),
+    "cargo clippy estricto": (
+        "cargo clippy --workspace --all-targets --locked -- -D warnings\n"
+        "cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings\n"
+    ),
 }
 
 #: `--skip` como token de cargo, no como fragmento de otra bandera o de un texto.

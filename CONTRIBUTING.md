@@ -26,10 +26,9 @@ CI runs all of these; running them locally saves a round trip.
 
 | Area | Command |
 |---|---|
-| Rust types and build | `cargo check --workspace --all-targets --locked` |
 | Rust tests | `cargo nextest run --workspace --locked --no-fail-fast` |
-| Rust doctests | `cargo test --workspace --locked --doc` |
-| Rust lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Rust doctests | `python3 scripts/ci/run_doctests_if_present.py` |
+| Rust types and lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Rust format | `cargo fmt --all -- --check` |
 | Frontend types | `cd ui && npx vue-tsc --noEmit` |
 | Frontend tests | `cd ui && npm run test:run` |
@@ -95,10 +94,9 @@ CI corre todos; correrlos en local ahorra una vuelta.
 
 | Área | Comando |
 |---|---|
-| Tipos y build de Rust | `cargo check --workspace --all-targets --locked` |
 | Tests de Rust | `cargo nextest run --workspace --locked --no-fail-fast` |
-| Doctests de Rust | `cargo test --workspace --locked --doc` |
-| Lint de Rust | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Doctests de Rust | `python3 scripts/ci/run_doctests_if_present.py` |
+| Tipos y lint de Rust | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Formato de Rust | `cargo fmt --all -- --check` |
 | Tipos del frontend | `cd ui && npx vue-tsc --noEmit` |
 | Tests del frontend | `cd ui && npm run test:run` |

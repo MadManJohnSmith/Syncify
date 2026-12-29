@@ -157,11 +157,14 @@ class CiWorkflowFastDevTests(unittest.TestCase):
         )
         fmt_idx = names.index("cargo fmt --all -- --check")
         fe_build_idx = names.index("Construir frontend requerido por Tauri")
-        check_idx = names.index("cargo check --workspace --all-targets --locked")
+        prebuild_idx = names.index(
+            "Compilar binarios de test sin ejecutar (base del manifiesto comctl32)"
+        )
 
+        self.assertNotIn("cargo check --workspace --all-targets --locked", names)
         self.assertEqual(fmt_idx, toolchain_idx + 1)
         self.assertLess(fmt_idx, fe_build_idx)
-        self.assertLess(fmt_idx, check_idx)
+        self.assertLess(fmt_idx, prebuild_idx)
         self.assertEqual(runs["cargo fmt --all -- --check"], "cargo fmt --all -- --check")
 
     def test_python_and_docs_jobs_enable_pip_cache(self):
@@ -276,7 +279,7 @@ class VmGateTests(unittest.TestCase):
             CLIPPY_TEST_HELPERS_CMD,
             "cargo nextest run --workspace --locked --features syncify-tauri/test-helpers --no-run",
             "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --offline'",
-            "cargo test --workspace --locked --doc",
+            "python3 scripts/ci/run_doctests_if_present.py",
             "cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1",
             "tools/update-agents-claims.sh --check",
         ]
@@ -312,7 +315,7 @@ class VmGateTests(unittest.TestCase):
                     CLIPPY_TEST_HELPERS_CMD,
                     "cargo nextest run --workspace --locked --features syncify-tauri/test-helpers --no-run",
                     "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --offline'",
-                    "cargo test --workspace --locked --doc",
+                    "python3 scripts/ci/run_doctests_if_present.py",
                     "cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1",
                     "tools/update-agents-claims.sh --check",
                 ],
@@ -514,7 +517,7 @@ class PrepushCheckTests(unittest.TestCase):
                     CLIPPY_DEFAULT_CMD,
                     CLIPPY_TEST_HELPERS_CMD,
                     "cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers",
-                    "cargo test --workspace --locked --doc",
+                    "python3 scripts/ci/run_doctests_if_present.py",
                 ],
             )
 

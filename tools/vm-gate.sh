@@ -384,7 +384,7 @@ fi
 
 # Paso 7: doctests y batch_50 serializado
 if [ "$run_rust" -eq 1 ]; then
-    run_cmd cargo test --workspace --locked --doc
+    run_cmd python3 scripts/ci/run_doctests_if_present.py
     run_cmd cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1
 fi
 
