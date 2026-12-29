@@ -1342,17 +1342,6 @@ defineExpose({ syncState })
   transform: translateY(10px);
 }
 
-/* Fade animation */
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
 /* Spin animation */
 @keyframes spin {
   to { transform: rotate(360deg); }

@@ -4965,24 +4965,6 @@ onUnmounted(() => {
   max-width: min(32rem, calc(100vw - 2rem));
 }
 
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: var(--surface-2);
-  border-radius: 3px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: var(--accent);
-}
-
 .filter-pills::-webkit-scrollbar {
   height: 4px;
 }
@@ -4999,16 +4981,6 @@ onUnmounted(() => {
 
 .animate-spin-slow {
   animation: spin-slow 3s linear infinite;
-}
-
-/* Fade transition for context menu and modals */
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.15s ease;
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
 }
 
 /* Slide down transition for batch selection bar */
