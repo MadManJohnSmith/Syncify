@@ -4,7 +4,6 @@
 //! strict parity, identical precedence rules, conflict recording, and safe entity handling.
 
 pub mod country;
-pub mod fixtures;
 pub mod genre;
 pub mod language;
 pub mod scoring;

@@ -124,24 +124,6 @@ pub enum Evidence<T> {
     Verified(T),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecordingEvidence {
-    pub musicbrainz_recording_id: Evidence<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReleaseEvidence {
-    pub provider_release_id: Evidence<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderItemEvidence {
-    pub service_id: i64,
-    pub service_track_id: String,
-    pub release: ReleaseEvidence,
-    pub recording: RecordingEvidence,
-}
-
 /// A typed lock carries the exact provider item, not a search phrase or ISRC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderItemLock {
@@ -634,12 +616,6 @@ pub struct EditionIntentPlan {
     pub original: ProviderItemLock,
     pub selected: ProviderItemLock,
     pub replacement_authorized: bool,
-}
-
-impl EditionIntentPlan {
-    pub fn preserves_lock(&self) -> bool {
-        self.replacement_authorized || self.original == self.selected
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
