@@ -21,6 +21,7 @@ import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import FavoriteOriginLogos from '@/components/FavoriteOriginLogos.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -63,7 +64,7 @@ import type { JobQuality } from '@/utils/downloadQuality'
 
 import type { PlayerTrack } from '@/composables/usePlayer'
 import { usePlayer } from '@/composables/usePlayer'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useToast } from '@/composables/useToast'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
@@ -141,7 +142,6 @@ const favoritesContextMenuItems = computed<MenuItem[]>(() => {
   const base = entityActions.trackHandlers(subject)
   return trackMenu(subject, {
     ...base,
-    playNow: () => playTrack(t),
     playFromHere: () => playTrack(t),
     addToPlayQueue: () => queueTrack(t),
     toggleFavorite: async () => {
@@ -224,19 +224,24 @@ function pagedList<T extends { id: number }>(kind: FavoriteKind, fetch: (offset:
   const loading = ref(true)
   const loadingMore = ref(false)
   const error = ref<string | null>(null)
+  const loadMoreError = ref<string | null>(null)
   const mayHaveMore = ref(false)
   /** Sin las que se han quitado de favoritos desde que llegaron. */
   const visible = computed(() => items.value.filter((i) => favoriteState(kind, i.id) !== false))
   const loadedIds = new Set<number>()
   let requestSeq = 0
+  let lastFailedMode: LoadMode = 'more'
 
-  async function load(mode: LoadMode): Promise<void> {
+  async function load(mode: LoadMode): Promise<string | null> {
     const seq = ++requestSeq
     const target = mode === 'quiet' ? Math.max(PAGE_SIZE, items.value.length) : PAGE_SIZE
     const start = mode === 'more' ? visible.value.length : 0
     if (mode === 'reset') loading.value = true
     else loadingMore.value = true
-    if (mode !== 'more') error.value = null
+    loadMoreError.value = null
+    if (mode === 'reset' || mode === 'replace' || (mode === 'quiet' && visible.value.length === 0)) {
+      error.value = null
+    }
     try {
       let rows: T[] = []
       let full = true
@@ -244,7 +249,7 @@ function pagedList<T extends { id: number }>(kind: FavoriteKind, fetch: (offset:
         const limit = Math.min(MAX_PAGE, target - rows.length)
         const mark = favoriteMark()
         const page = (await fetch(start + rows.length, limit)) ?? []
-        if (seq !== requestSeq) return
+        if (seq !== requestSeq) return null
         seedFavorites(kind, page.map((i) => i.id), mark)
         rows = rows.concat(page)
         full = page.length === limit
@@ -272,9 +277,21 @@ function pagedList<T extends { id: number }>(kind: FavoriteKind, fetch: (offset:
         items.value = unique
       }
       mayHaveMore.value = full
+      error.value = null
+      loadMoreError.value = null
+      return null
     } catch (e) {
-      if (seq !== requestSeq) return
-      error.value = formatActionError(e)
+      if (seq !== requestSeq) return null
+      const message = formatActionError(e)
+      const isInitialFailure = mode === 'reset' || ((mode === 'replace' || mode === 'quiet') && visible.value.length === 0)
+      if (isInitialFailure) {
+        if (mode === 'reset') items.value = []
+        error.value = message
+      } else {
+        lastFailedMode = mode
+        loadMoreError.value = message
+      }
+      return message
     } finally {
       if (seq === requestSeq) {
         loading.value = false
@@ -283,7 +300,11 @@ function pagedList<T extends { id: number }>(kind: FavoriteKind, fetch: (offset:
     }
   }
 
-  return { items, visible, loading, loadingMore, error, mayHaveMore, load }
+  function retry(): Promise<string | null> {
+    return load(lastFailedMode)
+  }
+
+  return { items, visible, loading, loadingMore, error, loadMoreError, mayHaveMore, load, retry }
 }
 
 const trackList = pagedList<FavoriteTrackItem>('track', (offset, limit) =>
@@ -293,9 +314,9 @@ const albumList = pagedList<FavoriteAlbumItem>('album', (offset, limit) =>
 const artistList = pagedList<FavoriteArtistItem>('artist', (offset, limit) =>
   getFavoritesArtists(serviceArg(), offset, limit, searchArg()))
 
-const { visible: visibleTracks, loading: loadingTracks, loadingMore: loadingMoreTracks, error: tracksError, mayHaveMore: tracksMayHaveMore } = trackList
-const { visible: visibleAlbums, loading: loadingAlbums, loadingMore: loadingMoreAlbums, error: albumsError, mayHaveMore: albumsMayHaveMore } = albumList
-const { visible: visibleArtists, loading: loadingArtists, loadingMore: loadingMoreArtists, error: artistsError, mayHaveMore: artistsMayHaveMore } = artistList
+const { visible: visibleTracks, loading: loadingTracks, loadingMore: loadingMoreTracks, error: tracksError, loadMoreError: tracksLoadMoreError, mayHaveMore: tracksMayHaveMore } = trackList
+const { visible: visibleAlbums, loading: loadingAlbums, loadingMore: loadingMoreAlbums, error: albumsError, loadMoreError: albumsLoadMoreError, mayHaveMore: albumsMayHaveMore } = albumList
+const { visible: visibleArtists, loading: loadingArtists, loadingMore: loadingMoreArtists, error: artistsError, loadMoreError: artistsLoadMoreError, mayHaveMore: artistsMayHaveMore } = artistList
 
 /** Totales del backend (C-21); sin ellos, lo cargado y un «+». */
 const counts = ref<FavoritesCounts | null>(null)
@@ -310,7 +331,7 @@ async function loadCounts(): Promise<void> {
   }
 }
 
-function loadAll(mode: LoadMode): Promise<unknown> {
+function loadAll(mode: LoadMode): Promise<[string | null, string | null, string | null]> {
   void loadCounts()
   return Promise.all([trackList.load(mode), albumList.load(mode), artistList.load(mode)])
 }
@@ -514,10 +535,11 @@ async function playTrack(track: FavoriteTrackItem): Promise<void> {
  * L-86: Play all / Shuffle con todos los favoritos del filtro en una sola
  * consulta ligera (sin bucle de páginas ni mutar la lista montada en el DOM).
  */
-const playingAllTracks = ref(false)
+const playingAllMode = ref<'play' | 'shuffle' | null>(null)
+const playingAllTracks = computed(() => playingAllMode.value !== null)
 async function playAllTracks(shuffle: boolean): Promise<void> {
   if (playingAllTracks.value) return
-  playingAllTracks.value = true
+  playingAllMode.value = shuffle ? 'shuffle' : 'play'
   try {
     const mark = favoriteMark()
     const queueRows = await getFavoriteQueueTracks(serviceArg(), searchArg(), sortArg())
@@ -540,7 +562,7 @@ async function playAllTracks(shuffle: boolean): Promise<void> {
   } catch (err) {
     toast.error(shuffle ? 'Could not shuffle favorites' : 'Could not play favorites', formatActionError(err))
   } finally {
-    playingAllTracks.value = false
+    playingAllMode.value = null
   }
 }
 
@@ -776,7 +798,8 @@ async function restoreScroll(): Promise<void> {
         return
       }
       // La página inicial no llega al offset guardado: se cargan más.
-      await (tab === 'tracks' ? trackList : tab === 'albums' ? albumList : artistList).load('more')
+      const err = await (tab === 'tracks' ? trackList : tab === 'albums' ? albumList : artistList).load('more')
+      if (err) return
     }
   } finally {
     restoring = false
@@ -793,11 +816,18 @@ onMounted(() => {
 // L-83: varias cuentas terminan casi a la vez; un solo refresco silencioso,
 // sin esqueletos ni volver a 100 filas.
 let syncRefreshTimer: ReturnType<typeof setTimeout> | null = null
+async function runQuietRefresh(): Promise<void> {
+  const [tracksErr, albumsErr, artistsErr] = await loadAll('quiet')
+  const firstError = tracksErr ?? albumsErr ?? artistsErr
+  if (firstError) {
+    toast.warning('Could not refresh favorites', firstError)
+  }
+}
 function scheduleQuietRefresh(): void {
   if (syncRefreshTimer) clearTimeout(syncRefreshTimer)
   syncRefreshTimer = setTimeout(() => {
     syncRefreshTimer = null
-    void loadAll('quiet')
+    void runQuietRefresh()
   }, 400)
 }
 // Un corazón tocado en cualquier sitio (o un lote en Library) refresca listas y totales.
@@ -902,7 +932,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               :disabled="playingAllTracks || visibleTracks.length === 0"
               @click="playAllTracks(false)"
             >
-              <AppIcon :name="ICONS.media.play" size="sm" /> Play all
+              <AppIcon
+                :name="playingAllMode === 'play' ? ICONS.status.loading : ICONS.media.play"
+                size="sm"
+                :class="{ 'animate-spin': playingAllMode === 'play' }"
+              />
+              {{ playingAllMode === 'play' ? 'Loading tracks…' : 'Play all' }}
             </button>
             <button
               type="button"
@@ -912,7 +947,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               :disabled="playingAllTracks || visibleTracks.length === 0"
               @click="playAllTracks(true)"
             >
-              <AppIcon :name="ICONS.media.shuffle" size="sm" /> Shuffle
+              <AppIcon
+                :name="playingAllMode === 'shuffle' ? ICONS.status.loading : ICONS.media.shuffle"
+                size="sm"
+                :class="{ 'animate-spin': playingAllMode === 'shuffle' }"
+              />
+              {{ playingAllMode === 'shuffle' ? 'Loading tracks…' : 'Shuffle' }}
             </button>
           </template>
           <div v-else class="inline-flex rounded-lg border border-line bg-lowest p-0.5 shrink-0" role="group" aria-label="View mode">
@@ -943,7 +983,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
       </FilterBar>
     </div>
 
-    <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
+    <div ref="scroller" data-testid="favorites-scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
       <div v-if="trackedDownloads.length || downloadError" class="page-gutter pt-(--density-gutter)">
         <DownloadJobStatusList
           v-if="trackedDownloads.length"
@@ -964,7 +1004,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
         class="page-body"
         data-testid="favorites-tracks-section"
       >
-        <div v-if="tracksError" class="py-4" data-testid="favorites-tracks-error">
+        <div v-if="tracksError && visibleTracks.length === 0" class="py-4" data-testid="favorites-tracks-error">
           <ErrorMessage title="Could not load favorite tracks" :message="tracksError" retry-label="Try again" @retry="reload" />
         </div>
 
@@ -1014,7 +1054,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                   />
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1 min-w-0">
-                      <h4 class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</h4>
+                      <SectionHeading class="font-medium text-ink text-sm truncate">{{ track.title || 'Untitled track' }}</SectionHeading>
                       <ExplicitBadge :explicit="track.explicit" />
                     </div>
                     <p class="text-xs text-ink-2 truncate">
@@ -1057,6 +1097,22 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               </div>
             </div>
           </div>
+          <div v-if="tracksLoadMoreError" class="pt-3" data-testid="favorites-tracks-load-more-error">
+            <ShellBanner tone="error" title="Could not load more favorite tracks">
+              {{ tracksLoadMoreError }}
+              <template #actions>
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--compact target-min"
+                  data-testid="favorites-tracks-retry-more"
+                  :disabled="loadingMoreTracks"
+                  @click="trackList.retry()"
+                >
+                  Retry
+                </button>
+              </template>
+            </ShellBanner>
+          </div>
           <div v-if="tracksMayHaveMore" class="py-3 text-center">
             <button
               type="button"
@@ -1081,7 +1137,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
         data-testid="favorites-albums-section"
       >
 
-        <div v-if="albumsError" class="py-4" data-testid="favorites-albums-error">
+        <div v-if="albumsError && visibleAlbums.length === 0" class="py-4" data-testid="favorites-albums-error">
           <ErrorMessage title="Could not load favorite albums" :message="albumsError" retry-label="Try again" @retry="reload" />
         </div>
 
@@ -1142,9 +1198,9 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                       icon="album"
                     />
                     <div :class="viewMode === 'grid' ? 'min-w-0' : 'min-w-0 flex-1'">
-                      <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
+                      <SectionHeading class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
                         {{ album.title || 'Untitled album' }}
-                      </h4>
+                      </SectionHeading>
                       <p class="text-xs text-ink-2 truncate">
                         {{ album.artist || 'Unknown artist' }}
                         <span v-if="typeof album.total_tracks === 'number' && album.total_tracks > 0"> · {{ album.total_tracks }} tracks</span>
@@ -1198,6 +1254,22 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               </div>
             </div>
           </div>
+          <div v-if="albumsLoadMoreError" class="pt-3" data-testid="favorites-albums-load-more-error">
+            <ShellBanner tone="error" title="Could not load more favorite albums">
+              {{ albumsLoadMoreError }}
+              <template #actions>
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--compact target-min"
+                  data-testid="favorites-albums-retry-more"
+                  :disabled="loadingMoreAlbums"
+                  @click="albumList.retry()"
+                >
+                  Retry
+                </button>
+              </template>
+            </ShellBanner>
+          </div>
           <div v-if="albumsMayHaveMore" class="py-3 text-center">
             <button
               type="button"
@@ -1222,7 +1294,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
         data-testid="favorites-artists-section"
       >
 
-        <div v-if="artistsError" class="py-4" data-testid="favorites-artists-error">
+        <div v-if="artistsError && visibleArtists.length === 0" class="py-4" data-testid="favorites-artists-error">
           <ErrorMessage title="Could not load favorite artists" :message="artistsError" retry-label="Try again" @retry="reload" />
         </div>
 
@@ -1282,9 +1354,9 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                       :rounded="viewMode === 'grid' ? 'rounded-full shadow-card mb-2.5' : 'rounded-full'"
                       icon="person"
                     />
-                    <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
+                    <SectionHeading class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
                       {{ artist.name || 'Unknown artist' }}
-                    </h4>
+                    </SectionHeading>
                   </div>
                   <div :class="viewMode === 'grid' ? 'flex items-center justify-center gap-2 mt-2 shrink-0' : 'flex items-center gap-3 shrink-0'">
                     <FavoriteOriginLogos
@@ -1299,6 +1371,22 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               </div>
             </div>
           </div>
+          <div v-if="artistsLoadMoreError" class="pt-3" data-testid="favorites-artists-load-more-error">
+            <ShellBanner tone="error" title="Could not load more favorite artists">
+              {{ artistsLoadMoreError }}
+              <template #actions>
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--compact target-min"
+                  data-testid="favorites-artists-retry-more"
+                  :disabled="loadingMoreArtists"
+                  @click="artistList.retry()"
+                >
+                  Retry
+                </button>
+              </template>
+            </ShellBanner>
+          </div>
           <div v-if="artistsMayHaveMore" class="py-3 text-center">
             <button
               type="button"
@@ -1312,7 +1400,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
           </div>
         </template>
       </section>
-    </main>
+    </div>
     <BulkDownloadDialog
       v-model="bulkDownloadOpen"
       scope="favorites"

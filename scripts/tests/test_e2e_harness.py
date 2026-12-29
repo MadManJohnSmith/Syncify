@@ -480,6 +480,11 @@ class A11yTest(unittest.TestCase):
 
     def test_tags_include_wcag22aa_and_run_axe_supports_context(self):
         self.assertIn("wcag22aa", a11y.TAGS)
+        self.assertNotIn("best-practice", a11y.TAGS)
+        self.assertEqual(
+            a11y.LANDMARK_RULES,
+            ["landmark-no-duplicate-main", "landmark-main-is-top-level", "landmark-unique"],
+        )
         calls = []
 
         class FakeApp:
@@ -493,6 +498,13 @@ class A11yTest(unittest.TestCase):
         a11y.run_axe(FakeApp(), context="[data-testid='fullscreen-player']", tags=a11y.OVERLAY_TAGS)
         self.assertTrue(any('"wcag22aa"' in c and "fullscreen-player" in c for c in calls))
         self.assertTrue(any('"wcag2a"' not in c and "fullscreen-player" in c for c in calls))
+
+        calls.clear()
+        a11y.run_axe(FakeApp())
+        axe_call = calls[-1]
+        for rule in a11y.LANDMARK_RULES:
+            self.assertIn(f'"{rule}"', axe_call)
+        self.assertNotIn('"best-practice"', axe_call)
 
     def test_accessibility_views_evaluates_default_and_riso_themes_and_overlays(self):
         from unittest import mock

@@ -20,8 +20,11 @@ vi.mock('@tauri-apps/api/event', () => ({
     listen: vi.fn(async () => () => {}),
 }));
 
+const routerPush = vi.fn(async () => {});
+const routerReplace = vi.fn(async () => {});
+
 vi.mock('vue-router', () => ({
-    useRouter: () => ({ push: vi.fn(async () => {}), replace: vi.fn(async () => {}) }),
+    useRouter: () => ({ push: routerPush, replace: routerReplace }),
     useRoute: () => ({ query: {}, params: {} }),
 }));
 
@@ -78,6 +81,8 @@ function pillByText(wrapper: VueWrapper, label: string) {
 describe('LibraryView — barra Tinta', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
+        routerPush.mockClear();
+        routerReplace.mockClear();
     });
 
     afterEach(() => {
@@ -88,7 +93,7 @@ describe('LibraryView — barra Tinta', () => {
         const { wrapper } = await mountView(() => []);
 
         expect(wrapper.find('[data-testid="library-no-results"]').exists()).toBe(false);
-        const headings = wrapper.findAll('.library-empty h3').map((h) => h.text());
+        const headings = wrapper.findAll('.library-empty h2').map((h) => h.text());
         expect(headings).toEqual(['Your library is empty']);
         wrapper.unmount();
     });
@@ -173,7 +178,9 @@ describe('LibraryView — barra Tinta', () => {
         expect(more.attributes('aria-expanded')).toBe('true');
         expect(panel.isVisible()).toBe(true);
         expect(panel.find('button[title="Enrich metadata using MusicBrainz"]').exists()).toBe(true);
-        expect(panel.find('button[title="Import a local MusicBrainz mbdump catalog"]').exists()).toBe(true);
+        expect(panel.find('button[title="Import a local MusicBrainz mbdump catalog"]').exists()).toBe(false);
+        expect(panel.find('button[aria-label="Download complete library including playlists unavailable"]').exists()).toBe(false);
+        expect(panel.findAll('button[disabled]')).toHaveLength(0);
         expect(panel.find('[data-testid="library-download-favorites"]').exists()).toBe(true);
         expect(panel.find('[data-testid="library-download-all"]').exists()).toBe(true);
         expect(panel.find('button[title="Reset Columns Order"]').exists()).toBe(true);
@@ -189,16 +196,26 @@ describe('LibraryView — barra Tinta', () => {
         wrapper.unmount();
     });
 
-    it('el resumen de la cola abre el detalle con el estado y los hilos', async () => {
-        const { wrapper } = await mountView(() => [track]);
-        const toggle = wrapper.get('[data-testid="library-queue-toggle"]');
-        const panel = wrapper.get('#library-queue-panel');
+    it('la pastilla de cola muestra activos/en cola y navega a /downloads sin abrir panel inline', async () => {
+        invokeHandler = (cmd) => {
+            if (cmd === 'query_library') return page([track]);
+            if (cmd === 'get_queue_stats') {
+                return { total: 5, queued: 3, downloading: 2, active: 2, completed: 0, failed: 0, paused: 0 };
+            }
+            return null;
+        };
+        const wrapper = mount(LibraryView, { attachTo: document.body });
+        await flushPromises();
 
-        expect(panel.isVisible()).toBe(false);
-        await toggle.trigger('click');
-        expect(toggle.attributes('aria-expanded')).toBe('true');
-        expect(panel.isVisible()).toBe(true);
-        expect(panel.findAll('button[title*="concurrent download thread"]')).toHaveLength(8);
+        const pill = wrapper.get('[data-testid="library-queue-pill"]');
+        expect(wrapper.find('#library-queue-panel').exists()).toBe(false);
+        expect(wrapper.findAll('button[title*="concurrent download thread"]')).toHaveLength(0);
+        expect(wrapper.find('.reconciliation-strip').exists()).toBe(false);
+        expect(pill.attributes('aria-label')).toBe('Downloads queue: 2 active, 3 queued. Open Downloads');
+
+        await pill.trigger('click');
+        expect(routerPush).toHaveBeenCalledWith('/downloads');
+        expect(wrapper.find('#library-queue-panel').exists()).toBe(false);
         wrapper.unmount();
     });
 });

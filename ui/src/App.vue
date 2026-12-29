@@ -127,7 +127,7 @@
       </div>
 
       <!-- Status Bar -->
-      <StatusBar v-if="!isPrototypeRoute" @open-nav="openMobileNav" />
+      <StatusBar @open-nav="openMobileNav" />
     </main>
     </div>
     <!-- Global Components -->
@@ -307,11 +307,7 @@ function openBackgroundProcesses() {
 }
 
 // Global state
-// PROTOTIPO desechable: la ruta /__prototype/* se renderiza sin arrancar el
-// backend (no hay Tauri en el navegador). Se elimina con la carpeta prototype.
-const isPrototypeRoute =
-  import.meta.env.DEV && typeof window !== 'undefined' && window.location.pathname.startsWith('/__prototype/')
-const showSplash = ref(!isPrototypeRoute)
+const showSplash = ref(true)
 const splashError = ref<string | null>(null)
 const splashStatusText = ref('Initializing...')
 const splashProgress = ref(15)
@@ -501,10 +497,6 @@ async function ensureDefaultDownloadPath(downloadSettings: DownloadSettings | nu
 }
 
 async function initializeApp() {
-  if (isPrototypeRoute) {
-    showSplash.value = false
-    return
-  }
   splashError.value = null
   splashProgress.value = 15
   splashStatusText.value = 'Initializing system listeners...'

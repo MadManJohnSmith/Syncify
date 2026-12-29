@@ -112,7 +112,7 @@
 
           <!-- Report-level errors -->
           <div v-if="plan && plan.errors.length > 0" class="p-4 rounded-xl bg-error/10 border border-error/30 space-y-2">
-            <h4 class="text-xs font-bold text-error">Skipped candidates</h4>
+            <SectionHeading class="text-xs font-bold text-error">Skipped candidates</SectionHeading>
             <p v-for="(err, idx) in plan.errors" :key="idx" class="text-xs text-error font-mono break-all">{{ err }}</p>
           </div>
 
@@ -245,6 +245,7 @@
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
 import BaseModal from '@/components/ui/BaseModal.vue';
+import SectionHeading from '@/components/ui/SectionHeading.vue';
 import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';

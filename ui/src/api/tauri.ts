@@ -67,7 +67,7 @@ export function sanitizeSensitiveString(str: string): string {
     if (!str || typeof str !== 'string') return str;
 
     return str
-        .replace(/\b(bearer\s+)[a-zA-Z0-9_\-\.=]+/gi, '$1[REDACTED]')
+        .replace(/\b(bearer\s+)[a-zA-Z0-9_\-.=]+/gi, '$1[REDACTED]')
         .replace(/\b(basic\s+)[a-zA-Z0-9+/=]{8,}/gi, '$1[REDACTED]')
         .replace(/\b(cookie\s*:\s*)[^\r\n]+/gi, '$1[REDACTED]')
         .replace(/\b((?:token|access_token|refresh_token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|pwd|auth_token)\s*[:=]\s*)(['"]?)([^'"\s,;&]+)(\2)/gi, '$1$2[REDACTED]$4')

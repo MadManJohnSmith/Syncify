@@ -14,7 +14,7 @@
       :disabled="disabled || disablePrev"
       :aria-label="prevLabel"
       :title="disabled && disabledReason ? disabledReason : prevLabel"
-      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-30 disabled:hover:text-ink-2"
+      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:focus-ring disabled:opacity-30 disabled:hover:text-ink-2"
       @click.stop="emit('move-prev')"
     >
       <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ prevIcon }}</span>
@@ -25,7 +25,7 @@
       :disabled="disabled || disableNext"
       :aria-label="nextLabel"
       :title="disabled && disabledReason ? disabledReason : nextLabel"
-      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-30 disabled:hover:text-ink-2"
+      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:focus-ring disabled:opacity-30 disabled:hover:text-ink-2"
       @click.stop="emit('move-next')"
     >
       <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ nextIcon }}</span>

@@ -4,9 +4,12 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest'
+import { watchEffect } from 'vue'
 import {
   useLogs,
   resetLogs,
+  flushPendingLogs,
+  MAX_LOG_ENTRIES,
   formatLogTime,
   normalizeProviderName,
   mapSystemLogToLogEntry,
@@ -14,6 +17,7 @@ import {
   redactSecretString,
   redactSensitiveData,
   SESSION_STORAGE_KEY,
+  type LogEntry,
 } from '@/composables/useLogs'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 
@@ -55,6 +59,7 @@ describe('useLogs Composable', () => {
       message: 'Downloading FLAC 24-bit stream',
       rawCategory: 'downloads',
     })
+    flushPendingLogs()
 
     expect(logs.value.length).toBe(1)
     expect(logs.value[0].provider).toBe('Qobuz')
@@ -71,8 +76,10 @@ describe('useLogs Composable', () => {
         rawCategory: 'system',
       })
     }
+    flushPendingLogs()
 
     expect(logs.value.length).toBe(2000)
+    expect(logs.value[0].message).toBe('Log line 2004')
   })
 
   it('logs a download per phase and outcome, not per byte tick', async () => {
@@ -83,10 +90,12 @@ describe('useLogs Composable', () => {
     for (let pct = 5; pct < 100; pct += 5) {
       emitMockEvent('syncify:download_progress', { queue_id: 7, title: 'Tick', status: 'downloading', phase: 'transfer', percent: pct, progress_percent: pct })
     }
+    flushPendingLogs()
     expect(downloadEntries()).toBe(1)
 
     emitMockEvent('syncify:download_progress', { queue_id: 7, title: 'Tick', status: 'finalizing', phase: 'tagging', percent: 100, progress_percent: 100 })
     emitMockEvent('syncify:download_progress', { queue_id: 7, title: 'Tick', status: 'complete', terminal: true, progress_percent: 100 })
+    flushPendingLogs()
     expect(downloadEntries()).toBe(3)
   })
 
@@ -115,10 +124,95 @@ describe('useLogs Composable', () => {
       status: 'completed',
       message: 'Scan finished',
     })
+    flushPendingLogs()
 
     expect(logs.value.some(l => l.details?.queue_id === 42)).toBe(false)
     expect(logs.value.some(l => l.details?.item_id === 'abc')).toBe(false)
     expect(logs.value.some(l => l.message.includes('Scan finished'))).toBe(true)
+  })
+
+  it('batches 2,000 burst events into one reactive flush with O(1) deduplication and O(N) total scaling', () => {
+    const { logs, addLog } = useLogs()
+    let reactiveRuns = 0
+    const stopWatch = watchEffect(
+      () => {
+        void logs.value
+        reactiveRuns++
+      },
+      { flush: 'sync' },
+    )
+    // Initial synchronous collection run
+    expect(reactiveRuns).toBe(1)
+
+    // Baseline O(N^2) algorithm (pre-patch findIndex + unshift per event)
+    const baselineBuffer: LogEntry[] = []
+    const baselineStart = performance.now()
+    for (let i = 0; i < MAX_LOG_ENTRIES; i++) {
+      const id = `base-${i}`
+      const entry: LogEntry = {
+        id,
+        time: '12:00:00',
+        level: 'info',
+        provider: 'System',
+        category: 'Benchmark',
+        message: `Baseline event ${i}`,
+        rawCategory: 'system',
+      }
+      const existingIdx = baselineBuffer.findIndex(l => l.id === id)
+      if (existingIdx >= 0) {
+        baselineBuffer[existingIdx] = entry
+      } else {
+        baselineBuffer.unshift(entry)
+      }
+      if (baselineBuffer.length > MAX_LOG_ENTRIES) {
+        baselineBuffer.pop()
+      }
+    }
+    const baselineMs = performance.now() - baselineStart
+
+    // Patched batched O(1) ingestion + single flush
+    const patchedStart = performance.now()
+    for (let i = 0; i < MAX_LOG_ENTRIES; i++) {
+      addLog({
+        id: `burst-${i}`,
+        time: '12:00:00',
+        level: 'info',
+        provider: 'System',
+        category: 'Benchmark',
+        message: `Patched event ${i}`,
+        rawCategory: 'system',
+      })
+    }
+    // Before flush, zero additional reactive triggers have fired
+    expect(reactiveRuns).toBe(1)
+    flushPendingLogs()
+    const patchedMs = performance.now() - patchedStart
+
+    expect(reactiveRuns).toBe(2)
+    expect(logs.value).toHaveLength(MAX_LOG_ENTRIES)
+    expect(logs.value[0].id).toBe(`burst-${MAX_LOG_ENTRIES - 1}`)
+    expect(logs.value[MAX_LOG_ENTRIES - 1].id).toBe('burst-0')
+
+    // O(1) deduplication: updating both an existing committed ID and duplicate pending IDs
+    addLog({ id: 'burst-10', level: 'warn', provider: 'System', category: 'Dedup', message: 'Updated v1', rawCategory: 'system' })
+    addLog({ id: 'burst-10', level: 'error', provider: 'System', category: 'Dedup', message: 'Updated v2', rawCategory: 'system' })
+    addLog({ id: 'new-dup', level: 'info', provider: 'System', category: 'Dedup', message: 'First pending', rawCategory: 'system' })
+    addLog({ id: 'new-dup', level: 'success', provider: 'System', category: 'Dedup', message: 'Latest pending', rawCategory: 'system' })
+    flushPendingLogs()
+
+    expect(reactiveRuns).toBe(3)
+    expect(logs.value).toHaveLength(MAX_LOG_ENTRIES)
+    expect(logs.value[0].id).toBe('new-dup')
+    expect(logs.value[0].message).toBe('Latest pending')
+    const updatedMatches = logs.value.filter(l => l.id === 'burst-10')
+    expect(updatedMatches).toHaveLength(1)
+    expect(updatedMatches[0].message).toBe('Updated v2')
+    expect(updatedMatches[0].level).toBe('error')
+
+    // Patched 2,000-event burst stays fast (linear O(N)) and outperforms or stays well within budget
+    expect(patchedMs).toBeLessThan(Math.max(baselineMs * 2, 100))
+
+    stopWatch()
   })
 
   it('R15: loads the on-disk history pages with stable ids and dated times', async () => {

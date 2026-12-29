@@ -76,9 +76,10 @@ describe('SettingsView — Reset to Defaults es backend puro (SB00)', () => {
     })
     await flushPromises()
 
-    const button = wrapper.findAll('button').find(b => b.text().includes('Reset to Defaults'))
-    expect(button).toBeDefined()
-    await button!.trigger('click')
+    const button = wrapper.find('[data-testid="reset-all-settings"]')
+    expect(button.exists()).toBe(true)
+    expect(button.text()).toMatch(/Reset all settings/)
+    await button.trigger('click')
     await flushPromises()
     await flushPromises()
     await flushPromises()
