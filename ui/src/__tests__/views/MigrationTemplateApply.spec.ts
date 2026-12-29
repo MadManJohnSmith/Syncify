@@ -23,25 +23,25 @@ const accounts = [
   { id: 2, service_id: 2, service_name: 'qobuz', display_name: 'Qobuz', is_active: true },
 ]
 
-function template(destinationAccount: number) {
+function template(destinationAccount: number, destinations = ['qobuz']) {
   return {
     id: 7, name: 'Mi preset', description: null, source_service: 'spotify', destination_service: 'qobuz',
     options: JSON.stringify({
       match_threshold: 0.8, skip_unmatched: false, create_playlists: true, merge_existing: false, download_matched: true,
-      content: ['favorites', 'playlists'], destinations: ['qobuz'],
+      content: ['favorites', 'playlists'], destinations,
       source_account_id: 1, destination_accounts: { qobuz: destinationAccount },
     }),
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
   }
 }
 
-async function mountWith(destinationAccount: number) {
+async function mountWith(destinationAccount: number, destinations?: string[]) {
   mockInvoke((cmd) => {
     if (cmd === 'get_service_statuses') return statuses
     if (cmd === 'get_accounts') return accounts
     if (cmd === 'get_migration_destinations') return ['qobuz']
     if (cmd === 'get_migration_capabilities') return []
-    if (cmd === 'get_migration_templates') return [template(destinationAccount)]
+    if (cmd === 'get_migration_templates') return [template(destinationAccount, destinations)]
     return []
   })
   const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
@@ -67,6 +67,15 @@ describe('aplicar un preset de Migrate', () => {
     await mountWith(99)
     expect(toastMocks.warning).toHaveBeenCalledTimes(1)
     expect(String(toastMocks.warning.mock.calls[0][1])).toMatch(/Qobuz account is no longer connected/)
+  })
+
+  it('un preset antiguo con varios destinos avisa de los que no se cargan', async () => {
+    await mountWith(2, ['qobuz', 'tidal', 'deezer'])
+    expect(toastMocks.warning).toHaveBeenCalledTimes(1)
+    const detail = String(toastMocks.warning.mock.calls[0][1])
+    expect(detail).toMatch(/also had Tidal, Deezer/)
+    expect(detail).toMatch(/only Qobuz stays/)
+    expect(toastMocks.info).not.toHaveBeenCalled()
   })
 
   it('muestra la insignia de cadencia y guarda la programación recurrente al editar un preset', async () => {

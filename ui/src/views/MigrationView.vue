@@ -3099,8 +3099,10 @@ function useTemplate(template: MigrationTemplate): void {
     ? options.destinations.filter((d): d is string => typeof d === 'string').map(d => d.toLowerCase())
     : []
   // Preserve compatibility with legacy presets that stored multiple destinations
-  // by selecting the first saved destination in the single-source wizard.
+  // by selecting the first saved destination in the single-source wizard, and say
+  // which ones are left out: saving the preset again would lose them.
   const primaryDestination = savedDestinations[0] || template.destination_service.toLowerCase()
+  const droppedDestinations = [...new Set(savedDestinations)].filter(d => d !== primaryDestination)
   destinationServices.value = primaryDestination ? [primaryDestination] : []
   // M-02: se restauran las cuentas guardadas; si una ya no existe se avisa y
   // se deja vacía para que el usuario la elija, en vez de cambiarla sin decirlo.
@@ -3132,7 +3134,11 @@ function useTemplate(template: MigrationTemplate): void {
   currentStep.value = 0
   if (missingAccounts.length > 0) {
     toast.warning('Template loaded with missing accounts', `The saved ${missingAccounts.join(', ')} account is no longer connected. Choose an account before continuing.`)
-  } else {
+  }
+  if (droppedDestinations.length > 0) {
+    toast.warning('Template loaded with one destination', `"${template.name}" also had ${droppedDestinations.map(getServiceName).join(', ')}. Presets now keep one destination: if you save it again, only ${getServiceName(primaryDestination)} stays.`)
+  }
+  if (missingAccounts.length === 0 && droppedDestinations.length === 0) {
     toast.info('Template loaded', `"${template.name}" applied to the wizard`)
   }
 }
