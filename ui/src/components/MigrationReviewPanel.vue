@@ -1,15 +1,19 @@
 <template>
   <section data-testid="migration-review-panel" class="mt-6 rounded-xl border border-warn/40 bg-warn/5 overflow-hidden">
-    <div class="px-4 py-3 border-b border-warn/30">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
+    <div class="px-4 py-3 border-b border-warn/30 bg-surface/60">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
           <h3 class="text-sm font-semibold text-ink">Review doubtful matches</h3>
           <p class="text-xs text-ink-2 mt-0.5">
             Only items without a match or below the {{ Math.round(threshold * 100) }}% threshold enter review.
             Everything else migrates automatically. Accept a destination or skip the item; the next migration applies it.
           </p>
         </div>
-        <span v-if="queue" data-testid="review-progress" class="text-xs text-ink-2">
+        <span
+          v-if="queue"
+          data-testid="review-progress"
+          class="text-xs text-ink-2 tabular-nums bg-elevated px-2.5 py-1 rounded-lg border border-line/70 shrink-0"
+        >
           Scanned {{ queue.scanned }} of {{ queue.total.toLocaleString() }}
         </span>
       </div>
@@ -42,42 +46,122 @@
         v-for="item in queue.items"
         :key="item.source_external_id"
         data-testid="review-panel-item"
-        class="px-4 py-3"
+        class="px-4 py-3 border-l-2 transition-colors hover:bg-surface/40"
+        :class="rowBorderClass(item)"
       >
-        <div class="flex flex-wrap items-center gap-3">
-          <div class="min-w-0 flex-1">
-            <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
+        <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-3 lg:gap-4">
+          <!-- Left Column: Source track -->
+          <div class="min-w-0" data-testid="review-source-column">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-ink-2 mb-0.5">
+              Source ({{ sourceServiceLabel }})
+            </div>
+            <p class="text-sm font-medium text-ink truncate" :title="item.title">{{ item.title }}</p>
             <p class="text-xs text-ink-2 truncate">
-              {{ item.artist }}<template v-if="item.album"> · {{ item.album }}</template>
-              <template v-if="item.playlist_name"> · {{ item.playlist_name }}</template>
+              <span>{{ item.artist }}</span>
+              <template v-if="item.album"> · <span>{{ item.album }}</span></template>
+              <template v-if="formatTrackDuration(item.duration_ms)">
+                · <span data-testid="review-source-duration" class="tabular-nums">{{ formatTrackDuration(item.duration_ms) }}</span>
+              </template>
+              <template v-if="item.playlist_name"> · <span>{{ item.playlist_name }}</span></template>
             </p>
           </div>
 
-          <span
-            data-testid="review-confidence"
-            class="px-2 py-1 rounded-full text-xs font-bold"
-            :class="item.suggested_destination_track_id ? 'bg-warn/10 text-warn' : 'bg-error/10 text-error'"
-          >
-            {{ item.suggested_destination_track_id ? `${Math.round(item.match_confidence * 100)}%` : 'No match' }}
-          </span>
+          <!-- Center: Arrow + Confidence / Decision Badges -->
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <span
+              v-if="item.suggested_destination_track_id"
+              class="material-symbols-outlined text-ink-2 text-[16px] hidden lg:inline-block"
+              aria-hidden="true"
+            >arrow_forward</span>
+            <span
+              data-testid="review-confidence"
+              class="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-semibold border tabular-nums"
+              :class="item.suggested_destination_track_id
+                ? 'bg-warn/15 text-warn border-warn/30'
+                : 'bg-error/15 text-error border-error/30'"
+            >
+              {{ item.suggested_destination_track_id ? `${Math.round(item.match_confidence * 100)}%` : 'No match' }}
+            </span>
+            <span
+              v-if="item.decision_action"
+              data-testid="review-decision"
+              class="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-semibold border"
+              :class="item.decision_action === 'match'
+                ? 'bg-ok/15 text-ok border-ok/30'
+                : 'bg-elevated text-ink-2 border-line'"
+            >
+              {{ item.decision_action === 'match' ? 'Accepted' : 'Skipped' }}
+            </span>
+          </div>
 
-          <span
-            v-if="item.decision_action"
-            data-testid="review-decision"
-            class="px-2 py-1 rounded-full text-xs font-bold"
-            :class="item.decision_action === 'match' ? 'bg-ok/10 text-ok' : 'bg-elevated text-ink-2'"
-          >
-            {{ item.decision_action === 'match' ? 'Accepted' : 'Skipped' }}
-          </span>
+          <!-- Right Column: Suggested destination track -->
+          <div class="min-w-0" data-testid="review-suggested-column">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-ink-2 mb-0.5">
+              Suggested match ({{ destinationServiceLabel }})
+            </div>
+            <template v-if="item.suggested_destination">
+              <p
+                data-testid="review-suggested-title"
+                class="text-sm font-medium truncate"
+                :class="textDiffers(item.title, item.suggested_destination.title) ? 'text-warn' : 'text-ink'"
+                :title="item.suggested_destination.title"
+              >
+                <span
+                  :class="textDiffers(item.title, item.suggested_destination.title) ? 'bg-warn/15 text-warn px-1 rounded' : ''"
+                  :data-diff="textDiffers(item.title, item.suggested_destination.title) ? 'true' : undefined"
+                >{{ item.suggested_destination.title }}</span>
+              </p>
+              <p class="text-xs text-ink-2 flex flex-wrap items-center gap-x-1 gap-y-0.5 mt-0.5">
+                <span
+                  data-testid="review-suggested-artist"
+                  class="truncate max-w-full"
+                  :class="textDiffers(item.artist, item.suggested_destination.artist) ? 'bg-warn/15 text-warn px-1 rounded' : ''"
+                  :data-diff="textDiffers(item.artist, item.suggested_destination.artist) ? 'true' : undefined"
+                >{{ item.suggested_destination.artist }}</span>
+                <template v-if="item.suggested_destination.album">
+                  <span aria-hidden="true">·</span>
+                  <span
+                    data-testid="review-suggested-album"
+                    class="truncate max-w-full"
+                    :class="albumDiffers(item.album, item.suggested_destination.album) ? 'bg-warn/15 text-warn px-1 rounded' : ''"
+                    :data-diff="albumDiffers(item.album, item.suggested_destination.album) ? 'true' : undefined"
+                  >{{ item.suggested_destination.album }}</span>
+                </template>
+                <template v-if="formatTrackDuration(item.suggested_destination.duration_ms)">
+                  <span aria-hidden="true">·</span>
+                  <span data-testid="review-suggested-duration" class="tabular-nums shrink-0">
+                    {{ formatTrackDuration(item.suggested_destination.duration_ms) }}
+                  </span>
+                  <span
+                    v-if="durationDeltaLabel(item.duration_ms, item.suggested_destination.duration_ms)"
+                    data-testid="review-diff-duration"
+                    data-diff="true"
+                    class="bg-warn/15 text-warn px-1 rounded tabular-nums font-medium shrink-0"
+                  >{{ durationDeltaLabel(item.duration_ms, item.suggested_destination.duration_ms) }}</span>
+                </template>
+                <template v-if="item.suggested_destination.quality">
+                  <span aria-hidden="true">·</span>
+                  <span data-testid="review-suggested-quality" class="shrink-0">{{ item.suggested_destination.quality }}</span>
+                </template>
+              </p>
+            </template>
+            <p v-else-if="item.suggested_destination_track_id" data-testid="review-suggested-id-fallback" class="text-xs text-ink-2 truncate">
+              Track ID: {{ item.suggested_destination_track_id }}
+            </p>
+            <p v-else data-testid="review-no-suggestion" class="text-xs text-ink-3 italic">
+              No automatic suggestion found — search manually or skip
+            </p>
+          </div>
 
-          <div class="flex flex-wrap items-center gap-2">
+          <!-- Compact Action Buttons -->
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
             <button
               v-if="item.suggested_destination_track_id"
               type="button"
               data-testid="review-use-suggestion"
               :disabled="busyId !== null"
-              class="min-h-8 px-3 py-1 bg-ok/10 text-ok hover:bg-ok/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
-              @click="decide(item, 'match', item.suggested_destination_track_id)"
+              class="min-h-8 px-2.5 py-1 bg-ok/15 text-ok border border-ok/30 hover:bg-ok/25 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              @click="decide(item, 'match', item.suggested_destination_track_id, item.suggested_destination)"
             >
               Use suggestion
             </button>
@@ -85,7 +169,7 @@
               type="button"
               data-testid="review-search-toggle"
               :disabled="busyId !== null"
-              class="min-h-8 px-3 py-1 bg-accent-soft text-accent hover:bg-accent/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-2.5 py-1 bg-accent-soft text-accent border border-accent/30 hover:bg-accent/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="toggleSearch(item)"
             >
               Search manually
@@ -95,7 +179,7 @@
               type="button"
               data-testid="review-skip"
               :disabled="busyId !== null"
-              class="min-h-8 px-3 py-1 bg-warn/10 text-warn hover:bg-warn/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-2.5 py-1 bg-warn/15 text-warn border border-warn/30 hover:bg-warn/25 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="decide(item, 'skip')"
             >
               Skip
@@ -105,7 +189,7 @@
               type="button"
               data-testid="review-clear"
               :disabled="busyId !== null"
-              class="min-h-8 px-3 py-1 bg-elevated text-ink-2 hover:bg-highest hover:text-ink disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-2.5 py-1 bg-elevated text-ink-2 border border-line hover:bg-highest hover:text-ink disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="decide(item, 'clear')"
             >
               Undo
@@ -123,9 +207,9 @@
               v-model="searchQuery"
               data-testid="review-search-input"
               type="text"
-              :aria-label="`Search ${destinationService} for this track`"
+              :aria-label="`Search ${destinationServiceLabel} for this track`"
               class="flex-1 min-w-0 min-h-8 rounded-lg border border-line bg-surface text-ink px-3 py-2 text-sm"
-              :placeholder="`Search ${destinationService} for this track...`"
+              :placeholder="`Search ${destinationServiceLabel} for this track...`"
               @keyup.enter="runSearch"
             />
             <button
@@ -147,14 +231,18 @@
               data-testid="review-search-result"
               :disabled="busyId !== null"
               class="w-full min-h-8 text-left px-3 py-2 rounded-lg hover:bg-elevated disabled:opacity-40 transition-colors"
-              @click="decide(item, 'match', result.track_id)"
+              @click="decide(item, 'match', result.track_id, result)"
             >
               <span class="block text-sm font-medium text-ink truncate">{{ result.title }}</span>
-              <span class="block text-xs text-ink-2 truncate">{{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template></span>
+              <span class="block text-xs text-ink-2 truncate">
+                {{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template>
+                <template v-if="formatTrackDuration(result.duration_ms)"> · {{ formatTrackDuration(result.duration_ms) }}</template>
+                <template v-if="result.quality"> · {{ result.quality }}</template>
+              </span>
             </button>
           </div>
           <p v-else-if="searched && !searching" class="mt-2 text-xs text-ink-2" data-testid="review-search-empty">
-            No results for "{{ searchedQuery }}" on {{ destinationService }}.
+            No results for "{{ searchedQuery }}" on {{ destinationServiceLabel }}.
           </p>
         </div>
       </div>
@@ -164,16 +252,25 @@
       Could not scan further: {{ error }} The items above are kept; scan again to retry.
     </div>
 
-    <div v-if="decisionMessage" data-testid="review-decision-message" class="px-4 py-2 text-xs text-ok border-t border-warn/20">
-      {{ decisionMessage }}
-    </div>
-
-    <div v-if="queue?.next_offset !== null && queue?.next_offset !== undefined" class="px-4 py-3 border-t border-warn/20">
+    <div
+      v-if="decisionMessage || (queue?.next_offset !== null && queue?.next_offset !== undefined)"
+      class="px-4 py-3 bg-surface/60 border-t border-warn/20 flex flex-wrap items-center justify-between gap-3"
+    >
+      <div
+        v-if="decisionMessage"
+        data-testid="review-decision-message"
+        class="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-ok/10 border border-ok/25 text-xs text-ok"
+      >
+        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">check_circle</span>
+        <span>{{ decisionMessage }}</span>
+      </div>
+      <div v-else />
       <button
+        v-if="queue?.next_offset !== null && queue?.next_offset !== undefined"
         type="button"
         data-testid="review-scan-more"
         :disabled="loading"
-        class="min-h-8 px-3 py-1 bg-elevated text-ink-2 hover:bg-highest hover:text-ink disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+        class="min-h-8 px-3 py-1 bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-40 rounded-lg text-xs font-medium transition-colors shrink-0"
         @click="scanMore"
       >
         {{ loading ? 'Scanning...' : `Scan next ${pageSize} tracks` }}
@@ -230,6 +327,65 @@ const emit = defineEmits<{
 }>()
 
 const threshold = computed(() => props.options.match_threshold)
+
+const SERVICE_LABELS: Record<string, string> = {
+  spotify: 'Spotify',
+  qobuz: 'Qobuz',
+  tidal: 'Tidal',
+  deezer: 'Deezer',
+  soundcloud: 'SoundCloud',
+  apple_music: 'Apple Music',
+}
+
+function formatServiceLabel(service: string): string {
+  const normalized = service.trim().toLowerCase()
+  if (normalized in SERVICE_LABELS) return SERVICE_LABELS[normalized]
+  return service ? service.charAt(0).toUpperCase() + service.slice(1) : ''
+}
+
+const sourceServiceLabel = computed(() => formatServiceLabel(props.sourceService))
+const destinationServiceLabel = computed(() => formatServiceLabel(props.destinationService))
+
+function normalizeCompareText(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function textDiffers(source: string | null | undefined, suggested: string | null | undefined): boolean {
+  const a = normalizeCompareText(source)
+  const b = normalizeCompareText(suggested)
+  return Boolean(a && b && a !== b)
+}
+
+function albumDiffers(source: string | null | undefined, suggested: string | null | undefined): boolean {
+  const a = normalizeCompareText(source)
+  const b = normalizeCompareText(suggested)
+  return Boolean(a && b && a !== b)
+}
+
+function formatTrackDuration(ms: number | null | undefined): string {
+  if (!ms || ms <= 0) return ''
+  const totalSeconds = Math.round(ms / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}:${seconds.toString().padStart(2, '0')}`
+}
+
+const DURATION_DIFF_THRESHOLD_MS = 3000
+
+function durationDeltaLabel(sourceMs: number | null | undefined, suggestedMs: number | null | undefined): string {
+  if (!sourceMs || sourceMs <= 0 || !suggestedMs || suggestedMs <= 0) return ''
+  const diffMs = suggestedMs - sourceMs
+  if (Math.abs(diffMs) <= DURATION_DIFF_THRESHOLD_MS) return ''
+  const diffSeconds = Math.round(diffMs / 1000)
+  if (diffSeconds === 0) return ''
+  return diffSeconds > 0 ? `+${diffSeconds}s` : `${diffSeconds}s`
+}
+
+function rowBorderClass(item: MigrationReviewItem): string {
+  if (item.decision_action === 'match') return 'border-l-ok'
+  if (item.suggested_destination_track_id) return 'border-l-warn'
+  return 'border-l-error'
+}
 
 let requestToken = 0
 
@@ -302,6 +458,7 @@ async function decide(
   item: MigrationReviewItem,
   action: MigrationReviewAction,
   destinationTrackId: string | null = null,
+  destinationTrack: DestinationTrackMatch | null = null,
 ): Promise<void> {
   if (busyId.value) return
   busyId.value = item.source_external_id
@@ -320,11 +477,18 @@ async function decide(
     )
     updateItem(item, action, destinationTrackId)
     emit('decided', Number(action === 'match') - Number(wasMatch))
+    const acceptedTrack = destinationTrack ?? (
+      destinationTrackId && item.suggested_destination?.track_id === destinationTrackId
+        ? item.suggested_destination
+        : null
+    )
     decisionMessage.value = action === 'clear'
       ? `Decision cleared for "${item.title}".`
       : action === 'skip'
         ? `"${item.title}" will be skipped by the next migration.`
-        : `"${item.title}" will migrate to the selected destination.`
+        : acceptedTrack
+          ? `"${item.title}" will migrate to "${acceptedTrack.title}" by ${acceptedTrack.artist} on ${destinationServiceLabel.value}.`
+          : `"${item.title}" will migrate to the selected destination.`
     if (action === 'match') searchingFor.value = null
   } catch (e) {
     decisionErrors.value[item.source_external_id] = formatActionError(e)

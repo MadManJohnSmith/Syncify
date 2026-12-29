@@ -283,12 +283,15 @@ export interface MigrationReviewItem {
     title: string;
     artist: string;
     album: string | null;
+    duration_ms: number | null;
     playlist_id: string | null;
     playlist_name: string | null;
     match_confidence: number;
     match_method: string;
     /** Mejor candidato automático, aunque no llegue al umbral. */
     suggested_destination_track_id: string | null;
+    /** Metadatos del candidato sugerido en el destino, cuando están disponibles. */
+    suggested_destination: DestinationTrackMatch | null;
     decision_action: MigrationReviewAction | null;
     decision_destination_track_id: string | null;
 }

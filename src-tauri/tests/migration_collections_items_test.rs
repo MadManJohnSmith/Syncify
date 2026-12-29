@@ -22,7 +22,7 @@ use syncify_tauri_lib::commands::migration::{
     StandalonePlaylistScope, TrackTransferGateway,
 };
 use syncify_tauri_lib::models::MigrationOptions;
-use syncify_tauri_lib::services::migration_review::TrackMatchGateway;
+use syncify_tauri_lib::services::migration_review::{TrackMatchGateway, TrackMatchOutcome};
 use syncify_tauri_lib::services::playlist_migration::ExistingPlaylist;
 use syncify_tauri_lib::sync::playlist_write::{
     FakePlaylistWriteProvider, PlaylistWriteCapabilities,
@@ -195,6 +195,7 @@ fn source_track(external_id: &str, title: &str) -> MigrationSourceTrack {
         title: title.to_string(),
         artist: "Fixture Artist".to_string(),
         album: None,
+        duration_ms: None,
         playlist_id: Some("sp-pl-1".to_string()),
         playlist_name: Some("Fixture Mix".to_string()),
     }
@@ -633,8 +634,10 @@ impl TrackMatchGateway for FakeQobuz {
         isrc: Option<&str>,
         title: &str,
         artist: &str,
-    ) -> (f64, &'static str, Option<String>, Option<String>) {
-        TrackTransferGateway::match_track(self, isrc, title, artist).await
+    ) -> TrackMatchOutcome {
+        let (confidence, method, destination_track_id, error) =
+            TrackTransferGateway::match_track(self, isrc, title, artist).await;
+        TrackMatchOutcome::without_metadata(confidence, method, destination_track_id, error)
     }
 }
 

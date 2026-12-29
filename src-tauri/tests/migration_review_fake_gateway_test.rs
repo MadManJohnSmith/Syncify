@@ -20,11 +20,11 @@ use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::migration::{
     run_track_collection, MigrationCounters, MigrationSourceTrack, TrackTransferGateway,
 };
-use syncify_tauri_lib::models::MigrationOptions;
+use syncify_tauri_lib::models::{DestinationTrackMatch, MigrationOptions};
 use syncify_tauri_lib::services::migration_review::{
     clear_decision, collect_review_page, decisions_for_scope, record_decision,
     MigrationReviewRequest, MigrationReviewScope, NewMigrationReviewDecision, TrackMatchGateway,
-    REVIEW_ACTION_MATCH, REVIEW_ACTION_SKIP,
+    TrackMatchOutcome, REVIEW_ACTION_MATCH, REVIEW_ACTION_SKIP,
 };
 
 async fn setup_test_db() -> SqlitePool {
@@ -56,6 +56,7 @@ fn track(external_id: &str, title: &str) -> MigrationSourceTrack {
         title: title.to_string(),
         artist: "Fixture Artist".to_string(),
         album: Some("Fixture Album".to_string()),
+        duration_ms: Some(200_000),
         playlist_id: None,
         playlist_name: None,
     }
@@ -145,14 +146,26 @@ impl TrackMatchGateway for FakeReviewGateway {
         &self,
         _isrc: Option<&str>,
         title: &str,
-        _artist: &str,
-    ) -> (f64, &'static str, Option<String>, Option<String>) {
+        artist: &str,
+    ) -> TrackMatchOutcome {
         match self.matches.get(title) {
-            Some((confidence, Some(destination))) => {
-                (*confidence, "metadata", Some(destination.clone()), None)
+            Some((confidence, Some(destination))) => TrackMatchOutcome::matched(
+                *confidence,
+                "metadata",
+                DestinationTrackMatch {
+                    track_id: destination.clone(),
+                    title: format!("{title} (Suggested)"),
+                    artist: artist.to_string(),
+                    album: Some("Suggested Album".to_string()),
+                    duration_ms: 215_000,
+                    quality: Some("24-bit FLAC".to_string()),
+                    confidence: *confidence,
+                },
+            ),
+            Some((confidence, None)) => {
+                TrackMatchOutcome::without_metadata(*confidence, "none", None, None)
             }
-            Some((confidence, None)) => (*confidence, "none", None, None),
-            None => (0.0, "none", None, None),
+            None => TrackMatchOutcome::unmatched(),
         }
     }
 }
@@ -267,15 +280,29 @@ async fn review_queue_returns_only_doubtful_items_with_their_best_candidate() {
         "the 0.95 match stays automatic and out of review"
     );
     let suggest = &queue.items[0];
+    assert_eq!(suggest.duration_ms, Some(200_000));
     assert_eq!(suggest.match_confidence, 0.40);
     assert_eq!(
         suggest.suggested_destination_track_id.as_deref(),
         Some("qb-suggest"),
         "below-threshold matches keep their candidate to accept it"
     );
+    let suggested = suggest
+        .suggested_destination
+        .as_ref()
+        .expect("below-threshold matches expose suggested destination metadata");
+    assert_eq!(suggested.track_id, "qb-suggest");
+    assert_eq!(suggested.title, "Doubtful Suggest (Suggested)");
+    assert_eq!(suggested.artist, "Fixture Artist");
+    assert_eq!(suggested.album.as_deref(), Some("Suggested Album"));
+    assert_eq!(suggested.duration_ms, 215_000);
+    assert_eq!(suggested.quality.as_deref(), Some("24-bit FLAC"));
+
     let unmatched = &queue.items[1];
+    assert_eq!(unmatched.duration_ms, Some(200_000));
     assert_eq!(unmatched.match_confidence, 0.0);
     assert_eq!(unmatched.suggested_destination_track_id, None);
+    assert_eq!(unmatched.suggested_destination, None);
     assert!(queue
         .items
         .iter()

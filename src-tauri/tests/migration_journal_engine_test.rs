@@ -145,6 +145,7 @@ fn track(external_id: &str, title: &str, playlist: &str) -> MigrationSourceTrack
         title: title.to_string(),
         artist: "Fixture Artist".to_string(),
         album: None,
+        duration_ms: None,
         playlist_id: Some(playlist.to_string()),
         playlist_name: Some(playlist.to_string()),
     }
