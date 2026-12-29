@@ -573,6 +573,11 @@ impl MusicBrainzClient {
     /// turno en vez de fallar al instante; si excede el presupuesto, devuelve
     /// error para que la descarga siga y `EnrichmentWorker` complete después.
     async fn rate_limit(&self) -> Result<(), String> {
+        self.rate_limit_with_wait(!self.max_cooldown_wait.is_zero())
+            .await
+    }
+
+    async fn rate_limit_with_wait(&self, allow_cooldown_wait: bool) -> Result<(), String> {
         loop {
             let reservation = mb_gate().reserve(std::time::Instant::now());
             match reservation {
@@ -585,7 +590,10 @@ impl MusicBrainzClient {
                     return Ok(());
                 }
                 Err(remaining) => {
-                    if !self.max_cooldown_wait.is_zero() && remaining <= self.max_cooldown_wait {
+                    if allow_cooldown_wait
+                        && !self.max_cooldown_wait.is_zero()
+                        && remaining <= self.max_cooldown_wait
+                    {
                         if take_musicbrainz_cooldown_warning().is_some() {
                             tracing::warn!(
                                 cooldown_secs = remaining.as_secs().max(1),
@@ -602,6 +610,20 @@ impl MusicBrainzClient {
                 }
             }
         }
+    }
+
+    /// Sends a single batch MusicBrainz GET request without sleeping through
+    /// cooldowns or retrying inline on 503, so batch callers observe cooldown
+    /// immediately and defer cleanly.
+    async fn send_get_batch_once(&self, url: &str) -> Result<reqwest::Response, String> {
+        self.rate_limit_with_wait(false).await?;
+        self.client
+            .get(url)
+            .header("User-Agent", USER_AGENT)
+            .send()
+            .await
+            .map(observe_mb_response)
+            .map_err(|e| format!("MusicBrainz request failed: {}", e))
     }
 
     /// Sends a MusicBrainz GET request honoring the global 1 req/s gate and
@@ -1059,7 +1081,7 @@ impl MusicBrainzClient {
             isrcs.len()
         );
 
-        let response = self.send_get_with_retry(&url).await?;
+        let response = self.send_get_batch_once(&url).await?;
 
         if !response.status().is_success() {
             let status = response.status();

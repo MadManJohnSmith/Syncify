@@ -2394,6 +2394,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "sync_runs",
     "operation_recovery_audit",
     "operation_journal",
+    "animated_cover_pending",
     // Reproducción ligada a pistas
     "player_queue_entries",
     "playback_listens",
