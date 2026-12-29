@@ -45,6 +45,29 @@ describe('LyricsPane (#793)', () => {
     expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(false)
   })
 
+  it('por línea y por palabra usan la misma tipografía, también en compacto', () => {
+    // jsdom resuelve la cascada con los estilos reales del componente.
+    const css = document.createElement('style')
+    css.textContent = paneSource.slice(paneSource.indexOf('<style scoped>') + 14, paneSource.lastIndexOf('</style>'))
+    document.head.append(css)
+    try {
+      for (const compact of [false, true]) {
+        const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 9, compact }, attachTo: document.body })
+        const type = (index: number) => {
+          const style = getComputedStyle(wrapper.get(`[data-testid="lyric-line-${index}"]`).element)
+          return [style.fontSize, style.fontWeight, style.fontFamily, style.lineHeight]
+        }
+        expect(wrapper.get('[data-testid="lyric-line-0"]').classes()).toContain('lyrics-line--words')
+        expect(wrapper.get('[data-testid="lyric-line-1"]').element.tagName).toBe('BUTTON')
+        expect(type(0)[1]).toBe('700')
+        expect(type(1)).toEqual(type(0))
+        wrapper.unmount()
+      }
+    } finally {
+      css.remove()
+    }
+  })
+
   it('línea sincronizada: estados por posición, gradiente de opacidad y clic para saltar', async () => {
     const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 9 } })
     const lines = [0, 1, 2].map(i => wrapper.get(`[data-testid="lyric-line-${i}"]`))

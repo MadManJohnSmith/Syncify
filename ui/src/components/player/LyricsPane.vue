@@ -362,7 +362,6 @@ button.lyrics-line {
   appearance: none;
   background: transparent;
   border: 0;
-  font: inherit;
   text-align: inherit;
   width: 100%;
 }
