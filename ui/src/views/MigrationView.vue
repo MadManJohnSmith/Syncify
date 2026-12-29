@@ -1015,9 +1015,9 @@
                 <td class="px-4 py-3 text-sm text-ink-2">{{ mig.date }}</td>
                 <td class="px-4 py-3">
                   <div class="flex items-center gap-2">
-                    <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceIcon(mig.source)" />
+                    <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceMaterialIcon(mig.source, 'music_note')" />
                     <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-                    <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceIcon(mig.dest)" />
+                    <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceMaterialIcon(mig.dest, 'music_note')" />
                     <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
                   </div>
                 </td>
@@ -1125,9 +1125,9 @@
             </div>
 
             <div class="flex items-center gap-2 mb-3 rounded-lg bg-lowest border border-line px-3 py-2">
-              <ServiceLogo :service="template.source_service" size="md" :fallback-icon="getServiceIcon(template.source_service)" />
+              <ServiceLogo :service="template.source_service" size="md" :fallback-icon="getServiceMaterialIcon(template.source_service, 'music_note')" />
               <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-              <ServiceLogo :service="template.destination_service" size="md" :fallback-icon="getServiceIcon(template.destination_service)" />
+              <ServiceLogo :service="template.destination_service" size="md" :fallback-icon="getServiceMaterialIcon(template.destination_service, 'music_note')" />
               <span class="text-xs text-ink-2 ml-1 truncate">{{ template.description || 'Migration preset' }}</span>
             </div>
 
@@ -1150,9 +1150,9 @@
     >
       <template #icon>
         <span class="flex shrink-0 items-center gap-1 text-accent" aria-hidden="true">
-          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.source" size="lg" :fallback-icon="getServiceIcon(selectedMigration.source)" />
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.source" size="lg" :fallback-icon="getServiceMaterialIcon(selectedMigration.source, 'music_note')" />
           <AppIcon :name="ICONS.nav.next" size="sm" class="text-ink-3" />
-          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.dest" size="lg" :fallback-icon="getServiceIcon(selectedMigration.dest)" />
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.dest" size="lg" :fallback-icon="getServiceMaterialIcon(selectedMigration.dest, 'music_note')" />
         </span>
       </template>
       <div>
@@ -1492,7 +1492,11 @@
 
 <script setup lang="ts">
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
-import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
+import {
+  getServiceBgClass,
+  getServiceMaterialIcon,
+  getServiceMetadata,
+} from '@/utils/serviceMetadata'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -1771,11 +1775,6 @@ async function loadOlderMigrations(): Promise<void> {
 
 // Computed: Templates from backend (no mock fallback)
 const backendTemplates = computed(() => migration.templates.value)
-
-// Helper: Get service icon by name
-function getServiceIcon(serviceName: string): string {
-  return SERVICE_ICON_SYMBOLS[serviceName.toLowerCase()] || 'music_note'
-}
 
 // Handler: Open migration details modal (loads the real items of the job)
 interface MigrationDetailsCard {
@@ -2232,18 +2231,9 @@ const progressWidth = computed(() => {
   return `${(activeStepIndex.value / (activeSteps.value.length - 1)) * 100}%`
 })
 
-// Services: presentation metadata keyed by id; the grids themselves are
-// data-driven (sources come from the backend's service statuses, destinations
-// from the engine's supported-destination list intersected with connectivity).
-const SERVICE_META: Record<string, { name: string; icon: string; bgClass: string }> = {
-  spotify: { name: 'Spotify', icon: SERVICE_ICON_SYMBOLS.spotify, bgClass: 'bg-provider-spotify/10 text-provider-spotify' },
-  qobuz: { name: 'Qobuz', icon: SERVICE_ICON_SYMBOLS.qobuz, bgClass: 'bg-provider-qobuz/10 text-provider-qobuz' },
-  tidal: { name: 'Tidal', icon: SERVICE_ICON_SYMBOLS.tidal, bgClass: 'bg-provider-tidal/10 text-provider-tidal' },
-  deezer: { name: 'Deezer', icon: SERVICE_ICON_SYMBOLS.deezer, bgClass: 'bg-provider-deezer/10 text-provider-deezer' },
-  soundcloud: { name: 'SoundCloud', icon: SERVICE_ICON_SYMBOLS.soundcloud, bgClass: 'bg-provider-soundcloud/10 text-provider-soundcloud' },
-  apple_music: { name: 'Apple Music', icon: SERVICE_ICON_SYMBOLS.apple_music, bgClass: 'bg-provider-apple/10 text-provider-apple' },
-}
-
+// Services: presentation metadata comes from serviceMetadata.ts; the grids
+// themselves are data-driven (sources come from the backend's service statuses,
+// destinations from the engine's supported-destination list intersected with connectivity).
 interface ServiceCard {
   id: string
   name: string
@@ -2252,8 +2242,13 @@ interface ServiceCard {
 }
 
 function serviceCardMeta(serviceId: string): ServiceCard {
-  const meta = SERVICE_META[serviceId.toLowerCase()]
-  return meta ? { id: serviceId, ...meta } : { id: serviceId, name: serviceId, icon: 'music_note', bgClass: 'bg-elevated text-ink-2' }
+  const meta = getServiceMetadata(serviceId)
+  return {
+    id: serviceId,
+    name: meta ? meta.displayName : serviceId,
+    icon: getServiceMaterialIcon(serviceId, 'music_note'),
+    bgClass: getServiceBgClass(serviceId),
+  }
 }
 
 function getServiceName(serviceId: string): string {

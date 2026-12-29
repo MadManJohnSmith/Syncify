@@ -1645,9 +1645,10 @@ import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { useGlobalTasks, formatServiceName } from '@/composables/useGlobalTasks'
+import { useGlobalTasks } from '@/composables/useGlobalTasks'
+import { formatServiceName, getServiceMaterialIcon } from '@/utils/serviceMetadata'
 import { useSyncSettings } from '@/composables/useSyncSettings'
-import { useAccountsStatus, SERVICE_ICON_SYMBOLS, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
+import { useAccountsStatus, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
@@ -2331,11 +2332,6 @@ function formatAccountUser(service?: any): string {
  * for the template.
  */
 
-/** Canonical icon (Material Symbols) for a service by its display name. */
-function getServiceIconForName(serviceName: string): string {
-  return SERVICE_ICON_SYMBOLS[String(serviceName || '').toLowerCase()] || 'cloud'
-}
-
 /**
  * Reautentica UNA cuenta (87b, #449; S-29): todo «Reconnect» de una cuenta.
  *
@@ -2944,7 +2940,7 @@ async function handleImportUrl() {
       id: Date.now(),
       at: Date.now(),
       service: serviceName,
-      serviceIcon: getServiceIconForName(serviceName),
+      serviceIcon: getServiceMaterialIcon(serviceName, 'cloud'),
       action: 'Imported from URL',
       result: `Added ${contentType} (${result.id}) to download queue`,
       success: true,

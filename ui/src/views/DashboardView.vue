@@ -757,7 +757,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import type {

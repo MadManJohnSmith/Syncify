@@ -1520,6 +1520,7 @@
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import { getServiceBadgeClass } from '@/utils/serviceMetadata'
 import { formatTrackDuration } from '@/utils/playerTrack'
 import { formatBytes } from '@/utils/downloadRow'
 import { nextFormId } from '@/utils/formId'
@@ -3064,17 +3065,6 @@ watch(currentTrack, async (track) => {
   }
   if (currentTrack.value?.id === track.id) trackSources.value = sources
 })
-
-function getServiceBadgeClass(serviceName: string): string {
-  const s = (serviceName || '').toLowerCase()
-  if (s === 'qobuz') return 'bg-provider-qobuz/15 text-provider-qobuz'
-  if (s === 'tidal') return 'bg-provider-tidal/15 text-provider-tidal'
-  if (s === 'spotify') return 'bg-provider-spotify/15 text-provider-spotify'
-  if (s === 'deezer') return 'bg-provider-deezer/15 text-provider-deezer'
-  if (s === 'apple' || s === 'apple_music') return 'bg-provider-apple/15 text-provider-apple'
-  if (s === 'soundcloud') return 'bg-provider-soundcloud/15 text-provider-soundcloud'
-  return 'bg-elevated text-ink-2'
-}
 
 function getAvailabilityBadgeClass(status: string): string {
   switch (status) {

@@ -491,6 +491,7 @@ import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import type { ImportPreferences } from '@/api/types'
 import { nextFormId } from '@/utils/formId'
+import { formatServiceName, getServiceBadgeClass, getServiceInitial } from '@/utils/serviceMetadata'
 
 export interface OnboardingService {
   id: string
@@ -526,14 +527,16 @@ const isChoosingFolder = ref(false)
 const folderReadFailed = ref(false)
 
 // Step 2: Services
-const services = ref<OnboardingService[]>([
-  { id: 'spotify', name: 'Spotify', letter: 'S', bgClass: 'bg-provider-spotify/15 text-provider-spotify', connected: false },
-  { id: 'apple', name: 'Apple Music', letter: 'A', bgClass: 'bg-provider-apple/15 text-provider-apple', connected: false },
-  { id: 'qobuz', name: 'Qobuz', letter: 'Q', bgClass: 'bg-provider-qobuz/15 text-provider-qobuz', connected: false },
-  { id: 'tidal', name: 'Tidal', letter: 'T', bgClass: 'bg-provider-tidal/15 text-provider-tidal', connected: false },
-  { id: 'deezer', name: 'Deezer', letter: 'D', bgClass: 'bg-provider-deezer/15 text-provider-deezer', connected: false },
-  { id: 'soundcloud', name: 'SoundCloud', letter: 'S', bgClass: 'bg-provider-soundcloud/15 text-provider-soundcloud', connected: false },
-])
+const ONBOARDING_SERVICE_IDS = ['spotify', 'apple', 'qobuz', 'tidal', 'deezer', 'soundcloud'] as const
+const services = ref<OnboardingService[]>(
+  ONBOARDING_SERVICE_IDS.map((id) => ({
+    id,
+    name: formatServiceName(id),
+    letter: getServiceInitial(id),
+    bgClass: getServiceBadgeClass(id),
+    connected: false,
+  })),
+)
 
 const hasConnectedService = computed(() => services.value.some(s => s.connected))
 const connectedServiceNames = computed(() => services.value.filter(s => s.connected).map(s => s.name).join(', '))
