@@ -405,6 +405,60 @@ describe('ViewErrorBoundary and global runtime error capture', () => {
     wrapper.unmount()
   })
 
+  it('keeps the view mounted and shows a toast when an event handler fails', async () => {
+    const HealthyLibrary = defineComponent({
+      name: 'LibraryView',
+      setup() {
+        const fail = () => { throw new Error('Row action failed') }
+        return () => h('button', { 'data-testid': 'failing-action', onClick: fail }, 'Go')
+      },
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', redirect: '/library' }, { path: '/library', name: 'Library', component: HealthyLibrary }],
+    })
+    await router.push('/library')
+    await router.isReady()
+
+    const cleanups: Array<() => void> = []
+    const wrapper = mount(App, {
+      global: { plugins: [router, { install(app) { cleanups.push(installGlobalErrorHandlers(app, router)) } }] },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="failing-action"]').trigger('click')
+    await flushPromises()
+
+    expect(useToast().toasts.value.some((t) => t.description?.includes('Row action failed'))).toBe(true)
+    expect(wrapper.find('[data-testid="view-error-boundary"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="failing-action"]').exists()).toBe(true)
+    cleanups.forEach((fn) => fn())
+    wrapper.unmount()
+  })
+
+  // Production builds of Vue replace the description with an error code.
+  it.each([
+    { label: 'render function', code: 1, fallback: true },
+    { label: 'watcher callback', code: 3, fallback: false },
+    { label: 'native event handler', code: 5, fallback: false },
+  ])('classifies the production error code of a $label', async ({ code, fallback }) => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/library', name: 'Library', component: { template: '<div />' } }],
+    })
+    await router.push('/library')
+    await router.isReady()
+    const wrapper = mount(ViewErrorBoundary, { global: { plugins: [router] } })
+    const { ec: capturedHooks } = wrapper.vm.$ as unknown as {
+      ec: Array<(err: unknown, instance: unknown, info: string) => unknown>
+    }
+    capturedHooks.forEach((hook) =>
+      hook(new Error(`minified ${code}`), null, `https://vuejs.org/error-reference/#runtime-${code}`))
+    await nextTick()
+    expect(wrapper.find('[data-testid="view-error-boundary"]').exists()).toBe(fallback)
+    wrapper.unmount()
+  })
+
   it('deduplicates errors caught by ViewErrorBoundary so app.config.errorHandler does not emit duplicate toasts', async () => {
     const sharedError = new Error('Duplicate render explosion')
     const CrashingChild = defineComponent({

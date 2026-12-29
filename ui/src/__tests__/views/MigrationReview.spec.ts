@@ -352,7 +352,7 @@ describe('doubtful match review before starting (M04 #169)', () => {
     })
 
     const wrapper = await mountView()
-    await openServiceReview(wrapper)
+    await openPreviewStep(wrapper)
 
     const rows = wrapper.findAll('[data-testid="review-panel-item"]')
     expect(rows).toHaveLength(3)

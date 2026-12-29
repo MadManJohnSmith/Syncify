@@ -55,7 +55,24 @@ function componentNameOf(instance: ComponentPublicInstance | null): string | und
   return options?.name ?? options?.__name
 }
 
+/**
+ * Errors that leave the view without a usable render. Vue passes a description
+ * in development and `…/error-reference/#runtime-<code>` in production.
+ */
+const FATAL_ERROR_INFO = new Set([
+  'setup function', 'render function', 'async component loader', 'component update',
+  '0', '1', '13', '15',
+])
+
+function leavesViewBroken(info: string): boolean {
+  return FATAL_ERROR_INFO.has(info.replace(/^.*#runtime-/, ''))
+}
+
 onErrorCaptured((err, instance, info) => {
+  // A failed click handler, watcher or hook leaves the view working: let it
+  // reach app.config.errorHandler, which logs it and shows a toast.
+  if (!leavesViewBroken(info)) return
+
   const currentBucket = bucketForRoute(route)
   bumpRouteVersion(currentBucket)
   lastFailedBucket.value = currentBucket
