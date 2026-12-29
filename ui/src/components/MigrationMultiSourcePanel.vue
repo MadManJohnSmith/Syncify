@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * MigrationMultiSourcePanel — multi-source selection and route (Stitch 07).
  *
@@ -153,7 +154,7 @@ async function runPreflight(): Promise<void> {
       preflight[pair.key] = report
     } catch (e) {
       if (seq !== preflightSeq) return
-      preflightError.value = e instanceof Error ? e.message : String(e)
+      preflightError.value = formatActionError(e)
     }
   }
 }

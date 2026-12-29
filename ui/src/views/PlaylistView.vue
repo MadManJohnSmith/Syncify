@@ -455,7 +455,7 @@
           </div>
 
           <!-- Actions -->
-          <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
             <button
               v-if="canMutateSelectedPlaylist"
               type="button"
@@ -492,6 +492,19 @@
             >
               <AppIcon :name="ICONS.nav.downloads" size="sm" /> Download Playlist
             </QualitySplitButton>
+            <button
+              v-if="canDeleteSelectedPlaylist"
+              type="button"
+              class="btn btn--secondary btn--compact target-min flex items-center gap-2"
+              data-testid="playlist-tools-button"
+              aria-haspopup="menu"
+              :aria-expanded="!!playlistToolsMenu"
+              @click="openPlaylistToolsMenu($event)"
+            >
+              <AppIcon :name="ICONS.action.tools" size="sm" />
+              Tools
+              <AppIcon :name="ICONS.nav.dropdown" size="xs" />
+            </button>
             <!-- #888: nada se envía sin la vista previa y su confirmación. -->
             <button
               v-if="canDeleteSelectedPlaylist"
@@ -762,13 +775,115 @@
         <div class="pl-track-header shrink-0 bg-lowest/60 border-b border-line px-4 py-2 flex items-center text-label-sm font-semibold text-ink-3 uppercase tracking-wider">
           <div class="pl-col-index w-10">#</div>
           <div class="pl-col-art w-12"></div>
-          <div class="flex-1 min-w-0">Title</div>
-          <div class="pl-col-album w-40">Album</div>
-          <div class="pl-col-added w-32">Added</div>
+          <div class="flex-1 min-w-0 overflow-hidden pr-2 flex items-center gap-2">
+            <template v-if="canMutateSelectedPlaylist">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors shrink-0"
+                :class="activeTrackSort?.by === 'title' ? 'text-ink' : ''"
+                :disabled="isSortingPlaylist"
+                data-testid="playlist-sort-title"
+                @click="sortSelectedPlaylistTracks('title')"
+              >
+                Title
+                <AppIcon
+                  v-if="activeTrackSort?.by === 'title'"
+                  :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+                  size="xs"
+                />
+              </button>
+              <span class="text-ink-3 select-none shrink-0" aria-hidden="true">/</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors truncate"
+                :class="activeTrackSort?.by === 'artist' ? 'text-ink' : 'text-ink-3'"
+                :disabled="isSortingPlaylist"
+                data-testid="playlist-sort-artist"
+                @click="sortSelectedPlaylistTracks('artist')"
+              >
+                Artist
+                <AppIcon
+                  v-if="activeTrackSort?.by === 'artist'"
+                  :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+                  size="xs"
+                />
+              </button>
+            </template>
+            <template v-else>Title</template>
+          </div>
+          <div class="pl-col-album w-40 shrink-0">
+            <button
+              v-if="canMutateSelectedPlaylist"
+              type="button"
+              class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
+              :class="activeTrackSort?.by === 'album' ? 'text-ink' : ''"
+              :disabled="isSortingPlaylist"
+              data-testid="playlist-sort-album"
+              @click="sortSelectedPlaylistTracks('album')"
+            >
+              Album
+              <AppIcon
+                v-if="activeTrackSort?.by === 'album'"
+                :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+                size="xs"
+              />
+            </button>
+            <template v-else>Album</template>
+          </div>
+          <div class="pl-col-added w-32">
+            <button
+              v-if="canMutateSelectedPlaylist"
+              type="button"
+              class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
+              :class="activeTrackSort?.by === 'added_at' ? 'text-ink' : ''"
+              :disabled="isSortingPlaylist"
+              data-testid="playlist-sort-added"
+              @click="sortSelectedPlaylistTracks('added_at')"
+            >
+              Added
+              <AppIcon
+                v-if="activeTrackSort?.by === 'added_at'"
+                :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+                size="xs"
+              />
+            </button>
+            <template v-else>Added</template>
+          </div>
           <div class="pl-col-dl w-10"></div>
           <div class="w-8"></div>
-          <div class="pl-col-duration w-20 text-right">Duration</div>
-          <div :class="['pl-col-actions', canMutateSelectedPlaylist ? 'w-28' : 'w-10']"></div>
+          <div class="pl-col-duration w-20 text-right">
+            <button
+              v-if="canMutateSelectedPlaylist"
+              type="button"
+              class="inline-flex items-center justify-end gap-1 uppercase tracking-wider hover:text-ink transition-colors ml-auto"
+              :class="activeTrackSort?.by === 'duration' ? 'text-ink' : ''"
+              :disabled="isSortingPlaylist"
+              data-testid="playlist-sort-duration"
+              @click="sortSelectedPlaylistTracks('duration')"
+            >
+              <AppIcon
+                v-if="activeTrackSort?.by === 'duration'"
+                :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+                size="xs"
+              />
+              Duration
+            </button>
+            <template v-else>Duration</template>
+          </div>
+          <div :class="['pl-col-actions flex items-center justify-end', canMutateSelectedPlaylist ? 'w-28' : 'w-10']">
+            <button
+              v-if="canMutateSelectedPlaylist"
+              type="button"
+              class="inline-flex items-center gap-1 px-2 py-1 rounded hover:text-ink hover:bg-hover transition-colors"
+              :disabled="isSortingPlaylist || playlistTotal < 2"
+              aria-label="Shuffle track order"
+              title="Shuffle track order"
+              data-testid="playlist-sort-shuffle"
+              @click="sortSelectedPlaylistTracks('shuffle')"
+            >
+              <AppIcon :name="ICONS.media.shuffle" size="xs" />
+            </button>
+          </div>
         </div>
         <div
           class="sr-only"
@@ -1091,6 +1206,43 @@
             <span class="block text-xs text-ink-2 mt-1">Queues only the tracks you don't have yet in the regular download queue. Requires a connection.</span>
           </span>
         </button>
+        <!-- Portable export (CSV / JSON / TXT, works without local downloads) -->
+        <div class="rounded-xl border border-line bg-elevated p-3 flex gap-3" data-testid="portable-playlist-export">
+          <AppIcon :name="ICONS.sync.export" class="text-accent mt-1 shrink-0" />
+          <div class="min-w-0 flex-1">
+            <span class="block text-sm font-medium text-ink">Export track list (portable)</span>
+            <span class="block text-xs text-ink-2 mt-1">Exports all playlist tracks as CSV, JSON, or TXT without needing local audio files.</span>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="export-playlist-csv"
+                :disabled="isDownloadBusy"
+                class="btn btn--secondary btn--compact"
+                @click="exportPlaylistAs('csv')"
+              >
+                Export CSV
+              </button>
+              <button
+                type="button"
+                data-testid="export-playlist-json"
+                :disabled="isDownloadBusy"
+                class="btn btn--secondary btn--compact"
+                @click="exportPlaylistAs('json')"
+              >
+                Export JSON
+              </button>
+              <button
+                type="button"
+                data-testid="export-playlist-txt"
+                :disabled="isDownloadBusy"
+                class="btn btn--secondary btn--compact"
+                @click="exportPlaylistAs('txt')"
+              >
+                Export TXT
+              </button>
+            </div>
+          </div>
+        </div>
         <p v-if="isDownloadBusy" class="text-xs text-ink-2 flex items-center gap-2" role="status">
           <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
           Processing…
@@ -1118,6 +1270,181 @@
       testid-prefix="playlist-options"
       @close="closePlaylistMenu"
     />
+
+    <!-- Playlist tools toolbar menu -->
+    <ContextMenu
+      :open="!!playlistToolsMenu"
+      :x="playlistToolsMenu?.x ?? 0"
+      :y="playlistToolsMenu?.y ?? 0"
+      :items="playlistToolsItems"
+      testid-prefix="playlist-tools"
+      @close="closePlaylistToolsMenu"
+    />
+
+    <!-- Merge Playlists Modal -->
+    <BaseModal
+      v-model:open="showMergeModal"
+      title="Merge Playlists"
+      subtitle="Append tracks into an existing playlist or join multiple playlists into a new one."
+      size="md"
+      :persistent="isMergingPlaylists"
+    >
+      <div class="space-y-4" data-testid="merge-playlists-modal">
+        <div class="flex gap-2">
+          <button
+            type="button"
+            class="btn btn--compact flex-1"
+            :class="mergeMode === 'append' ? 'btn--primary' : 'btn--secondary'"
+            :disabled="!canAppendToMergeAnchor"
+            data-testid="merge-mode-append"
+            @click="setMergeMode('append')"
+          >
+            Append to {{ mergeAnchorPlaylist?.name || 'playlist' }}
+          </button>
+          <button
+            type="button"
+            class="btn btn--compact flex-1"
+            :class="mergeMode === 'join' ? 'btn--primary' : 'btn--secondary'"
+            data-testid="merge-mode-join"
+            @click="setMergeMode('join')"
+          >
+            Join into new playlist
+          </button>
+        </div>
+
+        <div v-if="mergeMode === 'join'">
+          <label class="form-label" for="merge-new-name">New playlist name</label>
+          <input
+            id="merge-new-name"
+            v-model="mergeNewName"
+            type="text"
+            placeholder="Merged Playlist"
+            class="form-field"
+            data-testid="merge-new-name"
+          >
+        </div>
+
+        <div>
+          <label class="form-label">
+            {{ mergeMode === 'append' ? 'Select playlists to append' : 'Select playlists to join (at least 2)' }}
+          </label>
+          <div class="max-h-56 overflow-y-auto custom-scrollbar border border-line rounded-lg divide-y divide-line">
+            <label
+              v-for="pl in mergeCandidatePlaylists"
+              :key="pl.id"
+              class="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-hover text-sm"
+            >
+              <input
+                type="checkbox"
+                class="rounded border-line-control"
+                :checked="mergeSourceIds.includes(pl.id)"
+                :data-testid="`merge-source-${pl.id}`"
+                @change="toggleMergeSource(pl.id)"
+              >
+              <span class="flex-1 truncate text-ink">{{ pl.name }}</span>
+              <span class="text-xs text-ink-3">{{ pl.track_count ?? 0 }} tracks</span>
+            </label>
+            <div v-if="!mergeCandidatePlaylists.length" class="px-3 py-4 text-xs text-ink-3 text-center">
+              No other playlists available.
+            </div>
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
+          <input
+            v-model="mergeDeduplicate"
+            type="checkbox"
+            class="rounded border-line-control"
+            data-testid="merge-deduplicate"
+          >
+          Skip duplicate tracks
+        </label>
+      </div>
+      <template #footer="{ close }">
+        <button type="button" class="btn btn--secondary" :disabled="isMergingPlaylists" @click="close">Cancel</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          :disabled="isMergingPlaylists || !canSubmitMerge"
+          data-testid="merge-submit"
+          @click="submitMergePlaylists"
+        >
+          {{ isMergingPlaylists ? 'Merging…' : mergeMode === 'append' ? 'Append' : 'Join Playlists' }}
+        </button>
+      </template>
+    </BaseModal>
+
+    <!-- Split Playlist Modal -->
+    <BaseModal
+      v-model:open="showSplitModal"
+      title="Split Playlist"
+      :subtitle="splitTargetPlaylist ? `Split “${splitTargetPlaylist.name}” (${splitTargetTrackCount} tracks) into multiple local playlists.` : ''"
+      size="sm"
+      :persistent="isSplittingPlaylist"
+    >
+      <div class="space-y-4" data-testid="split-playlist-modal">
+        <div class="flex gap-2">
+          <button
+            type="button"
+            class="btn btn--compact flex-1"
+            :class="splitMode === 'by_part_count' ? 'btn--primary' : 'btn--secondary'"
+            data-testid="split-mode-parts"
+            @click="splitMode = 'by_part_count'"
+          >
+            Number of parts
+          </button>
+          <button
+            type="button"
+            class="btn btn--compact flex-1"
+            :class="splitMode === 'by_track_count' ? 'btn--primary' : 'btn--secondary'"
+            data-testid="split-mode-tracks"
+            @click="splitMode = 'by_track_count'"
+          >
+            Tracks per part
+          </button>
+        </div>
+
+        <div>
+          <label class="form-label" for="split-value">
+            {{ splitMode === 'by_part_count' ? 'Number of parts' : 'Tracks per part' }}
+          </label>
+          <input
+            id="split-value"
+            v-model.number="splitValue"
+            type="number"
+            :min="splitMode === 'by_part_count' ? 2 : 1"
+            :max="Math.max(2, splitTargetTrackCount)"
+            class="form-field"
+            data-testid="split-value"
+          >
+          <p class="form-hint">{{ splitPreviewText }}</p>
+        </div>
+
+        <div>
+          <label class="form-label" for="split-name-prefix">Name prefix</label>
+          <input
+            id="split-name-prefix"
+            v-model="splitNamePrefix"
+            type="text"
+            placeholder="Playlist name"
+            class="form-field"
+            data-testid="split-name-prefix"
+          >
+        </div>
+      </div>
+      <template #footer="{ close }">
+        <button type="button" class="btn btn--secondary" :disabled="isSplittingPlaylist" @click="close">Cancel</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          :disabled="isSplittingPlaylist || !canSubmitSplit"
+          data-testid="split-submit"
+          @click="submitSplitPlaylist"
+        >
+          {{ isSplittingPlaylist ? 'Splitting…' : 'Split Playlist' }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- #410: primera edición local de una playlist remota -->
     <PlaylistConflictModeDialog
@@ -1172,6 +1499,8 @@
 </template>
 
 <script setup lang="ts">
+import { getFavoriteQueueTracks } from '@/api/favorites'
+import { formatActionError } from '@/composables/useActionError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -1199,7 +1528,21 @@ import { normalizeText, useUnsavedChangesGuard } from '@/composables/useUnsavedC
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { libraryApi } from '@/api/library'
 import { toolsApi } from '@/api/tools'
-import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylistUrl, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import {
+  playlistsApi,
+  exportPlaylistM3u,
+  exportPlaylistFile,
+  writePlaylistM3u8,
+  importPlaylistUrl,
+  importTidalMix,
+  isTidalMixUrl,
+  type MissingPlaylistFile,
+  type PlaylistRefreshResult,
+  type MergePlaylistsMode,
+  type SplitPlaylistMode,
+  type PlaylistTrackSortBy,
+  type PlaylistTrackSortDirection,
+} from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
@@ -1291,6 +1634,27 @@ const showCreateModal = ref(false)
 const showSmartModal = ref(false)
 const showImportModal = ref(false)
 
+// Playlist tools: clone, merge, split, track sort
+const playlistToolsMenu = ref<{ x: number; y: number } | null>(null)
+const isCloningPlaylist = ref(false)
+const isSortingPlaylist = ref(false)
+const activeTrackSort = ref<{ by: PlaylistTrackSortBy; direction: PlaylistTrackSortDirection } | null>(null)
+
+const showMergeModal = ref(false)
+const mergeAnchorPlaylist = ref<Playlist | null>(null)
+const mergeMode = ref<MergePlaylistsMode>('append')
+const mergeSourceIds = ref<number[]>([])
+const mergeNewName = ref('')
+const mergeDeduplicate = ref(true)
+const isMergingPlaylists = ref(false)
+
+const showSplitModal = ref(false)
+const splitTargetPlaylist = ref<Playlist | null>(null)
+const splitMode = ref<SplitPlaylistMode>('by_part_count')
+const splitValue = ref(2)
+const splitNamePrefix = ref('')
+const isSplittingPlaylist = ref(false)
+
 // #410: modo de conflicto y revisión de conflictos de playlists.
 const conflictState = ref<PlaylistConflictState | null>(null)
 const pendingConflictReviews = ref<PlaylistConflictReview[]>([])
@@ -1321,8 +1685,9 @@ const pendingDuplicates = computed(() =>
 // S201: "Download Playlist" — two modes
 const showDownloadModal = ref(false)
 const isExportingM3u = ref(false)
+const isExportingFile = ref(false)
 const isQueueingMissing = ref(false)
-const isDownloadBusy = computed(() => isExportingM3u.value || isQueueingMissing.value)
+const isDownloadBusy = computed(() => isExportingM3u.value || isExportingFile.value || isQueueingMissing.value)
 
 type DownloadPlaylistBanner =
   | { mode: 'm3u'; total: number; verified: number; missing: MissingPlaylistFile[]; filePath?: string | null }
@@ -1664,6 +2029,7 @@ onUnmounted(() => {
   document.removeEventListener('click', closePlaylistMenu)
   document.removeEventListener('keydown', onMenuKeydown)
   window.removeEventListener('resize', closePlaylistMenu)
+  window.removeEventListener('resize', closePlaylistToolsMenu)
 })
 
 // Methods
@@ -1690,6 +2056,7 @@ async function selectPlaylist(playlist: any) {
   refreshAfterLoad = false
   cancelPendingPlaylistPlayback()
   selectedPlaylist.value = playlist
+  activeTrackSort.value = null
   selectedTracks.value = []
   selectionAnchorId.value = null
   playlistTracks.value = []
@@ -1781,7 +2148,7 @@ async function loadPlaylistTracks() {
 
 async function loadMorePlaylistTracks() {
   const playlist = selectedPlaylist.value
-  if (!playlist || isLoading.value || isLoadingMore.value || tracksError.value || !hasMoreTracks.value) return
+  if (!playlist || isLoading.value || isLoadingMore.value || isReorderingTracks.value || tracksError.value || !hasMoreTracks.value) return
 
   const seq = playlistLoadSeq
   isLoadingMore.value = true
@@ -1935,7 +2302,7 @@ async function triggerSyncPlaylists() {
       if (result.status === 'rejected' || !result.value.success) {
         // P-24: el motivo de cada cuenta, y si es de sesión, que reconecte.
         const reason = result.status === 'rejected'
-          ? (result.reason instanceof Error ? result.reason.message : String(result.reason))
+          ? formatActionError(result.reason)
           : (result.value.errors?.find((e: string) => e.trim().length > 0) || result.value.message || 'unknown error')
         const sessionProblem = /token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(reason)
         needsReconnect ||= sessionProblem
@@ -1958,7 +2325,7 @@ async function triggerSyncPlaylists() {
     await loadPlaylists()
     await loadPendingConflictReviews()
   } catch (e) {
-    toast.error('Could not sync playlists', e instanceof Error ? e.message : String(e))
+    toast.error('Could not sync playlists', formatActionError(e))
   } finally {
     isSyncing.value = false
   }
@@ -2022,6 +2389,7 @@ onMounted(() => {
   document.addEventListener('click', closePlaylistMenu)
   document.addEventListener('keydown', onMenuKeydown)
   window.addEventListener('resize', closePlaylistMenu)
+  window.addEventListener('resize', closePlaylistToolsMenu)
   void eventBus.on(TauriEvents.SYNC_COMPLETE, () => { void reloadAfterSync() })
   void eventBus.on(TauriEvents.SYNC_RUN_FINISHED, () => { void reloadAfterSync() })
 })
@@ -2085,9 +2453,7 @@ async function queueSelectedTracks() {
   const rows = selectedRowObjects()
   if (rows.length === 0) return
   try {
-    for (const row of rows) {
-      await player.enqueue?.(toPlayerTrack(row))
-    }
+    await player.enqueueMany?.(rows.map(toPlayerTrack))
     toast.success('Added to play queue', `${rows.length} track${rows.length === 1 ? '' : 's'}`)
   } catch (err) {
     toast.error('Could not queue selected tracks', String(err))
@@ -2144,8 +2510,9 @@ onActivated(() => {
 })
 
 function onMenuKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && playlistMenu.value) {
+  if (event.key === 'Escape' && (playlistMenu.value || playlistToolsMenu.value)) {
     closePlaylistMenu()
+    closePlaylistToolsMenu()
     return
   }
   if (selectedPlaylist.value && playlistTracks.value.length > 0 && isSelectAllShortcut(event)) {
@@ -2923,8 +3290,14 @@ async function selectedPlaylistRows(): Promise<any[]> {
   if (!hasMoreTracks.value) return playlistTracks.value
   const playlistId = selectedPlaylist.value?.id
   if (typeof playlistId !== 'number') return playlistTracks.value
-  const tracks = await fetchAllPlaylistTracks(playlistId)
-  return tracks.map((track, index) => mapToTrack(track, index))
+  const tracks = playlistId === FAVORITES_PLAYLIST_ID
+    ? await getFavoriteQueueTracks()
+    : await libraryApi.getPlaylistQueueTracks(playlistId)
+  return tracks.map((track, index) => ({
+    ...track,
+    position: index,
+    rowKey: `${track.id}:p${index}`,
+  }))
 }
 
 async function runWithAllPlaylistTracks(
@@ -3023,26 +3396,38 @@ async function downloadExistingAsM3u() {
   }
 }
 
-/** Fetches every page in playlist order, preserving repeated occurrences. */
-async function fetchAllPlaylistTracks(playlistId: number): Promise<LibraryTrack[]> {
-  const all: LibraryTrack[] = []
-  let offset = 0
-  while (true) {
-    const page = await fetchPlaylistPage(playlistId, offset, PLAYLIST_PAGE_SIZE)
-    if (page.tracks.length === 0) {
-      if (page.has_more) throw new Error('Playlist returned an empty page before the end')
-      break
-    }
-    all.push(...page.tracks)
-    if (!page.has_more) break
-    offset += page.tracks.length
+async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
+  const playlistId = selectedNumericPlaylistId()
+  if (playlistId === null) return
+  const filterLabels: Record<'csv' | 'json' | 'txt', string> = {
+    csv: 'CSV Playlist',
+    json: 'JSON Playlist',
+    txt: 'Text Playlist',
   }
-  return all
+  isExportingFile.value = true
+  try {
+    const target = await toolsApi.pickSaveFilePath({
+      title: `Export Playlist (.${format})`,
+      defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? 'playlist')}.${format}`,
+      filters: [{ name: filterLabels[format], extensions: [format] }],
+    })
+    if (!target) return
+    const res = await exportPlaylistFile(playlistId, target.path, target.grantToken)
+    toast.success(
+      `${res.format.toUpperCase()} exported`,
+      `${res.track_count} tracks saved to ${res.file_path}`,
+    )
+    showDownloadModal.value = false
+  } catch (error: unknown) {
+    toast.error(`Could not export ${format.toUpperCase()}`, formatActionError(error))
+  } finally {
+    isExportingFile.value = false
+  }
 }
 
 /**
- * Mode B "Download missing tracks": locally filters tracks without a current
- * download and queues them through enqueueDownloads,
+ * Mode B "Download missing tracks": resolves missing track IDs in a single
+ * backend query and queues them through enqueueDownloads,
  * with the same priority/quality as manual queueing from Library.
  * The displayed counters come straight from the engine.
  */
@@ -3051,11 +3436,7 @@ async function downloadMissingTracks() {
   if (playlistId === null) return
   isQueueingMissing.value = true
   try {
-    const tracks = await fetchAllPlaylistTracks(playlistId)
-    const missingIds = tracks
-      .filter(t => t.download_status !== 'downloaded')
-      .map(t => t.id)
-      .filter(id => Number.isFinite(id))
+    const missingIds = await libraryApi.getPlaylistMissingDownloadTrackIds(playlistId)
 
     if (missingIds.length === 0) {
       // #874: no job will close for this playlist, so the .m3u8 is written
@@ -3182,12 +3563,288 @@ const playlistOptionsItems = computed<MenuItem[]>(() => {
     editRules: playlist.is_smart ? () => menuEditSmartPlaylist(playlist) : undefined,
     rename: () => menuStartEditName(playlist),
     canRename: canRenameMenuPlaylist.value,
+    clone: () => menuClonePlaylist(playlist),
+    canClone: canDeleteMenuPlaylist.value,
+    merge: () => menuMergePlaylist(playlist),
+    canMerge: canDeleteMenuPlaylist.value,
+    split: () => menuSplitPlaylist(playlist),
+    canSplit: canDeleteMenuPlaylist.value && (playlist.track_count ?? 0) >= 2,
     send: () => menuSendPlaylist(playlist),
     canSend: canDeleteMenuPlaylist.value,
     remove: () => menuDeletePlaylist(playlist),
     canRemove: canDeleteMenuPlaylist.value,
   })
 })
+
+const playlistToolsItems = computed<MenuItem[]>(() => {
+  const playlist = selectedPlaylist.value
+  if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0) return []
+  const items: MenuItem[] = [
+    {
+      id: 'clone',
+      label: 'Clone playlist',
+      icon: 'content_copy',
+      disabled: isCloningPlaylist.value,
+      run: () => {
+        closePlaylistToolsMenu()
+        void cloneTargetPlaylist(playlist)
+      },
+    },
+    {
+      id: 'merge',
+      label: 'Merge playlists…',
+      icon: 'call_merge',
+      run: () => {
+        closePlaylistToolsMenu()
+        openMergeModal(playlist)
+      },
+    },
+    {
+      id: 'split',
+      label: 'Split playlist…',
+      icon: 'call_split',
+      disabled: Math.max(playlistTotal.value, playlist.track_count ?? 0) < 2,
+      run: () => {
+        closePlaylistToolsMenu()
+        openSplitModal(playlist)
+      },
+    },
+  ]
+  if (canMutateSelectedPlaylist.value) {
+    items.push({
+      id: 'shuffle-order',
+      label: 'Shuffle track order',
+      icon: 'shuffle',
+      separatorBefore: true,
+      disabled: isSortingPlaylist.value || playlistTotal.value < 2,
+      run: () => {
+        closePlaylistToolsMenu()
+        void sortSelectedPlaylistTracks('shuffle')
+      },
+    })
+  }
+  return items
+})
+
+function openPlaylistToolsMenu(event: MouseEvent) {
+  event.stopPropagation()
+  if (playlistToolsMenu.value) {
+    closePlaylistToolsMenu()
+    return
+  }
+  const target = event.currentTarget as HTMLElement | null
+  const anchor = target?.getBoundingClientRect()
+  playlistToolsMenu.value = {
+    x: anchor ? anchor.left : event.clientX,
+    y: anchor ? anchor.bottom + 4 : event.clientY,
+  }
+}
+
+function closePlaylistToolsMenu() {
+  playlistToolsMenu.value = null
+}
+
+const canAppendToMergeAnchor = computed(() => acceptsManualTracks(mergeAnchorPlaylist.value))
+
+const mergeCandidatePlaylists = computed(() => {
+  const anchorId = mergeAnchorPlaylist.value?.id ?? null
+  return playlists.value.filter((pl) => {
+    if (typeof pl.id !== 'number' || pl.id <= 0) return false
+    if (mergeMode.value === 'append' && pl.id === anchorId) return false
+    return true
+  })
+})
+
+const canSubmitMerge = computed(() => {
+  if (mergeMode.value === 'append') {
+    return canAppendToMergeAnchor.value && mergeSourceIds.value.length >= 1
+  }
+  return mergeSourceIds.value.length >= 2
+})
+
+function setMergeMode(mode: MergePlaylistsMode) {
+  if (mode === 'append' && !canAppendToMergeAnchor.value) return
+  mergeMode.value = mode
+  const anchorId = mergeAnchorPlaylist.value?.id
+  if (mode === 'append') {
+    mergeSourceIds.value = mergeSourceIds.value.filter((id) => id !== anchorId)
+  } else if (typeof anchorId === 'number' && anchorId > 0 && !mergeSourceIds.value.includes(anchorId)) {
+    mergeSourceIds.value = [anchorId, ...mergeSourceIds.value]
+  }
+}
+
+function toggleMergeSource(playlistId: number) {
+  if (mergeSourceIds.value.includes(playlistId)) {
+    mergeSourceIds.value = mergeSourceIds.value.filter((id) => id !== playlistId)
+  } else {
+    mergeSourceIds.value = [...mergeSourceIds.value, playlistId]
+  }
+}
+
+function openMergeModal(playlist: Playlist | null) {
+  if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0) return
+  mergeAnchorPlaylist.value = playlist
+  const canAppend = acceptsManualTracks(playlist)
+  mergeMode.value = canAppend ? 'append' : 'join'
+  mergeSourceIds.value = canAppend ? [] : [playlist.id]
+  mergeNewName.value = ''
+  mergeDeduplicate.value = true
+  showMergeModal.value = true
+}
+
+async function submitMergePlaylists() {
+  const anchor = mergeAnchorPlaylist.value
+  if (!anchor || isMergingPlaylists.value || !canSubmitMerge.value) return
+  const mode = mergeMode.value
+  const sourcePlaylistIds = [...mergeSourceIds.value]
+  const newName = mergeNewName.value.trim() || null
+  const deduplicate = mergeDeduplicate.value
+  isMergingPlaylists.value = true
+  try {
+    if (mode === 'append') {
+      const approved = await ensureConflictModeBeforeEdit(anchor)
+      if (!approved || !showMergeModal.value || mergeAnchorPlaylist.value?.id !== anchor.id) return
+    }
+    const result = await playlistsApi.mergePlaylists({
+      mode,
+      sourcePlaylistIds,
+      targetPlaylistId: mode === 'append' ? anchor.id : null,
+      newName: mode === 'join' ? newName : null,
+      deduplicate,
+    })
+    showMergeModal.value = false
+    await loadPlaylists()
+    const target = playlists.value.find((p) => p.id === result.playlistId)
+    if (target) {
+      await selectPlaylist(target)
+    } else if (selectedPlaylist.value?.id === result.playlistId) {
+      await selectPlaylist(selectedPlaylist.value)
+    }
+    const skippedNote = result.duplicatesSkipped > 0 ? ` (${result.duplicatesSkipped} duplicates skipped)` : ''
+    toast.success(
+      mode === 'append'
+        ? `Added ${result.addedCount} tracks to “${result.name}”${skippedNote}`
+        : `Created “${result.name}” with ${result.trackCount} tracks${skippedNote}`,
+    )
+  } catch (error) {
+    toast.error('Failed to merge playlists', String(error))
+  } finally {
+    isMergingPlaylists.value = false
+  }
+}
+
+const splitTargetTrackCount = computed(() => {
+  const target = splitTargetPlaylist.value
+  if (!target) return 0
+  if (selectedPlaylist.value?.id === target.id && playlistTotal.value > 0) {
+    return playlistTotal.value
+  }
+  return target.track_count ?? 0
+})
+
+const canSubmitSplit = computed(() => {
+  const total = splitTargetTrackCount.value
+  if (total < 2) return false
+  const val = Number(splitValue.value)
+  if (!Number.isInteger(val)) return false
+  if (splitMode.value === 'by_part_count') {
+    return val >= 2 && val <= total
+  }
+  return val >= 1 && val < total
+})
+
+const splitPreviewText = computed(() => {
+  const total = splitTargetTrackCount.value
+  const val = Number(splitValue.value)
+  if (total < 2) return 'This playlist needs at least 2 tracks to split.'
+  if (!Number.isInteger(val) || val < 1) return 'Enter a valid positive number.'
+  if (splitMode.value === 'by_part_count') {
+    if (val < 2) return 'Choose at least 2 parts.'
+    if (val > total) return `Part count cannot exceed ${total} tracks.`
+    const perPart = Math.ceil(total / val)
+    return `Creates ${val} playlists of up to ${perPart} tracks each.`
+  }
+  if (val >= total) return `Enter fewer than ${total} tracks per part to create at least 2 parts.`
+  const parts = Math.ceil(total / val)
+  return `Creates ${parts} playlists of up to ${val} tracks each.`
+})
+
+function openSplitModal(playlist: Playlist | null) {
+  if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0) return
+  splitTargetPlaylist.value = playlist
+  splitMode.value = 'by_part_count'
+  splitValue.value = 2
+  splitNamePrefix.value = playlist.name || ''
+  showSplitModal.value = true
+}
+
+async function submitSplitPlaylist() {
+  const target = splitTargetPlaylist.value
+  if (!target || isSplittingPlaylist.value || !canSubmitSplit.value) return
+  isSplittingPlaylist.value = true
+  try {
+    const result = await playlistsApi.splitPlaylist({
+      playlistId: target.id,
+      mode: splitMode.value,
+      value: Number(splitValue.value),
+      namePrefix: splitNamePrefix.value.trim() || null,
+    })
+    showSplitModal.value = false
+    await loadPlaylists()
+    const firstPartId = result.parts[0]?.playlistId
+    const firstPart = firstPartId ? playlists.value.find((p) => p.id === firstPartId) : null
+    if (firstPart) {
+      await selectPlaylist(firstPart)
+    }
+    toast.success(`Split into ${result.parts.length} playlists`)
+  } catch (error) {
+    toast.error('Failed to split playlist', String(error))
+  } finally {
+    isSplittingPlaylist.value = false
+  }
+}
+
+async function cloneTargetPlaylist(playlist: Playlist | null) {
+  if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0 || isCloningPlaylist.value) return
+  isCloningPlaylist.value = true
+  try {
+    const cloned = await playlistsApi.clonePlaylist(playlist.id)
+    await loadPlaylists()
+    const created = playlists.value.find((p) => p.id === cloned.playlistId)
+    if (created) {
+      await selectPlaylist(created)
+    }
+    toast.success(`Cloned as “${cloned.name}” (${cloned.trackCount} tracks)`)
+  } catch (error) {
+    toast.error('Failed to clone playlist', String(error))
+  } finally {
+    isCloningPlaylist.value = false
+  }
+}
+
+async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
+  const playlist = selectedPlaylist.value
+  if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
+  isSortingPlaylist.value = true
+  try {
+    if (!(await ensureConflictModeBeforeEdit(playlist))) return
+    if (selectedPlaylist.value?.id !== playlist.id) return
+    let direction: PlaylistTrackSortDirection = 'asc'
+    if (sortBy !== 'shuffle') {
+      if (activeTrackSort.value?.by === sortBy && activeTrackSort.value.direction === 'asc') {
+        direction = 'desc'
+      }
+    }
+    await playlistsApi.sortPlaylistTracks(playlist.id, sortBy, direction)
+    activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
+    await selectPlaylist(playlist)
+    toast.success(sortBy === 'shuffle' ? 'Playlist tracks shuffled' : 'Playlist tracks sorted')
+  } catch (error) {
+    toast.error('Failed to sort playlist tracks', String(error))
+  } finally {
+    isSortingPlaylist.value = false
+  }
+}
 
 function openPlaylistMenu(event: MouseEvent, playlist: any) {
   event.preventDefault()
@@ -3245,6 +3902,21 @@ async function menuEditSmartPlaylist(playlist = playlistMenu.value?.playlist) {
 function menuSendPlaylist(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (playlist) openSendDialog(playlist)
+}
+
+function menuClonePlaylist(playlist = playlistMenu.value?.playlist) {
+  closePlaylistMenu()
+  if (playlist) void cloneTargetPlaylist(playlist)
+}
+
+function menuMergePlaylist(playlist = playlistMenu.value?.playlist) {
+  closePlaylistMenu()
+  if (playlist) openMergeModal(playlist)
+}
+
+function menuSplitPlaylist(playlist = playlistMenu.value?.playlist) {
+  closePlaylistMenu()
+  if (playlist) openSplitModal(playlist)
 }
 
 async function menuDeletePlaylist(playlist = playlistMenu.value?.playlist) {
@@ -3350,29 +4022,19 @@ async function reorderPlaylistTrack(
   focusMode?: 'row' | ReorderDirection,
 ) {
   if (!canMutateSelectedPlaylist.value || isReorderingTracks.value) return
+  // The last loaded row can move into a page that is not loaded yet.
+  if (newIndex === playlistTracks.value.length && hasMoreTracks.value) await loadMorePlaylistTracks()
+  if (isLoadingMore.value || isReorderingTracks.value) return
   if (oldIndex < 0 || oldIndex >= playlistTracks.value.length) return
-  // #367: el backend exige el orden completo (una entrada por ocurrencia);
-  // con páginas pendientes el payload sería parcial y se rechazaría. Mejor
-  // avisar que mandar un reorden que no representa la playlist entera.
-  // P-12: con páginas pendientes se cargan antes; el reorden las necesita todas.
-  if (hasMoreTracks.value || playlistTracks.value.length < playlistTotal.value) {
-    const seqBefore = playlistLoadSeq
-    while (hasMoreTracks.value && !tracksLoadMoreError.value && seqBefore === playlistLoadSeq) {
-      if (isLoadingMore.value) break
-      await loadMorePlaylistTracks()
-    }
-    if (seqBefore !== playlistLoadSeq) return
-    if (playlistTracks.value.length < playlistTotal.value) {
-      toast.error('Load the full playlist before reordering')
-      return
-    }
-  }
   if (newIndex < 0 || newIndex >= playlistTracks.value.length || oldIndex === newIndex) return
   if (!(await ensureConflictModeBeforeEdit())) return
 
   const previous = [...playlistTracks.value]
   const movedTrack = previous[oldIndex]
   if (!movedTrack) return
+  const fromPosition = typeof movedTrack.position === 'number' ? movedTrack.position : oldIndex
+  const targetTrack = previous[newIndex]
+  const toPosition = typeof targetTrack?.position === 'number' ? targetTrack.position : newIndex
   const tracks = moveItemInList(previous, oldIndex, newIndex)
   playlistTracks.value = tracks
   const seq = playlistLoadSeq
@@ -3381,13 +4043,7 @@ async function reorderPlaylistTrack(
 
   isReorderingTracks.value = true
   try {
-    // PL02 (#155): el payload es el orden completo y cada entrada mueve UNA
-    // ocurrencia; con repeticiones, el trackId se repite y el backend consume
-    // las ocurrencias en el orden del payload.
-    await playlistsApi.reorderPlaylistTracks(
-      playlistId,
-      tracks.map((item, index) => ({ trackId: item.id, newPosition: index })),
-    )
+    await playlistsApi.movePlaylistTrack(playlistId, fromPosition, toPosition)
     // P-11: el backend deja las posiciones en 0..n-1 en este orden; sin esto,
     // el siguiente Remove buscaba la posición vieja y fallaba (o quitaba otra
     // repetición). Si mientras tanto se abrió otra playlist, no se pisan sus filas.
@@ -3398,7 +4054,8 @@ async function reorderPlaylistTrack(
       rowKey: `${item.id}:p${index}`,
     }))
     updateLoadedPlaylistMosaic()
-    announcePlaylistTrackMove(movedTrack.title, newIndex, playlistTracks.value.length)
+    const totalCount = Math.max(playlistTotal.value, playlistTracks.value.length)
+    announcePlaylistTrackMove(movedTrack.title, newIndex, totalCount)
     isReorderingTracks.value = false
     if (focusMode) {
       const movedRowKey = `${movedTrack.id}:p${newIndex}`

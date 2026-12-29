@@ -184,23 +184,6 @@ pub struct ServiceHealthInfo {
     pub rate_limit_reset_at: Option<String>,
 }
 
-/// Extended album info for detail view
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/tracks_query_schema_alignment_test.rs`.
-pub struct AlbumDetail {
-    pub id: i64,
-    pub title: String,
-    pub artist_name: String,
-    pub release_year: Option<i32>,
-    pub genre: Option<String>,
-    pub label: Option<String>,
-    pub track_count: i64,
-    pub total_duration_ms: i64,
-    pub artwork_url: Option<String>,
-    pub quality: Option<String>,
-    pub source_service: Option<String>,
-}
-
 // ==============================================
 // SPRINT 5: ADVANCED SETTINGS & POLISH
 // ==============================================
@@ -346,6 +329,25 @@ pub struct MigrationItem {
     pub created_at: String,
 }
 
+/// Paginated slice of migration items for a job along with total count and continuation flag.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationItemsPage {
+    pub items: Vec<MigrationItem>,
+    pub total: i64,
+    pub has_more: bool,
+}
+
+/// Lightweight SQLite aggregate counts for a migration job's items.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MigrationItemSummary {
+    pub total: i64,
+    pub matched: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub manual_matched: i64,
+    pub transferred_by_kind: std::collections::BTreeMap<String, i64>,
+}
+
 /// Migration template for saved configurations
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct MigrationTemplate {
@@ -355,6 +357,18 @@ pub struct MigrationTemplate {
     pub source_service: String,
     pub destination_service: String,
     pub options: String, // JSON
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    #[serde(default)]
+    pub schedule_interval_hours: Option<i64>,
+    #[serde(default)]
+    pub source_account_id: Option<i64>,
+    #[serde(default)]
+    pub destination_account_id: Option<i64>,
+    #[serde(default)]
+    pub playlist_ids: Option<String>, // JSON array of playlist IDs
+    #[serde(default)]
+    pub last_run_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

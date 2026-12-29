@@ -9,7 +9,7 @@
  *   y descarta los que no aplican;
  * - Playlists y descargas conservan sus vistas y rutas actuales.
  */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
 import { defineComponent, h } from 'vue'
@@ -82,15 +82,11 @@ async function mountAt(path: string) {
 /** La navegación con componentes asíncronos necesita más vueltas del loop
  * de eventos de las que da flushPromises: se espera activamente al path. */
 async function waitForNavigation(router: ReturnType<typeof createRouter>, path: string) {
-    for (let i = 0; i < 100; i++) {
-        if (router.currentRoute.value.path === path) {
-            await flushPromises()
-            await flushPromises()
-            return
-        }
-        await new Promise((resolve) => setTimeout(resolve, 20))
-    }
-    throw new Error(`la navegación a ${path} no completó`)
+    await vi.waitFor(() => {
+        expect(router.currentRoute.value.path).toBe(path)
+    }, { timeout: 2000 })
+    await flushPromises()
+    await flushPromises()
 }
 
 describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {

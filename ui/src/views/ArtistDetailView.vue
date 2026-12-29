@@ -283,7 +283,7 @@
             </div>
             <span v-if="track.role" class="artist-appears__role text-xs text-ink-2 capitalize w-20 shrink-0">{{ track.role }}</span>
             <FavoriteButton :id="track.id" :name="track.title" size="sm" />
-            <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
+            <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
           </div>
         </section>
 
@@ -375,7 +375,7 @@
                     >{{ source.serviceName }}</AppBadge>
                   </div>
                   <FavoriteButton :id="track.id" :name="track.title" size="sm" />
-                  <span class="artist-row__duration text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs) }}</span>
+                  <span class="artist-row__duration text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs, { empty: '0:00', showHours: false }) }}</span>
                   <button
                     type="button"
                     class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
@@ -405,6 +405,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
@@ -416,6 +417,8 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   addMissingArtistAlbum,
   getArtist,
+  getArtistQueueTracks,
+  getArtistTrackIds,
   getFullArtistDiscography,
   queryLibraryArtistTracks,
   setFavorite,
@@ -433,16 +436,14 @@ import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, ShellBanner
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
-import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
+import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
 import { favoriteState } from '@/composables/favoriteState'
 import FavoriteButton from '@/components/FavoriteButton.vue'
-import type { ArtistDetail, ArtistTrackRow } from '@/api/types'
+import type { ArtistDetail, ArtistTrackRow, QueueTrack } from '@/api/types'
 
 const TRACK_PAGE_SIZE = 100
-/** Página máxima que acepta el servidor: la enumeración completa va a bloque lleno. */
-const FULL_COLLECTION_PAGE_SIZE = 200
 const TRACK_OVERSCAN = 8
 const TRACK_SCROLL_THROTTLE_MS = 120
 
@@ -523,7 +524,7 @@ async function loadMoreTracks(): Promise<void> {
     tracksTotal.value = result.total
   } catch (e) {
     if (seq !== tracksRequestSeq) return
-    tracksError.value = e instanceof Error ? e.message : String(e)
+    tracksError.value = formatActionError(e)
   } finally {
     if (seq === tracksRequestSeq) tracksLoadingMore.value = false
   }
@@ -675,44 +676,20 @@ async function playAppearancesFrom(start: number) {
 }
 
 /**
- * Colección COMPLETA de pistas vivas del artista (#336). Download All y
- * Shuffle Play operan sobre el total que anuncia la cabecera, no sobre la
- * primera página de `top_tracks`: se pagina el MISMO
- * `query_library_artist_tracks` que alimenta la lista, a bloque lleno.
- * Si el artista ya está cargado entero en pantalla, se reutiliza.
+ * Colección COMPLETA de pistas vivas del artista (#336) en una sola consulta
+ * ligera para reproducción / shuffle.
  */
-async function loadArtistCollection(): Promise<ArtistTrackRow[]> {
-  if (!hasMoreTracks.value && tracks.value.length > 0) return [...tracks.value]
-
-  const collected: ArtistTrackRow[] = []
-  const seen = new Set<number>()
-  let offset = 0
-  for (;;) {
-    const page = await queryLibraryArtistTracks({
-      artistId: artistId.value,
-      offset,
-      limit: FULL_COLLECTION_PAGE_SIZE,
-    })
-    for (const track of page.tracks) {
-      if (seen.has(track.id)) continue
-      seen.add(track.id)
-      collected.push(track)
-    }
-    // Una página vacía corta también un `hasMore` incoherente: sin avance no
-    // hay nada más que pedir.
-    if (!page.hasMore || page.tracks.length === 0) break
-    offset += page.tracks.length
-  }
-  return collected
+async function loadArtistCollection(): Promise<QueueTrack[]> {
+  return getArtistQueueTracks(artistId.value)
 }
 
 async function downloadArtistTracks(quality?: JobQuality) {
   if (!artist.value) return
   const artistName = artist.value.name
   collectionLoading.value = true
-  let collection: ArtistTrackRow[]
+  let trackIds: number[]
   try {
-    collection = await loadArtistCollection()
+    trackIds = await getArtistTrackIds(artistId.value)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     toast.error('Failed to load the artist tracks', errStr)
@@ -720,9 +697,8 @@ async function downloadArtistTracks(quality?: JobQuality) {
   } finally {
     collectionLoading.value = false
   }
-  if (collection.length === 0) return
+  if (trackIds.length === 0) return
 
-  const trackIds = collection.map(t => t.id)
   try {
     const res = await enqueueDownloads({
       target: 'tracks',
@@ -757,8 +733,9 @@ async function playArtist(shuffle: boolean) {
     return
   }
   const artistName = artist.value.name
+  const collectionArtistId = artistId.value
   collectionLoading.value = true
-  let collection: ArtistTrackRow[]
+  let collection: QueueTrack[]
   try {
     collection = await loadArtistCollection()
   } catch (err: any) {
@@ -781,12 +758,10 @@ async function playArtist(shuffle: boolean) {
     }
   }
 
-  const toPlayerTrack = (t: { id: number; title: string; album: string | null }) => ({
-    id: t.id,
-    title: t.title,
+  const toPlayerTrack = (t: QueueTrack) => buildPlayerTrack(t, {
     artist: artistName,
-    album: t.album || null,
-    coverUrl: coverForAlbum((t as { albumId?: number | null }).albumId, t.album),
+    artistId: collectionArtistId,
+    coverUrl: coverForAlbum(t.album_id, t.album_name ?? null),
   })
 
   try {
@@ -841,7 +816,7 @@ async function handleToggleFavorite() {
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle artist favorite:', err)
-    toast.error('Could not update the favorite', err instanceof Error ? err.message : String(err))
+    toast.error('Could not update the favorite', formatActionError(err))
   }
 }
 
@@ -850,14 +825,6 @@ function goBack() {
   // historial; entonces Back lleva a la lista correspondiente de Library.
   if (typeof window !== 'undefined' && window.history.state?.back) router.back()
   else router.push('/library/artists')
-}
-
-function formatTrackDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
 function navigateToAlbum(albumId: number, event?: Event) {
@@ -900,7 +867,7 @@ async function loadDiscography(forceRefresh = false) {
     discographyTruncated.value = result.truncated === true
   } catch (e) {
     if (request !== discographyRequest || id !== artistId.value) return
-    discographyError.value = e instanceof Error ? e.message : String(e)
+    discographyError.value = formatActionError(e)
   } finally {
     if (request === discographyRequest) discographyLoading.value = false
   }
@@ -924,7 +891,7 @@ async function addRelease(release: MissingRelease, open: boolean) {
     if (result) artist.value = result
     await loadDiscography()
   } catch (e) {
-    toast.error('Could not add the album', e instanceof Error ? e.message : String(e))
+    toast.error('Could not add the album', formatActionError(e))
   } finally {
     const next = new Set(addingReleases.value)
     next.delete(key)
@@ -969,7 +936,7 @@ async function loadArtist() {
     }
   } catch (e) {
     if (request !== artistRequest) return
-    error.value = e instanceof Error ? e.message : 'Failed to load artist'
+    error.value = formatActionError(e, 'Failed to load artist')
     console.error('Failed to load artist:', e)
   } finally {
     if (request === artistRequest) isLoading.value = false

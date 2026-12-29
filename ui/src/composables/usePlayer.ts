@@ -34,6 +34,7 @@
  * - Engine events carry the load `seq`: everything from an already replaced
  *   track is discarded.
  */
+import { formatActionError } from './useActionError'
 import { computed, ref, watch } from 'vue'
 import { getTrackMetadata, type TrackMetadataWithSources } from '../api/library'
 import {
@@ -152,7 +153,7 @@ function uuidV4(): string {
 }
 
 function messageOf(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
+    return formatActionError(err);
 }
 
 /**
@@ -1575,19 +1576,30 @@ async function play(track?: PlayerTrack): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * Encola un track y devuelve la identidad de la entrada: el backend la
- * genera al persistir (#131); si la persistencia falla, la entrada vive solo
- * en memoria con identidad local (degradación, nunca bloquea la cola).
+ * Encola uno o varios tracks en una sola llamada IPC y devuelve la identidad
+ * de cada entrada: el backend las genera al persistir (#131); si la
+ * persistencia falla o devuelve menos identidades que pistas, las faltantes
+ * viven en memoria con identidad local (degradación, nunca bloquea la cola).
  */
-async function enqueueEntry(track: PlayerTrack, atFront: boolean): Promise<PlaybackQueueEntry> {
-    let entryId = uuidV4();
+async function enqueueEntries(tracks: PlayerTrack[], atFront: boolean): Promise<PlaybackQueueEntry[]> {
+    if (tracks.length === 0) return [];
+    let ids: string[] | null = null;
     try {
-        const ids = await playbackQueueEnqueue([track.id], atFront);
-        if (ids.length > 0 && ids[0]) entryId = ids[0];
+        ids = await playbackQueueEnqueue(tracks.map(t => t.id), atFront);
+        const missing = ids.length < tracks.length || tracks.some((_, i) => !ids![i]);
+        if (missing) {
+            console.warn(
+                `[player] enqueue returned ${ids.length} ids for ${tracks.length} tracks; using local ids for remainder`,
+            );
+        }
     } catch (err) {
         console.warn(`[player] enqueue not persisted: ${messageOf(err)}`);
     }
-    return { entryId, trackId: track.id, track };
+    return tracks.map((track, i) => ({
+        entryId: ids && ids[i] ? ids[i] : uuidV4(),
+        trackId: track.id,
+        track,
+    }));
 }
 
 async function playNext(track: PlayerTrack): Promise<QueueOutcome> {
@@ -1595,22 +1607,34 @@ async function playNext(track: PlayerTrack): Promise<QueueOutcome> {
         await playTrack(track);
         return 'started';
     }
-    const entry = await enqueueEntry(track, true);
+    const [entry] = await enqueueEntries([track], true);
     queue.value = [entry, ...queue.value];
     baseOrder = [entry.entryId, ...baseOrder];
     return 'queued';
 }
 
-async function enqueue(track: PlayerTrack): Promise<QueueOutcome> {
+async function enqueueMany(tracks: PlayerTrack[]): Promise<QueueOutcome> {
+    if (tracks.length === 0) return 'queued';
     if (loadedPath === null) {
-        await playTrack(track);
+        await playTrack(tracks[0]);
+        const rest = tracks.slice(1);
+        if (rest.length > 0) {
+            const entries = await enqueueEntries(rest, false);
+            dropAutoplayEntries();
+            queue.value = [...queue.value, ...entries];
+            baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
+        }
         return 'started';
     }
-    const entry = await enqueueEntry(track, false);
+    const entries = await enqueueEntries(tracks, false);
     dropAutoplayEntries();
-    queue.value = [...queue.value, entry];
-    baseOrder = [...baseOrder, entry.entryId];
+    queue.value = [...queue.value, ...entries];
+    baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
     return 'queued';
+}
+
+async function enqueue(track: PlayerTrack): Promise<QueueOutcome> {
+    return enqueueMany([track]);
 }
 
 /**
@@ -2173,7 +2197,7 @@ export function usePlayer() {
         // Proveedor P10b (#409): entradas efímeras sin materializar biblioteca.
         playProviderItem, enqueueProvider,
         // New actions (phase 1)
-        enqueue, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry, playEntryNow,
+        enqueue, enqueueMany, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry, playEntryNow,
         next, previous, setVolume, setMuted, toggleShuffle, cycleRepeat,
         autoplay, setAutoplay, startRadio,
         restoreFromPersistence,

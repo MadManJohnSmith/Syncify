@@ -13,6 +13,8 @@ Verifies:
 """
 
 import asyncio
+import io
+import json
 import os
 import sys
 import unittest
@@ -38,7 +40,12 @@ try:
 except ModuleNotFoundError:
     sys.modules["aiohttp"] = MagicMock()
 
-from metadata_bridge import extract_enriched_metadata, enrich_track
+from metadata_bridge import (
+    enrich_batch_stream,
+    enrich_track,
+    extract_enriched_metadata,
+    main as metadata_bridge_main,
+)
 from services.metadata_enrichment import (
     EnrichedMetadata,
     enrich_metadata,
@@ -218,6 +225,172 @@ class TestAcoustIDMatcherRobustness(unittest.TestCase):
                 matcher.identify(Path("/nonexistent/audio.mp3"))
             self.assertIn("ACOUSTID_API_KEY", str(ctx.exception))
             self.assertIn("API key no configurada", str(ctx.exception))
+
+
+class TestMetadataBridgeBatchMode(unittest.TestCase):
+    """Validation for enrich-batch NDJSON streaming, session reuse, and error isolation."""
+
+    def test_enrich_batch_processes_multiple_tracks_and_reuses_sessions(self):
+        """enrich-batch processes multiple tracks while opening each enricher session once."""
+        mb_stats = {"inits": 0, "enters": 0, "exits": 0, "isrcs": []}
+        lfm_stats = {"inits": 0, "enters": 0, "exits": 0, "calls": []}
+
+        class CountingMBEnricher:
+            def __init__(self, *args, **kwargs):
+                mb_stats["inits"] += 1
+
+            async def __aenter__(self):
+                mb_stats["enters"] += 1
+                return self
+
+            async def __aexit__(self, *args):
+                mb_stats["exits"] += 1
+                return False
+
+            async def query_by_isrc(self, isrc):
+                mb_stats["isrcs"].append(isrc)
+                return {
+                    "recording_id": f"rec-{isrc}",
+                    "releases": [
+                        {
+                            "id": f"rel-{isrc}",
+                            "title": "Album Match",
+                            "country": "US",
+                            "language": "eng",
+                        }
+                    ],
+                }
+
+        class CountingLastFmEnricher:
+            def __init__(self, api_key):
+                lfm_stats["inits"] += 1
+                self.api_key = api_key
+
+            async def __aenter__(self):
+                lfm_stats["enters"] += 1
+                return self
+
+            async def __aexit__(self, *args):
+                lfm_stats["exits"] += 1
+                return False
+
+            async def get_track_tags(self, artist, title):
+                lfm_stats["calls"].append((artist, title))
+                return {
+                    "mood": ["energetic"],
+                    "occasion": [],
+                    "style": ["electronic"],
+                    "all": ["electronic", "energetic"],
+                }
+
+        tracks = [
+            {"index": 0, "title": "Track One", "artist": "Artist A", "isrc": "USRC10000001", "album": "Album Match"},
+            {"index": 2, "title": "Track Two", "artist": "Artist B", "isrc": None, "album": None},
+            {"index": 5, "title": "Track Three", "artist": "Artist C", "isrc": "USRC10000003"},
+        ]
+        stdin = io.StringIO("\n".join(json.dumps(t) for t in tracks) + "\n")
+        stdout = io.StringIO()
+
+        with (
+            patch("services.metadata_enrichment.MusicBrainzEnricher", CountingMBEnricher),
+            patch("services.metadata_enrichment.LastFmEnricher", CountingLastFmEnricher),
+        ):
+            asyncio.run(enrich_batch_stream(stdin, stdout, lastfm_api_key="test-key"))
+
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual([line["index"] for line in lines], [0, 2, 5])
+        self.assertTrue(all(line["success"] for line in lines))
+        self.assertEqual(lines[0]["data"]["musicbrainz_recording_id"], "rec-USRC10000001")
+        self.assertEqual(lines[0]["data"]["musicbrainz_release_id"], "rel-USRC10000001")
+        self.assertEqual(lines[0]["data"]["tags"], ["electronic", "energetic"])
+        self.assertNotIn("musicbrainz_recording_id", lines[1]["data"])
+        self.assertEqual(lines[1]["data"]["tags"], ["electronic", "energetic"])
+        self.assertEqual(lines[2]["data"]["musicbrainz_recording_id"], "rec-USRC10000003")
+
+        # Each enricher context must be created, entered, and exited exactly once for the whole batch.
+        self.assertEqual((mb_stats["inits"], mb_stats["enters"], mb_stats["exits"]), (1, 1, 1))
+        self.assertEqual(mb_stats["isrcs"], ["USRC10000001", "USRC10000003"])
+        self.assertEqual((lfm_stats["inits"], lfm_stats["enters"], lfm_stats["exits"]), (1, 1, 1))
+        self.assertEqual(
+            lfm_stats["calls"],
+            [("Artist A", "Track One"), ("Artist B", "Track Two"), ("Artist C", "Track Three")],
+        )
+
+    def test_enrich_batch_isolates_single_track_errors(self):
+        """A per-track exception or malformed JSON line does not abort subsequent tracks."""
+        class NoopEnricher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        async def flaky_enrich(*, title, **kwargs):
+            if title == "Broken Track":
+                raise RuntimeError("transient provider crash")
+            return EnrichedMetadata(language="eng", country="GB")
+
+        payload_lines = [
+            json.dumps({"index": 0, "title": "Good First", "artist": "Artist 1"}),
+            "{not valid json",
+            json.dumps({"index": 1, "title": "Broken Track", "artist": "Artist 2"}),
+            json.dumps({"index": 2, "title": "Good Last", "artist": "Artist 3"}),
+        ]
+        stdin = io.StringIO("\n".join(payload_lines) + "\n")
+        stdout = io.StringIO()
+
+        with (
+            patch("services.metadata_enrichment.MusicBrainzEnricher", NoopEnricher),
+            patch("services.metadata_enrichment.enrich_metadata", side_effect=flaky_enrich),
+        ):
+            asyncio.run(enrich_batch_stream(stdin, stdout, lastfm_api_key=""))
+
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(lines[0]["success"])
+        self.assertEqual(lines[0]["index"], 0)
+        self.assertFalse(lines[1]["success"])
+        self.assertIn("Invalid JSON", lines[1]["error"])
+        self.assertFalse(lines[2]["success"])
+        self.assertEqual(lines[2]["index"], 1)
+        self.assertIn("transient provider crash", lines[2]["error"])
+        self.assertTrue(lines[3]["success"])
+        self.assertEqual(lines[3]["index"], 2)
+        self.assertEqual(lines[3]["data"]["country"], "GB")
+
+    def test_main_dispatches_enrich_batch_without_extra_envelope(self):
+        """CLI `enrich-batch` writes only one NDJSON line per track and exits 0."""
+        class NoopEnricher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        stdin = io.StringIO(
+            json.dumps({"index": 0, "title": "Alpha", "artist": "Beta"}) + "\n"
+        )
+        stdout = io.StringIO()
+
+        with (
+            patch.dict(os.environ, {"LASTFM_API_KEY": ""}, clear=False),
+            patch("services.metadata_enrichment.MusicBrainzEnricher", NoopEnricher),
+            patch("services.metadata_enrichment.enrich_metadata", new=AsyncMock(return_value=EnrichedMetadata(country="ES"))),
+            patch.object(sys, "stdin", stdin),
+            patch.object(sys, "stdout", stdout),
+        ):
+            exit_code = metadata_bridge_main(["enrich-batch"])
+
+        self.assertEqual(exit_code, 0)
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        self.assertEqual(lines, [{"index": 0, "success": True, "data": {"country": "ES"}}])
 
 if __name__ == "__main__":
     unittest.main()

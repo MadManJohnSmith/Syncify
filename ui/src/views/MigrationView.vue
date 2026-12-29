@@ -394,7 +394,7 @@
                       <button
                         v-for="filter in matchFilterOptions"
                         :key="filter.id"
-                        @click="matchFilter = filter.id"
+                        @click="selectReviewFilter(filter.id)"
                         :class="[
                           'px-4 py-2 rounded-full text-sm font-medium transition-all',
                           matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
@@ -450,11 +450,11 @@
                       </div>
                     </div>
                     <button
-                      v-if="filteredReviewItems.length > visibleReviewCount"
-                      @click="visibleReviewCount += 25"
+                      v-if="reviewTotal > visibleReviewCount"
+                      @click="showMoreReviewItems"
                       class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
                     >
-                      Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
+                      Show more ({{ reviewTotal - visibleReviewCount }} remaining)
                     </button>
                   </div>
 
@@ -779,7 +779,7 @@
                       <button
                         v-for="filter in matchFilterOptions"
                         :key="filter.id"
-                        @click="matchFilter = filter.id"
+                        @click="selectReviewFilter(filter.id)"
                         :class="[
                           'px-4 py-2 rounded-full text-sm font-medium transition-all',
                           matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
@@ -841,11 +841,11 @@
                       </div>
                     </div>
                     <button
-                      v-if="filteredReviewItems.length > visibleReviewCount"
-                      @click="visibleReviewCount += 25"
+                      v-if="reviewTotal > visibleReviewCount"
+                      @click="showMoreReviewItems"
                       class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
                     >
-                      Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
+                      Show more ({{ reviewTotal - visibleReviewCount }} remaining)
                     </button>
                     </div>
                   </template>
@@ -1102,7 +1102,16 @@
           >
             <div class="flex items-start justify-between mb-3">
               <div>
-                <h3 class="font-medium text-ink text-sm">{{ template.name }}</h3>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h3 class="font-medium text-ink text-sm">{{ template.name }}</h3>
+                  <AppBadge
+                    v-if="template.schedule_enabled"
+                    data-testid="template-schedule-badge"
+                    variant="accent"
+                  >
+                    {{ formatTemplateScheduleLabel(template.schedule_interval_hours) }}
+                  </AppBadge>
+                </div>
                 <p class="text-xs text-ink-2 mt-0.5">Updated: {{ parseSqliteUtc(template.updated_at)?.toLocaleDateString() ?? '—' }}</p>
               </div>
               <div class="flex gap-1">
@@ -1176,9 +1185,9 @@
         </div>
 
         <!-- Failed Tracks (real items of the job) -->
-        <div v-if="(selectedMigration?.failedCount ?? 0) > 0 || failedTracks.length > 0" class="mb-4">
-          <button @click="showFailedTracks = !showFailedTracks" class="flex w-full items-center justify-between rounded-lg border border-error/20 bg-error/5 px-4 py-3 transition-colors hover:bg-error/10">
-            <span class="font-medium text-error">Failed Tracks ({{ failedTracks.length }})</span>
+        <div v-if="(selectedMigration?.failedCount ?? 0) > 0 || failedTracksCount > 0" class="mb-4">
+          <button @click="toggleFailedTracks" class="flex w-full items-center justify-between rounded-lg border border-error/20 bg-error/5 px-4 py-3 transition-colors hover:bg-error/10">
+            <span class="font-medium text-error">Failed Tracks ({{ failedTracksCount }})</span>
             <span :class="['material-symbols-outlined text-error transition-transform', showFailedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
           <div v-if="showFailedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
@@ -1199,9 +1208,9 @@
         </div>
 
         <!-- Skipped Tracks (real items of the job) -->
-        <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracks.length > 0">
-          <button @click="showSkippedTracks = !showSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
-            <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracks.length }})</span>
+        <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracksCount > 0">
+          <button @click="toggleSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
+            <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracksCount }})</span>
             <span :class="['material-symbols-outlined text-ink-3 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
           <div v-if="showSkippedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
@@ -1223,10 +1232,10 @@
 
         <!-- M-21: manual matches are saved, not written; list them so the
              counts and the lists agree. -->
-        <div v-if="pendingMatches.length > 0" class="mt-4 rounded-lg border border-warn/40 bg-warn/5 px-4 py-3" data-testid="pending-manual-matches">
+        <div v-if="pendingMatchesCount > 0" class="mt-4 rounded-lg border border-warn/40 bg-warn/5 px-4 py-3" data-testid="pending-manual-matches">
           <div class="flex items-start justify-between gap-3">
             <div>
-              <p class="font-medium text-ink">Matched, not written yet ({{ pendingMatches.length }})</p>
+              <p class="font-medium text-ink">Matched, not written yet ({{ pendingMatchesCount }})</p>
               <p class="text-xs text-ink-2 mt-1">The next migration on this route writes them.</p>
             </div>
             <button
@@ -1248,7 +1257,7 @@
           type="button"
           data-testid="details-show-more"
           class="mt-3 btn btn--ghost btn--compact"
-          @click="detailsLimit += DETAILS_PAGE"
+          @click="showMoreDetails"
         >Show more ({{ detailsHidden }} remaining)</button>
 
         <!-- Journal and best-effort undo (M07b #426) -->
@@ -1291,6 +1300,16 @@
         </div>
       </div>
       <template #footer>
+        <button
+          v-if="failedTracksCount + skippedTracksCount > 0"
+          type="button"
+          data-testid="export-unmatched-csv-btn"
+          :disabled="isExportingUnmatched"
+          class="btn btn--secondary"
+          @click="exportUnmatchedCsv"
+        >
+          {{ isExportingUnmatched ? 'Exporting…' : 'Export unmatched CSV' }}
+        </button>
         <button @click="showDetailsModal = false" class="btn btn--primary">
           Close
         </button>
@@ -1415,6 +1434,48 @@
           <label class="form-label" for="migration-preset-name">Preset Name</label>
           <input id="migration-preset-name" v-model="newTemplateName" type="text" placeholder="My Migration Preset" class="form-field">
         </div>
+        <div class="rounded-lg border border-line bg-lowest p-3 space-y-3">
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <p class="text-sm font-medium text-ink">Recurring add-only playlist sync</p>
+              <p class="text-xs text-ink-2">Automatically append newly added source tracks to destination playlists without deleting existing tracks.</p>
+            </div>
+            <input
+              v-model="templateScheduleEnabled"
+              data-testid="template-schedule-enabled"
+              type="checkbox"
+              class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent"
+            >
+          </label>
+          <div v-if="templateScheduleEnabled" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label class="form-label" for="migration-preset-cadence">Cadence</label>
+              <select
+                id="migration-preset-cadence"
+                v-model="templateScheduleCadence"
+                data-testid="template-schedule-cadence"
+                class="form-field"
+              >
+                <option value="daily">Daily (every 24h)</option>
+                <option value="weekly">Weekly (every 7 days)</option>
+                <option value="custom">Custom hours</option>
+              </select>
+            </div>
+            <div v-if="templateScheduleCadence === 'custom'">
+              <label class="form-label" for="migration-preset-custom-hours">Interval (hours)</label>
+              <input
+                id="migration-preset-custom-hours"
+                v-model.number="templateScheduleCustomHours"
+                data-testid="template-schedule-custom-hours"
+                type="number"
+                min="1"
+                max="720"
+                step="1"
+                class="form-field"
+              >
+            </div>
+          </div>
+        </div>
         <p class="form-hint">Saves the current wizard selection: source {{ sourceService || 'not selected' }}, destination {{ destinationServices[0] || 'not selected' }}, content {{ selectedContent.join(', ') || 'none' }}. Saving with an existing name updates that preset.</p>
       </div>
       <template #footer>
@@ -1447,15 +1508,16 @@ import { useTablist } from '@/composables/useTablist'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
-import { reportActionError } from '../composables/useActionError'
+import { formatActionError, reportActionError } from '../composables/useActionError'
 import { accountsApi } from '../api/accounts'
-import { getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
+import { toolsApi } from '../api/tools'
+import { exportMigrationUnmatchedCsv, getMigrationItemsPage, getMigrationItemSummary, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
 import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
 import MigrationMultiSourcePanel from '../components/MigrationMultiSourcePanel.vue'
-import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
+import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
 // an opaque provider id or a session placeholder).
@@ -1756,6 +1818,34 @@ function historyStatus(mig: { status: string; failedCount: number; successCount:
 
 const showDetailsModal = ref(false)
 const selectedMigration = ref<MigrationDetailsCard | null>(null)
+const isExportingUnmatched = ref(false)
+
+function sanitizeExportSegment(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'migration'
+}
+
+async function exportUnmatchedCsv() {
+  const job = selectedMigration.value
+  if (!job?.id) return
+  isExportingUnmatched.value = true
+  try {
+    const target = await toolsApi.pickSaveFilePath({
+      title: 'Export unmatched items (.csv)',
+      defaultPath: `unmatched-${sanitizeExportSegment(job.source)}-to-${sanitizeExportSegment(job.dest)}.csv`,
+      filters: [{ name: 'CSV Report', extensions: ['csv'] }],
+    })
+    if (!target) return
+    const res = await exportMigrationUnmatchedCsv(String(job.id), target.path, target.grantToken)
+    toast.success(
+      'Unmatched CSV exported',
+      `${res.item_count} items (${res.failed_count} failed, ${res.skipped_count} skipped) saved to ${res.file_path}`,
+    )
+  } catch (error: unknown) {
+    toast.error('Could not export unmatched CSV', formatActionError(error))
+  } finally {
+    isExportingUnmatched.value = false
+  }
+}
 const showFailedTracks = ref(false)
 const showSkippedTracks = ref(false)
 
@@ -1923,21 +2013,23 @@ function openCurrentJobDetails(expandFailed: boolean): void {
   detailsLimit.value = DETAILS_PAGE
   migrationJournal.value = []
   undoReport.value = null
-  migration.loadJobDetails(String(jobId))
+  migration.loadJobDetails(String(jobId), { expandFailed })
   void loadMigrationJournal(String(jobId))
 }
 
-// Real failed/skipped items of the job shown in the details modal
-const failedTracks = computed<MigrationItem[]>(() =>
-  migration.selectedJobItems.value.filter(i => i.status === 'failed')
-)
+// Real failed/skipped/manual-matched items and exact SQL counts of the job shown in the details modal
+const failedTracks = computed<MigrationItem[]>(() => migration.selectedJobFailedItems.value)
+const skippedTracks = computed<MigrationItem[]>(() => migration.selectedJobSkippedItems.value)
+const pendingMatches = computed<MigrationItem[]>(() => migration.selectedJobManualMatchedItems.value)
 
-const skippedTracks = computed<MigrationItem[]>(() =>
-  migration.selectedJobItems.value.filter(i => i.status === 'skipped')
+const failedTracksCount = computed<number>(() =>
+  migration.selectedJobSummary.value?.failed ?? selectedMigration.value?.failedCount ?? 0
 )
-
-const pendingMatches = computed<MigrationItem[]>(() =>
-  migration.selectedJobItems.value.filter(i => i.status === 'matched' && i.match_method === 'manual')
+const skippedTracksCount = computed<number>(() =>
+  migration.selectedJobSummary.value?.skipped ?? selectedMigration.value?.skippedCount ?? 0
+)
+const pendingMatchesCount = computed<number>(() =>
+  migration.selectedJobSummary.value?.manual_matched ?? 0
 )
 
 // M-28: a 30k-item job must not render every row at once.
@@ -1945,13 +2037,72 @@ const DETAILS_PAGE = 100
 const detailsLimit = ref(DETAILS_PAGE)
 // Collapsed sections render no rows, so they have nothing to "show more" of.
 const detailsHidden = computed(() => [
-  showFailedTracks.value ? failedTracks.value : [],
-  showSkippedTracks.value ? skippedTracks.value : [],
-  pendingMatches.value,
-  migrationJournal.value,
+  showFailedTracks.value
+    ? {
+        total: failedTracksCount.value,
+        loaded: migration.selectedJobFailedHasMore.value
+          ? Math.min(detailsLimit.value, failedTracks.value.length)
+          : detailsLimit.value,
+      }
+    : { total: 0, loaded: 0 },
+  showSkippedTracks.value
+    ? {
+        total: skippedTracksCount.value,
+        loaded: migration.selectedJobSkippedHasMore.value
+          ? Math.min(detailsLimit.value, skippedTracks.value.length)
+          : detailsLimit.value,
+      }
+    : { total: 0, loaded: 0 },
+  {
+    total: pendingMatchesCount.value,
+    loaded: migration.selectedJobManualMatchedHasMore.value
+      ? Math.min(detailsLimit.value, pendingMatches.value.length)
+      : detailsLimit.value,
+  },
+  { total: migrationJournal.value.length, loaded: detailsLimit.value },
 ]
-  .reduce((hidden, list) => hidden + Math.max(0, list.length - detailsLimit.value), 0)
+  .reduce((hidden, { total, loaded }) => hidden + Math.max(0, total - loaded), 0)
 )
+
+function toggleFailedTracks(): void {
+  showFailedTracks.value = !showFailedTracks.value
+  const jobId = selectedMigration.value?.id
+  if (showFailedTracks.value && jobId && !migration.selectedJobFailedLoaded.value) {
+    const pageLimit = Math.min(Math.max(detailsLimit.value, DETAILS_PAGE), 500)
+    void migration.loadJobDetailsSection(String(jobId), 'failed', pageLimit, 0, false)
+  }
+}
+
+function toggleSkippedTracks(): void {
+  showSkippedTracks.value = !showSkippedTracks.value
+  const jobId = selectedMigration.value?.id
+  if (showSkippedTracks.value && jobId && !migration.selectedJobSkippedLoaded.value) {
+    const pageLimit = Math.min(Math.max(detailsLimit.value, DETAILS_PAGE), 500)
+    void migration.loadJobDetailsSection(String(jobId), 'skipped', pageLimit, 0, false)
+  }
+}
+
+async function showMoreDetails(): Promise<void> {
+  detailsLimit.value += DETAILS_PAGE
+  const jobId = selectedMigration.value?.id
+  if (!jobId) return
+  const fetches: Promise<void>[] = []
+  if (showFailedTracks.value && failedTracks.value.length < Math.min(failedTracksCount.value, detailsLimit.value) && migration.selectedJobFailedHasMore.value) {
+    const fetchLimit = Math.min(Math.max(Math.min(failedTracksCount.value, detailsLimit.value) - failedTracks.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'failed', fetchLimit, failedTracks.value.length, true))
+  }
+  if (showSkippedTracks.value && skippedTracks.value.length < Math.min(skippedTracksCount.value, detailsLimit.value) && migration.selectedJobSkippedHasMore.value) {
+    const fetchLimit = Math.min(Math.max(Math.min(skippedTracksCount.value, detailsLimit.value) - skippedTracks.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'skipped', fetchLimit, skippedTracks.value.length, true))
+  }
+  if (pendingMatches.value.length < Math.min(pendingMatchesCount.value, detailsLimit.value) && migration.selectedJobManualMatchedHasMore.value) {
+    const fetchLimit = Math.min(Math.max(Math.min(pendingMatchesCount.value, detailsLimit.value) - pendingMatches.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'manual_matched', fetchLimit, pendingMatches.value.length, true))
+  }
+  if (fetches.length > 0) {
+    await Promise.all(fetches)
+  }
+}
 
 /** History row of a finished job, which is what Retry needs. */
 function retryCardFor(jobId: string | number | undefined) {
@@ -1996,7 +2147,11 @@ async function handleRetryMigration(mig: { id: string | number; dest: string; de
   } finally {
     retryingJobId.value = null
     if (showDetailsModal.value && String(selectedMigration.value?.id) === String(mig.id)) {
-      await migration.loadJobDetails(String(mig.id))
+      await migration.refreshJobDetails(String(mig.id), {
+        failedExpanded: showFailedTracks.value,
+        skippedExpanded: showSkippedTracks.value,
+        limit: detailsLimit.value,
+      })
     }
   }
 }
@@ -2067,7 +2222,10 @@ function setAssistantMode(mode: AssistantMode): void {
     migration.previewResult.value = null
     reviewItemsLoadSeq++
     reviewJob.value = null
+    reviewSummary.value = null
     reviewItems.value = []
+    reviewTotal.value = 0
+    reviewHasMore.value = false
     reviewItemsError.value = null
     lastReviewTarget.value = null
     transferBreakdownLoadSeq++
@@ -2284,20 +2442,11 @@ function contentSupportedByDestinations(destinations: string[]): string[] {
 }
 
 /** Wire collections (M01) the selected content maps to, in selection order.
- *
- * The playlist mirror has no read of its own — the engine builds destination
- * playlists from the track items the job transferred — so a selection that
- * carries 'playlists' without 'tracks' would start an empty job (the server
- * refuses it, and before that refusal it closed as an empty "completed").
- * Playlists never travel alone: the track favorites read is added here. */
+ * Playlists can be transferred standalone without forcing 'tracks'. */
 const selectedCollections = computed(() => {
-  const collections = selectedContent.value
+  return selectedContent.value
     .map(contentId => MIGRATION_COLLECTION_BY_CONTENT[contentId])
     .filter((collection): collection is string => Boolean(collection))
-  if (collections.includes('playlists') && !collections.includes('tracks')) {
-    collections.unshift('tracks')
-  }
-  return collections
 })
 
 /** Selected content the chosen destinations do not declare (M00 gating). */
@@ -2538,7 +2687,8 @@ function applyReviewDecision(matchedDelta: number): void {
   migration.previewResult.value = { ...current, matched_tracks: matched, unmatched_tracks: current.total_tracks - matched }
 }
 
-const visibleReviewCount = ref(25)
+const REVIEW_PAGE_SIZE = 25
+const visibleReviewCount = ref(REVIEW_PAGE_SIZE)
 
 const previewSummary = computed(() => {
   const r = migration.previewResult.value
@@ -2645,18 +2795,37 @@ async function loadServicePreview(): Promise<void> {
  * of inventing pre-start rows. Shared by both assistant modes.
  */
 const reviewJob = ref<{ id: string; source_service: string; destination_service: string; source_account_id: number | null; destination_account_id: number | null } | null>(null)
+const reviewSummary = ref<MigrationItemSummary | null>(null)
 const reviewItems = ref<MigrationItem[]>([])
+const reviewTotal = ref(0)
+const reviewHasMore = ref(false)
 const reviewItemsError = ref<string | null>(null)
 const lastReviewTarget = ref<{ source: string; destination: string } | null>(null)
 let reviewItemsLoadSeq = 0
 
+function mapReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfound'): MigrationItemFilter {
+  switch (filter) {
+    case 'matched':
+      return 'matched'
+    case 'review':
+      return 'failed'
+    case 'notfound':
+      return 'skipped'
+    default:
+      return 'all'
+  }
+}
+
 async function loadReviewItems(source: string, destination: string): Promise<void> {
   const seq = ++reviewItemsLoadSeq
   reviewJob.value = null
+  reviewSummary.value = null
   reviewItems.value = []
+  reviewTotal.value = 0
+  reviewHasMore.value = false
   reviewItemsError.value = null
   lastReviewTarget.value = { source, destination }
-  visibleReviewCount.value = 25
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
   const sourceId = assistantMode.value === 'service' ? svcSourceAccount.value : sourceAccount.value
   const destinationId = assistantMode.value === 'service' ? svcDestinationAccount.value : (destinationAccounts.value[destination] ?? null)
   const job = migration.history.value.find(
@@ -2665,11 +2834,17 @@ async function loadReviewItems(source: string, destination: string): Promise<voi
   )
   if (!job) return
   try {
-    const items = await getMigrationItemsByStatus(job.id)
+    const [summary, page] = await Promise.all([
+      getMigrationItemSummary(job.id),
+      getMigrationItemsPage(job.id, mapReviewFilter(matchFilter.value), REVIEW_PAGE_SIZE, 0),
+    ])
     if (seq !== reviewItemsLoadSeq) return
     reviewJob.value = { id: job.id, source_service: job.source_service, destination_service: job.destination_service,
       source_account_id: job.source_account_id, destination_account_id: job.destination_account_id }
-    reviewItems.value = items
+    reviewSummary.value = summary
+    reviewItems.value = page.items
+    reviewTotal.value = page.total
+    reviewHasMore.value = page.has_more
   } catch (e) {
     if (seq !== reviewItemsLoadSeq) return
     reviewItemsError.value = reportActionError({
@@ -2681,6 +2856,64 @@ async function loadReviewItems(source: string, destination: string): Promise<voi
   }
 }
 
+async function selectReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfound'): Promise<void> {
+  matchFilter.value = filter
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
+  const job = reviewJob.value
+  if (!job) return
+  const seq = ++reviewItemsLoadSeq
+  try {
+    const page = await getMigrationItemsPage(job.id, mapReviewFilter(filter), REVIEW_PAGE_SIZE, 0)
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = null
+    reviewItems.value = page.items
+    reviewTotal.value = page.total
+    reviewHasMore.value = page.has_more
+  } catch (e) {
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = reportActionError({
+      title: 'Could not load migration review items',
+      error: e,
+      context: 'Failed to load review items:',
+      retry: () => selectReviewFilter(filter),
+    }).message
+  }
+}
+
+async function showMoreReviewItems(): Promise<void> {
+  const prevVisible = visibleReviewCount.value
+  const nextVisible = prevVisible + REVIEW_PAGE_SIZE
+  visibleReviewCount.value = nextVisible
+  const job = reviewJob.value
+  if (!job || !reviewHasMore.value || reviewItems.value.length >= Math.min(reviewTotal.value, nextVisible)) {
+    return
+  }
+  const seq = reviewItemsLoadSeq
+  try {
+    const page = await getMigrationItemsPage(
+      job.id,
+      mapReviewFilter(matchFilter.value),
+      REVIEW_PAGE_SIZE,
+      reviewItems.value.length,
+    )
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = null
+    const seen = new Set(reviewItems.value.map(item => item.id))
+    reviewItems.value = [...reviewItems.value, ...page.items.filter(item => !seen.has(item.id))]
+    reviewTotal.value = page.total
+    reviewHasMore.value = page.has_more
+  } catch (e) {
+    if (seq !== reviewItemsLoadSeq) return
+    visibleReviewCount.value = prevVisible
+    reviewItemsError.value = reportActionError({
+      title: 'Could not load migration review items',
+      error: e,
+      context: 'Failed to load review items:',
+      retry: () => showMoreReviewItems(),
+    }).message
+  }
+}
+
 function retryLoadReviewItems(): void {
   const target = lastReviewTarget.value
   if (target) {
@@ -2688,29 +2921,15 @@ function retryLoadReviewItems(): void {
   }
 }
 
-const filteredReviewItems = computed<MigrationItem[]>(() => {
-  switch (matchFilter.value) {
-    case 'matched':
-      return reviewItems.value.filter(i => !!i.destination_track_id || i.status === 'transferred' || i.status === 'matched')
-    case 'review':
-      return reviewItems.value.filter(i => i.status === 'failed')
-    case 'notfound':
-      return reviewItems.value.filter(i => i.status === 'skipped')
-    default:
-      return reviewItems.value
-  }
-})
-
-const visibleReviewItems = computed(() => filteredReviewItems.value.slice(0, visibleReviewCount.value))
+const visibleReviewItems = computed(() => reviewItems.value.slice(0, visibleReviewCount.value))
 
 const matchFilterOptions = computed(() => {
-  const items = reviewItems.value
-  const count = (fn: (i: MigrationItem) => boolean) => items.filter(fn).length
+  const summary = reviewSummary.value
   return [
-    { id: 'all' as const, label: 'All', count: items.length },
-    { id: 'matched' as const, label: 'Matched', count: count(i => !!i.destination_track_id || i.status === 'transferred' || i.status === 'matched') },
-    { id: 'review' as const, label: 'Needs Review', count: count(i => i.status === 'failed') },
-    { id: 'notfound' as const, label: 'Not Found', count: count(i => i.status === 'skipped') },
+    { id: 'all' as const, label: 'All', count: summary?.total ?? 0 },
+    { id: 'matched' as const, label: 'Matched', count: summary?.matched ?? 0 },
+    { id: 'review' as const, label: 'Needs Review', count: summary?.failed ?? 0 },
+    { id: 'notfound' as const, label: 'Not Found', count: summary?.skipped ?? 0 },
   ]
 })
 
@@ -2728,13 +2947,9 @@ async function loadTransferBreakdown(jobId: string): Promise<void> {
   transferBreakdownError.value = null
   transferBreakdownJobId.value = jobId
   try {
-    const added = await getMigrationItemsByStatus(jobId, 'transferred')
+    const summary = await getMigrationItemSummary(jobId)
     if (seq !== transferBreakdownLoadSeq) return
-    transferBreakdown.value = added.reduce<Record<string, number>>((totals, item) => {
-      const kind = item.kind ?? 'track'
-      totals[kind] = (totals[kind] ?? 0) + 1
-      return totals
-    }, {})
+    transferBreakdown.value = { ...summary.transferred_by_kind }
   } catch (e) {
     if (seq !== transferBreakdownLoadSeq) return
     transferBreakdown.value = {}
@@ -2953,10 +3168,13 @@ function resetServiceMode(): void {
   matchFilter.value = 'all'
   reviewItemsLoadSeq++
   reviewJob.value = null
+  reviewSummary.value = null
   reviewItems.value = []
+  reviewTotal.value = 0
+  reviewHasMore.value = false
   reviewItemsError.value = null
   lastReviewTarget.value = null
-  visibleReviewCount.value = 25
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
   resetActivityLog()
 }
 
@@ -2977,10 +3195,13 @@ function resetWizard() {
   matchFilter.value = 'all'
   reviewItemsLoadSeq++
   reviewJob.value = null
+  reviewSummary.value = null
   reviewItems.value = []
+  reviewTotal.value = 0
+  reviewHasMore.value = false
   reviewItemsError.value = null
   lastReviewTarget.value = null
-  visibleReviewCount.value = 25
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
   previewError.value = null
   skipNotFound.value = migration.defaultOptions.skip_unmatched
   resetActivityLog()
@@ -3057,12 +3278,36 @@ async function applyManualMatch(result: DestinationTrackMatch): Promise<void> {
       description: `"${result.title}" for "${manualMatchTarget.value.source_track_title}". Nothing was written to ${getServiceName(manualMatchService.value)} yet; the next migration on this route writes it.`,
       actions: card ? [{ label: 'Retry now', primary: true, handler: () => handleRetryMigration(card) }] : undefined,
     })
-    // Refresh the real item lists so the new match shows up
+    // Refresh only the lightweight summary counts and currently visible pages
+    const refreshes: Promise<void>[] = []
     if (reviewJob.value) {
-      reviewItems.value = await getMigrationItemsByStatus(reviewJob.value.id)
+      const activeReviewJobId = reviewJob.value.id
+      const seq = ++reviewItemsLoadSeq
+      const reviewLimit = Math.min(Math.max(visibleReviewCount.value, REVIEW_PAGE_SIZE), 500)
+      refreshes.push(
+        Promise.all([
+          getMigrationItemSummary(activeReviewJobId),
+          getMigrationItemsPage(activeReviewJobId, mapReviewFilter(matchFilter.value), reviewLimit, 0),
+        ]).then(([summary, page]) => {
+          if (seq !== reviewItemsLoadSeq) return
+          reviewSummary.value = summary
+          reviewItems.value = page.items
+          reviewTotal.value = page.total
+          reviewHasMore.value = page.has_more
+        })
+      )
     }
     if (showDetailsModal.value && selectedMigration.value?.id) {
-      await migration.loadJobDetails(String(selectedMigration.value.id))
+      refreshes.push(
+        migration.refreshJobDetails(String(selectedMigration.value.id), {
+          failedExpanded: showFailedTracks.value,
+          skippedExpanded: showSkippedTracks.value,
+          limit: detailsLimit.value,
+        })
+      )
+    }
+    if (refreshes.length > 0) {
+      await Promise.all(refreshes)
     }
     closeManualMatch()
   } else {
@@ -3077,6 +3322,26 @@ async function applyManualMatch(result: DestinationTrackMatch): Promise<void> {
 const showSaveTemplateModal = ref(false)
 const newTemplateName = ref('')
 const isSavingTemplate = ref(false)
+const templateScheduleEnabled = ref(false)
+const templateScheduleCadence = ref<'daily' | 'weekly' | 'custom'>('daily')
+const templateScheduleCustomHours = ref(24)
+const templateSchedulePlaylistIds = ref<string[] | null>(null)
+
+function formatTemplateScheduleLabel(hours?: number | null): string {
+  const effective = typeof hours === 'number' && hours >= 1 ? hours : 24
+  if (effective === 24) return 'Daily sync'
+  if (effective === 168) return 'Weekly sync'
+  return `Every ${effective}h`
+}
+
+function resolveTemplateScheduleHours(): number | null {
+  if (!templateScheduleEnabled.value) return null
+  if (templateScheduleCadence.value === 'daily') return 24
+  if (templateScheduleCadence.value === 'weekly') return 168
+  const parsed = Number(templateScheduleCustomHours.value)
+  if (!Number.isFinite(parsed) || parsed < 1) return 1
+  return Math.floor(parsed)
+}
 
 function scrollToTemplates(): void {
   document.getElementById('saved-templates')?.scrollIntoView({ behavior: 'smooth' })
@@ -3084,6 +3349,10 @@ function scrollToTemplates(): void {
 
 function openSaveTemplateModal(): void {
   newTemplateName.value = ''
+  templateScheduleEnabled.value = false
+  templateScheduleCadence.value = 'daily'
+  templateScheduleCustomHours.value = 24
+  templateSchedulePlaylistIds.value = null
   showSaveTemplateModal.value = true
 }
 
@@ -3145,6 +3414,30 @@ function editTemplate(template: MigrationTemplate): void {
   if (transferRunning.value) return
   useTemplate(template)
   newTemplateName.value = template.name
+  templateScheduleEnabled.value = template.schedule_enabled === true
+  const hours = template.schedule_interval_hours ?? 24
+  if (hours === 24) {
+    templateScheduleCadence.value = 'daily'
+    templateScheduleCustomHours.value = 24
+  } else if (hours === 168) {
+    templateScheduleCadence.value = 'weekly'
+    templateScheduleCustomHours.value = 168
+  } else {
+    templateScheduleCadence.value = 'custom'
+    templateScheduleCustomHours.value = hours >= 1 ? hours : 24
+  }
+  if (template.playlist_ids) {
+    try {
+      const parsed = JSON.parse(template.playlist_ids)
+      templateSchedulePlaylistIds.value = Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : null
+    } catch {
+      templateSchedulePlaylistIds.value = null
+    }
+  } else {
+    templateSchedulePlaylistIds.value = null
+  }
   showSaveTemplateModal.value = true
 }
 
@@ -3153,15 +3446,17 @@ async function saveTemplate(): Promise<void> {
     toast.error('Cannot save the template', 'Select a source and a destination service in the wizard first.')
     return
   }
+  const primaryDestination = destinationServices.value[0]
   isSavingTemplate.value = true
   const ok = await migration.saveTemplate(
     newTemplateName.value.trim() || 'New Template',
     `Source: ${sourceService.value}, Content: ${selectedContent.value.join(', ')}`,
     sourceService.value,
-    destinationServices.value[0],
+    primaryDestination,
     {
       ...migration.defaultOptions,
-      create_playlists: selectedContent.value.includes('playlists'),
+      create_playlists: templateScheduleEnabled.value || selectedContent.value.includes('playlists'),
+      merge_existing: templateScheduleEnabled.value || migration.defaultOptions.merge_existing,
       // M-02: el «Skip not found» que el usuario eligió, no el valor por defecto.
       skip_unmatched: skipNotFound.value,
       // Pruebas v0.6.6: el preset guarda la selección entera (qué contenido
@@ -3171,7 +3466,14 @@ async function saveTemplate(): Promise<void> {
       // M-02: las cuentas, para que un preset Qobuz → Qobuz no se invierta.
       source_account_id: sourceAccount.value,
       destination_accounts: { ...destinationAccounts.value },
-    } as MigrationOptions
+    } as MigrationOptions,
+    {
+      schedule_enabled: templateScheduleEnabled.value,
+      schedule_interval_hours: resolveTemplateScheduleHours(),
+      source_account_id: sourceAccount.value,
+      destination_account_id: destinationAccounts.value[primaryDestination] ?? null,
+      playlist_ids: templateSchedulePlaylistIds.value,
+    }
   )
   isSavingTemplate.value = false
   if (ok) {

@@ -296,10 +296,8 @@ impl AppleMusicClient {
         }
     }
 
-    // Seam de test explícito: redirige la API en
-    // `tests/service_import_pagination_and_purchases_test.rs` y
-    // `tests/apple_music_storefront_pagination_and_migration_test.rs`.
-    #[allow(dead_code)]
+    // Seam de test explícito: redirige la API en tests de integración.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_base_url(mut self, base_url: String) -> Self {
         self.base_url = base_url;
         self
@@ -406,15 +404,16 @@ impl AppleMusicClient {
         body: Option<&Value>,
     ) -> Result<reqwest::Response, String> {
         let url = self.absolute_url(path_or_url);
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "apple_music",
+            operation: "Apple Music request",
+            error_prefix: "Apple Music request",
+            non_transient_format: crate::services::http_retry::NonTransientErrorFormat::ApiError {
+                prefix: "Apple Music API error",
+            },
+        };
 
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
-
-        for attempt in 0..max_attempts {
-            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
-                .acquire("apple_music")
-                .await;
-
+        crate::services::http_retry::send_with_retry(&options, || {
             let mut request = self
                 .client
                 .request(method.clone(), &url)
@@ -430,54 +429,9 @@ impl AppleMusicClient {
                 request = request.json(body);
             }
 
-            match request.send().await {
-                Ok(response) => {
-                    let status = response.status();
-                    if status.is_success() {
-                        return Ok(response);
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        crate::services::rate_limiter::penalize_on_rate_limit(
-                            "apple_music",
-                            status,
-                            response.headers(),
-                        )
-                        .await;
-                        let text = response.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "Apple Music request attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        let text = response.text().await.unwrap_or_default();
-                        return Err(format!("Apple Music API error {}: {}", status, text));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "Apple Music request attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Apple Music request failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+            request.send()
+        })
+        .await
     }
 
     /// Get user's library songs (paginated)
@@ -625,7 +579,6 @@ impl AppleMusicClient {
     }
 
     /// Import all library songs to database
-    #[allow(dead_code)] // Cubierta por `tests/backup_restore_e2e_test.rs`, `tests/service_import_pagination_and_purchases_test.rs`.
     pub async fn import_library(
         &self,
         db: &SqlitePool,
@@ -1515,64 +1468,26 @@ impl AppleMusicClient {
     ) -> Result<Option<AppleMusicSearchResult>, String> {
         let query = format!("{} {}", artist, title);
         let results = self.search_track(&query, 10).await?;
-
-        // Normalize for comparison
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        // Find best match
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(&r.title);
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     // Helper methods for database operations
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let result: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(result.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let clean_name = syncify_core_domain::metadata::sanitize_artist_name(name);
-        if clean_name.is_empty() {
-            return Err("Cannot create artist with empty name".to_string());
-        }
-        let existing: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1")
-                .bind(&clean_name)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| format!("DB error: {}", e))?;
-
-        if let Some((id,)) = existing {
-            return Ok(id);
-        }
-
-        let artist_id: i64 = sqlx::query_scalar(
-            "INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id"
+        crate::services::catalog_upsert::get_or_create_artist(
+            db,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
         )
-        .bind(&clean_name)
-        .fetch_one(db)
         .await
-        .map_err(|e| format!("Failed to create artist: {}", e))?;
-
-        Ok(artist_id)
     }
 
     pub async fn get_or_create_album(
@@ -1581,32 +1496,13 @@ impl AppleMusicClient {
         title: &str,
         primary_artist_id: i64,
     ) -> Result<i64, String> {
-        if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM albums WHERE title = ?")
-            .bind(title)
-            .fetch_one(db)
-            .await
-        {
-            return Ok(row.0);
-        }
-
-        let album_id: i64 =
-            sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
-                .bind(title)
-                .fetch_one(db)
-                .await
-                .map_err(|e| format!("Album insert failed: {}", e))?;
-
-        // Link album to artist
-        let _ = crate::db::write_or_log("get_or_create_album", sqlx::query(
-            "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)"
+        crate::services::catalog_upsert::get_or_create_album_by_title(
+            db,
+            title,
+            primary_artist_id,
+            "get_or_create_album",
         )
-        .bind(album_id)
-        .bind(primary_artist_id)
-        .execute(db)
-        )
-        .await;
-
-        Ok(album_id)
+        .await
     }
 
     /// Album upsert that also carries the Apple album identity: the UPC is the
@@ -1619,51 +1515,15 @@ impl AppleMusicClient {
         primary_artist_id: i64,
         attrs: &AppleMusicAlbumAttributes,
     ) -> Result<i64, String> {
-        let upc = attrs
-            .upc
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| !u.is_empty());
-
-        // Prefer the UPC identity when Apple provided one; fall back to the title.
-        let existing: Option<(i64,)> = if let Some(upc) = upc {
-            sqlx::query_as::<_, (i64,)>("SELECT id FROM albums WHERE upc = ? LIMIT 1")
-                .bind(upc)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| format!("DB error: {}", e))?
-        } else {
-            None
-        };
-
-        let album_id = match existing {
-            Some((id,)) => id,
-            None => {
-                self.get_or_create_album(db, title, primary_artist_id)
-                    .await?
-            }
-        };
-
-        let _ = crate::db::write_or_log(
-            "get_or_create_album_from_attrs",
-            sqlx::query(
-                "UPDATE albums SET
-                release_date = COALESCE(?, release_date),
-                total_tracks = COALESCE(?, total_tracks),
-                upc = COALESCE(?, upc)
-             WHERE id = ?",
-            )
-            .bind(crate::services::library_values::release_date_opt(
-                attrs.release_date.as_deref(),
-            ))
-            .bind(attrs.track_count)
-            .bind(upc)
-            .bind(album_id)
-            .execute(db),
+        crate::services::catalog_upsert::get_or_create_album_by_upc_or_title(
+            db,
+            title,
+            primary_artist_id,
+            attrs.upc.as_deref(),
+            attrs.release_date.as_deref(),
+            attrs.track_count,
         )
-        .await;
-
-        Ok(album_id)
+        .await
     }
 
     pub async fn get_or_create_track(
@@ -1672,44 +1532,16 @@ impl AppleMusicClient {
         attrs: &AppleMusicTrackAttributes,
         album_id: Option<i64>,
     ) -> Result<i64, String> {
-        // Try to find by ISRC
-        if let Some(ref isrc) = attrs.isrc {
-            if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc = ?")
-                .bind(isrc)
-                .fetch_one(db)
-                .await
-            {
-                // Update album_id if not set
-                if let Some(album_id) = album_id {
-                    let _ = crate::db::write_or_log(
-                        "get_or_create_track",
-                        sqlx::query(
-                            "UPDATE tracks SET album_id = ? WHERE id = ? AND album_id IS NULL",
-                        )
-                        .bind(album_id)
-                        .bind(row.0)
-                        .execute(db),
-                    )
-                    .await;
-                }
-                return Ok(row.0);
-            }
-        }
-
-        // Create new track
         let clean_track_title = syncify_core_domain::metadata::sanitize_track_title(&attrs.name);
-        let track_id: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, album_id, duration_ms, isrc) VALUES (?, ?, ?, ?) RETURNING id",
+        crate::services::catalog_upsert::get_or_create_basic_track_by_isrc(
+            db,
+            &clean_track_title,
+            album_id,
+            attrs.duration_in_millis,
+            attrs.isrc.as_deref(),
+            None,
         )
-        .bind(&clean_track_title)
-        .bind(album_id)
-        .bind(attrs.duration_in_millis)
-        .bind(&attrs.isrc)
-        .fetch_one(db)
         .await
-        .map_err(|e| format!("Insert failed: {}", e))?;
-
-        Ok(track_id)
     }
 }
 

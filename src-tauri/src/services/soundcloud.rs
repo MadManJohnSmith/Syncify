@@ -191,26 +191,7 @@ impl SoundCloudLikesPlan {
 /// `401/403` y `RequiresAuth` → `AuthExpired`; `400/404/422` → `Permanent`;
 /// 429 ya reintentado, cuota agotada, `5xx` y transporte → `Retryable`.
 pub fn classify_soundcloud_error(message: &str) -> SourceErrorKind {
-    if message.contains("RequiresAuth") {
-        return SourceErrorKind::AuthExpired;
-    }
-    match soundcloud_error_status(message) {
-        Some(401 | 403) => SourceErrorKind::AuthExpired,
-        Some(400 | 404 | 422) => SourceErrorKind::Permanent,
-        _ => SourceErrorKind::Retryable,
-    }
-}
-
-/// Estado HTTP embebido en los errores del cliente
-/// (`SoundCloud API error 429 Too Many Requests: …`).
-fn soundcloud_error_status(message: &str) -> Option<u16> {
-    let rest = message.strip_prefix("SoundCloud API error ")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.len() == 3 {
-        digits.parse().ok()
-    } else {
-        None
-    }
+    crate::sync::source::classify_provider_error(message, "SoundCloud API error ", &[])
 }
 
 /// Environment variable that redirects every [`SoundCloudClient`] at a local
@@ -263,8 +244,6 @@ pub struct SoundCloudTrack {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SoundCloudUser {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: i64,
     pub username: String,
 }
@@ -284,8 +263,6 @@ pub struct SoundCloudPublisherMetadata {
     #[serde(default)]
     pub album_title: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub title: Option<String>,
     #[serde(default)]
     pub isrc: Option<String>,
@@ -294,8 +271,6 @@ pub struct SoundCloudPublisherMetadata {
     #[serde(default)]
     pub year: Option<i64>,
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub contains_music: Option<bool>,
 }
 
@@ -317,14 +292,12 @@ pub struct SoundCloudLike {
 /// Colección paginada de la API v2: `next_href` es la URL completa de la
 /// página siguiente (o `null` en la última), igual que en los likes.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
 pub struct SoundCloudPlaylistCollection {
     pub collection: Vec<SoundCloudPlaylistItem>,
     pub next_href: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
 pub struct SoundCloudPlaylistItem {
     pub playlist: Option<SoundCloudPlaylist>,
 }
@@ -334,7 +307,6 @@ pub struct SoundCloudPlaylistItem {
 /// servicio Python (`scripts/services/soundcloud_service.py:454`), así que el
 /// endpoint es real y no una suposición.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
 pub struct SoundCloudPlaylist {
     pub id: i64,
     pub title: String,
@@ -350,7 +322,6 @@ pub struct SoundCloudPlaylist {
 }
 
 impl SoundCloudPlaylist {
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
     pub fn display_name(&self) -> &str {
         self.title.trim()
     }
@@ -471,7 +442,7 @@ impl SoundCloudClient {
 
     /// Sustituye la cuota de proceso por otra. Costura de tests: la
     /// producción comparte siempre [`SoundCloudLikesQuota::shared`].
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_likes_quota_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_likes_quota(mut self, quota: Arc<SoundCloudLikesQuota>) -> Self {
         self.likes_quota = quota;
         self
@@ -490,7 +461,7 @@ impl SoundCloudClient {
     /// Redirige el cliente a otro host. La costura explícita gana sobre la
     /// variable de entorno; la producción siempre habla con la API pública de
     /// SoundCloud, igual que `DeezerClient::with_api_base`.
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_unified_engine_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
         self.api_base = api_base.into().trim_end_matches('/').to_string();
         self
@@ -609,7 +580,6 @@ impl SoundCloudClient {
     /// El brazo del motor unificado avisaba de que SoundCloud no expone playlists
     /// de usuario; el endpoint `/me/library/playlists_without_albums` sí existe
     /// y es el que ya usaba el servicio Python para la misma cuenta.
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
     pub async fn get_playlists(
         &self,
         url: Option<&str>,
@@ -625,7 +595,6 @@ impl SoundCloudClient {
     }
 
     /// Pistas de una playlist concreta, en el orden en que las guarda el usuario.
-    #[allow(dead_code)] // Cubierta por `tests/soundcloud_playlists_client_test.rs`.
     pub async fn get_playlist_tracks(
         &self,
         playlist_id: &str,
@@ -643,12 +612,7 @@ impl SoundCloudClient {
 
     // Helper methods for database operations
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let result: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(result.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     /// Search for tracks by query string
@@ -724,25 +688,12 @@ impl SoundCloudClient {
     ) -> Result<Option<SoundCloudSearchResult>, String> {
         let query = format!("{} {}", artist, title);
         let results = self.search_track(&query, 10).await?;
-
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(&r.title);
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     /// Identity the stored OAuth token resolves to on the API (`GET /me`).
@@ -774,93 +725,43 @@ impl SoundCloudClient {
             "{}/users/{}/track_likes/{}",
             self.api_base, user_id, track_id
         );
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "soundcloud",
+            operation: "SoundCloud track like",
+            error_prefix: "Track like",
+            non_transient_format:
+                crate::services::http_retry::NonTransientErrorFormat::FailedWithStatus {
+                    prefix: "Track like",
+                    max_bytes: 200,
+                },
+        };
 
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
-
-        for attempt in 0..max_attempts {
-            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
-                .acquire("soundcloud")
-                .await;
-
-            let response = self
-                .client
+        let resp = crate::services::http_retry::send_with_retry(&options, || {
+            self.client
                 .request(method.clone(), &url)
                 .header("Authorization", format!("OAuth {}", self.oauth_token))
                 .send()
-                .await;
+        })
+        .await?;
 
-            match response {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        tracing::info!(
-                            "{} track {} on SoundCloud likes ({} {})",
-                            if method == Method::PUT {
-                                "Added"
-                            } else {
-                                "Removed"
-                            },
-                            track_id,
-                            method,
-                            status
-                        );
-                        return Ok(());
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        crate::services::rate_limiter::penalize_on_rate_limit(
-                            "soundcloud",
-                            status,
-                            resp.headers(),
-                        )
-                        .await;
-                        let text = resp.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "SoundCloud track like attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        let text = resp.text().await.unwrap_or_default();
-                        return Err(format!(
-                            "Track like failed ({}): {}",
-                            status,
-                            &text[..text.len().min(200)]
-                        ));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "SoundCloud track like attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Track like failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+        tracing::info!(
+            "{} track {} on SoundCloud likes ({} {})",
+            if method == Method::PUT {
+                "Added"
+            } else {
+                "Removed"
+            },
+            track_id,
+            method,
+            resp.status()
+        );
+        Ok(())
     }
 }
 
 /// The account a stored SoundCloud OAuth token resolves to.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SoundCloudUserSummary {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde): lo puebla la deserialización, no el código Rust.
     pub id: i64,
     #[serde(default)]
     pub username: Option<String>,

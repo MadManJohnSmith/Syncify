@@ -16,21 +16,22 @@ use crate::download::resolver::ReleaseKind;
 use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
-use crate::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
+#[cfg(any(test, feature = "test-helpers"))]
+use crate::services::mp4_writer::apply_and_verify_mp4_tags;
+use crate::services::mp4_writer::Mp4Metadata;
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::events::{PipelineProgressEvent, PipelineStepStatus, ResolvedTrackInfo};
 use syncify_core_domain::manifest::TrackManifestEntry;
 use syncify_core_domain::quality::{provider_lossy_floor_kbps, QualityPolicy};
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 
+use crate::services::repair_guardrail::compute_repair_baseline;
+#[cfg(any(test, feature = "test-helpers"))]
 use crate::services::repair_guardrail::{
-    compute_bytes_sha256, compute_repair_baseline, extract_audio_content_hash_from_bytes,
-    validate_repair_baseline,
+    compute_bytes_sha256, extract_audio_content_hash_from_bytes, validate_repair_baseline,
 };
 pub use syncify_core_domain::metadata::TidalTrack;
-pub use syncify_flac_writer::{
-    apply_and_verify_flac_tags_with_options, audit_flac_stage, FlacMetadata,
-};
+pub use syncify_flac_writer::{audit_flac_stage, FlacMetadata};
 pub use syncify_tidal_downloader::{PipelineError, TidalDownloader, TidalGuiCredentials};
 
 /// Resolves the folder and file naming template configuration from SQLite `folder_settings`.
@@ -4165,9 +4166,8 @@ where
     })
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)] // Lo construye `plan_repair_corrupt_downloads`, cubierta por
-                    // `tests/tidal_metadata_enrichment_s156_test.rs`.
 pub struct DownloadRepairPlanItem {
     pub download_id: i64,
     pub old_track_id: i64,
@@ -4459,9 +4459,8 @@ pub async fn compute_download_repair_dry_run(
     Ok(items)
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)] // Lo construyen `reenrich_download_file_with_baseline` y `re_enrich_download_file`,
-                    // cubiertas por `tests/repair_integrity_guardrails_test.rs` y `tests/repair_history_audit_test.rs`.
 pub struct ReEnrichResult {
     pub success: bool,
     pub dry_run: bool,
@@ -4488,7 +4487,7 @@ pub struct ReEnrichResult {
 }
 
 /// Produce a safe dry-run plan of all corrupt download rows that point to ghost tracks or placeholder paths.
-#[allow(dead_code)] // Cubierta por `tests/tidal_metadata_enrichment_s156_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn plan_repair_corrupt_downloads(
     db: &DbPool,
 ) -> Result<Vec<DownloadRepairPlanItem>, String> {
@@ -4680,7 +4679,7 @@ pub async fn plan_repair_corrupt_downloads(
 
 /// Re-enrich and repair an existing downloaded audio file with rich Tidal/DB metadata, tags, cover and lyrics without redownloading audio bytes.
 /// Supports `dry_run` mode (preview only) and Apply mode (transactional SQLite + coordinated file moves with rollback).
-#[allow(dead_code)] // Cubierta por `tests/repair_history_audit_test.rs`, `tests/repair_integrity_guardrail_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn reenrich_download_file(
     db: &DbPool,
     download_id_or_track_id: i64,
@@ -4690,7 +4689,7 @@ pub async fn reenrich_download_file(
 }
 
 /// Re-enrich and repair an existing downloaded audio file, strictly validating against a pre-recorded dry-run baseline.
-#[allow(dead_code)] // Cubierta por `tests/repair_integrity_guardrail_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn reenrich_download_file_with_baseline(
     db: &DbPool,
     download_id_or_track_id: i64,
@@ -5167,7 +5166,9 @@ pub async fn reenrich_download_file_with_baseline(
         let tag_prefs = crate::services::tag_writer::load_tag_policy(db).await;
         crate::services::tag_writer::apply_tag_policy(&mut flac_meta, &tag_prefs);
         let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
-        apply_and_verify_flac_tags_with_options(&current_path, &flac_meta, &tag_opts).is_ok()
+        file_io::tag_flac(&current_path, flac_meta, tag_opts)
+            .await
+            .is_ok()
     } else {
         let mp4_meta = Mp4Metadata {
             title: final_title.clone(),
@@ -5509,7 +5510,7 @@ pub async fn reenrich_download_file_with_baseline(
 }
 
 /// Backwards-compatible alias for re_enrich_download_file
-#[allow(dead_code)] // Cubierta por `tests/tidal_metadata_enrichment_s156_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn re_enrich_download_file(
     db: &DbPool,
     download_id_or_track_id: i64,

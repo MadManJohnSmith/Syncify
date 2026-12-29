@@ -13,6 +13,21 @@ export type SourceAvailabilityStatus = 'available' | 'stale_404' | 'region_unava
 
 export type LyricsType = 'synced' | 'timed' | 'plain' | 'unsynced' | 'instrumental' | 'none';
 
+/** Lightweight queue projection matching Rust `QueueTrackRow` for full-collection playback. */
+export interface QueueTrack {
+    id: number;
+    title: string;
+    display_title?: string | null;
+    artist_name?: string | null;
+    artist_id?: number | null;
+    album_name?: string | null;
+    album_id?: number | null;
+    cover_art_url?: string | null;
+    duration_ms?: number | null;
+    quality?: string | null;
+    explicit?: boolean | null;
+}
+
 export interface TrackSourceAvailability {
     id: number;
     trackId: number;
@@ -173,6 +188,11 @@ export interface LibraryQuery {
     qualityBuckets: QualityBucketFilter[];
     inPlaylists: boolean | null;
     duplicates: DuplicatesFilter | null;
+    /**
+     * When false (and `duplicates` is null), `query_library_counts` skips
+     * duplicate counting and returns `duplicates: 0`. Defaults to true.
+     */
+    includeDuplicates?: boolean;
     /**
      * PL-13: huecos de metadatos (OR entre ellos), evaluados en el servidor
      * sobre toda la biblioteca. Vista Metadata.

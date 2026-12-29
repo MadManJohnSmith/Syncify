@@ -80,11 +80,79 @@ const noSleepInTests = {
   },
 }
 
+/** Extraccion inline de mensajes de error (`e instanceof Error ? e.message : ...`). */
+function findErrorInstanceofSubject(node) {
+  if (!node) return null
+  if (
+    node.type === 'BinaryExpression' &&
+    node.operator === 'instanceof' &&
+    node.right.type === 'Identifier' &&
+    node.right.name === 'Error'
+  ) {
+    return node.left
+  }
+  if (node.type === 'LogicalExpression' && node.operator === '&&') {
+    return findErrorInstanceofSubject(node.left) || findErrorInstanceofSubject(node.right)
+  }
+  return null
+}
+
+function accessesMessageOf(node, subjectText, sourceCode) {
+  if (!node) return false
+  if (
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    node.property.type === 'Identifier' &&
+    node.property.name === 'message' &&
+    sourceCode.getText(node.object) === subjectText
+  ) {
+    return true
+  }
+  if (node.type === 'MemberExpression') {
+    return accessesMessageOf(node.object, subjectText, sourceCode)
+  }
+  if (node.type === 'CallExpression') {
+    return accessesMessageOf(node.callee, subjectText, sourceCode)
+  }
+  if (node.type === 'LogicalExpression') {
+    return (
+      accessesMessageOf(node.left, subjectText, sourceCode) ||
+      accessesMessageOf(node.right, subjectText, sourceCode)
+    )
+  }
+  return false
+}
+
+const noInlineErrorExtraction = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      useFormatActionError:
+        'Use `formatActionError(error, fallback?)` from `@/composables/useActionError` instead of inline `instanceof Error ? error.message : ...` extraction.',
+    },
+  },
+  create(context) {
+    const sourceCode = context.sourceCode
+    return {
+      ConditionalExpression(node) {
+        const subject = findErrorInstanceofSubject(node.test)
+        if (!subject) return
+        const subjectText = sourceCode.getText(subject)
+        if (accessesMessageOf(node.consequent, subjectText, sourceCode)) {
+          context.report({ node, messageId: 'useFormatActionError' })
+        }
+      },
+    }
+  },
+}
+
 export default {
   meta: { name: 'syncify-local' },
   rules: {
     'quarantine-only': quarantineOnly,
     'no-sleep-in-tests': noSleepInTests,
     'design-scale': designScale,
+    'no-inline-error-extraction': noInlineErrorExtraction,
   },
 }

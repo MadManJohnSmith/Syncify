@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 /**
  * LibraryArtistsView.vue — L08 (#105, spec #96): pestaña de artistas.
  *
@@ -160,7 +161,7 @@ async function loadPage(refresh: boolean, options?: { silent?: boolean }): Promi
     lastSyncedFilterKey = currentFilterKey()
   } catch (e) {
     if (seq !== requestSeq) return
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = formatActionError(e)
   } finally {
     if (seq === requestSeq) {
       loading.value = false

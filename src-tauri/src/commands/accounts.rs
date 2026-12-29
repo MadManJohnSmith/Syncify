@@ -1284,7 +1284,7 @@ pub async fn set_account_display_name(
 }
 
 /// Get decrypted credentials for an account (internal Rust backend use only; not exposed via IPC)
-#[allow(dead_code)] // Cubierta por `tests/account_credentials_ipc_hygiene_test.rs` (el IPC no la expone).
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn get_internal_account_credentials(
     pool: &sqlx::SqlitePool,
     account_id: i64,

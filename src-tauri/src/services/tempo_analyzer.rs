@@ -13,7 +13,7 @@ use sqlx::SqlitePool;
 use std::path::Path;
 use tracing::{debug, info};
 
-use crate::services::repair_guardrail::compute_file_audio_content_hash;
+use crate::services::repair_guardrail::compute_file_audio_content_hash_blocking;
 
 /// Provenance of tempo metadata with strict precedence
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,12 +208,11 @@ impl TempoAnalyzer {
     }
 
     /// Analyze an audio file using local DSP and return the estimated BPM with confidence.
-    #[allow(dead_code)] // Cubierta por `tests/batch_50_audit_test.rs`, `tests/bpm_container_roundtrip_test.rs`.
     pub async fn analyze_file(
         file_path: &Path,
         confidence_threshold: f64,
     ) -> Result<BpmAnalysisResult, String> {
-        if !file_path.exists() {
+        if !tokio::fs::try_exists(file_path).await.unwrap_or(false) {
             return Err(format!("Audio file does not exist: {:?}", file_path));
         }
 
@@ -223,9 +222,12 @@ impl TempoAnalyzer {
             return Err("Decoded PCM audio stream was empty".to_string());
         }
 
-        // 2. Perform DSP tempo detection
-        let (bpm_opt, confidence, is_ambiguous, raw_bpm) =
-            Self::estimate_tempo_from_pcm(&pcm_samples, 22050, confidence_threshold);
+        // 2. Perform DSP tempo detection off Tokio worker threads
+        let (bpm_opt, confidence, is_ambiguous, raw_bpm) = tokio::task::spawn_blocking(move || {
+            Self::estimate_tempo_from_pcm(&pcm_samples, 22050, confidence_threshold)
+        })
+        .await
+        .map_err(|e| format!("Tempo DSP task failed: {}", e))?;
 
         let final_bpm = if confidence >= confidence_threshold {
             bpm_opt
@@ -713,11 +715,15 @@ impl TempoAnalyzer {
         file_path: &Path,
         confidence_threshold: f64,
     ) -> Result<AcousticFeaturesResult, String> {
-        if !file_path.exists() {
-            return Err(format!("Audio file does not exist: {:?}", file_path));
-        }
-
-        let (tag_bpm, tag_key) = Self::read_tags_rhythm_and_key(file_path);
+        let tag_path = file_path.to_path_buf();
+        let (tag_bpm, tag_key) = tokio::task::spawn_blocking(move || {
+            if !tag_path.exists() {
+                return Err(format!("Audio file does not exist: {:?}", tag_path));
+            }
+            Ok(Self::read_tags_rhythm_and_key(&tag_path))
+        })
+        .await
+        .map_err(|e| format!("Acoustic tag read task failed: {}", e))??;
 
         let pcm_res = Self::decode_mono_pcm(file_path).await;
         let samples = match pcm_res {
@@ -743,38 +749,42 @@ impl TempoAnalyzer {
             });
         }
 
-        let (bpm_opt, confidence, is_ambiguous, _) =
-            Self::estimate_tempo_from_pcm(&samples, 22050, confidence_threshold);
+        tokio::task::spawn_blocking(move || {
+            let (bpm_opt, confidence, is_ambiguous, _) =
+                Self::estimate_tempo_from_pcm(&samples, 22050, confidence_threshold);
 
-        let final_bpm = if confidence >= confidence_threshold && bpm_opt.is_some() {
-            bpm_opt
-        } else {
-            tag_bpm
-        };
+            let final_bpm = if confidence >= confidence_threshold && bpm_opt.is_some() {
+                bpm_opt
+            } else {
+                tag_bpm
+            };
 
-        let dsp_key = Self::estimate_key_from_pcm(&samples, 22050);
-        let final_key = tag_key.or(dsp_key);
+            let dsp_key = Self::estimate_key_from_pcm(&samples, 22050);
+            let final_key = tag_key.or(dsp_key);
 
-        let energy = Self::estimate_energy_from_pcm(&samples);
+            let energy = Self::estimate_energy_from_pcm(&samples);
 
-        let danceability = if final_bpm.is_some() {
-            Some(
-                ((confidence * 0.6 + if is_ambiguous { 0.1 } else { 0.3 }).clamp(0.1, 0.95)
-                    * 100.0)
-                    .round()
-                    / 100.0,
-            )
-        } else {
-            None
-        };
+            let danceability = if final_bpm.is_some() {
+                Some(
+                    ((confidence * 0.6 + if is_ambiguous { 0.1 } else { 0.3 }).clamp(0.1, 0.95)
+                        * 100.0)
+                        .round()
+                        / 100.0,
+                )
+            } else {
+                None
+            };
 
-        Ok(AcousticFeaturesResult {
-            bpm: final_bpm,
-            key: final_key,
-            energy,
-            danceability,
-            confidence: (confidence * 100.0).round() / 100.0,
+            AcousticFeaturesResult {
+                bpm: final_bpm,
+                key: final_key,
+                energy,
+                danceability,
+                confidence: (confidence * 100.0).round() / 100.0,
+            }
         })
+        .await
+        .map_err(|e| format!("Acoustic DSP analysis task failed: {}", e))
     }
 
     /// Re-tag physical audio file (FLAC or M4A) with BPM and INITIALKEY without modifying audio payload.
@@ -783,158 +793,165 @@ impl TempoAnalyzer {
         bpm: Option<u32>,
         initial_key: Option<&str>,
     ) -> Result<(), String> {
-        if !file_path.exists() {
-            return Err(format!("File does not exist: {:?}", file_path));
-        }
+        let path = file_path.to_path_buf();
+        let initial_key = initial_key.map(str::to_string);
 
-        let ext = file_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if !path.exists() {
+                return Err(format!("File does not exist: {:?}", path));
+            }
 
-        // 1. Invariant Guard: Compute audio payload hash before modifying tags
-        let hash_before = compute_file_audio_content_hash(file_path).await?;
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
 
-        if ext == "flac" {
-            let mut tag = metaflac::Tag::read_from_path(file_path)
-                .map_err(|e| format!("Failed to read FLAC tag for rhythm/key update: {}", e))?;
+            // 1. Invariant Guard: Compute audio payload hash before modifying tags
+            let hash_before = compute_file_audio_content_hash_blocking(&path)?;
 
-            {
-                let comments = tag.vorbis_comments_mut();
+            if ext == "flac" {
+                let mut tag = metaflac::Tag::read_from_path(&path)
+                    .map_err(|e| format!("Failed to read FLAC tag for rhythm/key update: {}", e))?;
+
+                {
+                    let comments = tag.vorbis_comments_mut();
+                    if let Some(b) = bpm {
+                        if b > 0 {
+                            comments.set("BPM", vec![b.to_string()]);
+                            comments.set("TEMPO", vec![b.to_string()]);
+                            comments.set("TBPM", vec![b.to_string()]);
+                        }
+                    }
+                    if let Some(ref k) = initial_key {
+                        if !k.trim().is_empty() {
+                            comments.set("INITIALKEY", vec![k.trim().to_string()]);
+                            comments.set("KEY", vec![k.trim().to_string()]);
+                        }
+                    }
+                }
+
+                tag.write_to_path(&path)
+                    .map_err(|e| format!("Failed to write updated rhythm/key to FLAC: {}", e))?;
+
+                // Physical re-read verification
+                let verify_tag = metaflac::Tag::read_from_path(&path)
+                    .map_err(|e| format!("Verification failed to re-read FLAC: {}", e))?;
+                let vc = verify_tag
+                    .vorbis_comments()
+                    .ok_or("Missing Vorbis comments after write")?;
+
                 if let Some(b) = bpm {
                     if b > 0 {
-                        comments.set("BPM", vec![b.to_string()]);
-                        comments.set("TEMPO", vec![b.to_string()]);
-                        comments.set("TBPM", vec![b.to_string()]);
+                        let read_bpm = vc.get("BPM").and_then(|v| v.first()).cloned();
+                        if read_bpm != Some(b.to_string()) {
+                            return Err(format!(
+                                "BPM verification mismatch: expected {}, got {:?}",
+                                b, read_bpm
+                            ));
+                        }
                     }
                 }
-                if let Some(k) = initial_key {
+                if let Some(ref k) = initial_key {
                     if !k.trim().is_empty() {
-                        comments.set("INITIALKEY", vec![k.trim().to_string()]);
-                        comments.set("KEY", vec![k.trim().to_string()]);
+                        let read_key = vc.get("INITIALKEY").and_then(|v| v.first()).cloned();
+                        if read_key != Some(k.trim().to_string()) {
+                            return Err(format!(
+                                "INITIALKEY verification mismatch: expected {}, got {:?}",
+                                k, read_key
+                            ));
+                        }
                     }
                 }
-            }
+            } else if ext == "m4a" || ext == "aac" || ext == "mp4" {
+                let mut tag = mp4ameta::Tag::read_from_path(&path)
+                    .map_err(|e| format!("Failed to read M4A tag for rhythm/key update: {}", e))?;
 
-            tag.write_to_path(file_path)
-                .map_err(|e| format!("Failed to write updated rhythm/key to FLAC: {}", e))?;
+                if let Some(b) = bpm {
+                    if b > 0 {
+                        tag.set_bpm(b as u16);
+                        tag.set_data(
+                            mp4ameta::Fourcc(*b"\xa9tmp"),
+                            mp4ameta::Data::Utf8(b.to_string()),
+                        );
+                        tag.set_data(
+                            mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "BPM"),
+                            mp4ameta::Data::Utf8(b.to_string()),
+                        );
+                    }
+                }
+                if let Some(ref k) = initial_key {
+                    if !k.trim().is_empty() {
+                        tag.set_data(
+                            mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "INITIALKEY"),
+                            mp4ameta::Data::Utf8(k.trim().to_string()),
+                        );
+                        tag.set_data(
+                            mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "initialkey"),
+                            mp4ameta::Data::Utf8(k.trim().to_string()),
+                        );
+                        tag.set_data(
+                            mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "KEY"),
+                            mp4ameta::Data::Utf8(k.trim().to_string()),
+                        );
+                    }
+                }
 
-            // Physical re-read verification
-            let verify_tag = metaflac::Tag::read_from_path(file_path)
-                .map_err(|e| format!("Verification failed to re-read FLAC: {}", e))?;
-            let vc = verify_tag
-                .vorbis_comments()
-                .ok_or("Missing Vorbis comments after write")?;
+                tag.write_to_path(&path)
+                    .map_err(|e| format!("Failed to write updated rhythm/key to M4A: {}", e))?;
 
-            if let Some(b) = bpm {
-                if b > 0 {
-                    let read_bpm = vc.get("BPM").and_then(|v| v.first()).cloned();
-                    if read_bpm != Some(b.to_string()) {
+                // Physical re-read verification
+                let verify_tag = mp4ameta::Tag::read_from_path(&path)
+                    .map_err(|e| format!("Verification failed to re-read M4A: {}", e))?;
+
+                if let Some(b) = bpm {
+                    if b > 0 && verify_tag.bpm() != Some(b as u16) {
                         return Err(format!(
-                            "BPM verification mismatch: expected {}, got {:?}",
-                            b, read_bpm
+                            "M4A tmpo verification mismatch: expected {}, got {:?}",
+                            b,
+                            verify_tag.bpm()
                         ));
                     }
                 }
-            }
-            if let Some(k) = initial_key {
-                if !k.trim().is_empty() {
-                    let read_key = vc.get("INITIALKEY").and_then(|v| v.first()).cloned();
-                    if read_key != Some(k.trim().to_string()) {
-                        return Err(format!(
-                            "INITIALKEY verification mismatch: expected {}, got {:?}",
-                            k, read_key
-                        ));
+                if let Some(ref k) = initial_key {
+                    if !k.trim().is_empty() {
+                        let key_ident =
+                            mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "INITIALKEY");
+                        let read_key = verify_tag.strings_of(&key_ident).next();
+                        if read_key != Some(k.trim()) {
+                            return Err(format!(
+                                "M4A INITIALKEY verification mismatch: expected {}, got {:?}",
+                                k, read_key
+                            ));
+                        }
                     }
                 }
-            }
-        } else if ext == "m4a" || ext == "aac" || ext == "mp4" {
-            let mut tag = mp4ameta::Tag::read_from_path(file_path)
-                .map_err(|e| format!("Failed to read M4A tag for rhythm/key update: {}", e))?;
-
-            if let Some(b) = bpm {
-                if b > 0 {
-                    tag.set_bpm(b as u16);
-                    tag.set_data(
-                        mp4ameta::Fourcc(*b"\xa9tmp"),
-                        mp4ameta::Data::Utf8(b.to_string()),
-                    );
-                    tag.set_data(
-                        mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "BPM"),
-                        mp4ameta::Data::Utf8(b.to_string()),
-                    );
-                }
-            }
-            if let Some(k) = initial_key {
-                if !k.trim().is_empty() {
-                    tag.set_data(
-                        mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "INITIALKEY"),
-                        mp4ameta::Data::Utf8(k.trim().to_string()),
-                    );
-                    tag.set_data(
-                        mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "initialkey"),
-                        mp4ameta::Data::Utf8(k.trim().to_string()),
-                    );
-                    tag.set_data(
-                        mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "KEY"),
-                        mp4ameta::Data::Utf8(k.trim().to_string()),
-                    );
-                }
+            } else {
+                return Err(format!(
+                    "Unsupported audio container for rhythm/key tagging: .{}",
+                    ext
+                ));
             }
 
-            tag.write_to_path(file_path)
-                .map_err(|e| format!("Failed to write updated rhythm/key to M4A: {}", e))?;
-
-            // Physical re-read verification
-            let verify_tag = mp4ameta::Tag::read_from_path(file_path)
-                .map_err(|e| format!("Verification failed to re-read M4A: {}", e))?;
-
-            if let Some(b) = bpm {
-                if b > 0 && verify_tag.bpm() != Some(b as u16) {
-                    return Err(format!(
-                        "M4A tmpo verification mismatch: expected {}, got {:?}",
-                        b,
-                        verify_tag.bpm()
-                    ));
-                }
+            // 2. Invariant Guard: Compute audio payload hash after and assert 100% equivalence
+            let hash_after = compute_file_audio_content_hash_blocking(&path)?;
+            if hash_before != hash_after {
+                return Err(format!(
+                    "CRITICAL INVARIANT VIOLATION: Audio payload hash changed after rhythm/key tagging ({} vs {})",
+                    hash_before, hash_after
+                ));
             }
-            if let Some(k) = initial_key {
-                if !k.trim().is_empty() {
-                    let key_ident =
-                        mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "INITIALKEY");
-                    let read_key = verify_tag.strings_of(&key_ident).next();
-                    if read_key != Some(k.trim()) {
-                        return Err(format!(
-                            "M4A INITIALKEY verification mismatch: expected {}, got {:?}",
-                            k, read_key
-                        ));
-                    }
-                }
-            }
-        } else {
-            return Err(format!(
-                "Unsupported audio container for rhythm/key tagging: .{}",
-                ext
-            ));
-        }
 
-        // 2. Invariant Guard: Compute audio payload hash after and assert 100% equivalence
-        let hash_after = compute_file_audio_content_hash(file_path).await?;
-        if hash_before != hash_after {
-            return Err(format!(
-                "CRITICAL INVARIANT VIOLATION: Audio payload hash changed after rhythm/key tagging ({} vs {})",
-                hash_before, hash_after
-            ));
-        }
-
-        info!(
-            path = %file_path.display(),
-            bpm = ?bpm,
-            initial_key = ?initial_key,
-            "✓ Physically tagged and verified rhythm/key with audio payload invariance"
-        );
-        Ok(())
+            info!(
+                path = %path.display(),
+                bpm = ?bpm,
+                initial_key = ?initial_key,
+                "✓ Physically tagged and verified rhythm/key with audio payload invariance"
+            );
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Rhythm/key retag task failed: {}", e))?
     }
 
     /// Re-tag physical audio file (FLAC or M4A) with BPM without modifying audio payload.
@@ -1012,7 +1029,7 @@ impl TempoAnalyzer {
         };
 
         let file_path = Path::new(&file_path_str);
-        if !file_path.exists() {
+        if !tokio::fs::try_exists(file_path).await.unwrap_or(false) {
             return Err(format!(
                 "Physical audio file not found on disk: {:?}",
                 file_path
@@ -1097,7 +1114,7 @@ impl TempoAnalyzer {
 
         if let Some((Some(file_path_str),)) = file_path_row {
             let file_path = Path::new(&file_path_str);
-            if file_path.exists() {
+            if tokio::fs::try_exists(file_path).await.unwrap_or(false) {
                 Self::retag_file_with_bpm(file_path, bpm).await?;
             }
         }

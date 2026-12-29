@@ -362,7 +362,7 @@ Open Accounts to Sync
         class="font-mono text-[10px] text-ink-3 shrink-0 tabular-nums hidden sm:inline lg:hidden"
         data-testid="status-bar-time"
       >
-        {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
+        {{ formatClock(positionSec, { showHours: false }) }} / {{ formatClock(durationSec, { showHours: false }) }}
       </span>
 
       <!-- #735: with the volume at 0 the track "plays" and nothing sounds. The
@@ -586,6 +586,8 @@ import {
   isTerminalDownloadStatus,
   parseSqliteUtc,
 } from '../utils/statusTelemetry'
+import { formatClock } from '@/utils/clock'
+import { formatBytes } from '@/utils/downloadRow'
 
 // The footer must not cover shell-level modals when one is open.
 withDefaults(defineProps<{ overlayActive?: boolean }>(), { overlayActive: false })
@@ -743,13 +745,6 @@ function toggleSilence() {
   // At volume 0 unmuting alone would stay silent.
   if (volumePercent.value === 0) player.setVolume(1)
   player.setMuted(false)
-}
-
-function formatTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
-  return `${m}:${s.toString().padStart(2, '0')}`
 }
 
 let storageInterval: ReturnType<typeof setInterval> | undefined
@@ -928,15 +923,14 @@ const storagePercent = ref(0)
 const storagePath = ref('Not set')
 const storageBreakdown = ref<{ name: string; size: string; percent: number }[]>([])
 
-// Format helper
-function formatBytes(bytes: number, decimals = 2) {
-  if (bytes === 0) return '0 B'
-  const k = 1024
-  const dm = decimals < 0 ? 0 : decimals
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
-}
+const STORAGE_BYTE_OPTIONS = {
+  empty: '0 B',
+  byteLabel: 'B',
+  minUnit: 'B',
+  maxUnit: 'YB',
+  decimals: 2,
+  trimTrailingZeros: true,
+} as const
 
 const storageProgressTone = computed<'ok' | 'warn' | 'error'>(() => {
   if (storagePercent.value > 90) return 'error'
@@ -984,9 +978,9 @@ async function fetchStorage() {
 }
 
 function updateStorageUI(stats: StorageStats) {
-  storageUsed.value = formatBytes(stats.used_bytes)
-  storageTotal.value = formatBytes(stats.total_bytes)
-  storageAvailable.value = formatBytes(stats.available_bytes)
+  storageUsed.value = formatBytes(stats.used_bytes, STORAGE_BYTE_OPTIONS)
+  storageTotal.value = formatBytes(stats.total_bytes, STORAGE_BYTE_OPTIONS)
+  storageAvailable.value = formatBytes(stats.available_bytes, STORAGE_BYTE_OPTIONS)
   storagePath.value = stats.path
   
   if (stats.total_bytes > 0) {
@@ -997,7 +991,7 @@ function updateStorageUI(stats: StorageStats) {
 
   storageBreakdown.value = stats.breakdown.map(b => ({
     name: b.format,
-    size: formatBytes(b.size_bytes),
+    size: formatBytes(b.size_bytes, STORAGE_BYTE_OPTIONS),
     percent: stats.used_bytes > 0 ? Math.round((b.size_bytes / stats.used_bytes) * 100) : 0
   }))
 }

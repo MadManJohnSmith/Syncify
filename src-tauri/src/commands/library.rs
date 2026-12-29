@@ -28,17 +28,36 @@ async fn with_computed_columns(db: &sqlx::SqlitePool, sql: &str) -> String {
 /// so a later page refresh observes files removed or restored since the previous call.
 /// `pub(crate)`: la comparte `query_library` (commands/library_query.rs, L01).
 pub(crate) async fn verify_page_files(tracks: &mut [LibraryTrack]) -> Result<(), String> {
-    use futures::stream::{self, StreamExt};
-    use std::collections::HashMap;
-    use std::io::ErrorKind;
-
-    let mut paths = tracks
+    let paths = tracks
         .iter()
         .filter(|track| track.download_status.as_deref() == Some("downloaded"))
         .filter_map(|track| track.file_path.as_ref())
         .filter(|path| !path.trim().is_empty())
         .cloned()
         .collect::<Vec<_>>();
+    let present = files_present(paths).await?;
+    for track in tracks {
+        if track.download_status.as_deref() == Some("downloaded")
+            && !track
+                .file_path
+                .as_ref()
+                .and_then(|path| present.get(path))
+                .copied()
+                .unwrap_or(false)
+        {
+            track.download_status = Some("not_downloaded".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Which of these paths are regular files on disk right now.
+async fn files_present(
+    mut paths: Vec<String>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    use futures::stream::{self, StreamExt};
+    use std::io::ErrorKind;
+
     paths.sort_unstable();
     paths.dedup();
     let checks = stream::iter(paths.into_iter().map(|path| async move {
@@ -57,20 +76,7 @@ pub(crate) async fn verify_page_files(tracks: &mut [LibraryTrack]) -> Result<(),
     .buffer_unordered(16)
     .collect::<Vec<_>>()
     .await;
-    let present: HashMap<String, bool> = checks.into_iter().collect::<Result<_, _>>()?;
-    for track in tracks {
-        if track.download_status.as_deref() == Some("downloaded")
-            && !track
-                .file_path
-                .as_ref()
-                .and_then(|path| present.get(path))
-                .copied()
-                .unwrap_or(false)
-        {
-            track.download_status = Some("not_downloaded".to_owned());
-        }
-    }
-    Ok(())
+    checks.into_iter().collect::<Result<_, _>>()
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -670,7 +676,7 @@ pub async fn query_library(
     state: State<'_, AppState>,
     query: library_query::LibraryQuery,
 ) -> Result<library_query::LibraryQueryResult, String> {
-    library_query::query_library(&state.db, query).await
+    library_query::query_library_cached(&state.db, &state.identity_duplicates_cache, query).await
 }
 
 /// #619: contadores de cabecera en una llamada APARTE de la primera página.
@@ -682,7 +688,8 @@ pub async fn query_library_counts(
     state: State<'_, AppState>,
     query: library_query::LibraryQuery,
 ) -> Result<library_query::LibraryQueryCounts, String> {
-    library_query::query_library_counts(&state.db, query).await
+    library_query::query_library_counts_cached(&state.db, &state.identity_duplicates_cache, query)
+        .await
 }
 
 /// L04 (issue #101): panel lateral de detalle de pista — UNA llamada IPC con
@@ -1618,17 +1625,21 @@ pub async fn fetch_local_playlist_tracks_page(
             t.display_title,
             COALESCE(t.source_title, t.title) as source_title,
             COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator
-        FROM tracks t
-        INNER JOIN playlist_tracks pt ON pt.track_id = t.id
+        FROM (
+            SELECT id, track_id, position, added_at
+            FROM playlist_tracks
+            WHERE playlist_id = ?
+            ORDER BY position ASC, id ASC
+            LIMIT ? OFFSET ?
+        ) pt
+        INNER JOIN tracks t ON t.id = pt.track_id
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
-        WHERE pt.playlist_id = ?
         GROUP BY pt.id, pt.position
-        ORDER BY pt.position ASC
-        LIMIT ? OFFSET ?
+        ORDER BY pt.position ASC, pt.id ASC
         "#,
     )
     .await;
@@ -1641,6 +1652,180 @@ pub async fn fetch_local_playlist_tracks_page(
         .map_err(|e| format!("Database error: {}", e))?;
     verify_page_files(&mut tracks).await?;
     Ok(tracks)
+}
+
+/// Single-query missing download track IDs for a playlist.
+/// Refreshes smart playlists on `playlist_id` before reading `playlist_tracks`
+/// and filters out tracks that already have an active `downloads` row
+/// (`d.missing_since IS NULL AND d.file_path IS NOT NULL`).
+pub async fn query_playlist_missing_download_track_ids(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    if let Err(error) =
+        crate::commands::playlists::refresh_smart_playlist_core(db, playlist_id).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "[smart-playlists] no se pudo recalcular antes de resolver faltantes"
+        );
+    }
+
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        r#"
+        SELECT pt.track_id
+        FROM playlist_tracks pt
+        WHERE pt.playlist_id = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM downloads d
+              WHERE d.track_id = pt.track_id
+                AND d.missing_since IS NULL
+                AND d.file_path IS NOT NULL
+          )
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    let mut ids = Vec::with_capacity(rows.len());
+    for (track_id,) in rows {
+        if seen.insert(track_id) {
+            ids.push(track_id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Database answer plus a disk check: a file deleted outside the app keeps
+/// `missing_since IS NULL`, and it has to be offered for download again.
+pub async fn query_playlist_missing_download_track_ids_verified(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    let unrecorded: std::collections::HashSet<i64> =
+        query_playlist_missing_download_track_ids(db, playlist_id)
+            .await?
+            .into_iter()
+            .collect();
+
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT pt.track_id, d.file_path
+        FROM playlist_tracks pt
+        LEFT JOIN downloads d ON d.track_id = pt.track_id AND d.missing_since IS NULL
+        WHERE pt.playlist_id = ?
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+
+    let present = files_present(
+        rows.iter()
+            .filter(|(track_id, _)| !unrecorded.contains(track_id))
+            .filter_map(|(_, path)| path.clone())
+            .filter(|path| !path.trim().is_empty())
+            .collect(),
+    )
+    .await?;
+    let on_disk: std::collections::HashSet<i64> = rows
+        .iter()
+        .filter(|(_, path)| {
+            path.as_ref()
+                .is_some_and(|path| present.get(path) == Some(&true))
+        })
+        .map(|(track_id, _)| *track_id)
+        .collect();
+
+    let mut seen = std::collections::HashSet::new();
+    Ok(rows
+        .into_iter()
+        .map(|(track_id, _)| track_id)
+        .filter(|track_id| !on_disk.contains(track_id) && seen.insert(*track_id))
+        .collect())
+}
+
+/// Return missing-download track IDs for a playlist in a single query.
+#[tauri::command]
+pub async fn get_playlist_missing_download_track_ids(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    query_playlist_missing_download_track_ids_verified(&state.db, playlist_id).await
+}
+
+/// Single-query lightweight playback queue projection for a playlist.
+/// Refreshes smart playlists on `playlist_id` and preserves duplicate
+/// occurrences in playlist order without `COUNT(*)`, `metadata_score`,
+/// `lyrics_type`, `availability_summary`, or `verify_page_files`.
+pub async fn query_playlist_queue_tracks(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    if let Err(error) =
+        crate::commands::playlists::refresh_smart_playlist_core(db, playlist_id).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "[smart-playlists] no se pudo recalcular antes de construir la cola"
+        );
+    }
+
+    sqlx::query_as::<_, QueueTrackRow>(
+        r#"
+        SELECT
+            t.id,
+            t.title,
+            t.display_title,
+            (SELECT a2.name FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_name,
+            (SELECT a2.id FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_id,
+            al.title as album_name,
+            al.id as album_id,
+            al.cover_art_url as cover_art_url,
+            t.duration_ms,
+            COALESCE(
+                (SELECT d.file_format FROM downloads d
+                 WHERE d.track_id = t.id AND d.missing_since IS NULL
+                 LIMIT 1),
+                (SELECT ts.format FROM track_sources ts
+                 WHERE ts.track_id = t.id
+                 LIMIT 1)
+            ) as quality,
+            t.explicit
+        FROM playlist_tracks pt
+        INNER JOIN tracks t ON t.id = pt.track_id
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE pt.playlist_id = ?
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))
+}
+
+/// Return lightweight queue rows for all tracks in a playlist in one query.
+#[tauri::command]
+pub async fn get_playlist_queue_tracks(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    query_playlist_queue_tracks(&state.db, playlist_id).await
 }
 
 /// Enrich track metadata using MusicBrainz ISRC lookups (batch) with progress events
@@ -2086,6 +2271,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     // Reproducción ligada a pistas
     "player_queue_entries",
     "playback_listens",
+    "scrobble_queue",
     // Entidades núcleo
     "track_sources",
     "track_artists",
@@ -2117,6 +2303,7 @@ pub const RESET_PRESERVED_TABLES: &[&str] = &[
     "service_sync_settings",
     "sync_settings",
     "service_health_cache",
+    "identity_duplicate_epoch",
     "player_state",
     "mb_dump_artist",
     "mb_dump_artist_credit_name",
@@ -2761,6 +2948,32 @@ pub async fn get_favorite_tracks(
     limit: Option<i64>,
 ) -> Result<LibraryPage, String> {
     query_favorite_tracks(&state.db, offset, limit).await
+}
+
+/// Return all unique live favorite track IDs in a single query reusing `FAVORITE_ROWS_CTE`
+/// and `not_merged_sql`.
+pub async fn query_favorite_track_ids(db: &DbPool) -> Result<Vec<i64>, String> {
+    let live = crate::services::track_duplicates::not_merged_sql("t");
+    let sql = format!(
+        "{FAVORITE_ROWS_CTE} \
+         SELECT fr.track_id \
+         FROM favorite_rows fr \
+         JOIN tracks t ON t.id = fr.track_id \
+         WHERE {live} \
+         GROUP BY fr.track_id \
+         ORDER BY MAX(fr.favorite_at) DESC, MIN(fr.sort_title) ASC, fr.track_id ASC"
+    );
+    let rows: Vec<(i64,)> = sqlx::query_as(&sql)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Get all favorite track IDs in a single query.
+#[tauri::command]
+pub async fn get_favorite_track_ids(state: State<'_, AppState>) -> Result<Vec<i64>, String> {
+    query_favorite_track_ids(&state.db).await
 }
 
 /// Route 2 (2026-10-18): shared body of `get_favorite_tracks` so the expanded
@@ -4522,7 +4735,7 @@ pub async fn auto_resolve_duplicates(
     auto_resolve_duplicates_inner(&state.db).await
 }
 
-#[allow(dead_code)] // Cubierta por `tests/duplicates_level2_3_merge_test.rs` y `tests/album_total_tracks_recalculation_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn merge_level2_3_duplicates_inner(
     db: &crate::db::DbPool,
 ) -> Result<AutoResolveResult, String> {
@@ -6065,14 +6278,11 @@ pub async fn perform_reconcile_library_physical_state(
         dl_id: i64,
         track_id: Option<i64>,
         file_path: String,
-        #[allow(dead_code)]
-        // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-        service_id: Option<i64>,
         effective_service: Option<String>,
     }
     let mut missing_items = Vec::new();
 
-    for (dl_id, track_id_opt, file_path, svc_id, eff_svc) in download_rows {
+    for (dl_id, track_id_opt, file_path, _svc_id, eff_svc) in download_rows {
         let path = std::path::Path::new(&file_path);
         if !path.exists() || !path.is_file() {
             missing_files.push(file_path.clone());
@@ -6080,7 +6290,6 @@ pub async fn perform_reconcile_library_physical_state(
                 dl_id,
                 track_id: track_id_opt,
                 file_path: file_path.clone(),
-                service_id: svc_id,
                 effective_service: eff_svc.clone(),
             });
 
@@ -7502,8 +7711,8 @@ async fn load_local_scoring_weights(
 /// Only FLAC tags are read; other formats use filename/directory guesses.
 /// Standalone scans keep the default weights; synchronization supplies the
 /// persisted preferences via `scan_local_audio_files_with_weights`.
-/// Kept for external Rust callers; the binary only invokes the sync command.
-#[allow(dead_code)]
+/// Kept for unit tests; the binary only invokes the sync command.
+#[cfg(test)]
 pub fn scan_local_audio_files(
     dir_path: &std::path::Path,
     recursive: bool,

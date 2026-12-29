@@ -220,4 +220,14 @@ describe('lrcParser · karaoke palabra a palabra (LY10)', () => {
     // Un fin anterior a la palabra no se cree.
     expect(parseLrc('[00:10.00]<00:10.00>hold <00:10.50>on<00:10.20>')[0].words[1]?.endSec).toBeUndefined()
   })
+
+  it('formats LRC clock with default rounding and optional centisecondRounding="floor"', () => {
+    expect(formatClock(0)).toBe('00:00.00')
+    expect(formatClock(-3)).toBe('00:00.00')
+    expect(formatClock(Number.NaN)).toBe('00:00.00')
+    expect(formatClock(65.236)).toBe('01:05.24')
+    expect(formatClock(65.236, { centisecondRounding: 'floor' })).toBe('01:05.23')
+    expect(formatClock(1.999)).toBe('00:01.99')
+    expect(formatClock(1.999, { centisecondRounding: 'floor' })).toBe('00:01.99')
+  })
 })

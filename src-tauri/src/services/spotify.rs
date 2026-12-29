@@ -216,7 +216,6 @@ impl SpotifyAlbum {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[allow(dead_code)] // Payload de la API de Spotify; se deserializa íntegra aunque el código solo lea `url`.
 pub struct SpotifyImage {
     #[serde(default, deserialize_with = "deserialize_null_as_empty_string")]
     pub url: String,
@@ -242,7 +241,6 @@ pub struct SpotifyFollowedArtistsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)] // Fila paginada de la API de Spotify; se deserializa íntegra aunque el código solo lea `items`.
 pub struct SpotifyArtistsCursorPaginated {
     pub items: Vec<SpotifyArtist>,
     pub next: Option<String>,
@@ -292,7 +290,6 @@ pub struct SpotifyPlaylist {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[allow(dead_code)] // Payload de la API de Spotify; se deserializa íntegra aunque el código solo lea `display_name`.
 pub struct SpotifyPlaylistOwner {
     #[serde(default)]
     pub id: String,
@@ -566,7 +563,7 @@ impl SpotifyClient {
 
     /// Base de la API para tests de regresión contra un servidor local.
     /// Producción nunca la llama.
-    #[allow(dead_code)] // La ejercitan los tests del adaptador; el bin no la construye.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_api_base(mut self, api_base: String) -> Self {
         self.api_base = api_base;
         self
@@ -1034,7 +1031,8 @@ impl SpotifyClient {
     /// Save an album to user's Spotify library (PUT /v1/me/albums?ids=...)
     pub async fn save_album(&self, id: &str) -> Result<(), String> {
         let url = format!(
-            "https://api.spotify.com/v1/me/albums?ids={}",
+            "{}/me/albums?ids={}",
+            self.api_base,
             urlencoding::encode(id)
         );
         self.rate_limiter.acquire("spotify").await;
@@ -1084,7 +1082,8 @@ impl SpotifyClient {
     /// Follow an artist on Spotify (PUT /v1/me/following?type=artist&ids=...)
     pub async fn follow_artist(&self, id: &str) -> Result<(), String> {
         let url = format!(
-            "https://api.spotify.com/v1/me/following?type=artist&ids={}",
+            "{}/me/following?type=artist&ids={}",
+            self.api_base,
             urlencoding::encode(id)
         );
         self.rate_limiter.acquire("spotify").await;
@@ -1215,8 +1214,8 @@ impl SpotifyClient {
         limit: i32,
     ) -> Result<SpotifyPaginated<SpotifyPlaylistItem>, String> {
         let url = format!(
-            "https://api.spotify.com/v1/playlists/{}/tracks?offset={}&limit={}",
-            playlist_id, offset, limit
+            "{}/playlists/{}/tracks?offset={}&limit={}",
+            self.api_base, playlist_id, offset, limit
         );
 
         let mut retries = 0;
@@ -1478,7 +1477,7 @@ impl SpotifyClient {
     }
 
     /// Process a batch of Spotify tracks (public for testing)
-    #[allow(dead_code)] // Cubierta por `tests/spotify_import_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn process_spotify_import_batch(
         &self,
         db: &SqlitePool,
@@ -1629,42 +1628,16 @@ impl SpotifyClient {
     }
 
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let row: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(row.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let clean_name = syncify_core_domain::metadata::sanitize_artist_name(name);
-        if clean_name.is_empty() {
-            return Err("Cannot create artist with empty name".to_string());
-        }
-
-        // Fast path: check for existing artist case-insensitively via idx_artists_name_unique_nocase (TASK-83)
-        if let Ok(Some((id,))) = sqlx::query_as::<_, (i64,)>(
-            "SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1",
+        crate::services::catalog_upsert::get_or_create_artist(
+            db,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
         )
-        .bind(&clean_name)
-        .fetch_optional(db)
         .await
-        {
-            return Ok(id);
-        }
-
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO artists (name) VALUES (?)
-             ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id
-             RETURNING id",
-        )
-        .bind(&clean_name)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Artist get_or_create failed: {}", e))?;
-
-        Ok(id)
     }
 
     pub async fn get_or_create_album(
@@ -1673,122 +1646,7 @@ impl SpotifyClient {
         album: &SpotifyAlbum,
         primary_artist_id: i64,
     ) -> Result<i64, String> {
-        let is_comp = album.is_compilation();
-        let effective_artist_id = if is_comp {
-            crate::import_cache::get_or_create_canonical_various_artists(db).await?
-        } else {
-            primary_artist_id
-        };
-        let is_comp_flag: i64 = if is_comp { 1 } else { 0 };
-
-        // Get cover art URL (largest image)
-        let cover_url = album.images.first().map(|i| i.url.clone());
-        let upc = album.external_ids.as_ref().and_then(|ext| ext.upc.clone());
-
-        // If compilation, deduplicate by normalized title under Various Artists
-        if is_comp {
-            let clean_name = syncify_core_domain::metadata::sanitize_album_title(&album.name);
-            let existing: Option<(i64,)> = sqlx::query_as(
-                "SELECT a.id FROM albums a
-                 JOIN album_artists aa ON aa.album_id = a.id
-                 WHERE LOWER(a.title) = LOWER(?) AND (aa.artist_id = ? OR a.is_compilation = 1)
-                 ORDER BY a.is_compilation DESC, a.total_tracks DESC, a.id ASC LIMIT 1",
-            )
-            .bind(&clean_name)
-            .bind(effective_artist_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| format!("DB error: {}", e))?;
-
-            if let Some((existing_id,)) = existing {
-                // BD-5 (0088): the API's release total is a DECLARATION, so it
-                // wins over whatever count is stored (which may be a local
-                // derivation) and is recorded in declared_total_tracks too —
-                // the old COALESCE(total_tracks, ?) kept the derived count and
-                // the declaration was never captured.
-                let _ = crate::db::write_or_log("get_or_create_album", sqlx::query(
-                    "UPDATE albums SET
-                        is_compilation = 1,
-                        spotify_id = COALESCE(spotify_id, ?),
-                        cover_art_url = COALESCE(cover_art_url, ?),
-                        total_tracks = COALESCE(?, total_tracks),
-                        declared_total_tracks = CASE WHEN COALESCE(?, 0) > 0 THEN ? ELSE declared_total_tracks END,
-                        label = COALESCE(label, ?),
-                        upc = COALESCE(upc, ?)
-                     WHERE id = ?",
-                )
-                .bind(&album.id)
-                .bind(&cover_url)
-                .bind(album.total_tracks)
-                .bind(album.total_tracks)
-                .bind(album.total_tracks)
-                .bind(&album.label)
-                .bind(&upc)
-                .bind(existing_id)
-                .execute(db)
-                )
-                .await;
-
-                let _ = crate::db::write_or_log("get_or_create_album", sqlx::query(
-                    "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)",
-                )
-                .bind(existing_id)
-                .bind(effective_artist_id)
-                .execute(db)
-                )
-                .await;
-
-                return Ok(existing_id);
-            }
-        }
-
-        // Create or update album by spotify_id
-        // BD-5 (0088): excluded.total_tracks is the release total the API
-        // declares, so on conflict it must overwrite the stored count (which
-        // may be a local derivation) and land in declared_total_tracks as
-        // well. COALESCE(albums.total_tracks, ...) kept the derived count and
-        // the declaration was never captured.
-        let album_id: (i64,) = sqlx::query_as:: <sqlx::Sqlite, (i64,)>(
-            "INSERT INTO albums (title, release_date, total_tracks, cover_art_url, spotify_id, label, upc, is_compilation)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(spotify_id) WHERE spotify_id IS NOT NULL DO UPDATE SET
-                cover_art_url = COALESCE(albums.cover_art_url, excluded.cover_art_url),
-                total_tracks = COALESCE(excluded.total_tracks, albums.total_tracks),
-                declared_total_tracks = CASE WHEN COALESCE(excluded.total_tracks, 0) > 0
-                                              THEN excluded.total_tracks
-                                              ELSE albums.declared_total_tracks END,
-                label = COALESCE(albums.label, excluded.label),
-                upc = COALESCE(albums.upc, excluded.upc),
-                is_compilation = CASE WHEN excluded.is_compilation = 1 THEN 1 ELSE albums.is_compilation END
-             RETURNING id"
-        )
-        .bind(&album.name)
-        .bind(crate::services::library_values::release_date_opt(
-            album.release_date.as_deref(),
-        ))
-        .bind(album.total_tracks)
-        .bind(&cover_url)
-        .bind(&album.id)
-        .bind(&album.label)
-        .bind(&upc)
-        .bind(is_comp_flag)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Album get_or_create failed: {}", e))?;
-
-        let album_id = album_id.0;
-
-        // Link album to artist
-        let _ = crate::db::write_or_log("get_or_create_album", sqlx::query(
-            "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)"
-        )
-        .bind(album_id)
-        .bind(effective_artist_id)
-        .execute(db)
-        )
-        .await;
-
-        Ok(album_id)
+        crate::services::catalog_upsert::upsert_spotify_album(db, album, primary_artist_id).await
     }
 
     pub async fn get_or_create_track(
@@ -1798,90 +1656,8 @@ impl SpotifyClient {
         isrc: Option<&str>,
         album_id: Option<i64>,
     ) -> Result<i64, String> {
-        let spotify_service_id = self.get_service_id(db, "spotify").await.unwrap_or(1);
-
-        // 1. Check existing source mapping
-        if let Ok(Some((existing_id,))) = sqlx::query_as::<_, (i64,)>(
-            "SELECT track_id FROM track_sources WHERE service_id = ? AND service_track_id = ? LIMIT 1"
-        )
-        .bind(spotify_service_id)
-        .bind(&track.id)
-        .fetch_optional(db)
-        .await {
-            if let Some(alb_id) = album_id {
-                let _ = crate::db::write_or_log("get_or_create_track", sqlx::query("UPDATE tracks SET album_id = COALESCE(album_id, ?) WHERE id = ?")
-                    .bind(alb_id).bind(existing_id).execute(db)).await;
-            }
-            return Ok(existing_id);
-        }
-
-        // 2. Check existing by spotify_id
-        if let Ok(Some((existing_id,))) =
-            sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE spotify_id = ? LIMIT 1")
-                .bind(&track.id)
-                .fetch_optional(db)
-                .await
-        {
-            if let Some(alb_id) = album_id {
-                let _ = crate::db::write_or_log(
-                    "get_or_create_track",
-                    sqlx::query("UPDATE tracks SET album_id = COALESCE(album_id, ?) WHERE id = ?")
-                        .bind(alb_id)
-                        .bind(existing_id)
-                        .execute(db),
-                )
-                .await;
-            }
-            return Ok(existing_id);
-        }
-
-        // 3. Check existing by validated ISRC (reject numeric IDs)
-        let sanitized_isrc = isrc.and_then(|c| {
-            let t = c.trim().replace('-', "").to_uppercase();
-            if syncify_core_domain::metadata::is_valid_isrc(&t) {
-                Some(t)
-            } else {
-                None
-            }
-        });
-
-        if let Some(ref valid_isrc) = sanitized_isrc {
-            if let Ok(Some((existing_id,))) =
-                sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc = ? LIMIT 1")
-                    .bind(valid_isrc)
-                    .fetch_optional(db)
-                    .await
-            {
-                if let Some(alb_id) = album_id {
-                    let _ = crate::db::write_or_log("get_or_create_track", sqlx::query("UPDATE tracks SET album_id = COALESCE(album_id, ?), spotify_id = COALESCE(spotify_id, ?) WHERE id = ?")
-                        .bind(alb_id).bind(&track.id).bind(existing_id).execute(db)).await;
-                }
-                return Ok(existing_id);
-            }
-        }
-
-        // 4. Create new canonical track
-        let clean_track_title = syncify_core_domain::metadata::sanitize_track_title(&track.name);
-        let id: (i64,) = sqlx::query_as::<sqlx::Sqlite, (i64,)>(
-            "INSERT INTO tracks (title, album_id, duration_ms, isrc, explicit, spotify_id, popularity, track_number, disc_number, preview_url)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             RETURNING id"
-        )
-        .bind(&clean_track_title)
-        .bind(album_id)
-        .bind(track.duration_ms)
-        .bind(sanitized_isrc.as_deref())
-        .bind(track.explicit)
-        .bind(&track.id)
-        .bind(track.popularity)
-        .bind(track.track_number)
-        .bind(track.disc_number)
-        .bind(&track.preview_url)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Track get_or_create failed: {}", e))?;
-
-        Ok(id.0)
+        crate::services::catalog_upsert::get_or_create_spotify_track(db, track, isrc, album_id)
+            .await
     }
 
     /// Fetch multiple albums in a single request (max 20)
@@ -2097,7 +1873,186 @@ pub struct SpotifySearchResponse {
     pub tracks: Option<SpotifyPaginated<SpotifyTrack>>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct SpotifyAlbumSearchResponse {
+    #[serde(default)]
+    albums: Option<SpotifyPaginated<SpotifyAlbum>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SpotifyArtistSearchResponse {
+    #[serde(default)]
+    artists: Option<SpotifyPaginated<SpotifyArtist>>,
+}
+
+/// Album candidate returned by Spotify catalogue search (`/v1/search?type=album`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotifyAlbumSearchResult {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub upc: Option<String>,
+    pub total_tracks: Option<i32>,
+}
+
+/// Artist candidate returned by Spotify catalogue search (`/v1/search?type=artist`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotifyArtistSearchResult {
+    pub id: String,
+    pub name: String,
+}
+
 impl SpotifyClient {
+    async fn send_search_get_with_429_retry(&self, url: &str) -> Result<reqwest::Response, String> {
+        let mut retries = 0;
+        let max_retries = crate::services::network_settings::retries(3);
+
+        loop {
+            self.rate_limiter.acquire("spotify").await;
+
+            let response = self
+                .client
+                .get(url)
+                .bearer_auth(&self.access_token)
+                .send()
+                .await
+                .map_err(|e| format!("Search request failed: {}", e))?;
+
+            let status = response.status();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                crate::services::rate_limiter::penalize_on_rate_limit(
+                    "spotify",
+                    status,
+                    response.headers(),
+                )
+                .await;
+
+                if retries >= max_retries {
+                    return Err("Rate limited: max retries exceeded".into());
+                }
+                let wait = crate::services::rate_limiter::retry_after_delay(
+                    response.headers(),
+                    tokio::time::Duration::from_secs(1 << retries),
+                );
+                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(wait)).await;
+                retries += 1;
+                continue;
+            }
+
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                return Err(format!(
+                    "Spotify search failed ({}): {}",
+                    status,
+                    &text[..text.len().min(200)]
+                ));
+            }
+
+            return Ok(response);
+        }
+    }
+
+    /// Search the Spotify catalogue for albums (`GET /v1/search?type=album`).
+    pub async fn search_albums(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<Vec<SpotifyAlbumSearchResult>, String> {
+        let url = format!(
+            "{}/search?q={}&type=album&limit={}",
+            self.api_base,
+            urlencoding::encode(query),
+            limit
+        );
+        let response = self.send_search_get_with_429_retry(&url).await?;
+        let search_resp: SpotifyAlbumSearchResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Parse album search response: {}", e))?;
+
+        Ok(search_resp
+            .albums
+            .map(|a| a.items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|album| !album.id.trim().is_empty())
+            .map(|album| {
+                let artist = album
+                    .artists
+                    .first()
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default();
+                let upc = album
+                    .external_ids
+                    .and_then(|ids| ids.upc.or(ids.ean))
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty());
+                SpotifyAlbumSearchResult {
+                    id: album.id,
+                    title: album.name,
+                    artist,
+                    upc,
+                    total_tracks: album.total_tracks,
+                }
+            })
+            .collect())
+    }
+
+    /// Search the Spotify catalogue for albums by UPC (`q=upc:<upc>&type=album`).
+    ///
+    /// Spotify's simplified album search payloads omit `external_ids`, so we
+    /// carry forward the queried GTIN only when the query returned a single
+    /// unambiguous hit without an explicit barcode. Callers still verify
+    /// artist and title sanity before accepting the match.
+    pub async fn search_albums_by_upc(
+        &self,
+        upc: &str,
+        limit: i32,
+    ) -> Result<Vec<SpotifyAlbumSearchResult>, String> {
+        let clean: String = upc.chars().filter(|c| c.is_ascii_digit()).collect();
+        if !matches!(clean.len(), 8 | 12 | 13 | 14) {
+            return Ok(Vec::new());
+        }
+        let query = format!("upc:{}", clean);
+        let mut results = self.search_albums(&query, limit).await?;
+        if results.len() == 1 && results[0].upc.is_none() {
+            results[0].upc = Some(clean);
+        }
+        Ok(results)
+    }
+
+    /// Search the Spotify catalogue for artists (`GET /v1/search?type=artist`).
+    pub async fn search_artists(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<Vec<SpotifyArtistSearchResult>, String> {
+        let url = format!(
+            "{}/search?q={}&type=artist&limit={}",
+            self.api_base,
+            urlencoding::encode(query),
+            limit
+        );
+        let response = self.send_search_get_with_429_retry(&url).await?;
+        let search_resp: SpotifyArtistSearchResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Parse artist search response: {}", e))?;
+
+        Ok(search_resp
+            .artists
+            .map(|a| a.items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|artist| !artist.id.trim().is_empty())
+            .map(|artist| SpotifyArtistSearchResult {
+                id: artist.id,
+                name: artist.name,
+            })
+            .collect())
+    }
+
     /// Search for tracks by query string
     pub async fn search_track(
         &self,
@@ -2135,16 +2090,11 @@ impl SpotifyClient {
                 if retries >= max_retries {
                     return Err("Rate limited: max retries exceeded".into());
                 }
-                let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(1 << retries);
-                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(
-                    tokio::time::Duration::from_secs(retry_after),
-                ))
-                .await;
+                let wait = crate::services::rate_limiter::retry_after_delay(
+                    response.headers(),
+                    tokio::time::Duration::from_secs(1 << retries),
+                );
+                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(wait)).await;
                 retries += 1;
                 continue;
             }
@@ -2207,25 +2157,12 @@ impl SpotifyClient {
     ) -> Result<Option<SpotifySearchResult>, String> {
         let query = format!("track:{} artist:{}", title, artist);
         let results = self.search_track(&query, 10).await?;
-
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(&r.title);
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     /// Save tracks to user's library (add to Liked Songs)
@@ -2388,6 +2325,162 @@ mod favorite_album_artist_tests {
         assert_eq!(
             album("compilation", &["Queen"]).favorite_artist_name(),
             "Queen"
+        );
+    }
+}
+
+#[cfg(test)]
+mod catalog_search_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn search_albums_upc_and_artists_retry_429_and_parse_candidates() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upc_calls = Arc::new(AtomicUsize::new(0));
+        let upc_calls_server = Arc::clone(&upc_calls);
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let upc_calls_req = Arc::clone(&upc_calls_server);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = raw
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+
+                    let (status_line, extra_headers, body) = if target.contains("type=album")
+                        && target.contains("upc%3A")
+                    {
+                        let attempt = upc_calls_req.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            (
+                                "HTTP/1.1 429 Too Many Requests",
+                                "Retry-After: 0\r\n",
+                                r#"{"error":{"status":429,"message":"Rate limited"}}"#.to_string(),
+                            )
+                        } else {
+                            // Simplified Spotify album payload omits external_ids.
+                            (
+                                "HTTP/1.1 200 OK",
+                                "",
+                                serde_json::json!({
+                                    "albums": {
+                                        "items": [{
+                                            "id": "sp-alb-upc",
+                                            "name": "Discovery (Deluxe Edition)",
+                                            "total_tracks": 14,
+                                            "artists": [{"id": "sp-art-1", "name": "Daft Punk"}]
+                                        }],
+                                        "total": 1,
+                                        "limit": 10,
+                                        "offset": 0,
+                                        "next": null
+                                    }
+                                })
+                                .to_string(),
+                            )
+                        }
+                    } else if target.contains("type=album") {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "",
+                            serde_json::json!({
+                                "albums": {
+                                    "items": [{
+                                        "id": "sp-alb-text",
+                                        "name": "Homework",
+                                        "total_tracks": 16,
+                                        "external_ids": {"upc": "0724384260927"},
+                                        "artists": [{"id": "sp-art-1", "name": "Daft Punk"}]
+                                    }],
+                                    "total": 1,
+                                    "limit": 10,
+                                    "offset": 0,
+                                    "next": null
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else if target.contains("type=artist") {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "",
+                            serde_json::json!({
+                                "artists": {
+                                    "items": [
+                                        {"id": "sp-art-1", "name": "Daft Punk"}
+                                    ],
+                                    "total": 1,
+                                    "limit": 10,
+                                    "offset": 0,
+                                    "next": null
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        ("HTTP/1.1 404 Not Found", "", "{}".to_string())
+                    };
+
+                    let response = format!(
+                        "{status_line}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let client =
+            SpotifyClient::new("test-token".to_string(), None, 9_999_999_999).with_api_base(base);
+
+        let by_upc = client
+            .search_albums_by_upc("072438-4960650", 10)
+            .await
+            .unwrap();
+        assert_eq!(upc_calls.load(Ordering::SeqCst), 2, "retried once on 429");
+        assert_eq!(
+            by_upc,
+            vec![SpotifyAlbumSearchResult {
+                id: "sp-alb-upc".to_string(),
+                title: "Discovery (Deluxe Edition)".to_string(),
+                artist: "Daft Punk".to_string(),
+                upc: Some("0724384960650".to_string()),
+                total_tracks: Some(14),
+            }]
+        );
+
+        let by_text = client
+            .search_albums("Daft Punk Homework", 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            by_text,
+            vec![SpotifyAlbumSearchResult {
+                id: "sp-alb-text".to_string(),
+                title: "Homework".to_string(),
+                artist: "Daft Punk".to_string(),
+                upc: Some("0724384260927".to_string()),
+                total_tracks: Some(16),
+            }]
+        );
+
+        let artists = client.search_artists("Daft Punk", 10).await.unwrap();
+        assert_eq!(
+            artists,
+            vec![SpotifyArtistSearchResult {
+                id: "sp-art-1".to_string(),
+                name: "Daft Punk".to_string(),
+            }]
         );
     }
 }

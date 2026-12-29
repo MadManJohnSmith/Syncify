@@ -14,12 +14,14 @@ import base from './vitest.config';
  * el recuento de tests UI del AGENTS.md (viven fuera de `ui/src`).
  */
 const baseConfig = base as Record<string, unknown>;
-const baseTest = (baseConfig.test ?? {}) as Record<string, unknown>;
+const baseTest = { ...((baseConfig.test ?? {}) as Record<string, unknown>) };
+delete baseTest.projects;
 
 export default defineConfig({
     ...baseConfig,
     test: {
         ...baseTest,
+        environment: 'jsdom',
         include: ['bench/**/*.spec.ts'],
         // El render de 30k filas en jsdom es lento por diseño; el límite solo
         // evita que una regresión cuelgue la corrida.

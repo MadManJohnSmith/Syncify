@@ -473,6 +473,7 @@
 
 <script setup lang="ts">
 import { QUALITY_TIERS } from '@/utils/downloadQuality'
+import { formatBytes } from '@/utils/downloadRow'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -484,6 +485,7 @@ import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSe
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import { formatActionError } from '@/composables/useActionError'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -775,16 +777,6 @@ function backendServiceNameOf(serviceId: string): string {
   return serviceId === 'apple' ? 'apple_music' : serviceId
 }
 
-/** Formats a byte count as a human-readable disk-space label. */
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return ''
-  const gb = bytes / (1024 ** 3)
-  if (gb >= 1) return `${gb >= 100 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`
-  const mb = bytes / (1024 ** 2)
-  if (mb >= 1) return `${Math.round(mb)} MB`
-  return `${Math.round(bytes)} B`
-}
-
 /**
  * Queries the real free disk space for the chosen download location via the
  * existing path-validation command. The metric is hidden when it cannot be
@@ -802,7 +794,13 @@ async function refreshAvailableSpace() {
       typeof (validation as { available_bytes?: unknown }).available_bytes === 'number' &&
       (validation as { available_bytes: number }).available_bytes > 0
     ) {
-      availableSpaceLabel.value = formatBytes((validation as { available_bytes: number }).available_bytes)
+      availableSpaceLabel.value = formatBytes((validation as { available_bytes: number }).available_bytes, {
+        empty: '',
+        units: ['B', 'MB', 'GB'],
+        decimals: { B: 0, MB: 0, GB: 1 },
+        trimTrailingZeros: true,
+        compactAbove: 100,
+      })
     }
   } catch {
     // Space unknown — keep the metric hidden rather than inventing a value
@@ -859,7 +857,7 @@ async function scanTypedFolder() {
     }
   } catch (err) {
     scanFailed.value = true
-    scanStatus.value = err instanceof Error ? err.message : String(err)
+    scanStatus.value = formatActionError(err)
   } finally {
     isScanning.value = false
   }
@@ -885,7 +883,7 @@ async function browseAndScanLocalFolder() {
     await scanFolder(selected)
   } catch (err) {
     scanFailed.value = true
-    scanStatus.value = err instanceof Error ? err.message : String(err)
+    scanStatus.value = formatActionError(err)
   } finally {
     isScanning.value = false
   }
@@ -910,7 +908,7 @@ async function importFromUrlInput() {
     importUrl.value = ''
   } catch (err) {
     urlImportFailed.value = true
-    urlImportStatus.value = err instanceof Error ? err.message : String(err)
+    urlImportStatus.value = formatActionError(err)
   } finally {
     isImportingUrl.value = false
   }
@@ -928,7 +926,7 @@ async function saveDownloadLocation(): Promise<string[]> {
     try {
       await saveSettingsBatch({ dl_download_path: path, download_dir: path })
     } catch (err) {
-      failures.push(`download location (${err instanceof Error ? err.message : String(err)})`)
+      failures.push(`download location (${formatActionError(err)})`)
     }
   }
   return failures
@@ -943,7 +941,7 @@ async function saveQuality(): Promise<string[]> {
     try {
       await downloadSettings.updateGlobalQuality(quality.maxQuality, quality.preferredFormat)
     } catch (err) {
-      failures.push(`quality (${err instanceof Error ? err.message : String(err)})`)
+      failures.push(`quality (${formatActionError(err)})`)
     }
   }
   return failures
@@ -978,7 +976,7 @@ async function saveImportOptions(): Promise<string[]> {
         await saveSetting(IMPORTS_SAVED_KEY, [...savedImportServices].join(','))
           .catch(err => console.warn('[OnboardingWizard] Could not note the saved import options:', err))
       } catch (err) {
-        failures.push(`import options for ${service.name} (${err instanceof Error ? err.message : String(err)})`)
+        failures.push(`import options for ${service.name} (${formatActionError(err)})`)
       }
     }
   }

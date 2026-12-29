@@ -141,7 +141,6 @@ pub struct SyncProgressEvent {
 }
 
 impl SyncProgressEvent {
-    #[allow(dead_code)] // Cubierta por `tests/account_credentials_ipc_hygiene_test.rs`, `tests/accounts_auth_status_test.rs`.
     pub fn new(
         service: impl Into<String>,
         account_id: Option<i64>,
@@ -396,6 +395,23 @@ pub struct LibraryTrack {
     pub file_bit_depth: Option<i64>,
     #[sqlx(default)]
     pub file_sample_rate: Option<i64>,
+}
+
+/// Lightweight track projection carrying only the fields consumed by `toPlayerTrack`
+/// for full-collection playback queues (playlists, favorites, artists).
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq, Eq)]
+pub struct QueueTrackRow {
+    pub id: i64,
+    pub title: String,
+    pub display_title: Option<String>,
+    pub artist_name: Option<String>,
+    pub artist_id: Option<i64>,
+    pub album_name: Option<String>,
+    pub album_id: Option<i64>,
+    pub cover_art_url: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub quality: Option<String>,
+    pub explicit: Option<bool>,
 }
 
 /// Paginated library response
@@ -966,7 +982,6 @@ pub enum DownloadPreflightStatus {
 }
 
 impl DownloadPreflightStatus {
-    #[allow(dead_code)] // Cubierta por `tests/batch_100_pilot_test.rs`, `tests/download_settings_canonical_test.rs`.
     pub fn is_eligible(&self) -> bool {
         matches!(
             self,

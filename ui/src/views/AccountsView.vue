@@ -1591,6 +1591,7 @@
 </template>
 
 <script lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { ref as sessionRef } from 'vue'
 
 export interface ActivityItem {
@@ -1933,7 +1934,7 @@ async function syncAccountNow(acct: any): Promise<void> {
         } catch (e) {
             delete liveRuns[acct.id]
             stopTickerIfIdle()
-            showToast(`${e instanceof Error ? e.message : String(e)}`, 'error')
+            showToast(`${formatActionError(e)}`, 'error')
         }
         return
     }
@@ -1977,7 +1978,7 @@ async function cancelAccountRun(acct: any): Promise<void> {
         await syncRunsApi.cancelSyncRun(live.runId)
         showToast('Cancel requested; the run stops at the next page boundary', 'info')
     } catch (e) {
-        showToast(`${e instanceof Error ? e.message : String(e)}`, 'error')
+        showToast(`${formatActionError(e)}`, 'error')
     }
 }
 
@@ -2013,7 +2014,7 @@ async function toggleRunCoverage(run: SyncRunRecord): Promise<void> {
         try {
             runCoverage[run.id] = await syncRunsApi.getSyncRunCoverage(run.id)
         } catch (e) {
-            showToast(`${e instanceof Error ? e.message : String(e)}`, 'error')
+            showToast(`${formatActionError(e)}`, 'error')
             return
         }
     }
@@ -2525,7 +2526,7 @@ async function syncAccountInScope(acct: any, scope: ManualSyncScope): Promise<vo
         await fetchData()
         await eventBus.emit('library-updated')
     } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
+        const msg = formatActionError(e)
         showToast(msg.includes('RequiresAuth') ? 'Authentication required for this account' : msg, 'error')
     } finally {
         delete scopedSyncs[acct.id]
@@ -2843,7 +2844,7 @@ async function resyncAccount(serviceId: string, accountId: number) {
     await fetchData()
     await importFromService(serviceId, accountId)
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = formatActionError(e)
     showToast(`Failed to reset ${serviceName} sync data: ${msg}`, 'error')
   }
 }
@@ -2877,7 +2878,7 @@ async function saveAccountRename(accountId: number) {
     await fetchData()
     showToast('Account name updated', 'success')
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = formatActionError(e)
     showToast(`Failed to rename account: ${msg}`, 'error')
   }
 }
@@ -2998,7 +2999,7 @@ async function importQobuzPurchases() {
     const res = await accountsApi.importQobuzPurchases()
     showToast(`Qobuz purchases: ${res.imported} imported, ${res.skipped} processed${res.errors.length ? `, ${res.errors.length} errors` : ''}`, res.errors.length ? 'info' : 'success')
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = formatActionError(e)
     showToast(msg.includes('RequiresAuth') ? 'Qobuz authentication required' : msg, 'error')
   } finally {
     syncingServices['qobuz'] = false
@@ -3297,7 +3298,7 @@ async function loadLibraryPaths() {
     const roots = await libraryRootsApi.listLibraryRoots(configuredPath || null)
     libraryPaths.value = Array.isArray(roots) ? roots.map(toLibraryPath) : []
   } catch (e) {
-    toast.error('Could not load the library folders', redactSecrets(e instanceof Error ? e.message : String(e)))
+    toast.error('Could not load the library folders', redactSecrets(formatActionError(e)))
   }
 }
 
@@ -3306,7 +3307,7 @@ async function rememberLibraryPath(path: string) {
     await libraryRootsApi.addLibraryRoot(path)
     await loadLibraryPaths()
   } catch (e) {
-    toast.error('Could not save the library folder', redactSecrets(e instanceof Error ? e.message : String(e)))
+    toast.error('Could not save the library folder', redactSecrets(formatActionError(e)))
   }
 }
 
@@ -3373,7 +3374,7 @@ async function loadServicePreferences(serviceId: string) {
     servicePreferencesData.library_history = prefs.library_history
     servicePreferencesData.include_appearances = prefs.include_appearances
   } catch (e) {
-    preferencesLoadError.value = redactSecrets(e instanceof Error ? e.message : String(e))
+    preferencesLoadError.value = redactSecrets(formatActionError(e))
   } finally {
     loadingServicePreferences.value = false
   }
@@ -3561,7 +3562,7 @@ async function removePath(pathEntry: LibraryPathEntry) {
     await loadLibraryPaths()
     showToast('Library path removed', 'info')
   } catch (e) {
-    toast.error('Could not remove the library folder', redactSecrets(e instanceof Error ? e.message : String(e)))
+    toast.error('Could not remove the library folder', redactSecrets(formatActionError(e)))
   }
 }
 
@@ -3613,7 +3614,7 @@ async function syncAllServices(): Promise<void> {
     }
     await fetchData()
   } catch (e) {
-    toast.error('Sync all failed', redactSecrets(e instanceof Error ? e.message : String(e)))
+    toast.error('Sync all failed', redactSecrets(formatActionError(e)))
   } finally {
     syncingAllServices.value = false
   }

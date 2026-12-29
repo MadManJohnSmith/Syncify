@@ -283,6 +283,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { ref, watch, onMounted, computed } from 'vue'
 import { debugDeezerCookieProbe } from '@/api/accounts'
 import { deleteDecisionHistory } from '@/api/librarySignals'
@@ -406,7 +407,7 @@ async function deleteDecisions() {
     await deleteDecisionHistory()
     toast.success('History deleted')
   } catch (cause) {
-    toast.error(cause instanceof Error ? cause.message : String(cause))
+    toast.error(formatActionError(cause))
   }
 }
 </script>

@@ -28,7 +28,7 @@
               <p class="font-semibold text-ink">Confirm this large download</p>
               <p class="text-xs text-ink-2 mt-1">
                 This job requests {{ confirmation.estimate.total.toLocaleString() }} tracks
-                (~{{ formatSizeMb(confirmation.estimate.estimatedSizeMb) }}). Confirm to create it.
+                (~{{ formatSizeMb(confirmation.estimate.estimatedSizeMb, { gbDecimals: 2 }) }}). Confirm to create it.
               </p>
             </div>
           </div>
@@ -273,11 +273,13 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ICONS } from '@/design/icons'
+import { formatSizeMb } from '@/utils/downloadRow'
 import { computed, ref, watch } from 'vue'
 import { syncFavorites } from '../api/library'
 import {
@@ -423,12 +425,6 @@ function accountLabel(account: Account): string {
   return `${identity} (${service})`
 }
 
-function formatSizeMb(sizeMb: number): string {
-  if (!sizeMb || sizeMb <= 0) return '0 MB'
-  if (sizeMb >= 1024) return `${(sizeMb / 1024).toFixed(2)} GB`
-  return `${Math.round(sizeMb)} MB`
-}
-
 function resetForm() {
   const service = (props.initialService ?? '').toLowerCase()
   selectedService.value = sourceOptions.some(o => o.value === service) ? service : 'all'
@@ -500,14 +496,14 @@ async function syncFavoritesIfRequested(serviceParam: string | undefined, typePa
       try {
         await syncFavorites(serviceParam, favType)
       } catch (syncError) {
-        failed.push(`${serviceParam}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
+        failed.push(`${serviceParam}: ${formatActionError(syncError)}`)
       }
     }
     for (const account of targets) {
       try {
         await syncFavorites(account.service_name, favType, account.id)
       } catch (syncError) {
-        failed.push(`${account.service_name}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
+        failed.push(`${account.service_name}: ${formatActionError(syncError)}`)
       }
     }
     if (failed.length > 0) {
@@ -529,7 +525,7 @@ function startJob(request: DownloadJobRequest, estimate: DownloadJobEstimate) {
       const result: DownloadJobCreated = {
         job_id: created.jobId,
         total: estimate.total,
-        message: `Download job #${created.jobId} created with ${estimate.total.toLocaleString()} candidate tracks (~${formatSizeMb(estimate.estimatedSizeMb)}).`,
+        message: `Download job #${created.jobId} created with ${estimate.total.toLocaleString()} candidate tracks (~${formatSizeMb(estimate.estimatedSizeMb, { gbDecimals: 2 })}).`,
       }
       emit('enqueued', result)
       toast.success('Download job created', result.message)

@@ -865,8 +865,6 @@ fn skipped_track_reason<'a>(
 /// Metadata needed to create a download request
 #[derive(Debug, FromRow)]
 struct TrackMeta {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     title: Option<String>,
     isrc: Option<String>,
     duration_ms: Option<i64>,
@@ -876,8 +874,6 @@ struct TrackMeta {
     album_name: Option<String>,
     release_date: Option<String>,
     spotify_id: Option<String>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     artist_name: Option<String>,
     album_artist: Option<String>,
     musicbrainz_id: Option<String>,
@@ -4917,32 +4913,15 @@ impl DownloadWorker {
             if !matches!(claimed, Ok(ref result) if result.rows_affected() == 1) {
                 return;
             }
-            // The analyzer performs synchronous DSP after asynchronous ffmpeg decoding.
-            // Keep that computation off Tokio's core executor threads.
-            let analysis_db = db.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                tokio::runtime::Handle::current().block_on(
-                    crate::services::tempo_analyzer::TempoAnalyzer::analyze_and_retag_track(
-                        &analysis_db,
-                        track_id,
-                        0.35,
-                        false,
-                    ),
-                )
-            })
+            let result = crate::services::tempo_analyzer::TempoAnalyzer::analyze_and_retag_track(
+                &db, track_id, 0.35, false,
+            )
             .await;
             let (state, message) = match result {
-                Ok(Ok(_)) => ("complete", None),
-                Ok(Err(error)) => {
+                Ok(_) => ("complete", None),
+                Err(error) => {
                     tracing::warn!(queue_id, %error, "BPM analysis failed after download completed");
                     ("failed", Some("BPM analysis failed; retry on next startup"))
-                }
-                Err(error) => {
-                    tracing::warn!(queue_id, %error, "BPM analysis task stopped");
-                    (
-                        "failed",
-                        Some("BPM analysis interrupted; retry on next startup"),
-                    )
                 }
             };
             // Publish the queue detail before the terminal state: readers that observe

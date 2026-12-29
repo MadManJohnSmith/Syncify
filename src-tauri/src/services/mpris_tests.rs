@@ -5,7 +5,7 @@
 //! `Snapshot` que decide `PropertiesChanged` y los metadatos que se resuelven
 //! desde la biblioteca. Las acciones de transporte se prueban en
 //! `player_control_tests.rs` con el motor simulado.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "windows"))]
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -237,5 +237,83 @@ fn can_go_next_coincide_con_lo_que_haria_un_next_manual() {
     assert!(
         queue_has_next(&queue(0, "all")),
         "repeat all reconstruye el ciclo"
+    );
+}
+
+// ── Windows SMTC / souvlaki: mapeo de eventos multimedia a BackendAction ──
+
+use super::{map_media_command, MediaCommand, SeekDir, DEFAULT_SEEK_STEP_US};
+use crate::services::player_control::BackendAction;
+
+#[test]
+fn media_command_mapea_acciones_de_transporte_basicas() {
+    assert_eq!(
+        map_media_command(MediaCommand::Play, None),
+        Some(BackendAction::Play)
+    );
+    assert_eq!(
+        map_media_command(MediaCommand::Pause, None),
+        Some(BackendAction::Pause)
+    );
+    assert_eq!(
+        map_media_command(MediaCommand::Toggle, None),
+        Some(BackendAction::PlayPause)
+    );
+    assert_eq!(
+        map_media_command(MediaCommand::Stop, None),
+        Some(BackendAction::Stop)
+    );
+    assert_eq!(
+        map_media_command(MediaCommand::Next, None),
+        Some(BackendAction::Next)
+    );
+    assert_eq!(
+        map_media_command(MediaCommand::Previous, None),
+        Some(BackendAction::Previous)
+    );
+}
+
+#[test]
+fn media_command_mapea_seek_relativo() {
+    assert_eq!(
+        map_media_command(MediaCommand::Seek(SeekDir::Forward), Some(42)),
+        Some(BackendAction::SeekByMicros(DEFAULT_SEEK_STEP_US))
+    );
+    assert_eq!(
+        map_media_command(MediaCommand::Seek(SeekDir::Backward), Some(42)),
+        Some(BackendAction::SeekByMicros(-DEFAULT_SEEK_STEP_US))
+    );
+    assert_eq!(
+        map_media_command(
+            MediaCommand::SeekBy(SeekDir::Forward, Duration::from_secs(15)),
+            Some(42),
+        ),
+        Some(BackendAction::SeekByMicros(15_000_000))
+    );
+    assert_eq!(
+        map_media_command(
+            MediaCommand::SeekBy(SeekDir::Backward, Duration::from_millis(2500)),
+            Some(42),
+        ),
+        Some(BackendAction::SeekByMicros(-2_500_000))
+    );
+}
+
+#[test]
+fn media_command_set_position_requiere_pista_cargada() {
+    assert_eq!(
+        map_media_command(MediaCommand::SetPosition(Duration::from_secs(30)), None),
+        None,
+        "sin pista cargada SetPosition se ignora"
+    );
+    assert_eq!(
+        map_media_command(
+            MediaCommand::SetPosition(Duration::from_millis(12_345)),
+            Some(99),
+        ),
+        Some(BackendAction::SetPositionMicros {
+            track_id: 99,
+            position_us: 12_345_000,
+        })
     );
 }

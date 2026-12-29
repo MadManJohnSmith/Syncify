@@ -5,12 +5,14 @@
  * work, guards against duplicate active runs, emits immediate toast feedback,
  * and wires cancellation controls for batch favorites and batch lyrics runs.
  */
-import { getFavoriteTracks, getLibrary, exportLibrary } from '@/api/library'
+import { formatActionError } from './useActionError'
+import { getFavoriteTrackIds, exportLibrary } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { syncService } from '@/api/accounts'
 import {
   batchFetchLyricsWithProgress,
   cancelBatchFetchLyrics,
+  getMissingLyricsTrackIds,
   newBatchRunId,
 } from '@/api/lyrics'
 import {
@@ -22,9 +24,6 @@ import {
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useToast } from '@/composables/useToast'
 
-const FAVORITES_PAGE_SIZE = 200
-const LIBRARY_PAGE_SIZE = 200
-
 export const PALETTE_TASK_IDS = {
   downloadFavorites: 'batch-download-favorites',
   fetchLyrics: 'lyrics-batch-all',
@@ -32,7 +31,7 @@ export const PALETTE_TASK_IDS = {
 } as const
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+  return formatActionError(err)
 }
 
 export function usePaletteCommandRunner() {
@@ -124,38 +123,18 @@ export function usePaletteCommandRunner() {
     toast.info('Collecting favorites to download...', 'You can cancel from Background Processes.')
 
     try {
-      const ids: number[] = []
-      let offset = 0
+      if (controller.signal.aborted) {
+        globalTasks.completeTask(taskId, false, 'Cancelled')
+        toast.info('Favorites download cancelled', 'Stopped before queueing downloads.')
+        return false
+      }
 
-      for (;;) {
-        if (controller.signal.aborted) {
-          globalTasks.completeTask(taskId, false, 'Cancelled')
-          toast.info('Favorites download cancelled', 'Stopped before queueing downloads.')
-          return false
-        }
+      const ids = await getFavoriteTrackIds()
 
-        const page = await getFavoriteTracks(offset, FAVORITES_PAGE_SIZE)
-
-        if (controller.signal.aborted) {
-          globalTasks.completeTask(taskId, false, 'Cancelled')
-          toast.info('Favorites download cancelled', 'Stopped before queueing downloads.')
-          return false
-        }
-
-        ids.push(...page.tracks.map(t => t.id))
-        const collected = ids.length
-        const total = page.total > 0 ? page.total : collected
-        const progress = total > 0 ? Math.min(95, Math.round((collected / total) * 95)) : 0
-        globalTasks.updateTaskProgress(
-          taskId,
-          progress,
-          collected,
-          total,
-          `Collected ${collected} of ${total} favorite tracks`,
-        )
-
-        if (!page.has_more || page.tracks.length === 0) break
-        offset += page.tracks.length
+      if (controller.signal.aborted) {
+        globalTasks.completeTask(taskId, false, 'Cancelled')
+        toast.info('Favorites download cancelled', 'Stopped before queueing downloads.')
+        return false
       }
 
       const uniqueIds = [...new Set(ids)]
@@ -231,32 +210,18 @@ export function usePaletteCommandRunner() {
     toast.info('Fetching lyrics for library tracks...', 'Progress and Cancel are in Background Processes.')
 
     try {
-      const targetIds: number[] = []
-      let offset = 0
+      if (controller.signal.aborted) {
+        globalTasks.completeTask(taskId, false, 'Cancelled')
+        toast.info('Lyrics fetch cancelled', 'Stopped before fetching lyrics.')
+        return false
+      }
 
-      for (;;) {
-        if (controller.signal.aborted) {
-          globalTasks.completeTask(taskId, false, 'Cancelled')
-          toast.info('Lyrics fetch cancelled', 'Stopped before fetching lyrics.')
-          return false
-        }
+      const targetIds = await getMissingLyricsTrackIds()
 
-        const page = await getLibrary(offset, LIBRARY_PAGE_SIZE)
-
-        if (controller.signal.aborted) {
-          globalTasks.completeTask(taskId, false, 'Cancelled')
-          toast.info('Lyrics fetch cancelled', 'Stopped before fetching lyrics.')
-          return false
-        }
-
-        for (const track of page.tracks) {
-          if (!track.lyrics_type || track.lyrics_type === 'none') {
-            targetIds.push(track.id)
-          }
-        }
-
-        if (!page.has_more || page.tracks.length === 0) break
-        offset += page.tracks.length
+      if (controller.signal.aborted) {
+        globalTasks.completeTask(taskId, false, 'Cancelled')
+        toast.info('Lyrics fetch cancelled', 'Stopped before fetching lyrics.')
+        return false
       }
 
       const uniqueIds = [...new Set(targetIds)]

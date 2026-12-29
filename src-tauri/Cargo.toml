@@ -19,50 +19,62 @@ path = "tests/batch_50_audit_test.rs"
 [[test]]
 name = "accounts"
 path = "tests/suites/accounts.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "app"
 path = "tests/suites/app.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "downloads"
 path = "tests/suites/downloads.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "library"
 path = "tests/suites/library.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "live"
 path = "tests/suites/live.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "lyrics_player"
 path = "tests/suites/lyrics_player.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "metadata"
 path = "tests/suites/metadata.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "migrations"
 path = "tests/suites/migrations.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "playlists"
 path = "tests/suites/playlists.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "queue"
 path = "tests/suites/queue.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "security"
 path = "tests/suites/security.rs"
+required-features = ["test-helpers"]
 
 [[test]]
 name = "sync"
 path = "tests/suites/sync.rs"
+required-features = ["test-helpers"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -166,6 +178,8 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["crypto-rust", "windows-native"] }
+# SMTC y teclas multimedia nativas en Windows (equivalente a zbus/MPRIS en Linux).
+souvlaki = { version = "0.9", default-features = false }
 
 
 
@@ -183,6 +197,10 @@ custom-protocol = ["tauri/custom-protocol"]
 # Puente de automatización para pruebas de extremo a extremo (src/e2e_bridge.rs).
 # Solo para builds de prueba: tools/e2e/ lo compila aparte y release nunca lo activa.
 e2e = ["webkit2gtk/v2_40", "dep:cairo-rs"]
+# Helpers, constructores de inyección y adaptadores falsos usados solo por
+# `src-tauri/tests/`. Desactivada por defecto para que los builds de producción
+# y release no compilen código solo de pruebas.
+test-helpers = []
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"

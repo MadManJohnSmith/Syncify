@@ -51,6 +51,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import BaseSelect from './BaseSelect.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -99,7 +100,7 @@ async function refresh() {
 }
 
 function fail(title: string, error: unknown) {
-  failure.value = { title, message: error instanceof Error ? error.message : String(error) }
+  failure.value = { title, message: formatActionError(error) }
 }
 
 function confirmDeletion(title: string, files: number, bytes: number) {

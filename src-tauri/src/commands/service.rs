@@ -3592,7 +3592,6 @@ pub async fn import_service(
 }
 
 /// Perform unified synchronization for a service using real auth checks and granular preferences (delegates to perform_sync_service_with_emitter)
-#[allow(dead_code)] // Cubierta por `tests/import_preferences_sync_test.rs` y `tests/sync_progress_events_test.rs`.
 pub async fn perform_sync_service(
     db: &sqlx::SqlitePool,
     service_name: &str,
@@ -4513,10 +4512,6 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
     // synchronization adapter so the two can never drift.
     const DEEZER_PAGE: i32 = crate::sync::deezer_source::DEEZER_PAGE_SIZE as i32;
 
-    let persist_deezer_track = |engine_track: crate::services::enrichment::SyncTrackInput| {
-        enrich_persist_with_locked_retry(&enrichment_engine, db, engine_track)
-    };
-
     // Phase 1: Favorite Tracks
     if prefs.favorite_tracks {
         arm.enter_phase(Some("favorites"));
@@ -4558,6 +4553,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
             if tracks.is_empty() {
                 break;
             }
+            let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
             for track in &tracks {
                 arm.favorite_tracks_total += 1;
                 arm.favorites_seen += 1;
@@ -4593,12 +4589,16 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                     query_musicbrainz: false,
                     ..Default::default()
                 };
-                // S189-F2-6: canonical bookkeeping identical to the
-                // qobuz/tidal/spotify arms.
-                let t_enrich = std::time::Instant::now();
-                match persist_deezer_track(sync_input).await {
+                track_batch.push(sync_input, track.id.clone());
+            }
+            // S189-F2-6: canonical bookkeeping identical to the
+            // qobuz/tidal/spotify arms.
+            let t_enrich = std::time::Instant::now();
+            let (flushed, _) = track_batch.flush(&enrichment_engine, db).await;
+            arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+            for item in flushed {
+                match item.result {
                     Ok(res) => {
-                        arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                         arm.tracks_processed += 1;
                         if res.is_new_global_track {
                             arm.tracks_new_global += 1;
@@ -4621,7 +4621,9 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                         arm.availability_checked += 1;
                         arm.record_metadata(res.completeness);
                     }
-                    Err(e) => arm.errors.push(format!("Deezer track {}: {}", track.id, e)),
+                    Err(e) => arm
+                        .errors
+                        .push(format!("Deezer track {}: {}", item.context, e)),
                 }
             }
             match crate::services::import_pagination::next_offset(
@@ -4708,6 +4710,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                     }
                 };
                 arm.album_expansion_metrics.album_detail_success += 1;
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 for track in &album_tracks {
                     let sync_input = crate::services::enrichment::SyncTrackInput {
                         origin_meta: crate::services::enrichment::OriginTrackMetadata {
@@ -4747,11 +4750,15 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                         query_musicbrainz: false,
                         ..Default::default()
                     };
-                    // S189-F2-6: canonical bookkeeping (album-expansion shape).
-                    let t_enrich = std::time::Instant::now();
-                    match persist_deezer_track(sync_input).await {
+                    track_batch.push(sync_input, track.id.clone());
+                }
+                // S189-F2-6: canonical bookkeeping (album-expansion shape).
+                let t_enrich = std::time::Instant::now();
+                let (flushed, _) = track_batch.flush(&enrichment_engine, db).await;
+                arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                for item in flushed {
+                    match item.result {
                         Ok(res) => {
-                            arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                             arm.tracks_processed += 1;
                             if res.is_new_global_track {
                                 arm.tracks_new_global += 1;
@@ -4775,7 +4782,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                         }
                         Err(e) => arm
                             .errors
-                            .push(format!("Deezer album track {}: {}", track.id, e)),
+                            .push(format!("Deezer album track {}: {}", item.context, e)),
                     }
                 }
                 arm.favorite_albums_total += 1;
@@ -4889,6 +4896,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
             arm.imported_tracks_total,
             arm.favorite_tracks_total,
         ));
+        let mut track_memo = crate::sync::batch::RunTrackMemo::new();
         let mut playlist_offset: i32 = 0;
         let mut reported_playlists: Option<i64> = None;
         loop {
@@ -4974,6 +4982,8 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                         crate::services::playlist_canonical::read_playlist_track_ids(db, p_id)
                             .await?;
                     let mut provider_track_ids: Vec<i64> = Vec::new();
+                    let mut memberships =
+                        crate::sync::batch::PlaylistMembershipBatch::new(account_id, p_id);
                     loop {
                         let t_exp = std::time::Instant::now();
                         let (tracks, page_total) = match client
@@ -5003,6 +5013,8 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                                 playlist_total.map_or(page_total, |known| known.max(page_total)),
                             );
                         }
+                        let mut track_batch =
+                            crate::sync::batch::SyncTrackBatch::<(i64, String)>::new();
                         for (idx, track) in tracks.iter().enumerate() {
                             let pos = track_offset as usize + idx;
                             arm.tracks_expanded += 1;
@@ -5037,40 +5049,19 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                                 query_musicbrainz: false,
                                 ..Default::default()
                             };
-                            // S189-F2-6: canonical bookkeeping.
-                            let t_enrich = std::time::Instant::now();
-                            if let Ok(res) = persist_deezer_track(sync_input).await {
-                                let t_pl_track = std::time::Instant::now();
-                                let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query(
-                                    "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
-                                )
-                                .bind(p_id)
-                                .bind(res.track_id)
-                                .bind(pos as i32 + 1)
-                                .execute(db)).await;
+                            track_batch.push(sync_input, (pos as i64 + 1, track.id.clone()));
+                        }
+                        // S189-F2-6: canonical bookkeeping.
+                        let t_enrich = std::time::Instant::now();
+                        let (flushed, _) = track_batch
+                            .flush_with_memo(&enrichment_engine, db, &mut track_memo)
+                            .await;
+                        arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                        for item in flushed {
+                            let (position, provider_item) = item.context;
+                            if let Ok(res) = item.result {
+                                memberships.push(res.track_id, position, Some(provider_item), None);
                                 provider_track_ids.push(res.track_id);
-                                arm.persistence_ms += t_pl_track.elapsed().as_millis() as u64;
-                                arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
-                                // L00 (#97): pertenencia de la colección
-                                // playlist con su id local y el ítem del
-                                // proveedor (la API pública de Deezer no
-                                // trae added_at).
-                                let _ = crate::db::write_or_log(
-                                    "perform_sync_service_with_emitter_inner",
-                                    crate::services::library_membership::record_membership(
-                                        db,
-                                        &crate::services::library_membership::MembershipWrite {
-                                            account_id,
-                                            track_id: res.track_id,
-                                            collection:
-                                                crate::services::library_membership::MembershipCollection::Playlist,
-                                            collection_id: Some(p_id),
-                                            provider_item: Some(track.id.clone()),
-                                            added_at: None,
-                                        },
-                                    ),
-                                )
-                                .await;
                                 arm.tracks_processed += 1;
                                 if res.is_new_global_track {
                                     arm.tracks_new_global += 1;
@@ -5103,6 +5094,19 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                             None => break,
                         }
                     }
+                    let t_pl_tracks = std::time::Instant::now();
+                    if let Err(e) = memberships.flush(db).await {
+                        tracing::warn!(
+                            "Deezer playlist '{}': membership batch write failed: {}",
+                            pl.title,
+                            e
+                        );
+                        arm.errors.push(format!(
+                            "Deezer playlist '{}' memberships not written: {}",
+                            pl.title, e
+                        ));
+                    }
+                    arm.persistence_ms += t_pl_tracks.elapsed().as_millis() as u64;
                     // TASK-79: Recompact positions sequentially 1..N and reconcile track_count
                     let _ =
                         crate::commands::playlists::recompact_playlist_positions(db, p_id).await;
@@ -5206,6 +5210,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                     if page.items.is_empty() {
                         break;
                     }
+                    let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                     for item in &page.items {
                         let track = &item.track;
                         let artist_name = track
@@ -5268,13 +5273,15 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                             album_is_favorite: false,
                             album_provider_track_id: None,
                         };
+                        track_batch.push(sync_input, track.id.clone());
+                    }
 
-                        let t_enrich = std::time::Instant::now();
-                        match enrich_persist_with_locked_retry(&enrichment_engine, db, sync_input)
-                            .await
-                        {
+                    let t_enrich = std::time::Instant::now();
+                    let (flushed, _) = track_batch.flush(&enrichment_engine, db).await;
+                    arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                    for item in flushed {
+                        match item.result {
                             Ok(res) => {
-                                arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                 arm.tracks_processed += 1;
                                 if res.is_new_global_track {
                                     arm.tracks_new_global += 1;
@@ -5299,8 +5306,10 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 arm.record_metadata(res.completeness);
                             }
                             Err(e) => {
-                                arm.errors
-                                    .push(format!("Spotify track error for {}: {}", track.id, e));
+                                arm.errors.push(format!(
+                                    "Spotify track error for {}: {}",
+                                    item.context, e
+                                ));
                             }
                         }
 
@@ -5430,6 +5439,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
                         if let Ok(tracks_page) = tracks_res {
                             arm.entity_expansion_ms += t_exp.elapsed().as_millis() as u64;
+                            let mut track_batch = crate::sync::batch::SyncTrackBatch::<()>::new();
                             for track in &tracks_page.items {
                                 arm.tracks_expanded += 1;
                                 let artist_name = track
@@ -5477,19 +5487,17 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                     album_is_favorite: false,
                                     album_provider_track_id: None,
                                 };
+                                track_batch.push(sync_input, ());
+                            }
 
-                                let t_enrich = std::time::Instant::now();
-                                if let Ok(res) = enrich_persist_with_locked_retry(
-                                    &enrichment_engine,
-                                    db,
-                                    sync_input,
-                                )
-                                .await
-                                {
+                            let t_enrich = std::time::Instant::now();
+                            let (flushed, _) = track_batch.flush(&enrichment_engine, db).await;
+                            arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                            for item in flushed {
+                                if let Ok(res) = item.result {
                                     if let Some(id) = res.album_id {
                                         favorited_album_ids.insert(id);
                                     }
-                                    arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                     arm.tracks_processed += 1;
                                     if res.is_new_global_track {
                                         arm.tracks_new_global += 1;
@@ -5551,6 +5559,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
             arm.imported_tracks_total,
             arm.favorite_tracks_total,
         ));
+        let mut track_memo = crate::sync::batch::RunTrackMemo::new();
         let mut offset = 0;
         let limit = 50;
         loop {
@@ -5647,6 +5656,8 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 )
                                 .await?;
                             let mut provider_track_ids: Vec<i64> = Vec::new();
+                            let mut memberships =
+                                crate::sync::batch::PlaylistMembershipBatch::new(account_id, p_id);
                             loop {
                                 let t_exp = std::time::Instant::now();
                                 let tracks_page = match client
@@ -5673,6 +5684,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 }
                                 playlist_provider_total =
                                     playlist_provider_total.max(tracks_page.total.max(0) as i64);
+                                let mut track_batch = crate::sync::batch::SyncTrackBatch::<(
+                                    i64,
+                                    String,
+                                    Option<String>,
+                                )>::new();
                                 for (idx, item) in tracks_page.items.iter().enumerate() {
                                     let pos = track_offset as usize + idx;
                                     if let Some(ref track) = item.track {
@@ -5745,71 +5761,53 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                             album_is_favorite: false,
                                             album_provider_track_id: None,
                                         };
-
-                                        let t_enrich = std::time::Instant::now();
-                                        if let Ok(res) = enrich_persist_with_locked_retry(
-                                            &enrichment_engine,
-                                            db,
+                                        track_batch.push(
                                             sync_input,
-                                        )
-                                        .await
-                                        {
-                                            arm.enrichment_ms +=
-                                                t_enrich.elapsed().as_millis() as u64;
-                                            let t_pl_track = std::time::Instant::now();
-                                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query(
-                                                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)"
-                                            )
-                                            .bind(p_id)
-                                            .bind(res.track_id)
-                                            .bind(pos as i32 + 1)
-                                            .execute(db)).await;
-                                            provider_track_ids.push(res.track_id);
-                                            arm.persistence_ms +=
-                                                t_pl_track.elapsed().as_millis() as u64;
-                                            // L00 (#97): pertenencia de la
-                                            // colección playlist con su id
-                                            // local, el ítem del proveedor y
-                                            // el added_at crudo de Spotify.
-                                            let _ = crate::db::write_or_log(
-                                                "perform_sync_service_with_emitter_inner",
-                                                crate::services::library_membership::record_membership(
-                                                    db,
-                                                    &crate::services::library_membership::MembershipWrite {
-                                                        account_id,
-                                                        track_id: res.track_id,
-                                                        collection:
-                                                            crate::services::library_membership::MembershipCollection::Playlist,
-                                                        collection_id: Some(p_id),
-                                                        provider_item: Some(track.id.clone()),
-                                                        added_at: item.added_at.clone(),
-                                                    },
-                                                ),
-                                            )
-                                            .await;
-                                            arm.tracks_processed += 1;
+                                            (
+                                                pos as i64 + 1,
+                                                track.id.clone(),
+                                                item.added_at.clone(),
+                                            ),
+                                        );
+                                    }
+                                }
+                                let t_enrich = std::time::Instant::now();
+                                let (flushed, _) = track_batch
+                                    .flush_with_memo(&enrichment_engine, db, &mut track_memo)
+                                    .await;
+                                arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                                for item in flushed {
+                                    let (position, provider_item, added_at) = item.context;
+                                    if let Ok(res) = item.result {
+                                        memberships.push(
+                                            res.track_id,
+                                            position,
+                                            Some(provider_item),
+                                            added_at,
+                                        );
+                                        provider_track_ids.push(res.track_id);
+                                        arm.tracks_processed += 1;
 
-                                            if res.is_new_global_track {
-                                                arm.tracks_new_global += 1;
-                                            }
-                                            if res.is_new_source_for_service {
-                                                arm.sources_new_for_service += 1;
-                                            }
-                                            if res.is_new_library_entry_for_account {
-                                                arm.library_entries_new_for_account += 1;
-                                            }
-                                            if res.is_already_present {
-                                                arm.tracks_already_present += 1;
-                                            }
-                                            if res.is_new_import {
-                                                arm.tracks_changed_unique += 1;
-                                                arm.imported_tracks_total += 1;
-                                            } else {
-                                                arm.skipped_tracks_total += 1;
-                                            }
-                                            arm.availability_checked += 1;
-                                            arm.record_metadata(res.completeness);
+                                        if res.is_new_global_track {
+                                            arm.tracks_new_global += 1;
                                         }
+                                        if res.is_new_source_for_service {
+                                            arm.sources_new_for_service += 1;
+                                        }
+                                        if res.is_new_library_entry_for_account {
+                                            arm.library_entries_new_for_account += 1;
+                                        }
+                                        if res.is_already_present {
+                                            arm.tracks_already_present += 1;
+                                        }
+                                        if res.is_new_import {
+                                            arm.tracks_changed_unique += 1;
+                                            arm.imported_tracks_total += 1;
+                                        } else {
+                                            arm.skipped_tracks_total += 1;
+                                        }
+                                        arm.availability_checked += 1;
+                                        arm.record_metadata(res.completeness);
                                     }
                                 }
                                 // S198: advance by the REAL page length; stop at
@@ -5824,6 +5822,19 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                     None => break,
                                 }
                             }
+                            let t_pl_tracks = std::time::Instant::now();
+                            if let Err(e) = memberships.flush(db).await {
+                                tracing::warn!(
+                                    "Spotify playlist '{}': membership batch write failed: {}",
+                                    pl.name,
+                                    e
+                                );
+                                arm.errors.push(format!(
+                                    "Spotify playlist '{}' memberships not written: {}",
+                                    pl.name, e
+                                ));
+                            }
+                            arm.persistence_ms += t_pl_tracks.elapsed().as_millis() as u64;
                             // TASK-79: Recompact positions sequentially 1..N and reconcile track_count
                             let _ =
                                 crate::commands::playlists::recompact_playlist_positions(db, p_id)
@@ -5932,6 +5943,8 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
                             if let Ok(tracks_page) = client.get_album_tracks(&album.id, 0, 50).await
                             {
+                                let mut track_batch =
+                                    crate::sync::batch::SyncTrackBatch::<()>::new();
                                 for track in &tracks_page.items {
                                     let track_artist = track
                                         .artists
@@ -5988,13 +6001,9 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                         // Spotify track id is not a release id.
                                         album_provider_track_id: None,
                                     };
-                                    let _ = enrich_persist_with_locked_retry(
-                                        &enrichment_engine,
-                                        db,
-                                        sync_input,
-                                    )
-                                    .await;
+                                    track_batch.push(sync_input, ());
                                 }
+                                let _ = track_batch.flush(&enrichment_engine, db).await;
                             }
                         }
                     }
@@ -6231,6 +6240,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                     if page.items.is_empty() {
                         break;
                     }
+                    let mut track_batch = crate::sync::batch::SyncTrackBatch::<i64>::new();
                     for item in &page.items {
                         if !favorite_item_ids.insert(item.item.id) {
                             favorite_items_duplicated += 1;
@@ -6297,12 +6307,14 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             album_provider_track_id: None,
                         };
 
-                        let t_enrich = std::time::Instant::now();
-                        match enrich_persist_with_locked_retry(&enrichment_engine, db, sync_input)
-                            .await
-                        {
+                        track_batch.push(sync_input, track.id);
+                    }
+                    let t_enrich = std::time::Instant::now();
+                    let (flushed, _) = track_batch.flush(&enrichment_engine, db).await;
+                    arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                    for entry in flushed {
+                        match entry.result {
                             Ok(res) => {
-                                arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                 arm.tracks_processed += 1;
                                 if res.is_new_global_track {
                                     arm.tracks_new_global += 1;
@@ -6329,7 +6341,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             Err(e) => {
                                 arm.errors.push(format!(
                                     "Tidal favorite track error for {}: {}",
-                                    track.id, e
+                                    entry.context, e
                                 ));
                             }
                         }
@@ -6607,6 +6619,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         // Clear previous unavailable record if any
                                         let _ = crate::services::tidal::clear_album_availability(db, tidal_service_id, &album_tidal_id_str).await;
 
+                                        let mut track_batch = crate::sync::batch::SyncTrackBatch::<i64>::new();
                                         for track_item in &res.tracks {
                                             arm.tracks_expanded += 1;
                                             let track = track_item.track();
@@ -6658,10 +6671,14 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                 album_provider_track_id: None,
                                             };
 
-                                            let t_enrich = std::time::Instant::now();
-                                            match enrich_persist_with_locked_retry(&enrichment_engine, db, sync_input).await {
+                                            track_batch.push(sync_input, track.id);
+                                        }
+                                        let t_enrich = std::time::Instant::now();
+                                        let (flushed, _) = track_batch.flush(&enrichment_engine, db).await;
+                                        arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                                        for entry in flushed {
+                                            match entry.result {
                                                 Ok(res) => {
-                                                    arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                                     arm.tracks_processed += 1;
                                                     if res.is_new_global_track {
                                                         arm.tracks_new_global += 1;
@@ -6686,7 +6703,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                 }
                                                 Err(e) => {
                                                     arm.tracks_expansion_failed += 1;
-                                                    arm.errors.push(format!("Tidal album track error for {}: {}", track.id, e));
+                                                    arm.errors.push(format!("Tidal album track error for {}: {}", entry.context, e));
                                                 }
                                             }
                                         }
@@ -6861,6 +6878,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
         // ya leídas, y sigue la misma expansión.
         let (mut pending_mixes, wants_account_playlists) = prefs.requested_tidal_mixes();
         let mut mix_session_renewed = false;
+        let mut track_memo = crate::sync::batch::RunTrackMemo::new();
         loop {
             let t_api = std::time::Instant::now();
             let mut mix_tracks = None;
@@ -7004,6 +7022,8 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                 )
                                 .await?;
                             let mut provider_track_ids: Vec<i64> = Vec::new();
+                            let mut memberships =
+                                crate::sync::batch::PlaylistMembershipBatch::new(account_id, p_id);
                             loop {
                                 let t_exp = std::time::Instant::now();
                                 let tracks_page = match mix_tracks.take() {
@@ -7034,6 +7054,11 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         if tracks_page.items.is_empty() {
                                             break;
                                         }
+                                        let mut track_batch = crate::sync::batch::SyncTrackBatch::<(
+                                            i64,
+                                            String,
+                                        )>::new(
+                                        );
                                         for (pos, item) in tracks_page.items.iter().enumerate() {
                                             arm.tracks_expanded += 1;
                                             playlist_tracks_seen += 1;
@@ -7091,50 +7116,38 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                 album_provider_track_id: None,
                                             };
 
-                                            let t_enrich = std::time::Instant::now();
-                                            match enrich_persist_with_locked_retry(
+                                            track_batch.push(
+                                                sync_input,
+                                                (
+                                                    (track_offset + pos as i32 + 1) as i64,
+                                                    track.id.to_string(),
+                                                ),
+                                            );
+                                        }
+                                        let t_enrich = std::time::Instant::now();
+                                        let (flushed, _) = track_batch
+                                            .flush_with_memo(
                                                 &enrichment_engine,
                                                 db,
-                                                sync_input,
+                                                &mut track_memo,
                                             )
-                                            .await
-                                            {
+                                            .await;
+                                        arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                                        for entry in flushed {
+                                            let (position, track_id_str) = entry.context;
+                                            match entry.result {
                                                 Ok(res) => {
-                                                    arm.enrichment_ms +=
-                                                        t_enrich.elapsed().as_millis() as u64;
                                                     arm.tracks_processed += 1;
-                                                    let t_pl_track = std::time::Instant::now();
-                                                    let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query(
-                                                        "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)"
-                                                    )
-                                                    .bind(p_id)
-                                                    .bind(res.track_id)
-                                                    .bind(track_offset + pos as i32 + 1)
-                                                    .execute(db)).await;
+                                                    // L00 (#97): fila de playlist y pertenencia de
+                                                    // la colección con su id local y el ítem del
+                                                    // proveedor (Tidal no trae added_at por ítem).
+                                                    memberships.push(
+                                                        res.track_id,
+                                                        position,
+                                                        Some(track_id_str),
+                                                        None,
+                                                    );
                                                     provider_track_ids.push(res.track_id);
-                                                    arm.persistence_ms +=
-                                                        t_pl_track.elapsed().as_millis() as u64;
-                                                    // L00 (#97): pertenencia de
-                                                    // la colección playlist con
-                                                    // su id local y el ítem del
-                                                    // proveedor (Tidal no trae
-                                                    // added_at por ítem).
-                                                    let _ = crate::db::write_or_log(
-                                                        "perform_sync_service_with_emitter_inner",
-                                                        crate::services::library_membership::record_membership(
-                                                            db,
-                                                            &crate::services::library_membership::MembershipWrite {
-                                                                account_id,
-                                                                track_id: res.track_id,
-                                                                collection:
-                                                                    crate::services::library_membership::MembershipCollection::Playlist,
-                                                                collection_id: Some(p_id),
-                                                                provider_item: Some(track.id.to_string()),
-                                                                added_at: None,
-                                                            },
-                                                        ),
-                                                    )
-                                                    .await;
 
                                                     if res.is_new_global_track {
                                                         arm.tracks_new_global += 1;
@@ -7161,7 +7174,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                     arm.tracks_expansion_failed += 1;
                                                     arm.errors.push(format!(
                                                         "Tidal playlist track error for {}: {}",
-                                                        track.id, e
+                                                        track_id_str, e
                                                     ));
                                                 }
                                             }
@@ -7186,6 +7199,19 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                     }
                                 }
                             }
+                            let t_pl_tracks = std::time::Instant::now();
+                            if let Err(e) = memberships.flush(db).await {
+                                tracing::warn!(
+                                    "Tidal playlist '{}': membership batch write failed: {}",
+                                    pl.title,
+                                    e
+                                );
+                                arm.errors.push(format!(
+                                    "Tidal playlist '{}' memberships not written: {}",
+                                    pl.title, e
+                                ));
+                            }
+                            arm.persistence_ms += t_pl_tracks.elapsed().as_millis() as u64;
                             // TASK-79: Recompact positions sequentially 1..N and reconcile track_count
                             let _ =
                                 crate::commands::playlists::recompact_playlist_positions(db, p_id)
@@ -7523,6 +7549,7 @@ where
                     .await?;
                     break;
                 }
+                let mut track_batch = crate::sync::batch::SyncTrackBatch::<i64>::new();
                 for item in &page.items {
                     let track: crate::services::qobuz::QobuzTrack =
                         match serde_json::from_value(item.clone()) {
@@ -7619,11 +7646,14 @@ where
                             album_provider_track_id: None,
                         };
 
-                    let t_enrich = std::time::Instant::now();
-                    match enrich_persist_with_locked_retry(&enrichment_engine, db, sync_input).await
-                    {
+                    track_batch.push(sync_input, track.id);
+                }
+                let t_enrich = std::time::Instant::now();
+                let (flushed, _) = track_batch.flush(enrichment_engine, db).await;
+                arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                for entry in flushed {
+                    match entry.result {
                         Ok(res) => {
-                            arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                             arm.tracks_processed += 1;
                             if res.is_new_global_track {
                                 arm.tracks_new_global += 1;
@@ -7649,7 +7679,7 @@ where
                         }
                         Err(e) => {
                             arm.errors
-                                .push(format!("Qobuz track error for {}: {}", track.id, e));
+                                .push(format!("Qobuz track error for {}: {}", entry.context, e));
                         }
                     }
 
@@ -7987,6 +8017,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         let mut favorited_album_ids: std::collections::BTreeSet<i64> =
                             std::collections::BTreeSet::new();
                         if let Some(ref container) = full_album.tracks {
+                            let mut track_batch = crate::sync::batch::SyncTrackBatch::<i64>::new();
                             for track in &container.items {
                                 arm.album_expansion_metrics.tracks_received += 1;
                                 if track.id <= 0 {
@@ -8067,19 +8098,17 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                     album_provider_track_id: Some(alb_id.clone()),
                                 };
 
-                                let t_enrich = std::time::Instant::now();
-                                match enrich_persist_with_locked_retry(
-                                    &enrichment_engine,
-                                    db,
-                                    sync_input,
-                                )
-                                .await
-                                {
+                                track_batch.push(sync_input, track.id);
+                            }
+                            let t_enrich = std::time::Instant::now();
+                            let (flushed, _) = track_batch.flush(enrichment_engine, db).await;
+                            arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                            for entry in flushed {
+                                match entry.result {
                                     Ok(res) => {
                                         if let Some(id) = res.album_id {
                                             favorited_album_ids.insert(id);
                                         }
-                                        arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                         if res.is_new_global_track {
                                             arm.tracks_new_global += 1;
                                         }
@@ -8104,7 +8133,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                     }
                                     Err(e) => {
                                         arm.album_expansion_metrics.tracks_invalid += 1;
-                                        tracing::warn!("[perform_sync_service/qobuz] track error for track {}: {}", track.id, e);
+                                        tracing::warn!("[perform_sync_service/qobuz] track error for track {}: {}", entry.context, e);
                                     }
                                 }
                             }
@@ -8267,6 +8296,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         let label_val = full_album.label.as_ref().and_then(|l| l.name.clone());
 
                         if let Some(ref container) = full_album.tracks {
+                            let mut track_batch = crate::sync::batch::SyncTrackBatch::<i64>::new();
                             for track in &container.items {
                                 arm.album_expansion_metrics.tracks_received += 1;
                                 if track.id <= 0 {
@@ -8346,16 +8376,14 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                     album_provider_track_id: None,
                                 };
 
-                                let t_enrich = std::time::Instant::now();
-                                match enrich_persist_with_locked_retry(
-                                    &enrichment_engine,
-                                    db,
-                                    sync_input,
-                                )
-                                .await
-                                {
+                                track_batch.push(sync_input, track.id);
+                            }
+                            let t_enrich = std::time::Instant::now();
+                            let (flushed, _) = track_batch.flush(enrichment_engine, db).await;
+                            arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                            for entry in flushed {
+                                match entry.result {
                                     Ok(res) => {
-                                        arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                         if res.is_new_global_track {
                                             arm.tracks_new_global += 1;
                                         }
@@ -8380,7 +8408,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                     }
                                     Err(e) => {
                                         arm.album_expansion_metrics.tracks_invalid += 1;
-                                        tracing::warn!("[perform_sync_service/qobuz] track error for purchase track {}: {}", track.id, e);
+                                        tracing::warn!("[perform_sync_service/qobuz] track error for purchase track {}: {}", entry.context, e);
                                     }
                                 }
                             }
@@ -8580,6 +8608,8 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                         pl.name, track_offset, tracks_container.items.len(), qobuz_page_limit
                                     );
                                 }
+                                let mut track_batch =
+                                    crate::sync::batch::SyncTrackBatch::<(i64, String)>::new();
                                 for (idx, track) in tracks_container.items.iter().enumerate() {
                                     let pos = track_offset as usize + idx;
                                     let artist_name = track
@@ -8693,19 +8723,25 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                         album_provider_track_id: None,
                                     };
 
-                                    let t_enrich = std::time::Instant::now();
-                                    if let Ok(res) =
-                                        track_memo.persist(enrichment_engine, db, sync_input).await
-                                    {
-                                        arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                                    track_batch
+                                        .push(sync_input, (pos as i64 + 1, track.id.to_string()));
+                                }
+                                let t_enrich = std::time::Instant::now();
+                                let (flushed, _) = track_batch
+                                    .flush_with_memo(enrichment_engine, db, &mut track_memo)
+                                    .await;
+                                arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
+                                for entry in flushed {
+                                    let (position, track_id_str) = entry.context;
+                                    if let Ok(res) = entry.result {
                                         // L00 (#97): fila de playlist y
                                         // pertenencia de la colección con su
                                         // id local y el ítem del proveedor
                                         // (Qobuz no trae added_at por ítem).
                                         memberships.push(
                                             res.track_id,
-                                            pos as i64 + 1,
-                                            Some(track.id.to_string()),
+                                            position,
+                                            Some(track_id_str),
                                             None,
                                         );
                                         provider_track_ids.push(res.track_id);

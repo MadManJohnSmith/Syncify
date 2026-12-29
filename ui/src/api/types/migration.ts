@@ -44,6 +44,26 @@ export interface MigrationItem {
     created_at: string;
 }
 
+/** Filter predicate accepted by `get_migration_items_page`. */
+export type MigrationItemFilter = 'all' | 'matched' | 'failed' | 'skipped' | 'manual_matched';
+
+/** Bounded page of migration items returned by `get_migration_items_page`. */
+export interface MigrationItemsPage {
+    items: MigrationItem[];
+    total: number;
+    has_more: boolean;
+}
+
+/** Lightweight SQLite aggregate counts for a migration job's items. */
+export interface MigrationItemSummary {
+    total: number;
+    matched: number;
+    failed: number;
+    skipped: number;
+    manual_matched: number;
+    transferred_by_kind: Record<string, number>;
+}
+
 /** Destination collection of one journal row (M07b #426). */
 export type MigrationJournalCollection = 'tracks' | 'albums' | 'artists' | 'playlists' | 'playlist_tracks';
 
@@ -93,6 +113,14 @@ export interface MigrationUndoReport {
     items: MigrationUndoItemOutcome[];
 }
 
+export interface MigrationTemplateScheduleInput {
+    schedule_enabled?: boolean;
+    schedule_interval_hours?: number | null;
+    source_account_id?: number | null;
+    destination_account_id?: number | null;
+    playlist_ids?: string[] | null;
+}
+
 export interface MigrationTemplate {
     id: number;
     name: string;
@@ -100,6 +128,12 @@ export interface MigrationTemplate {
     source_service: string;
     destination_service: string;
     options: string;
+    schedule_enabled?: boolean;
+    schedule_interval_hours?: number | null;
+    source_account_id?: number | null;
+    destination_account_id?: number | null;
+    playlist_ids?: string | null;
+    last_run_at?: string | null;
     created_at: string;
     updated_at: string;
 }

@@ -137,4 +137,121 @@ describe('historial de Migrate', () => {
     await flushPromises()
     expect(toastMocks.error).toHaveBeenCalledWith('Could not retry the migration', 'Destination account 2 for qobuz is unavailable')
   })
+
+  it('exports unmatched CSV from Migration Details modal and treats cancelled dialog as no-op', async () => {
+    const invokeCalls: { cmd: string; args: unknown }[] = []
+    let saveChoice: { path: string; grantToken: string } | null = {
+      path: '/tmp/unmatched-spotify-to-qobuz.csv',
+      grantToken: 'grant-mig-1',
+    }
+    mockInvoke((cmd, args) => {
+      invokeCalls.push({ cmd, args })
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_accounts') return defaultAccounts
+      if (cmd === 'get_migration_destinations') return ['qobuz']
+      if (cmd === 'get_migration_capabilities') return []
+      if (cmd === 'get_migration_history') return [job('job-partial', 'completed', 3, 1)]
+      if (cmd === 'get_migration_templates') return []
+      if (cmd === 'get_migration_item_summary') {
+        return {
+          total: 1,
+          matched: 0,
+          failed: 1,
+          skipped: 0,
+          manual_matched: 0,
+          transferred_by_kind: {},
+        }
+      }
+      if (cmd === 'get_migration_items_page') {
+        return {
+          items: [
+            {
+              id: 11,
+              job_id: 'job-partial',
+              source_track_id: 'sp-11',
+              source_track_title: 'Missing Song',
+              source_track_artist: 'Artist X',
+              source_track_album: 'Album X',
+              source_playlist_id: null,
+              source_playlist_name: 'My Mix',
+              kind: 'track',
+              destination_track_id: null,
+              match_confidence: null,
+              match_method: null,
+              status: 'failed',
+              error_message: 'Not found',
+              processed_at: null,
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          has_more: false,
+        }
+      }
+      if (cmd === 'get_migration_items_by_status') {
+        return [
+          {
+            id: 11,
+            job_id: 'job-partial',
+            source_track_id: 'sp-11',
+            source_track_title: 'Missing Song',
+            source_track_artist: 'Artist X',
+            source_track_album: 'Album X',
+            source_playlist_id: null,
+            source_playlist_name: 'My Mix',
+            kind: 'track',
+            destination_track_id: null,
+            match_confidence: null,
+            match_method: null,
+            status: 'failed',
+            error_message: 'Not found',
+            processed_at: null,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]
+      }
+      if (cmd === 'get_migration_journal') return []
+      if (cmd === 'pick_save_file_path') return saveChoice
+      if (cmd === 'export_migration_unmatched_csv') {
+        const rec = args as Record<string, unknown>
+        return {
+          job_id: rec.jobId,
+          item_count: 1,
+          failed_count: 1,
+          skipped_count: 0,
+          file_path: rec.filePath,
+          bytes_written: 96,
+        }
+      }
+      return []
+    })
+
+    const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
+    await flushPromises()
+
+    const detailsBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Details')
+    expect(detailsBtn).toBeDefined()
+    await detailsBtn!.trigger('click')
+    await flushPromises()
+
+    const exportBtn = wrapper.find('[data-testid="export-unmatched-csv-btn"]')
+    expect(exportBtn.exists()).toBe(true)
+    await exportBtn.trigger('click')
+    await flushPromises()
+
+    const exportCalls = invokeCalls.filter(c => c.cmd === 'export_migration_unmatched_csv')
+    expect(exportCalls).toHaveLength(1)
+    expect(exportCalls[0].args).toEqual({
+      jobId: 'job-partial',
+      filePath: '/tmp/unmatched-spotify-to-qobuz.csv',
+      grantToken: 'grant-mig-1',
+    })
+    expect(toastMocks.success).toHaveBeenCalledTimes(1)
+
+    // Cancelled dialog is a no-op.
+    saveChoice = null
+    await exportBtn.trigger('click')
+    await flushPromises()
+    expect(invokeCalls.filter(c => c.cmd === 'export_migration_unmatched_csv')).toHaveLength(1)
+  })
 })

@@ -46,15 +46,22 @@ function stampToSeconds(minutes: string, seconds: string, fraction?: string): nu
   return mm * 60 + ss + fracMs / 1000;
 }
 
+export interface FormatLrcClockOptions {
+  /** How fractional centiseconds are rounded. Defaults to `'round'`. */
+  centisecondRounding?: 'round' | 'floor';
+}
+
 /**
  * Formats seconds as an mm:ss.xx clock
  */
-export function formatClock(sec: number): string {
-  const s = Math.max(0, sec);
+export function formatClock(sec: number, options: FormatLrcClockOptions = {}): string {
+  const s = Number.isFinite(sec) ? Math.max(0, sec) : 0;
   const mm = Math.floor(s / 60);
   const rest = s - mm * 60;
   const whole = Math.floor(rest);
-  const cents = Math.round((rest - whole) * 100);
+  const rawCents = (rest - whole) * 100;
+  const cents =
+    options.centisecondRounding === 'floor' ? Math.floor(rawCents) : Math.round(rawCents);
   return `${String(mm).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(Math.min(cents, 99)).padStart(2, '0')}`;
 }
 

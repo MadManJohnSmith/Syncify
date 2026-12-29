@@ -94,7 +94,7 @@
                     {{ track.artist || 'Unknown Artist' }}<template v-if="track.album"> • {{ track.album }}</template>
                   </p>
                 </div>
-                <span class="text-xs text-ink-2 font-mono shrink-0 tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
+                <span class="text-xs text-ink-2 font-mono shrink-0 tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
                 <div class="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
                   <button
                     v-if="provider.supports_playback"
@@ -247,6 +247,7 @@ import { AppBadge, AppIcon, EmptyState, ShellBanner, StretchedButton } from '@/c
 import { ICONS } from '@/design/icons'
 import { catalogCapabilityLabel, catalogDownloadTitle } from '@/utils/catalogCapability'
 import { catalogFailureLabel } from '@/utils/catalogFailure'
+import { formatTrackDuration } from '@/utils/playerTrack'
 import type {
   CatalogAlbum,
   CatalogArtist,
@@ -331,13 +332,5 @@ function capabilityLabel(provider: CatalogProviderSearch): string {
 
 function downloadTitle(provider: CatalogProviderSearch): string {
   return catalogDownloadTitle(provider)
-}
-
-function formatDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 </script>

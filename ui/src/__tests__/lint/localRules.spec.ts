@@ -48,3 +48,40 @@ describe('syncify/no-sleep-in-tests', () => {
     expect(lint('await vi.advanceTimersByTimeAsync(50)', 'no-sleep-in-tests')).toEqual([])
   })
 })
+
+describe('syncify/no-inline-error-extraction', () => {
+  it('rechaza extracciones inline de error.message en ternarios', () => {
+    expect(
+      lint('const msg = e instanceof Error ? e.message : String(e)', 'no-inline-error-extraction'),
+    ).toEqual(['syncify/no-inline-error-extraction@1'])
+    expect(
+      lint("const msg = err instanceof Error ? err.message : 'Fallback'", 'no-inline-error-extraction'),
+    ).toEqual(['syncify/no-inline-error-extraction@1'])
+    expect(
+      lint(
+        "const msg = err instanceof Error && err.message.trim() !== '' ? err.message : 'Fallback'",
+        'no-inline-error-extraction',
+      ),
+    ).toEqual(['syncify/no-inline-error-extraction@1'])
+    expect(
+      lint(
+        'const msg = result.reason instanceof Error ? result.reason.message : String(result.reason)',
+        'no-inline-error-extraction',
+      ),
+    ).toEqual(['syncify/no-inline-error-extraction@1'])
+    expect(
+      lint(
+        "const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err)",
+        'no-inline-error-extraction',
+      ),
+    ).toEqual(['syncify/no-inline-error-extraction@1'])
+  })
+
+  it('acepta formatActionError y comprobaciones instanceof Error que no extraen .message', () => {
+    expect(lint('const msg = formatActionError(e)', 'no-inline-error-extraction')).toEqual([])
+    expect(
+      lint('const err = e instanceof Error ? e : new Error(String(e))', 'no-inline-error-extraction'),
+    ).toEqual([])
+    expect(lint('if (e instanceof Error) { throw e }', 'no-inline-error-extraction')).toEqual([])
+  })
+})

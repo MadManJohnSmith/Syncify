@@ -12,69 +12,26 @@ Usage:
 
 import argparse
 import os
-import shutil
-import sqlite3
 import sys
 import time
 from collections import defaultdict
 
-
 from services.bridge_protocol import BridgeFailure, run_cli  # noqa: E402
+from services.sqlite_maintenance import (  # noqa: E402
+    add_common_maintenance_args,
+    create_safety_backup,
+    open_maintenance_connection,
+    table_exists,
+    verify_integrity,
+)
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Merge Level 2/3 duplicate tracks with ISRC reconciliation and renumber album tracks."
     )
-    default_db = os.path.expanduser("~/.local/share/com.syncify.app/syncify.db")
-    parser.add_argument(
-        "--db-path",
-        default=default_db,
-        help=f"Path to syncify.db (default: {default_db})",
-    )
-    parser.add_argument(
-        "--backup-dir",
-        default="/tmp",
-        help="Directory to save pre-repair backup snapshot (default: /tmp)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Simulate and report diagnostics without committing changes to disk",
-    )
+    add_common_maintenance_args(parser)
     return parser.parse_args(argv)
-
-
-def create_safety_backup(db_path: str, backup_dir: str) -> str:
-    timestamp = int(time.time())
-    backup_path = os.path.join(backup_dir, f"syncify_backup_pre_repair_TASK-104_{timestamp}.db")
-    os.makedirs(backup_dir, exist_ok=True)
-    print(f"[TASK-104] Creating safety snapshot at {backup_path}...")
-
-    # Attempt VACUUM INTO via read-only URI
-    try:
-        src_conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True)
-        src_conn.execute(f"VACUUM INTO '{backup_path}'")
-        src_conn.close()
-        print(f"[TASK-104] Safety snapshot created via VACUUM INTO: {backup_path}")
-        return backup_path
-    except Exception as e:
-        print(f"[TASK-104] VACUUM INTO fallback ({e}), attempting sqlite3 backup API...")
-
-    try:
-        src_conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro&immutable=1", uri=True)
-        dst_conn = sqlite3.connect(backup_path)
-        src_conn.backup(dst_conn)
-        dst_conn.close()
-        src_conn.close()
-        print(f"[TASK-104] Safety snapshot created via backup API: {backup_path}")
-        return backup_path
-    except Exception as e2:
-        print(f"[TASK-104] Backup API fallback ({e2}), attempting copy2...")
-
-    shutil.copy2(db_path, backup_path)
-    print(f"[TASK-104] Safety snapshot created via copy: {backup_path}")
-    return backup_path
 
 
 def clean_title(title: str) -> str:
@@ -99,18 +56,10 @@ def run_merge(db_path: str, backup_dir: str = "/tmp", dry_run: bool = False) -> 
     print(f"[TASK-104] Target database: {db_path}")
 
     if not dry_run:
-        create_safety_backup(db_path, backup_dir)
+        create_safety_backup(db_path, backup_dir, task_tag="TASK-104")
 
-    uri_str = f"file:{os.path.abspath(db_path)}"
-    if dry_run:
-        uri_str += "?mode=ro&immutable=1"
-        conn = sqlite3.connect(uri_str, uri=True)
-    else:
-        conn = sqlite3.connect(db_path)
-
+    conn = open_maintenance_connection(db_path, dry_run=dry_run)
     cur = conn.cursor()
-    if not dry_run:
-        cur.execute("PRAGMA foreign_keys = ON;")
 
     # 1. Pre-execution Diagnostics
     total_tracks_pre = cur.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
@@ -341,9 +290,7 @@ def run_merge(db_path: str, backup_dir: str = "/tmp", dry_run: bool = False) -> 
     affected_albums = set()
 
     # Table existence check for operation_journal
-    has_op_journal = cur.execute(
-        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'operation_journal'"
-    ).fetchone()[0]
+    has_op_journal = table_exists(cur, "operation_journal")
 
     for root_id, track_ids in groups.items():
         if len(track_ids) <= 1:
@@ -592,25 +539,19 @@ def run_merge(db_path: str, backup_dir: str = "/tmp", dry_run: bool = False) -> 
                     (idx, tid, idx)
                 )
 
+    # Verification Checks before commit
+    try:
+        verify_integrity(conn, "TASK-104")
+    except BridgeFailure:
+        conn.close()
+        raise
+
     conn.commit()
     elapsed = time.time() - t0
     print(f"[TASK-104] Merge completed in {elapsed:.2f}s:")
     print(f"  - Duplicate groups resolved: {groups_resolved_count}")
     print(f"  - Redundant tracks removed: {tracks_removed_count}")
     print(f"  - Albums recompacted: {len(affected_albums)}")
-
-    # Verification Checks
-    fk_errors = cur.execute("PRAGMA foreign_key_check").fetchall()
-    if fk_errors:
-        print(f"[TASK-104] ERROR: Foreign key check failed: {fk_errors}", file=sys.stderr)
-        conn.close()
-        return False
-
-    integrity = cur.execute("PRAGMA integrity_check").fetchone()[0]
-    if integrity != "ok":
-        print(f"[TASK-104] ERROR: Integrity check failed: {integrity}", file=sys.stderr)
-        conn.close()
-        return False
 
     total_tracks_post = cur.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
     total_sources_post = cur.execute("SELECT COUNT(*) FROM track_sources").fetchone()[0]
@@ -620,13 +561,11 @@ def run_merge(db_path: str, backup_dir: str = "/tmp", dry_run: bool = False) -> 
     print(f"  - Total tracks: {total_tracks_post} (purged {total_tracks_pre - total_tracks_post})")
     print(f"  - Total track sources: {total_sources_post}")
     print(f"  - Numbering collisions: {numbering_collisions_post} (pre: {numbering_collisions_pre})")
-    print(f"  - PRAGMA foreign_key_check: {len(fk_errors)} errors")
-    print(f"  - PRAGMA integrity_check: {integrity}")
+    print("  - PRAGMA foreign_key_check: 0 errors")
+    print("  - PRAGMA integrity_check: ok")
 
     conn.close()
 
-    assert len(fk_errors) == 0, f"Foreign key errors found: {len(fk_errors)}"
-    assert integrity == "ok", f"Integrity check failed: {integrity}"
     assert numbering_collisions_post <= numbering_collisions_pre, "Numbering collisions must decrease or stay 0"
 
     print("[TASK-104] Merge and renumbering verified successfully.")

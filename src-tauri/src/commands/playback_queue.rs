@@ -764,7 +764,7 @@ pub async fn perform_set_modes(db: &DbPool, shuffle: bool, repeat: &str) -> Resu
 /// transacción (#133, P02): al activarlo se permuta el orden vigente; al
 /// apagarlo se vuelve al orden de encolado (`enqueued_at`, `rowid`). Devuelve
 /// las `entry_id` en su nuevo orden para que la UI y MPRIS proyecten lo mismo.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub async fn perform_set_shuffle(db: &DbPool, enabled: bool) -> Result<Vec<String>, String> {
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     let mut pending: Vec<String> = sqlx::query_scalar(

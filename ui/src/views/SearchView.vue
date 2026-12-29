@@ -168,7 +168,7 @@
                   <FavoriteButton :id="track.id" :name="track.title" size="sm" class="relative z-10" />
 
                   <!-- Duration -->
-                  <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
+                  <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
 
                   <button
                     type="button"
@@ -334,7 +334,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { useDensity } from '@/composables/useDensity'
-import { toPlayerTrack } from '@/utils/playerTrack'
+import { formatTrackDuration, toPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import CatalogAlbumDetail from '@/components/search/CatalogAlbumDetail.vue'
@@ -471,14 +471,6 @@ async function downloadTrack(track: LibraryTrack) {
       toast.error(`Failed to enqueue: ${errStr}`)
     }
   }
-}
-
-function formatDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
 function switchTab(tab: SearchTab) {

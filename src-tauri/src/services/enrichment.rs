@@ -14,8 +14,6 @@ pub use syncify_metadata_domain::{
 
 /// Origin streaming track metadata passed into the enrichment engine
 #[derive(Debug, Clone, Default)]
-// Cubierto por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
 pub struct OriginTrackMetadata {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -86,8 +84,7 @@ pub fn clean_primary_genre(genre_raw: &str) -> Option<String> {
 
 /// Checks if an iterator of artist names represents a multi-artist compilation release
 /// (more than 1 distinct non-empty artist).
-// Cubierta por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn is_multi_artist_compilation<S: AsRef<str>, I: IntoIterator<Item = S>>(artists: I) -> bool {
     let mut set = std::collections::HashSet::new();
     for a in artists {
@@ -103,8 +100,7 @@ pub fn is_multi_artist_compilation<S: AsRef<str>, I: IntoIterator<Item = S>>(art
 }
 
 /// Detects if a slice of origin track metadata represents a compilation release.
-// Cubierta por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn detect_compilation_from_origin_tracks(tracks: &[OriginTrackMetadata]) -> bool {
     if tracks.is_empty() {
         return false;
@@ -143,8 +139,7 @@ pub fn detect_compilation_from_origin_tracks(tracks: &[OriginTrackMetadata]) -> 
 }
 
 /// Unifies album artist and compilation flags across origin tracks belonging to the same album.
-// Cubierta por `tests/compilation_various_artists_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn unify_origin_album_tracks(
     tracks: &mut [OriginTrackMetadata],
     album_artist_override: Option<&str>,
@@ -241,9 +236,7 @@ impl EnrichmentEngine {
     /// - Fuses `COMPOSER` and `PERFORMER`.
     /// - Sets `BPM` only if provided by origin or audio analysis without fabricating placeholders.
     /// - Follows strict precedence: Manual > StreamingMetadata (Qobuz/Tidal) > MusicBrainz > SpotifyMetadata > LocalAudioAnalysis.
-    // Cubierta por `tests/exhaustive_enrichment_{country,genre,language}_test.rs`,
-    // `tests/enrichment_no_early_exit_test.rs` y `tests/mbid_validation_gate_test.rs`.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn resolve_exhaustive_track_metadata(
         &self,
         artist: &str,
@@ -1545,10 +1538,7 @@ impl EnrichmentEngine {
     /// 2. Resolves metadata with MusicBrainz (ISRC first, then text search; the AcoustID
     ///    fingerprint from step 1 is not used as a lookup key).
     /// 3. Merges all fields with strict precedence rules into `EnrichedMetadata`.
-    // Cubierta por los tests unitarios de este módulo (`#[cfg(test)] mod tests`) y por
-    // `DownloadOrchestrator::enrich_staging_audio`, que la exercise desde su propio
-    // test unitario (`orchestrator.rs`, fixture FLAC no decodificable).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn resolve_and_enrich_staging_audio(
         &self,
         staging_file: &std::path::Path,
@@ -1576,8 +1566,7 @@ impl EnrichmentEngine {
     }
 
     /// Safely persist resolved metadata to SQLite adhering to all relational safety invariants.
-    // Cubierta por `tests/metadata_parity_test.rs` y `tests/musicbrainz_artist_credit_test.rs`.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn apply_to_database(
         &self,
         db: &sqlx::SqlitePool,
@@ -2249,6 +2238,21 @@ impl EnrichmentEngine {
         db: &sqlx::SqlitePool,
         input: SyncTrackInput,
     ) -> Result<SyncTrackResult, String> {
+        let prepared = self.prepare_sync_track(input).await;
+        let mut tx = db
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("DB transaction failed: {}", e))?;
+        let res = Self::persist_prepared_sync_track_in_tx(&mut tx, prepared).await?;
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit DB transaction: {}", e))?;
+        Ok(res)
+    }
+
+    /// Stage 1 of sync track persistence: runs async metadata resolution and
+    /// country/region normalization completely outside any SQLite transaction.
+    pub async fn prepare_sync_track(&self, input: SyncTrackInput) -> PreparedSyncTrack {
         let raw_artist = input
             .origin_meta
             .artist
@@ -2324,18 +2328,42 @@ impl EnrichmentEngine {
 
         let completeness = enriched.completeness();
 
-        // 2. Start SQLite Transaction — S195-fix: BEGIN IMMEDIATE (ver nota arriba).
-        let mut tx = db
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|e| format!("DB transaction failed: {}", e))?;
+        PreparedSyncTrack {
+            input,
+            art_role,
+            artist_name,
+            feat_from_artist,
+            album_title,
+            track_title,
+            enriched,
+            completeness,
+        }
+    }
+
+    /// Stage 2 of sync track persistence: executes all SQLite statements
+    /// against a caller-owned transaction (or savepoint) without committing.
+    pub async fn persist_prepared_sync_track_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        prepared: PreparedSyncTrack,
+    ) -> Result<SyncTrackResult, String> {
+        let PreparedSyncTrack {
+            input,
+            art_role,
+            artist_name,
+            feat_from_artist,
+            album_title,
+            track_title,
+            mut enriched,
+            completeness,
+        } = prepared;
+        let isrc_opt = input.origin_meta.isrc.as_deref();
 
         // 3. Find or Create Primary Artist (never rename artists.name)
         let artist_row: Option<(i64, Option<String>)> = sqlx::query_as(
             "SELECT id, musicbrainz_id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1",
         )
         .bind(&artist_name)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .ok()
         .flatten();
@@ -2353,7 +2381,7 @@ impl EnrichmentEngine {
                             sqlx::query("UPDATE artists SET musicbrainz_id = ? WHERE id = ?")
                                 .bind(mb_art)
                                 .bind(aid)
-                                .execute(&mut *tx),
+                                .execute(&mut **tx),
                         )
                         .await;
                     }
@@ -2384,7 +2412,7 @@ impl EnrichmentEngine {
             )
             .bind(&artist_name)
             .bind(mb_art)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(|e| format!("Failed to insert artist '{}': {}", artist_name, e))?;
 
@@ -2482,7 +2510,7 @@ impl EnrichmentEngine {
                     "SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1",
                 )
                 .bind(&effective_album_artist_name)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -2496,7 +2524,7 @@ impl EnrichmentEngine {
                          RETURNING id",
                     )
                     .bind(&effective_album_artist_name)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await
                     .map_err(|e| {
                         format!(
@@ -2523,7 +2551,7 @@ impl EnrichmentEngine {
                     let sql = format!("SELECT id FROM albums WHERE {col} = ? LIMIT 1");
                     album_row = sqlx::query_as(&sql)
                         .bind(prov_id)
-                        .fetch_optional(&mut *tx)
+                        .fetch_optional(&mut **tx)
                         .await
                         .ok()
                         .flatten();
@@ -2536,7 +2564,7 @@ impl EnrichmentEngine {
                     album_row =
                         sqlx::query_as("SELECT id FROM albums WHERE musicbrainz_id = ? LIMIT 1")
                             .bind(mbid)
-                            .fetch_optional(&mut *tx)
+                            .fetch_optional(&mut **tx)
                             .await
                             .ok()
                             .flatten();
@@ -2552,7 +2580,7 @@ impl EnrichmentEngine {
                     )
                     .bind(barcode)
                     .bind(&album_title)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(|e| format!("Failed to match release barcode: {e}"))?;
                 }
@@ -2618,7 +2646,7 @@ impl EnrichmentEngine {
                                 .unwrap_or(1),
                         )
                         .bind(&track_title)
-                        .fetch_optional(&mut *tx)
+                        .fetch_optional(&mut **tx)
                         .await
                         .map_err(|e| format!("Failed to match release without barcode: {e}"))?;
                 }
@@ -2640,7 +2668,7 @@ impl EnrichmentEngine {
                 )
                 .bind(&album_title)
                 .bind(album_artist_id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -2659,7 +2687,7 @@ impl EnrichmentEngine {
                     "#
                 )
                 .bind(&album_title)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -2671,7 +2699,7 @@ impl EnrichmentEngine {
                     "SELECT a.id FROM albums a WHERE a.title = ? COLLATE NOCASE LIMIT 1",
                 )
                 .bind(&album_title)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -2710,7 +2738,7 @@ impl EnrichmentEngine {
                     .bind(input.cover_art_url.as_deref())
                     .bind(enriched.label.value())
                     .bind(existing_aid)
-                    .execute(&mut *tx),
+                    .execute(&mut **tx),
                 )
                 .await;
 
@@ -2729,7 +2757,7 @@ impl EnrichmentEngine {
                 .bind(enriched.track_total.value().and_then(|s| s.parse::<i32>().ok()))
                 .bind(input.cover_art_url.as_deref())
                 .bind(enriched.label.value())
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(|e| format!("Failed to insert album '{}': {}", album_title, e))?;
 
@@ -2744,7 +2772,7 @@ impl EnrichmentEngine {
                  WHERE aa.album_id = ?",
             )
             .bind(aid)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .unwrap_or(0);
 
@@ -2756,7 +2784,7 @@ impl EnrichmentEngine {
                     "SELECT ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id WHERE aa.album_id = ? LIMIT 1"
                 )
                 .bind(aid)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -2773,7 +2801,7 @@ impl EnrichmentEngine {
                 let va_row: Option<(i64,)> = sqlx::query_as(
                     "SELECT id FROM artists WHERE LOWER(TRIM(name)) = 'various artists' LIMIT 1",
                 )
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -2786,7 +2814,7 @@ impl EnrichmentEngine {
                          ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id = id
                          RETURNING id",
                     )
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await
                     .map_err(|e| format!("Failed to insert 'Various Artists': {}", e))?;
                     use sqlx::Row;
@@ -2797,7 +2825,7 @@ impl EnrichmentEngine {
                     "enrich_and_persist_sync_track",
                     sqlx::query("UPDATE album_artists SET is_primary = 0 WHERE album_id = ?")
                         .bind(aid)
-                        .execute(&mut *tx),
+                        .execute(&mut **tx),
                 )
                 .await;
 
@@ -2807,14 +2835,14 @@ impl EnrichmentEngine {
                 )
                 .bind(aid)
                 .bind(va_id)
-                .execute(&mut *tx)).await;
+                .execute(&mut **tx)).await;
 
                 let _ = crate::db::write_or_log("enrich_and_persist_sync_track", sqlx::query(
                     "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 0)"
                 )
                 .bind(aid)
                 .bind(artist_id)
-                .execute(&mut *tx)).await;
+                .execute(&mut **tx)).await;
 
                 enriched.compilation.merge_candidate(
                     Some("1".to_string()),
@@ -2838,7 +2866,7 @@ impl EnrichmentEngine {
                 )
                 .bind(aid)
                 .bind(album_artist_id)
-                .execute(&mut *tx)).await;
+                .execute(&mut **tx)).await;
             }
 
             // SB03 (#198): include_appearances — el artista del track que no
@@ -2850,7 +2878,7 @@ impl EnrichmentEngine {
                 )
                 .bind(aid)
                 .bind(artist_id)
-                .execute(&mut *tx)).await;
+                .execute(&mut **tx)).await;
             }
 
             // S198: favorite-album marking + provider album id (guarded, idempotent).
@@ -2862,7 +2890,7 @@ impl EnrichmentEngine {
                     "UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?"
                 )
                 .bind(aid)
-                .execute(&mut *tx)).await;
+                .execute(&mut **tx)).await;
             }
             if let Some(provider_album_id) = input.album_provider_track_id.as_deref() {
                 if !provider_album_id.trim().is_empty() {
@@ -2886,7 +2914,7 @@ impl EnrichmentEngine {
                                 .bind(provider_album_id)
                                 .bind(aid)
                                 .bind(provider_album_id)
-                                .execute(&mut *tx),
+                                .execute(&mut **tx),
                         )
                         .await;
                     }
@@ -2897,19 +2925,22 @@ impl EnrichmentEngine {
 
         // ED-02: la evidencia manda; el ledger decide solo cuando la evidencia
         // aún no existe. ISRC y título siguen siendo pistas, no permiso.
-        let mut existing_track_id =
-            match resolver_identidad_de_item(&mut tx, input.service_id, &input.service_track_id)
-                .await?
-            {
-                IdentidadDeItem::Nuevo => None,
-                IdentidadDeItem::Existente(id) | IdentidadDeItem::AdoptarDelLedger(id) => Some(id),
-                IdentidadDeItem::EvidenciaMultiple => {
-                    return Err("needs_review: provider item maps to multiple tracks".to_string());
-                }
-                IdentidadDeItem::Contradiccion => {
-                    return Err("needs_review: provider item contradice el ledger".to_string());
-                }
-            };
+        let mut existing_track_id = match resolver_identidad_de_item(
+            tx,
+            input.service_id,
+            &input.service_track_id,
+        )
+        .await?
+        {
+            IdentidadDeItem::Nuevo => None,
+            IdentidadDeItem::Existente(id) | IdentidadDeItem::AdoptarDelLedger(id) => Some(id),
+            IdentidadDeItem::EvidenciaMultiple => {
+                return Err("needs_review: provider item maps to multiple tracks".to_string());
+            }
+            IdentidadDeItem::Contradiccion => {
+                return Err("needs_review: provider item contradice el ledger".to_string());
+            }
+        };
         // Decisión 16 del ADR-0006: ISRC primero, huella después; lo ambiguo no
         // se fusiona. El ISRC y la huella viven en `services::track_identity`
         // para que la regla sea una sola y testeable sin el motor entero. Una
@@ -2929,9 +2960,7 @@ impl EnrichmentEngine {
                 isrc: isrc_opt,
                 explicit: input.origin_meta.explicit,
             };
-            match crate::services::track_identity::resolve_identity(&mut tx, &identity_request)
-                .await?
-            {
+            match crate::services::track_identity::resolve_identity(tx, &identity_request).await? {
                 crate::services::track_identity::IdentityOutcome::Linked { track_id, basis } => {
                     tracing::debug!(
                         service = %input.service_name,
@@ -2944,7 +2973,7 @@ impl EnrichmentEngine {
                 crate::services::track_identity::IdentityOutcome::New => {}
                 crate::services::track_identity::IdentityOutcome::Ambiguous { candidates } => {
                     crate::services::track_identity::record_review(
-                        &mut tx,
+                        tx,
                         &identity_request,
                         &candidates,
                     )
@@ -2964,7 +2993,7 @@ impl EnrichmentEngine {
         let old_album_id: Option<i64> = if let Some(tid) = existing_track_id {
             sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = ?")
                 .bind(tid)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten()
@@ -3005,7 +3034,7 @@ impl EnrichmentEngine {
                     "SELECT genre FROM tracks WHERE album_id = ? AND genre IS NOT NULL AND TRIM(genre) != '' LIMIT 1"
                 )
                 .bind(aid)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -3023,7 +3052,7 @@ impl EnrichmentEngine {
                  GROUP BY t.genre ORDER BY COUNT(*) DESC LIMIT 1",
             )
             .bind(artist_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .ok()
             .flatten();
@@ -3042,7 +3071,7 @@ impl EnrichmentEngine {
             let album_date: Option<String> =
                 sqlx::query_scalar("SELECT release_date FROM albums WHERE id = ?")
                     .bind(aid)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .ok()
                     .flatten();
@@ -3054,7 +3083,7 @@ impl EnrichmentEngine {
                     "SELECT MIN(release_year) FROM tracks WHERE album_id = ? AND release_year IS NOT NULL AND release_year > 1900 AND release_year < 2100"
                 )
                 .bind(aid)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
@@ -3065,7 +3094,7 @@ impl EnrichmentEngine {
                     let _ = crate::db::write_or_log("enrich_and_persist_sync_track", sqlx::query("UPDATE albums SET release_date = ? WHERE id = ? AND (release_date IS NULL OR release_date = '')")
                         .bind(&formatted)
                         .bind(aid)
-                        .execute(&mut *tx)).await;
+                        .execute(&mut **tx)).await;
                     album_release_year = Some(iy);
                 }
             }
@@ -3094,7 +3123,7 @@ impl EnrichmentEngine {
                 "SELECT a.title FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.id = ?",
             )
             .bind(tid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| format!("ED-04 album lookup failed: {e}"))?;
             let has_release_evidence = input
@@ -3113,7 +3142,7 @@ impl EnrichmentEngine {
                 {
                     anotar_rechazo_ed04(current, incoming);
                     registrar_aparicion_de_edicion(
-                        &mut tx,
+                        tx,
                         input.service_id,
                         &input.service_track_id,
                         tid,
@@ -3126,14 +3155,10 @@ impl EnrichmentEngine {
                     )
                     .bind(tid)
                     .bind(tid)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await
                     .map_err(|e| format!("ED-04b track lookup failed: {e}"))?;
-                    // El retorno temprano tiene que confirmar: si no, la
-                    // aparición se escribe y se revierte al soltar `tx`.
-                    tx.commit()
-                        .await
-                        .map_err(|e| format!("Failed to commit DB transaction: {}", e))?;
+                    // Caller-owned transaction/savepoint commits this appearance.
                     return Ok(SyncTrackResult {
                         track_id: tid,
                         artist_id: artist_id.unwrap_or(0),
@@ -3155,7 +3180,7 @@ impl EnrichmentEngine {
             let current_quality: Option<String> =
                 sqlx::query_scalar("SELECT audio_quality FROM tracks WHERE id = ?")
                     .bind(tid)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .ok()
                     .flatten();
@@ -3164,7 +3189,7 @@ impl EnrichmentEngine {
                 "SELECT bit_depth, sample_rate, bitrate, format FROM track_sources WHERE track_id = ?"
             )
             .bind(tid)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await
             .unwrap_or_default();
 
@@ -3183,7 +3208,7 @@ impl EnrichmentEngine {
                 "SELECT (enrichment_status = 'manual') FROM tracks WHERE id = ?",
             )
             .bind(tid)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .unwrap_or(false);
 
@@ -3222,7 +3247,7 @@ impl EnrichmentEngine {
                     .bind(enriched.musicbrainz_recording_id.value())
                     .bind(effective_audio_quality.as_deref())
                     .bind(tid)
-                    .execute(&mut *tx),
+                    .execute(&mut **tx),
                 )
                 .await;
             } else {
@@ -3230,7 +3255,7 @@ impl EnrichmentEngine {
                     "SELECT bpm, musical_key, energy, acoustid_fingerprint FROM tracks WHERE id = ?"
                 )
                 .bind(tid)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .unwrap_or(None);
 
@@ -3296,7 +3321,7 @@ impl EnrichmentEngine {
                         .bind(effective_audio_quality.as_deref())
                         .bind(target_status)
                         .bind(tid)
-                        .execute(&mut *tx),
+                        .execute(&mut **tx),
                 )
                 .await;
             }
@@ -3307,7 +3332,7 @@ impl EnrichmentEngine {
                     sqlx::query("UPDATE tracks SET qobuz_id = COALESCE(qobuz_id, ?) WHERE id = ?")
                         .bind(&input.service_track_id)
                         .bind(tid)
-                        .execute(&mut *tx),
+                        .execute(&mut **tx),
                 )
                 .await;
             } else if input.service_name == "spotify" {
@@ -3318,7 +3343,7 @@ impl EnrichmentEngine {
                     )
                     .bind(&input.service_track_id)
                     .bind(tid)
-                    .execute(&mut *tx),
+                    .execute(&mut **tx),
                 )
                 .await;
             }
@@ -3394,7 +3419,7 @@ impl EnrichmentEngine {
                 .bind(qobuz_id_val)
                 .bind(spotify_id_val)
                 .bind(target_status)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(|e| format!("Failed to insert track '{}': {}", track_title, e))?;
 
@@ -3414,7 +3439,7 @@ impl EnrichmentEngine {
                         "SELECT id FROM tracks WHERE isrc = ? COLLATE NOCASE",
                     )
                     .bind(&isrc_insertado)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(|e| format!("Failed to resolve track by ISRC: {e}"))?
                     .ok_or_else(|| {
@@ -3429,7 +3454,7 @@ impl EnrichmentEngine {
                         )
                         .bind(enriched.musicbrainz_recording_id.value())
                         .bind(existente)
-                        .execute(&mut *tx),
+                        .execute(&mut **tx),
                     )
                     .await;
                     existente
@@ -3443,7 +3468,7 @@ impl EnrichmentEngine {
                 "UPDATE tracks SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?"
             )
             .bind(track_id)
-            .execute(&mut *tx)).await;
+            .execute(&mut **tx)).await;
 
             // Route 2 (2026-10-18): remember the provider item behind the
             // favorite (with its own release title) so the library can show one
@@ -3475,7 +3500,7 @@ impl EnrichmentEngine {
             .bind(input.origin_meta.artist.as_deref())
             .bind(input.origin_meta.album.as_deref())
             .bind(input.origin_meta.isrc.as_deref())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| format!("favorite item persistence failed: {e}"))?;
         }
@@ -3486,7 +3511,7 @@ impl EnrichmentEngine {
         )
         .bind(track_id)
         .bind(artist_id)
-        .execute(&mut *tx)).await;
+        .execute(&mut **tx)).await;
 
         // TASK-68: If incoming primary artist had a technical role (e.g. "Guitar - Juan Perez"),
         // register the technical role in track_credits as well
@@ -3497,7 +3522,7 @@ impl EnrichmentEngine {
             .bind(track_id)
             .bind(artist_id)
             .bind(&art_role)
-            .execute(&mut *tx)).await;
+            .execute(&mut **tx)).await;
         }
 
         let effective_title_for_feat = enriched.title.value().unwrap_or(&track_title);
@@ -3514,7 +3539,7 @@ impl EnrichmentEngine {
                 "SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1",
             )
             .bind(clean_feat)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .ok()
             .flatten();
@@ -3523,13 +3548,13 @@ impl EnrichmentEngine {
                 None => {
                     if let Some(r) = crate::db::write_or_log("enrich_credit_artist", sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
                         .bind(clean_feat)
-                        .fetch_one(&mut *tx)).await {
+                        .fetch_one(&mut **tx)).await {
                         use sqlx::Row;
                         r.get(0)
                     } else {
                         sqlx::query_scalar("SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1")
                             .bind(clean_feat)
-                            .fetch_optional(&mut *tx)
+                            .fetch_optional(&mut **tx)
                             .await
                             .ok()
                             .flatten()
@@ -3539,7 +3564,7 @@ impl EnrichmentEngine {
             };
             if final_feat_id > 0 && final_feat_id != artist_id {
                 let _ = crate::db::write_or_log("enrich_and_persist_sync_track", sqlx::query("INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'featured')")
-                    .bind(track_id).bind(final_feat_id).execute(&mut *tx)).await;
+                    .bind(track_id).bind(final_feat_id).execute(&mut **tx)).await;
             }
         }
 
@@ -3561,11 +3586,11 @@ impl EnrichmentEngine {
                 };
                 if FieldValidator::is_valid_artist(&c_name_clean) && !c_name_clean.is_empty() {
                     let c_art_id: i64 = match sqlx::query_scalar("SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1")
-                        .bind(&c_name_clean).fetch_optional(&mut *tx).await.ok().flatten() {
+                        .bind(&c_name_clean).fetch_optional(&mut **tx).await.ok().flatten() {
                         Some(id) => id,
                         None => {
                             if let Some(r) = crate::db::write_or_log("enrich_credit_artist", sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
-                                .bind(&c_name_clean).fetch_one(&mut *tx)).await {
+                                .bind(&c_name_clean).fetch_one(&mut **tx)).await {
                                 use sqlx::Row;
                                 r.get(0)
                             } else {
@@ -3574,7 +3599,7 @@ impl EnrichmentEngine {
                         }
                     };
                     let _ = crate::db::write_or_log("enrich_and_persist_sync_track", sqlx::query("INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)")
-                        .bind(track_id).bind(c_art_id).bind(&c_role_final).execute(&mut *tx)).await;
+                        .bind(track_id).bind(c_art_id).bind(&c_role_final).execute(&mut **tx)).await;
                 }
             }
         }
@@ -3596,11 +3621,11 @@ impl EnrichmentEngine {
                 };
                 if FieldValidator::is_valid_artist(&p_name_clean) && !p_name_clean.is_empty() {
                     let p_art_id: i64 = match sqlx::query_scalar("SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1")
-                        .bind(&p_name_clean).fetch_optional(&mut *tx).await.ok().flatten() {
+                        .bind(&p_name_clean).fetch_optional(&mut **tx).await.ok().flatten() {
                         Some(id) => id,
                         None => {
                             if let Some(r) = crate::db::write_or_log("enrich_credit_artist", sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
-                                .bind(&p_name_clean).fetch_one(&mut *tx)).await {
+                                .bind(&p_name_clean).fetch_one(&mut **tx)).await {
                                 use sqlx::Row;
                                 r.get(0)
                             } else {
@@ -3609,7 +3634,7 @@ impl EnrichmentEngine {
                         }
                     };
                     let _ = crate::db::write_or_log("enrich_and_persist_sync_track", sqlx::query("INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)")
-                        .bind(track_id).bind(p_art_id).bind(&p_role_final).execute(&mut *tx)).await;
+                        .bind(track_id).bind(p_art_id).bind(&p_role_final).execute(&mut **tx)).await;
                 }
             }
         }
@@ -3620,7 +3645,7 @@ impl EnrichmentEngine {
         )
         .bind(track_id)
         .bind(input.service_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|e| format!("ED-02 source slot lookup failed: {e}"))?;
         // Route 2 (2026-10-18): the legacy slot keeps its original representative
@@ -3667,7 +3692,7 @@ impl EnrichmentEngine {
             .bind(input.bit_depth)
             .bind(input.sample_rate)
             .bind(input.quality_score)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| format!("ED-02 source persistence failed: {e}"))?;
         }
@@ -3681,15 +3706,15 @@ impl EnrichmentEngine {
         {
             sqlx::query("INSERT INTO edition_releases(service_id,provider_release_id,evidence_status,provenance) VALUES (?,?,'observed',?) ON CONFLICT(service_id,provider_release_id) DO NOTHING")
                 .bind(input.service_id).bind(release).bind(&input.service_name)
-                .execute(&mut *tx).await.map_err(|e| format!("ED-02 release persistence failed: {e}"))?;
+                .execute(&mut **tx).await.map_err(|e| format!("ED-02 release persistence failed: {e}"))?;
             Some(sqlx::query_scalar("SELECT id FROM edition_releases WHERE service_id = ? AND provider_release_id = ?")
-                .bind(input.service_id).bind(release).fetch_one(&mut *tx).await
+                .bind(input.service_id).bind(release).fetch_one(&mut **tx).await
                 .map_err(|e| format!("ED-02 release lookup failed: {e}"))?)
         } else {
             None
         };
         let existing_release: Option<Option<i64>> = sqlx::query_scalar("SELECT release_id FROM edition_provider_items WHERE service_id = ? AND service_track_id = ?")
-            .bind(input.service_id).bind(&input.service_track_id).fetch_optional(&mut *tx).await
+            .bind(input.service_id).bind(&input.service_track_id).fetch_optional(&mut **tx).await
             .map_err(|e| format!("ED-02 item lookup failed: {e}"))?;
         if existing_release.flatten().is_some()
             && release_id.is_some()
@@ -3699,13 +3724,13 @@ impl EnrichmentEngine {
         }
         sqlx::query("INSERT INTO edition_provider_items(service_id,service_track_id,release_id,evidence_status,provenance) VALUES (?,?,?,'unknown',?) ON CONFLICT(service_id,service_track_id) DO NOTHING")
             .bind(input.service_id).bind(&input.service_track_id).bind(release_id).bind(&input.service_name)
-            .execute(&mut *tx).await.map_err(|e| format!("ED-02 item persistence failed: {e}"))?;
+            .execute(&mut **tx).await.map_err(|e| format!("ED-02 item persistence failed: {e}"))?;
         let item_id: i64 = sqlx::query_scalar(
             "SELECT id FROM edition_provider_items WHERE service_id = ? AND service_track_id = ?",
         )
         .bind(input.service_id)
         .bind(&input.service_track_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|e| format!("ED-02 item identity failed: {e}"))?;
         sqlx::query(
@@ -3713,11 +3738,11 @@ impl EnrichmentEngine {
         )
         .bind(release_id)
         .bind(item_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| format!("ED-02 release link failed: {e}"))?;
         sqlx::query("INSERT INTO edition_item_tracks(item_id,track_id,validation_status,provenance) VALUES (?,?,'unknown',?) ON CONFLICT(item_id,track_id) DO NOTHING")
-            .bind(item_id).bind(track_id).bind(&input.service_name).execute(&mut *tx).await
+            .bind(item_id).bind(track_id).bind(&input.service_name).execute(&mut **tx).await
             .map_err(|e| format!("ED-02 identity link failed: {e}"))?;
 
         // Promote tracks.audio_quality if newly inserted/updated source offers a higher tier,
@@ -3742,7 +3767,7 @@ impl EnrichmentEngine {
                 .bind(track_id)
                 .bind(eff_q)
                 .bind(eff_q)
-                .execute(&mut *tx),
+                .execute(&mut **tx),
             )
             .await;
         }
@@ -3753,7 +3778,7 @@ impl EnrichmentEngine {
         )
         .bind(input.account_id)
         .bind(track_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .ok()
         .flatten()
@@ -3782,7 +3807,7 @@ impl EnrichmentEngine {
         .bind(input.is_favorite as i32)
         .bind(input.is_purchased as i32)
         .bind(&safe_added_at)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| format!("library entry persistence failed: {e}"))?;
 
@@ -3801,7 +3826,7 @@ impl EnrichmentEngine {
                 crate::services::library_membership::MembershipCollection::Purchase
             };
             crate::services::library_membership::insert_membership(
-                &mut *tx,
+                &mut **tx,
                 &crate::services::library_membership::MembershipWrite {
                     account_id: input.account_id,
                     track_id,
@@ -3817,7 +3842,7 @@ impl EnrichmentEngine {
         if input.album_is_favorite {
             if let Some(album_id) = album_id_opt {
                 crate::services::library_membership::insert_membership(
-                    &mut *tx,
+                    &mut **tx,
                     &crate::services::library_membership::MembershipWrite {
                         account_id: input.account_id,
                         track_id,
@@ -3832,7 +3857,7 @@ impl EnrichmentEngine {
                 .map_err(|e| format!("album membership persistence failed: {e}"))?;
             }
         }
-        crate::services::library_membership::refresh_track_library_added_at(&mut *tx, track_id)
+        crate::services::library_membership::refresh_track_library_added_at(&mut **tx, track_id)
             .await
             .map_err(|e| format!("library_added_at refresh failed: {e}"))?;
 
@@ -3851,7 +3876,7 @@ impl EnrichmentEngine {
                 "UPDATE albums SET total_tracks = (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = albums.id) WHERE id = ? AND (is_stub != 1 OR is_stub IS NULL) AND (total_tracks IS NULL OR total_tracks <= 0) AND COALESCE(declared_total_tracks, 0) = 0"
             )
             .bind(aid)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             {
                 tracing::warn!("Failed to derive total_tracks for album {}: {}", aid, e);
@@ -3864,7 +3889,7 @@ impl EnrichmentEngine {
                     "UPDATE albums SET total_tracks = (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = albums.id) WHERE id = ? AND (is_stub != 1 OR is_stub IS NULL) AND (total_tracks IS NULL OR total_tracks <= 0) AND COALESCE(declared_total_tracks, 0) = 0"
                 )
                 .bind(old_aid)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 {
                     tracing::warn!(
@@ -3875,10 +3900,6 @@ impl EnrichmentEngine {
                 }
             }
         }
-
-        tx.commit()
-            .await
-            .map_err(|e| format!("Failed to commit DB transaction: {}", e))?;
 
         Ok(SyncTrackResult {
             track_id,
@@ -3899,10 +3920,22 @@ impl EnrichmentEngine {
     }
 }
 
+/// Pre-resolved sync track payload ready to be persisted inside a caller-owned
+/// SQLite transaction via [`EnrichmentEngine::persist_prepared_sync_track_in_tx`].
+#[derive(Debug, Clone)]
+pub struct PreparedSyncTrack {
+    pub(crate) input: SyncTrackInput,
+    pub(crate) art_role: String,
+    pub(crate) artist_name: String,
+    pub(crate) feat_from_artist: Vec<String>,
+    pub(crate) album_title: String,
+    pub(crate) track_title: String,
+    pub(crate) enriched: EnrichedMetadata,
+    pub(crate) completeness: syncify_metadata_domain::EnrichmentCompleteness,
+}
+
 /// Determines the appropriate enrichment_status ('enriched', 'partial', or 'error')
 /// based on key metadata and acoustic fields.
-// Cubierta por `tests/enrichment_status_gate_test.rs`.
-#[allow(dead_code)]
 pub fn evaluate_enrichment_status(
     has_bpm: bool,
     has_key: bool,
@@ -3920,9 +3953,7 @@ pub fn evaluate_enrichment_status(
 }
 
 /// Input payload for sync-time pre-enrichment and persistence
-// Cubierto por `tests/sync_pre_enrichment_test.rs` y `tests/tidal_sync_persistence_test.rs`.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)]
 pub struct SyncTrackInput {
     pub origin_meta: OriginTrackMetadata,
     pub service_track_id: String,
@@ -3942,14 +3973,10 @@ pub struct SyncTrackInput {
     /// S198: the ALBUM this track belongs to is a provider favorite
     /// (favorite-albums phase). Marks `albums.is_favorite` on the album row
     /// resolved/created by this track — never touches per-track favorites.
-    // Los cubren `tests/sync_pre_enrichment_test.rs` y `tests/tidal_sync_persistence_test.rs`.
-    #[allow(dead_code)]
     pub album_is_favorite: bool,
     /// S198: provider-side album id (e.g. Qobuz album id as string) to persist
     /// into the matching provider column (`albums.qobuz_id`) with a guarded,
     /// idempotent update. Empty/None = skip.
-    // Los cubren los tests de sincronía de álbum (`tests/tidal_sync_persistence_test.rs`).
-    #[allow(dead_code)]
     pub album_provider_track_id: Option<String>,
     /// SB03 (#198): `sync_include_appearances`. Cuando es `true`, el artista
     /// del track que no es el artista primario del álbum también se registra
@@ -3960,9 +3987,6 @@ pub struct SyncTrackInput {
 
 /// Result returned from sync-time pre-enrichment
 #[derive(Debug, Clone)]
-// Lo construye `EnrichmentEngine::apply_to_database`, cubierta por
-// `tests/metadata_parity_test.rs`; además es tipo de retorno de comandos vivos.
-#[allow(dead_code)]
 pub struct SyncTrackResult {
     pub track_id: i64,
     pub artist_id: i64,
@@ -3978,9 +4002,6 @@ pub struct SyncTrackResult {
 
 /// Result of ReplayGain / EBU R128 calculation
 #[derive(Debug, Clone, Default, PartialEq)]
-// Cubierto por `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`
-// (vía `AudioAnalyzer::analyze_file`).
-#[allow(dead_code)]
 pub struct ReplayGainAnalysis {
     pub track_gain: Option<String>,
     pub track_peak: Option<String>,
@@ -3992,9 +4013,6 @@ pub struct ReplayGainAnalysis {
 
 /// Result of acoustic feature extraction
 #[derive(Debug, Clone, Default, PartialEq)]
-// Cubierto por `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`
-// (vía `AudioAnalyzer::extract_acoustic_features`).
-#[allow(dead_code)]
 pub struct AcousticAnalysis {
     pub bpm: Option<u32>,
     pub key: Option<String>,
@@ -4004,9 +4022,6 @@ pub struct AcousticAnalysis {
 
 /// Result of audio fingerprinting
 #[derive(Debug, Clone, Default, PartialEq)]
-// Cubierto por `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`
-// (vía `AudioAnalyzer::calculate_fingerprint`).
-#[allow(dead_code)]
 pub struct FingerprintAnalysis {
     pub duration_sec: f64,
     pub fingerprint: String,
@@ -4016,15 +4031,8 @@ pub struct FingerprintAnalysis {
 /// Audio analyzer for ReplayGain (EBU R128), Acoustic Features (BPM, Key, Energy, Danceability),
 /// and Audio Fingerprinting (Chromaprint / fpcalc).
 // Unit-struct que nunca se construye: solo se usan sus funciones asociadas
-// (`analyze_file`, `extract_acoustic_features`, `calculate_fingerprint`), consumidas por
-// `download/orchestrator.rs` y `services/incremental_enrichment.rs`, y cubiertas por
-// `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`.
-#[allow(dead_code)]
 pub struct AudioAnalyzer;
 
-// Análisis (ReplayGain/EBU R128, BPM/Key y fingerprint): cubierto por
-// `tests/batch_50_audit_test.rs` y `tests/metadata_enrichment_parity_test.rs`.
-#[allow(dead_code)]
 impl AudioAnalyzer {
     /// Analyze an audio file (e.g. in .staging) and return extracted metrics.
     pub async fn analyze_file(file_path: &std::path::Path) -> Result<AudioAnalysisMetrics, String> {
@@ -4197,10 +4205,8 @@ impl AudioAnalyzer {
 }
 
 /// Diagnostic report generated by `backfill_social_metadata` (TASK-113).
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-// Tipo de retorno de `backfill_social_metadata`, cubierta por
-// `tests/social_metadata_backfill_test.rs`.
-#[allow(dead_code)]
 pub struct SocialMetadataBackfillReport {
     pub total_tracks_scanned: usize,
     pub genres_backfilled: usize,
@@ -4215,8 +4221,7 @@ pub struct SocialMetadataBackfillReport {
 /// 1. Infers missing album `release_date` from `MIN(tracks.release_year)`, track ISRCs, or populated counterpart albums.
 /// 2. Canonically derives `tracks.release_year` from parent `albums.release_date`, reconciling divergent track years.
 /// 3. Backfills `tracks.genre` prioritizing album siblings and artist dominant genre.
-// Cubierta por `tests/social_metadata_backfill_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn backfill_social_metadata(
     db: &sqlx::SqlitePool,
 ) -> Result<SocialMetadataBackfillReport, String> {
@@ -4859,6 +4864,7 @@ const INSERT_PISTA_SQL: &str = r#"
                 "#;
 
 /// Título que trae el proveedor; no pisa el que una persona aceptó en Reviews.
+#[cfg(any(test, feature = "test-helpers"))]
 const UPDATE_TITULO_SQL: &str = r#"
     UPDATE tracks SET title = ?
     WHERE id = ? AND NOT EXISTS (

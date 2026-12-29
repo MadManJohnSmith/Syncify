@@ -13,7 +13,10 @@
 //! no publica versión por playlist: la huella es el conteo que declara cada
 //! playlist.
 
-use super::source::{CollectionPage, FavoritesPage, LibrarySource, SourceError, SourceErrorKind};
+use super::source::{
+    classify_provider_error, source_error_from_message, CollectionPage, FavoritesPage,
+    LibrarySource, SourceError, SourceErrorKind,
+};
 
 /// Tamaño de página de favoritos del brazo Qobuz caracterizado (PR #298):
 /// una página con `limit 50` cierra la paginación.
@@ -29,15 +32,7 @@ fn classify_qobuz_error(message: &str) -> SourceErrorKind {
     {
         return SourceErrorKind::AuthExpired;
     }
-    if let Some(status) = crate::commands::service::qobuz_error_status(message) {
-        if status == "403" {
-            return SourceErrorKind::AuthExpired;
-        }
-        if matches!(status, "400" | "404" | "422") {
-            return SourceErrorKind::Permanent;
-        }
-    }
-    SourceErrorKind::Retryable
+    classify_provider_error(message, "Qobuz API error (", &[])
 }
 
 pub struct QobuzLibrarySource<'a> {
@@ -62,7 +57,7 @@ impl<'a> QobuzLibrarySource<'a> {
         self.client
             .api_request("favorite/getUserFavorites", params, true)
             .await
-            .map_err(|e| SourceError::new(classify_qobuz_error(&e), e))
+            .map_err(|e| source_error_from_message(e, classify_qobuz_error))
     }
 
     /// Página de álbumes favoritos (`type=albums`).
@@ -93,8 +88,6 @@ impl<'a> QobuzLibrarySource<'a> {
         })
     }
 
-    #[allow(dead_code)]
-    // Huella de playlist: la cubren los tests de #66 y el sync de playlists la adoptará; el bin aún no la llama.
     /// Página de playlists del usuario con la huella de conteo de cada una.
     pub async fn fetch_playlists_page(&self, offset: i64) -> Result<CollectionPage, SourceError> {
         let params = vec![
@@ -105,7 +98,7 @@ impl<'a> QobuzLibrarySource<'a> {
             .client
             .api_request("playlist/getUserPlaylists", params, true)
             .await
-            .map_err(|e| SourceError::new(classify_qobuz_error(&e), e))?;
+            .map_err(|e| source_error_from_message(e, classify_qobuz_error))?;
         let items = page["playlists"]["items"]
             .as_array()
             .cloned()
@@ -147,16 +140,7 @@ impl LibrarySource for QobuzLibrarySource<'_> {
     }
 
     async fn fetch_favorites_page(&self, offset: i64) -> Result<FavoritesPage, SourceError> {
-        let params = vec![
-            ("type", "tracks".to_string()),
-            ("offset", offset.to_string()),
-            ("limit", QOBUZ_FAVORITES_PAGE_SIZE.to_string()),
-        ];
-        let page: serde_json::Value = self
-            .client
-            .api_request("favorite/getUserFavorites", params, true)
-            .await
-            .map_err(|e| SourceError::new(classify_qobuz_error(&e), e))?;
+        let page = self.fetch_typed_page("tracks", offset).await?;
 
         let items = page["tracks"]["items"]
             .as_array()

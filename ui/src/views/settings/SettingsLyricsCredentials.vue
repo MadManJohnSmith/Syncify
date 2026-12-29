@@ -94,6 +94,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { onMounted, reactive, ref } from 'vue'
 import {
   LYRICS_CREDENTIAL_SOURCES,
@@ -119,7 +120,7 @@ const busy = reactive<Record<string, BusyKind | undefined>>({})
 const pendingSaves: Record<string, Promise<void> | undefined> = {}
 
 function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return formatActionError(error)
 }
 
 async function loadStatus(providerId: string) {

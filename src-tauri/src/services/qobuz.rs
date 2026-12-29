@@ -48,13 +48,11 @@ pub fn qobuz_api_base() -> String {
 }
 
 /// Resolve Qobuz App ID dynamically from environment or fallback placeholder.
-#[allow(dead_code)] // Cubierta por `tests/secrets_isolation_security_test.rs`.
 pub fn get_qobuz_app_id() -> String {
     std::env::var("QOBUZ_APP_ID").unwrap_or_else(|_| QOBUZ_APP_ID.to_string())
 }
 
 /// Resolve Qobuz App Secret dynamically from environment or fallback placeholder.
-#[allow(dead_code)] // Cubierta por `tests/secrets_isolation_security_test.rs`.
 pub fn get_qobuz_app_secret() -> String {
     std::env::var("QOBUZ_APP_SECRET").unwrap_or_else(|_| QOBUZ_APP_SECRET.to_string())
 }
@@ -306,16 +304,12 @@ pub struct QobuzTrack {
     #[serde(default)]
     pub isrc: Option<String>,
     #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub copyright: Option<String>,
     #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
     pub performers: Option<String>,
     #[serde(default, deserialize_with = "deserialize_artist")]
     pub composer: Option<QobuzArtist>,
     #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub work: Option<String>,
     #[serde(default)]
     pub track_number: Option<i32>,
@@ -342,8 +336,6 @@ pub struct QobuzArtist {
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct QobuzLabel {
     #[serde(default, deserialize_with = "deserialize_opt_id_i64")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,
@@ -369,6 +361,8 @@ pub struct QobuzAlbum {
     pub release_type: Option<String>,
     #[serde(default, deserialize_with = "deserialize_tracks_container")]
     pub tracks: Option<QobuzTracksContainer>,
+    #[serde(default)]
+    pub tracks_count: Option<i32>,
     // FIX 2026-08-25 (matriz de metadatos): la API de Qobuz trae el género del
     // álbum; antes ni se deserializaba y `tracks.genre` quedaba NULL al 100%.
     #[serde(default)]
@@ -400,8 +394,6 @@ pub struct QobuzImage {
     #[serde(default)]
     pub large: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub thumbnail: Option<String>,
 }
 
@@ -482,8 +474,6 @@ pub struct QobuzPlaylistMeta {
 #[derive(Debug, Clone, Deserialize)]
 pub struct QobuzPlaylistOwner {
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,
@@ -492,11 +482,7 @@ pub struct QobuzPlaylistOwner {
 /// Qobuz playlist detail with tracks (/playlist/get?extra=tracks)
 #[derive(Debug, Clone, Deserialize)]
 pub struct QobuzPlaylistDetail {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub id: i64,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub name: String,
     #[serde(default)]
     pub tracks: Option<QobuzTracksContainer>,
@@ -514,8 +500,6 @@ pub struct QobuzArtistsContainer {
     // `artist/search` can omit the total; the favorites reader never needed it
     // to be optional, so the default only widens what parses.
     #[serde(default)]
-    #[allow(dead_code)]
-    // Campo del contrato de datos: el adaptador lee el total del JSON crudo; se conserva el tipo completo.
     pub total: i32,
 }
 
@@ -602,7 +586,7 @@ impl QobuzClient {
         }
     }
 
-    #[allow(dead_code)] // Cubierta por `tests/service_import_pagination_and_purchases_test.rs`, `tests/songlink_native_engines_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_base_url(mut self, base_url: String) -> Self {
         self.base_url = base_url;
         self
@@ -1335,7 +1319,7 @@ impl QobuzClient {
     }
 
     /// Import user's purchased albums and tracks, persisting is_purchased = 1 (TASK-108)
-    #[allow(dead_code)] // Cubierta por `tests/service_import_pagination_and_purchases_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn import_purchases(
         &self,
         db: &SqlitePool,
@@ -1561,43 +1545,16 @@ impl QobuzClient {
     }
 
     pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let row: (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
-            .bind(name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Service not found: {}", e))?;
-        Ok(row.0)
+        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        let clean_name = syncify_core_domain::metadata::sanitize_artist_name(name);
-        if clean_name.is_empty() {
-            return Err("Cannot create artist with empty name".to_string());
-        }
-        if syncify_core_domain::metadata::has_technical_role_prefix(&clean_name) {
-            return Err(format!(
-                "Rejected artist name with technical role prefix: {}",
-                clean_name
-            ));
-        }
-        if let Ok(row) = sqlx::query_as::<_, (i64,)>(
-            "SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1",
+        crate::services::catalog_upsert::get_or_create_artist(
+            db,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
         )
-        .bind(&clean_name)
-        .fetch_one(db)
         .await
-        {
-            return Ok(row.0);
-        }
-
-        let artist_id: i64 =
-            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-            .bind(&clean_name)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Insert failed: {}", e))?;
-
-        Ok(artist_id)
     }
 
     pub async fn get_or_create_album(
@@ -1606,51 +1563,7 @@ impl QobuzClient {
         album: &QobuzAlbum,
         primary_artist_id: i64,
     ) -> Result<i64, String> {
-        // Get cover art URL (prefer large)
-        let cover_url = album
-            .image
-            .as_ref()
-            .and_then(|i| i.large.clone().or(i.small.clone()));
-
-        let release_date = album
-            .released_at
-            .and_then(crate::services::library_values::date_from_unix);
-
-        let label_name = album.label.as_ref().and_then(|l| l.name.as_deref());
-
-        // Create or update album by qobuz_id
-        let album_id: (i64,) = sqlx::query_as::<sqlx::Sqlite, (i64,)>(
-            r#"
-            INSERT INTO albums (title, cover_art_url, release_date, qobuz_id, label, upc)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(qobuz_id) WHERE qobuz_id IS NOT NULL DO UPDATE SET
-                cover_art_url = COALESCE(albums.cover_art_url, excluded.cover_art_url),
-                label = COALESCE(albums.label, excluded.label),
-                upc = COALESCE(albums.upc, excluded.upc)
-            RETURNING id
-            "#,
-        )
-        .bind(album.title.as_deref().unwrap_or_default())
-        .bind(&cover_url)
-        .bind(&release_date)
-        .bind(&album.id)
-        .bind(label_name)
-        .bind(&album.upc)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Album upsert failed: {}", e))?;
-
-        let album_id = album_id.0;
-
-        // Link album to artist
-        let _ = crate::db::write_or_log("get_or_create_album", sqlx::query(
-            "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)"
-        )
-        .bind(album_id)
-        .bind(primary_artist_id)
-        .execute(db)).await;
-
-        Ok(album_id)
+        crate::services::catalog_upsert::upsert_qobuz_album(db, album, primary_artist_id).await
     }
 
     pub async fn get_or_create_track(
@@ -1659,101 +1572,7 @@ impl QobuzClient {
         track: &QobuzTrack,
         album_id: Option<i64>,
     ) -> Result<i64, String> {
-        let qobuz_id = track.id.to_string();
-
-        // 1. Try to find by qobuz_id (Authoritative)
-        if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE qobuz_id = ?")
-            .bind(&qobuz_id)
-            .fetch_one(db)
-            .await
-        {
-            // Update missing metadata
-            let _ = crate::db::write_or_log(
-                "get_or_create_track",
-                sqlx::query(
-                    r#"
-                UPDATE tracks SET
-                    album_id = COALESCE(album_id, ?),
-                    track_number = COALESCE(track_number, ?),
-                    disc_number = COALESCE(disc_number, ?)
-                WHERE id = ?
-                "#,
-                )
-                .bind(album_id)
-                .bind(track.track_number)
-                .bind(track.media_number)
-                .bind(row.0)
-                .execute(db),
-            )
-            .await;
-
-            return Ok(row.0);
-        }
-
-        // 2. Try to find by ISRC
-        let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
-        if let Some(ref isrc) = isrc {
-            if let Ok(row) =
-                sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc IN (?, ?) LIMIT 1")
-                    .bind(isrc)
-                    .bind(track.isrc.as_deref())
-                    .fetch_one(db)
-                    .await
-            {
-                // Update qobuz_id and other metadata
-                let _ = crate::db::write_or_log(
-                    "get_or_create_track",
-                    sqlx::query(
-                        r#"
-                    UPDATE tracks SET
-                        qobuz_id = COALESCE(qobuz_id, ?),
-                        album_id = COALESCE(album_id, ?),
-                        track_number = COALESCE(track_number, ?),
-                        disc_number = COALESCE(disc_number, ?)
-                    WHERE id = ?
-                    "#,
-                    )
-                    .bind(&qobuz_id)
-                    .bind(album_id)
-                    .bind(track.track_number)
-                    .bind(track.media_number)
-                    .bind(row.0)
-                    .execute(db),
-                )
-                .await;
-
-                return Ok(row.0);
-            }
-        }
-
-        // 3. Validate title
-        let title = track
-            .title
-            .as_ref()
-            .filter(|t| !t.trim().is_empty())
-            .ok_or_else(|| format!("Track {} has no title, skipping", track.id))?;
-        let clean_title = syncify_core_domain::metadata::sanitize_track_title(title);
-
-        // 4. Create new track
-        let track_id: i64 = sqlx::query_scalar(
-            r#"
-            INSERT INTO tracks (title, album_id, duration_ms, isrc, track_number, disc_number, qobuz_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            RETURNING id
-            "#,
-        )
-        .bind(&clean_title)
-        .bind(album_id)
-        .bind(track.duration * 1000)
-        .bind(&isrc)
-        .bind(track.track_number)
-        .bind(track.media_number)
-        .bind(&qobuz_id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Track insert failed: {}", e))?;
-
-        Ok(track_id)
+        crate::services::catalog_upsert::get_or_create_qobuz_track(db, track, album_id).await
     }
 
     /// Search for tracks by query string (title, artist, etc.)
@@ -1867,70 +1686,30 @@ impl QobuzClient {
             .as_ref()
             .ok_or("Not authenticated - call login() first")?;
 
-        let url = format!("{}/favorite/create", QOBUZ_API_BASE);
-        let max_attempts = crate::services::network_settings::max_attempts(3);
-        let mut last_error = String::new();
+        let url = format!("{}/favorite/create", self.base_url.trim_end_matches('/'));
+        let options = crate::services::http_retry::ClientRetryOptions {
+            service: "qobuz",
+            operation: "Qobuz add_to_favorites",
+            error_prefix: "Add to favorites",
+            non_transient_format:
+                crate::services::http_retry::NonTransientErrorFormat::FailedWithStatus {
+                    prefix: "Add to favorites",
+                    max_bytes: 200,
+                },
+        };
 
-        for attempt in 0..max_attempts {
-            let response = self
-                .client
+        crate::services::http_retry::send_with_retry(&options, || {
+            self.client
                 .get(&url)
                 .header("X-User-Auth-Token", token)
                 .header("X-App-Id", &self.app_id)
                 .query(&[("track_ids", track_id)])
                 .send()
-                .await;
+        })
+        .await?;
 
-            match response {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        tracing::info!("Added track {} to Qobuz favorites", track_id);
-                        return Ok(());
-                    } else if crate::services::http_retry::is_transient_status(status) {
-                        // Rate limited or server error - retry
-                        let text = resp.text().await.unwrap_or_default();
-                        last_error =
-                            format!("API error ({}): {}", status, &text[..text.len().min(100)]);
-                        tracing::warn!(
-                            "Qobuz add_to_favorites attempt {} failed ({}), retrying...",
-                            attempt + 1,
-                            status
-                        );
-                    } else {
-                        // Client error - don't retry
-                        let text = resp.text().await.unwrap_or_default();
-                        return Err(format!(
-                            "Add to favorites failed ({}): {}",
-                            status,
-                            &text[..text.len().min(200)]
-                        ));
-                    }
-                }
-                Err(e) => {
-                    last_error = format!("Request failed: {}", e);
-                    tracing::warn!(
-                        "Qobuz add_to_favorites attempt {} failed: {}, retrying...",
-                        attempt + 1,
-                        e
-                    );
-                }
-            }
-
-            // Exponential backoff: 500ms, 1s, 2s
-            if attempt + 1 < max_attempts {
-                let delay = 500 * (1 << attempt);
-                tokio::time::sleep(crate::services::network_settings::delay(
-                    tokio::time::Duration::from_millis(delay),
-                ))
-                .await;
-            }
-        }
-
-        Err(format!(
-            "Add to favorites failed after {} attempts: {}",
-            max_attempts, last_error
-        ))
+        tracing::info!("Added track {} to Qobuz favorites", track_id);
+        Ok(())
     }
 
     /// Match a track from another service by metadata (fallback when no ISRC)
@@ -1941,27 +1720,12 @@ impl QobuzClient {
     ) -> Result<Option<QobuzSearchResult>, String> {
         let query = format!("{} {}", artist, title);
         let results = self.search_track(&query, 10).await?;
-
-        // Normalize for comparison
-        let normalize = |s: &str| {
-            s.to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                .collect::<String>()
-        };
-        let target_title = normalize(title);
-        let target_artist = normalize(artist);
-
-        // Find best match
-        let best_match = results.into_iter().find(|r| {
-            let r_title = normalize(r.title.as_str());
-            let r_artist = normalize(&r.artist);
-            r_title.contains(&target_title)
-                || target_title.contains(&r_title)
-                || (r_artist.contains(&target_artist) && !r_title.is_empty())
-        });
-
-        Ok(best_match)
+        Ok(super::track_matcher::select_best_metadata_match(
+            results,
+            title,
+            artist,
+            |r| (&r.title, &r.artist),
+        ))
     }
 
     /// Import user's playlists into the database
@@ -2254,5 +2018,52 @@ mod login_entitlement_contract_tests {
             QobuzClient::parse_qobuz_login(&browser_token_only),
             Ok(("fixture-token".into(), None))
         );
+    }
+
+    #[tokio::test]
+    async fn add_to_favorites_uses_base_url_and_retries_transient_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        tokio::spawn(async move {
+            for i in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    assert!(
+                        req.starts_with("GET /favorite/create?track_ids=12345 "),
+                        "unexpected request line: {req}"
+                    );
+                    let resp = if i == 0 {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let client = QobuzClient::new_with_token(
+            "test-app".to_string(),
+            "test-secret".to_string(),
+            "test-token".to_string(),
+        )
+        .with_base_url(format!("http://{}", addr));
+
+        client
+            .add_to_favorites("12345")
+            .await
+            .expect("should succeed against self.base_url after retrying 503");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

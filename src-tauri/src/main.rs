@@ -460,6 +460,8 @@ fn main() {
                 worker_state,
                 enrichment_state,
                 concurrency_manager: concurrency_manager.clone(),
+                identity_duplicates_cache:
+                    services::identity_duplicates::IdentityDuplicatesCache::default(),
             });
             app.manage(import_lock);
             // Fase 1 del player: motor nativo (rodio + symphonia). El motor de
@@ -1263,6 +1265,8 @@ fn main() {
             // L08 (#105): pestaña de artistas y detalle paginado de pistas.
             commands::query_library_artists,
             commands::query_library_artist_tracks,
+            commands::get_artist_track_ids,
+            commands::get_artist_queue_tracks,
             // L05 (#102): vista previa y runner de acciones por lotes.
             commands::preview_library_action,
             commands::run_library_action,
@@ -1284,6 +1288,11 @@ fn main() {
             commands::delete_playlist,
             commands::remove_from_playlist,
             commands::reorder_playlist_tracks,
+            commands::move_playlist_track,
+            commands::clone_playlist,
+            commands::merge_playlists,
+            commands::split_playlist,
+            commands::sort_playlist_tracks,
             commands::sync_playlists,
             commands::sanitize_playlists,
             commands::preview_smart_playlist_count,
@@ -1295,7 +1304,9 @@ fn main() {
             commands::toggle_favorite,
             commands::set_track_favorite,
             commands::get_favorite_tracks,
+            commands::get_favorite_track_ids,
             commands::get_favorites_tracks,
+            commands::get_favorite_queue_tracks,
             commands::get_favorites_albums,
             commands::get_favorites_artists,
             commands::sync_favorites,
@@ -1442,6 +1453,7 @@ fn main() {
             commands::pin_lyrics_version,
             commands::unpin_lyrics_version,
             commands::get_lyrics_stats,
+            commands::get_lyrics_quality_report,
             commands::save_lyrics,
             commands::import_lyrics_file,
             commands::probe_track_lyrics,
@@ -1449,6 +1461,14 @@ fn main() {
             commands::cancel_library_sweep,
             commands::get_lastfm_api_key_status,
             commands::set_lastfm_api_key,
+            commands::get_scrobble_status,
+            commands::set_scrobble_enabled,
+            commands::set_lastfm_api_secret,
+            commands::start_lastfm_auth,
+            commands::complete_lastfm_auth,
+            commands::disconnect_lastfm,
+            commands::validate_and_save_listenbrainz_token,
+            commands::disconnect_listenbrainz,
             commands::delete_lyrics,
             commands::search_lyrics,
             commands::fetch_and_save_lyrics,
@@ -1456,6 +1476,7 @@ fn main() {
             commands::batch_fetch_lyrics_with_progress,
             commands::cancel_batch_fetch_lyrics,
             commands::fetch_missing_lyrics,
+            commands::get_missing_lyrics_track_ids,
             commands::embed_lyrics,
             commands::batch_embed_lyrics,
             // S202: karaoke refetch + animated covers
@@ -1481,6 +1502,8 @@ fn main() {
             commands::player_seek,
             commands::player_set_volume,
             commands::player_set_rate,
+            commands::player_list_output_devices,
+            commands::player_set_output_device,
             // #131 (P00): cola de reproducción persistente en SQLite
             commands::playback_queue_get,
             commands::playback_queue_enqueue,
@@ -1534,6 +1557,8 @@ fn main() {
             commands::batch_enrich_metadata,
             // Playlist Commands
             commands::get_playlist_tracks,
+            commands::get_playlist_missing_download_track_ids,
+            commands::get_playlist_queue_tracks,
             commands::fetch_remote_playlist_tracks,
             commands::export_playlist,
             commands::match_playlist_to_service,
@@ -1700,6 +1725,9 @@ fn main() {
             commands::get_migration_history,
             commands::get_migration_details,
             commands::get_migration_items_by_status,
+            commands::get_migration_items_page,
+            commands::get_migration_item_summary,
+            commands::export_migration_unmatched_csv,
             commands::preview_migration,
             commands::preflight_migration,
             commands::preview_migration_page,
@@ -1767,6 +1795,7 @@ fn main() {
             commands::get_local_playlist_tracks,
             // S201: playlist download mode A (verify + M3U export)
             commands::export_playlist_m3u,
+            commands::export_playlist_file,
             // #874: library .m3u8 on demand when no download job will close.
             commands::write_playlist_m3u8,
             // FE-6: import de playlists desde archivo (.m3u/.m3u8/.csv/.txt)

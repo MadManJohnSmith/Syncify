@@ -64,7 +64,7 @@ pub fn should_emit_notification(notification: &ServiceNotification) -> bool {
 }
 
 /// Reset notification cache (useful for testing)
-#[allow(dead_code)] // Cubierta por `tests/dead_commands_hygiene_test.rs`, `tests/notification_auth_state_test.rs`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn clear_notification_cache() {
     if let Ok(mut cache) = NOTIFICATION_CACHE.lock() {
         cache.clear();

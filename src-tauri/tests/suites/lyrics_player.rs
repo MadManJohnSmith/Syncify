@@ -24,6 +24,8 @@ mod lyrics_negative_cache_test;
 mod lyrics_pin_persistence_test;
 #[path = "../lyrics_pipeline_test.rs"]
 mod lyrics_pipeline_test;
+#[path = "../lyrics_stats_single_pass_test.rs"]
+mod lyrics_stats_single_pass_test;
 #[path = "../playback_gain_settings_test.rs"]
 mod playback_gain_settings_test;
 #[path = "../player_eq_settings_test.rs"]
@@ -34,5 +36,7 @@ mod player_queue_load_guard_test;
 mod player_queue_promotion_test;
 #[path = "../rhythm_key_metadata_test.rs"]
 mod rhythm_key_metadata_test;
+#[path = "../scrobbling_test.rs"]
+mod scrobbling_test;
 #[path = "../similar_tracks_test.rs"]
 mod similar_tracks_test;

@@ -43,6 +43,7 @@ fn test_app(pool: SqlitePool) -> tauri::App<tauri::test::MockRuntime> {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     });
     app
 }
@@ -154,6 +155,8 @@ fn album(external_id: &str) -> MigrationSourceAlbum {
         external_id: external_id.to_string(),
         title: external_id.to_string(),
         artist: "Fixture Artist".to_string(),
+        upc: None,
+        total_tracks: None,
     }
 }
 

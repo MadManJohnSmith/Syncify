@@ -97,13 +97,6 @@ fn force_state(job_id: i64, event: &DownloadJobProgressEvent) {
 /// Registro `queue_id → job_id` para enriquecer `syncify:download_progress`
 /// con `job_id`. Lo rellena el watcher por sondeo (cubre filas encoladas por
 /// cualquier camino) y lo poda al terminar el job o al limpiar el historial.
-///
-/// Su único lector en producción es la emisión de `syncify:download_progress`
-/// en worker.rs, que este carril no toca (carril hermano #85): el patch del
-/// merge llama a [`queue_job_id`]. Hasta que se aplique, queda sin llamadas.
-#[allow(dead_code)]
-static QUEUE_JOBS: OnceLock<Mutex<HashMap<i64, i64>>> = OnceLock::new();
-
 fn queue_jobs() -> &'static Mutex<HashMap<i64, i64>> {
     static REG: OnceLock<Mutex<HashMap<i64, i64>>> = OnceLock::new();
     REG.get_or_init(|| Mutex::new(HashMap::new()))
@@ -118,9 +111,7 @@ fn lock_registry() -> std::sync::MutexGuard<'static, HashMap<i64, i64>> {
 /// El job de una fila de la cola, si está registrado.
 ///
 /// Consumidor previsto: la emisión de `syncify:download_progress` en
-/// worker.rs (patch documentado en el PR, carril hermano #85). Sin él queda
-/// sin llamadas en producción; los tests de abajo fijan su contrato.
-#[allow(dead_code)]
+/// worker.rs (patch documentado en el PR, carril hermano #85).
 pub fn queue_job_id(queue_id: i64) -> Option<i64> {
     lock_registry().get(&queue_id).copied()
 }

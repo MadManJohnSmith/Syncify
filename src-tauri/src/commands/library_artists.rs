@@ -31,6 +31,7 @@ use sqlx::SqlitePool;
 use tauri::State;
 
 use crate::commands::library_query::{filter_where, LibraryQuery, LibrarySortKey, SortDirection};
+use crate::commands::QueueTrackRow;
 use crate::AppState;
 
 /// Página por defecto de la lista de artistas (misma que la de pistas).
@@ -633,11 +634,110 @@ pub async fn query_library_artist_tracks_inner(
     })
 }
 
+/// Single-query live track IDs for an artist, reusing `live_where` and
+/// `artist_track` predicates in the exact order of `query_library_artist_tracks`.
+pub async fn get_artist_track_ids_inner(
+    db: &SqlitePool,
+    artist_id: i64,
+) -> Result<Vec<i64>, String> {
+    let (live_where, live_binds) = filter_where(&LibraryQuery::default())?;
+    let artist_track = format!(
+        "EXISTS (SELECT 1 FROM track_artists ta \
+         WHERE ta.track_id = t.id AND ta.artist_id = {artist_id})"
+    );
+    let sql = format!(
+        "SELECT t.id FROM tracks t \
+         WHERE ({live_where}) AND {artist_track} \
+         ORDER BY t.title COLLATE NOCASE ASC, t.id ASC"
+    );
+    let mut query = sqlx::query_as::<_, (i64,)>(&sql);
+    for bind in &live_binds {
+        query = query.bind(bind);
+    }
+    let rows = query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("get_artist_track_ids: {e}"))?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Return all live track IDs for an artist in a single query.
+#[tauri::command]
+pub async fn get_artist_track_ids(
+    state: State<'_, AppState>,
+    artist_id: i64,
+) -> Result<Vec<i64>, String> {
+    get_artist_track_ids_inner(&state.db, artist_id).await
+}
+
+/// Single-query lightweight queue projection for all live tracks of an artist,
+/// omitting `COUNT(*)`, sources, and collaborators follow-up queries.
+pub async fn get_artist_queue_tracks_inner(
+    db: &SqlitePool,
+    artist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    let (live_where, live_binds) = filter_where(&LibraryQuery::default())?;
+    let artist_track = format!(
+        "EXISTS (SELECT 1 FROM track_artists ta \
+         WHERE ta.track_id = t.id AND ta.artist_id = {artist_id})"
+    );
+    let sql = format!(
+        r#"
+        SELECT
+            t.id,
+            t.title,
+            t.display_title,
+            (SELECT a2.name FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_name,
+            (SELECT a2.id FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_id,
+            al.title as album_name,
+            al.id as album_id,
+            al.cover_art_url as cover_art_url,
+            t.duration_ms,
+            COALESCE(
+                (SELECT d.file_format FROM downloads d
+                 WHERE d.track_id = t.id AND d.missing_since IS NULL
+                 LIMIT 1),
+                (SELECT ts.format FROM track_sources ts
+                 WHERE ts.track_id = t.id
+                 LIMIT 1)
+            ) as quality,
+            t.explicit
+        FROM tracks t
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE ({live_where}) AND {artist_track}
+        ORDER BY t.title COLLATE NOCASE ASC, t.id ASC
+        "#
+    );
+    let mut query = sqlx::query_as::<_, QueueTrackRow>(&sql);
+    for bind in &live_binds {
+        query = query.bind(bind);
+    }
+    query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("get_artist_queue_tracks: {e}"))
+}
+
+/// Return lightweight queue rows for all live tracks of an artist in one query.
+#[tauri::command]
+pub async fn get_artist_queue_tracks(
+    state: State<'_, AppState>,
+    artist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    get_artist_queue_tracks_inner(&state.db, artist_id).await
+}
+
 /// Plan de la consulta de artistas (EXPLAIN QUERY PLAN) para la verificación
 /// del criterio de índices del issue #105. Entra por la pertenencia de
 /// L00/L01 y por `idx_track_artists_artist_role` /
 /// `idx_tracks_album` según el filtro.
-#[allow(dead_code)] // Cubierta por `tests/library_artists_test.rs` (el IPC no la expone).
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn artist_query_plan(
     db: &SqlitePool,
     query: &LibraryArtistQuery,

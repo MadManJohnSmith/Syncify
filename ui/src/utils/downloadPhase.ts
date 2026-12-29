@@ -5,6 +5,8 @@
  * and accessible UI status strings.
  */
 
+import { formatDownloadSpeed } from '@/utils/statusTelemetry';
+
 export interface PhaseFormatOptions {
   status?: string | null;
   percent?: number | null;
@@ -136,11 +138,7 @@ export function formatDownloadPhase(
  * Format throughput speed into human-readable unit (KiB/s or MiB/s)
  */
 export function formatSpeed(kbps?: number | null): string {
-  if (!kbps || kbps <= 0) return '';
-  if (kbps >= 1024) {
-    return `${(kbps / 1024).toFixed(1)} MiB/s`;
-  }
-  return `${Math.round(kbps)} KiB/s`;
+  return formatDownloadSpeed(kbps, { empty: '', binaryUnits: true });
 }
 
 /**

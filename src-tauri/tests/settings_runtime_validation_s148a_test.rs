@@ -167,6 +167,7 @@ async fn test_runtime_validation_suite_s148a() {
         worker_state: DownloadWorkerState::new(3),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     };
 
     // =========================================================================
@@ -339,6 +340,7 @@ async fn test_runtime_validation_suite_s148a() {
         worker_state: DownloadWorkerState::new(saved_concurrency as usize),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     };
 
     let post_restart_effective = perform_get_effective_download_preferences(&restarted_state)

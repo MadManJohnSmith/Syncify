@@ -14,6 +14,7 @@ import {
     testLyricsProvider,
 } from '@/api/settings'
 import type { LyricsProviderSetting, LyricsConfig } from '@/api/types'
+import { formatActionError } from './useActionError'
 
 export function useLyricsSettings() {
     // Loading states
@@ -66,7 +67,7 @@ export function useLyricsSettings() {
                 config.storage_format = 'lrc'
             }
         } catch (e) {
-            error.value = e instanceof Error ? e.message : 'Failed to load lyrics settings'
+            error.value = formatActionError(e, 'Failed to load lyrics settings')
             console.error('Failed to load lyrics settings:', e)
         } finally {
             isLoading.value = false

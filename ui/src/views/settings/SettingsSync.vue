@@ -147,6 +147,40 @@
       <p v-else class="text-xs text-ink-2">
         No accounts are scheduled yet.
       </p>
+
+      <div v-if="scheduler && scheduler.templates.length" class="space-y-2 pt-2">
+        <p class="text-xs font-medium text-ink-2">Scheduled Playlist Syncs</p>
+        <ul class="space-y-2">
+          <li
+            v-for="template in scheduler.templates"
+            :key="template.template_id"
+            data-testid="scheduler-template"
+            class="flex items-center justify-between gap-4 p-3 rounded-lg border border-line bg-surface"
+          >
+            <div>
+              <p class="text-sm font-medium text-ink">
+                {{ template.name }}
+              </p>
+              <p class="text-xs text-ink-2">
+                {{ formatServiceName(template.source_service) }} → {{ formatServiceName(template.destination_service) }}
+                <span v-if="template.needs_reauth" data-testid="scheduler-template-reauth" class="text-error"> · reconnect required</span>
+                <span v-else-if="template.consecutive_failures > 0"> · retry {{ template.consecutive_failures }}</span>
+              </p>
+            </div>
+            <div class="text-right">
+              <p class="text-xs text-ink-2">Next run</p>
+              <time
+                data-testid="scheduler-template-next-run"
+                :datetime="template.next_run ?? undefined"
+                :title="template.next_run ?? undefined"
+                class="text-sm font-medium text-ink"
+              >
+                {{ formatNextRun(template.next_run) }}
+              </time>
+            </div>
+          </li>
+        </ul>
+      </div>
     </section>
     </template>
   </div>
@@ -162,6 +196,7 @@ import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { syncSchedulerApi } from '@/api/syncScheduler'
 import { reportSaveError } from '@/api/saveStatus'
+import { formatActionError } from '@/composables/useActionError'
 import type {
   SyncSchedulerPauseCause,
   SyncSchedulerState,
@@ -196,7 +231,7 @@ async function setGlobalFlag(key: 'autoSyncEnabled' | 'pauseOnMetered' | 'pauseO
     if (key === 'autoSyncEnabled') await loadSchedulerState()
   } catch (err) {
     syncSettings.globalSettings[key] = previous
-    reportSaveError(`Could not save automatic sync: ${describeError(err)}`)
+    reportSaveError(`Could not save automatic sync: ${formatActionError(err)}`)
   } finally {
     globalSaving.value = false
   }
@@ -214,7 +249,7 @@ async function setServiceFlag(service: string, flag: ServiceFlag, event: Event) 
   } catch (err) {
     settings[flag] = previous
     input.checked = previous
-    reportSaveError(`Could not save sync settings: ${describeError(err)}`)
+    reportSaveError(`Could not save sync settings: ${formatActionError(err)}`)
   }
 }
 
@@ -246,10 +281,6 @@ const schedulerStatusLabel = computed(() => {
     : 'Paused'
 })
 
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
-
 function formatNextRun(nextRun: string | null): string {
   if (!nextRun) return 'Not scheduled'
   const date = parseSqliteUtc(nextRun)
@@ -263,7 +294,7 @@ async function loadSchedulerState() {
   try {
     scheduler.value = await syncSchedulerApi.getSyncSchedulerState()
   } catch (err) {
-    schedulerError.value = `Could not load scheduler state: ${describeError(err)}`
+    schedulerError.value = `Could not load scheduler state: ${formatActionError(err)}`
   } finally {
     schedulerLoading.value = false
   }
@@ -280,7 +311,7 @@ async function toggleSchedulerPause() {
       ? await syncSchedulerApi.resumeAutoSync()
       : await syncSchedulerApi.pauseAutoSync()
   } catch (err) {
-    schedulerError.value = `Could not update automatic sync: ${describeError(err)}`
+    schedulerError.value = `Could not update automatic sync: ${formatActionError(err)}`
   } finally {
     schedulerPending.value = false
   }

@@ -30,9 +30,6 @@ if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
 
 try:
     from mutagen import File as MutagenFile
-    from mutagen.easyid3 import EasyID3
-    from mutagen.flac import FLAC
-    from mutagen.mp4 import MP4
     MUTAGEN_AVAILABLE = True
 except ImportError:
     MUTAGEN_AVAILABLE = False
@@ -102,7 +99,51 @@ def resolve_ffprobe_path() -> str:
     return shutil.which("ffprobe") or "ffprobe"
 
 
-def extract_metadata_ffprobe(file_path: Path) -> TrackInfo | None:
+def _first_value(mapping, key: str):
+    """Return the first item of a sequence tag value, or None."""
+    values = mapping.get(key)
+    if not values:
+        return None
+    if isinstance(values, (list, tuple)):
+        return values[0]
+    return values
+
+
+def _id3_text(tags, key: str) -> str | None:
+    """Extract the first text value from an ID3 frame."""
+    frame = tags.get(key)
+    if frame is None:
+        return None
+    if key == "TCON":
+        genres = getattr(frame, "genres", None)
+        if genres:
+            return str(genres[0])
+    text = getattr(frame, "text", None)
+    if text:
+        return str(text[0])
+    return None
+
+
+def _parse_leading_int(
+    value, *, split_slash: bool = False, prefix_len: int | None = None
+) -> int | None:
+    """Parse an integer from a tag string such as '3/12' or '2024-05-01'."""
+    if value is None:
+        return None
+    raw = str(value)
+    if split_slash:
+        raw = raw.split("/")[0]
+    if prefix_len is not None:
+        raw = raw[:prefix_len]
+    try:
+        return int(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def extract_metadata_ffprobe(
+    file_path: Path, file_size: int | None = None
+) -> TrackInfo | None:
     """Extract metadata using ffprobe if mutagen is missing or fails."""
     try:
         resolved_path = Path(file_path).resolve()
@@ -131,7 +172,7 @@ def extract_metadata_ffprobe(file_path: Path) -> TrackInfo | None:
         info = TrackInfo(
             file_path=str(file_path.absolute()),
             file_name=file_path.name,
-            file_size=file_path.stat().st_size,
+            file_size=file_size if file_size is not None else file_path.stat().st_size,
             format=file_path.suffix[1:].lower(),
             title=tags.get("TITLE"),
             artist=tags.get("ARTIST"),
@@ -197,140 +238,143 @@ def extract_metadata_ffprobe(file_path: Path) -> TrackInfo | None:
         return None
 
 
-def extract_metadata(file_path: Path) -> TrackInfo | None:
+def extract_metadata(
+    file_path: Path, file_size: int | None = None
+) -> TrackInfo | None:
     """Extract metadata from an audio file."""
     if not MUTAGEN_AVAILABLE:
-        ff_info = extract_metadata_ffprobe(file_path)
+        ff_info = extract_metadata_ffprobe(file_path, file_size=file_size)
         if ff_info:
             return ff_info
         return TrackInfo(
             file_path=str(file_path.absolute()),
             file_name=file_path.name,
-            file_size=file_path.stat().st_size,
+            file_size=file_size if file_size is not None else file_path.stat().st_size,
             format=file_path.suffix[1:].lower(),
         )
-    
+
     try:
         audio = MutagenFile(str(file_path))
         if audio is None:
-            ff_info = extract_metadata_ffprobe(file_path)
+            ff_info = extract_metadata_ffprobe(file_path, file_size=file_size)
             if ff_info:
                 return ff_info
             return None
-        
+
         info = TrackInfo(
             file_path=str(file_path.absolute()),
             file_name=file_path.name,
-            file_size=file_path.stat().st_size,
+            file_size=file_size if file_size is not None else file_path.stat().st_size,
             format=file_path.suffix[1:].lower(),
         )
-        
-        # Get audio info
-        if hasattr(audio, 'info'):
-            if hasattr(audio.info, 'length'):
-                info.duration_seconds = audio.info.length
-            if hasattr(audio.info, 'bitrate'):
-                info.bitrate = audio.info.bitrate
-            if hasattr(audio.info, 'sample_rate'):
-                info.sample_rate = audio.info.sample_rate
-            if hasattr(audio.info, 'channels'):
-                info.channels = audio.info.channels
-            if hasattr(audio.info, 'bits_per_sample'):
-                info.bit_depth = audio.info.bits_per_sample
-        
-        # Extract tags based on file type
-        if file_path.suffix.lower() == '.mp3':
-            try:
-                tags = EasyID3(str(file_path))
-                info.title = tags.get('title', [None])[0]
-                info.artist = tags.get('artist', [None])[0]
-                info.album = tags.get('album', [None])[0]
-                info.album_artist = tags.get('albumartist', [None])[0]
-                info.genre = tags.get('genre', [None])[0]
-                
-                track = tags.get('tracknumber', [None])[0]
-                if track:
-                    info.track_number = int(track.split('/')[0])
-                
-                disc = tags.get('discnumber', [None])[0]
-                if disc:
-                    info.disc_number = int(disc.split('/')[0])
-                
-                date = tags.get('date', [None])[0]
-                if date:
-                    info.year = int(date[:4])
-            except:
-                pass
-            
-            # Check for cover art & ISRC in ID3
-            try:
-                from mutagen.id3 import ID3
-                id3 = ID3(str(file_path))
-                info.has_cover_art = any(k.startswith('APIC') for k in id3.keys())
-                tsrc = id3.get('TSRC')
-                if tsrc and hasattr(tsrc, 'text') and tsrc.text:
-                    info.isrc = str(tsrc.text[0])
-            except:
-                pass
-                
-        elif file_path.suffix.lower() == '.flac':
-            flac = FLAC(str(file_path))
-            info.title = flac.get('title', [None])[0]
-            info.artist = flac.get('artist', [None])[0]
-            info.album = flac.get('album', [None])[0]
-            info.album_artist = flac.get('albumartist', [None])[0]
-            info.genre = flac.get('genre', [None])[0]
-            info.isrc = flac.get('isrc', [None])[0]
-            info.audio_source = flac.get('syncify_audio_source', [None])[0] or flac.get('source', [None])[0]
-            if hasattr(flac, 'info') and hasattr(flac.info, 'bits_per_sample'):
-                info.bit_depth = flac.info.bits_per_sample
-            
-            track = flac.get('tracknumber', [None])[0]
-            if track:
-                info.track_number = int(track.split('/')[0])
-            
-            disc = flac.get('discnumber', [None])[0]
-            if disc:
-                info.disc_number = int(disc.split('/')[0])
-            
-            date = flac.get('date', [None])[0]
-            if date:
-                info.year = int(date[:4])
-            
-            info.has_cover_art = len(flac.pictures) > 0
-            
-        elif file_path.suffix.lower() in ('.m4a', '.mp4', '.aac'):
-            mp4 = MP4(str(file_path))
-            info.title = mp4.tags.get('\xa9nam', [None])[0] if mp4.tags else None
-            info.artist = mp4.tags.get('\xa9ART', [None])[0] if mp4.tags else None
-            info.album = mp4.tags.get('\xa9alb', [None])[0] if mp4.tags else None
-            info.album_artist = mp4.tags.get('aART', [None])[0] if mp4.tags else None
-            info.genre = mp4.tags.get('\xa9gen', [None])[0] if mp4.tags else None
-            
-            if mp4.tags:
-                isrc_raw = mp4.tags.get('----:com.apple.iTunes:ISRC', [None])[0]
-                if isrc_raw:
-                    info.isrc = isrc_raw.decode('utf-8', errors='ignore') if isinstance(isrc_raw, bytes) else str(isrc_raw)
-                src_raw = mp4.tags.get('----:com.apple.iTunes:SOURCE', [None])[0]
-                if src_raw:
-                    info.audio_source = src_raw.decode('utf-8', errors='ignore') if isinstance(src_raw, bytes) else str(src_raw)
 
-                track = mp4.tags.get('trkn', [(None, None)])[0]
-                if track and track[0]:
-                    info.track_number = track[0]
-                
-                disc = mp4.tags.get('disk', [(None, None)])[0]
-                if disc and disc[0]:
-                    info.disc_number = disc[0]
-                
-                date = mp4.tags.get('\xa9day', [None])[0]
-                if date:
-                    info.year = int(date[:4])
-                
-                info.has_cover_art = 'covr' in mp4.tags
-        
+        # Get audio info
+        if hasattr(audio, "info"):
+            if hasattr(audio.info, "length"):
+                info.duration_seconds = audio.info.length
+            if hasattr(audio.info, "bitrate"):
+                info.bitrate = audio.info.bitrate
+            if hasattr(audio.info, "sample_rate"):
+                info.sample_rate = audio.info.sample_rate
+            if hasattr(audio.info, "channels"):
+                info.channels = audio.info.channels
+            if hasattr(audio.info, "bits_per_sample"):
+                info.bit_depth = audio.info.bits_per_sample
+
+        suffix = file_path.suffix.lower()
+        tags = getattr(audio, "tags", None)
+
+        # Extract tags directly from the already-opened MutagenFile handle
+        if suffix == ".mp3":
+            if tags and hasattr(tags, "get"):
+                info.title = _id3_text(tags, "TIT2")
+                info.artist = _id3_text(tags, "TPE1")
+                info.album = _id3_text(tags, "TALB")
+                info.album_artist = _id3_text(tags, "TPE2")
+                info.genre = _id3_text(tags, "TCON")
+                info.track_number = _parse_leading_int(
+                    _id3_text(tags, "TRCK"), split_slash=True
+                )
+                info.disc_number = _parse_leading_int(
+                    _id3_text(tags, "TPOS"), split_slash=True
+                )
+                date = _id3_text(tags, "TDRC") or _id3_text(tags, "TYER")
+                info.year = _parse_leading_int(date, prefix_len=4)
+                info.has_cover_art = any(
+                    str(k).startswith("APIC") for k in tags.keys()
+                )
+                info.isrc = _id3_text(tags, "TSRC")
+
+        elif suffix == ".flac":
+            tag_source = tags if (tags is not None and hasattr(tags, "get")) else None
+            if tag_source is not None:
+                info.title = _first_value(tag_source, "title")
+                info.artist = _first_value(tag_source, "artist")
+                info.album = _first_value(tag_source, "album")
+                info.album_artist = _first_value(tag_source, "albumartist")
+                info.genre = _first_value(tag_source, "genre")
+                info.isrc = _first_value(tag_source, "isrc")
+                info.audio_source = (
+                    _first_value(tag_source, "syncify_audio_source")
+                    or _first_value(tag_source, "source")
+                )
+                info.track_number = _parse_leading_int(
+                    _first_value(tag_source, "tracknumber"), split_slash=True
+                )
+                info.disc_number = _parse_leading_int(
+                    _first_value(tag_source, "discnumber"), split_slash=True
+                )
+                info.year = _parse_leading_int(
+                    _first_value(tag_source, "date"), prefix_len=4
+                )
+            pictures = getattr(audio, "pictures", None)
+            info.has_cover_art = bool(pictures)
+
+        elif suffix in (".m4a", ".mp4", ".aac"):
+            if tags and hasattr(tags, "get"):
+                title = _first_value(tags, "\xa9nam")
+                artist = _first_value(tags, "\xa9ART")
+                album = _first_value(tags, "\xa9alb")
+                album_artist = _first_value(tags, "aART")
+                genre = _first_value(tags, "\xa9gen")
+                info.title = str(title) if title is not None else None
+                info.artist = str(artist) if artist is not None else None
+                info.album = str(album) if album is not None else None
+                info.album_artist = (
+                    str(album_artist) if album_artist is not None else None
+                )
+                info.genre = str(genre) if genre is not None else None
+
+                isrc_raw = _first_value(tags, "----:com.apple.iTunes:ISRC")
+                if isrc_raw:
+                    info.isrc = (
+                        isrc_raw.decode("utf-8", errors="ignore")
+                        if isinstance(isrc_raw, bytes)
+                        else str(isrc_raw)
+                    )
+                src_raw = _first_value(tags, "----:com.apple.iTunes:SOURCE")
+                if src_raw:
+                    info.audio_source = (
+                        src_raw.decode("utf-8", errors="ignore")
+                        if isinstance(src_raw, bytes)
+                        else str(src_raw)
+                    )
+
+                track = _first_value(tags, "trkn")
+                if isinstance(track, (tuple, list)) and track and track[0]:
+                    info.track_number = _parse_leading_int(track[0])
+
+                disc = _first_value(tags, "disk")
+                if isinstance(disc, (tuple, list)) and disc and disc[0]:
+                    info.disc_number = _parse_leading_int(disc[0])
+
+                date = _first_value(tags, "\xa9day")
+                info.year = _parse_leading_int(date, prefix_len=4)
+
+                info.has_cover_art = "covr" in tags
+
         return info
-        
+
     except Exception as e:
         print(f"Error extracting metadata from {file_path}: {e}", file=sys.stderr)
         return None
@@ -346,29 +390,58 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
     if not dir_path.is_dir():
         raise BridgeFailure(f"Not a directory: {directory}")
 
-    # Find audio files
-    if recursive:
-        audio_files = []
-        for ext in AUDIO_EXTENSIONS:
-            audio_files.extend(dir_path.rglob(f"*{ext}"))
-    else:
-        audio_files = [f for f in dir_path.iterdir()
-                       if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS]
-
-    # Skip files below the size threshold (e.g. samples under 1 MB).
+    # Single-pass os.scandir traversal with inline extension and size filtering.
     # Files whose size cannot be read are kept rather than silently dropped.
+    audio_files: list[tuple[Path, int | None]] = []
     skipped_small_files = 0
-    if min_size_bytes and min_size_bytes > 0:
-        kept = []
-        for f in audio_files:
-            try:
-                if f.stat().st_size < min_size_bytes:
-                    skipped_small_files += 1
-                    continue
-            except OSError:
-                pass
-            kept.append(f)
-        audio_files = kept
+    errors: list[dict[str, str]] = []
+    enforce_min_size = bool(min_size_bytes and min_size_bytes > 0)
+    pending: list[Path] = [dir_path]
+
+    while pending:
+        current_dir = pending.pop()
+        try:
+            with os.scandir(current_dir) as entries:
+                for entry in entries:
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if is_dir:
+                        if recursive:
+                            pending.append(Path(entry.path))
+                        continue
+
+                    _, ext = os.path.splitext(entry.name)
+                    if ext.lower() not in AUDIO_EXTENSIONS:
+                        continue
+
+                    try:
+                        if not entry.is_file():
+                            continue
+                    except OSError:
+                        continue
+
+                    file_size: int | None
+                    try:
+                        file_size = entry.stat().st_size
+                    except OSError:
+                        file_size = None
+
+                    if (
+                        enforce_min_size
+                        and file_size is not None
+                        and file_size < min_size_bytes
+                    ):
+                        skipped_small_files += 1
+                        continue
+
+                    audio_files.append((Path(entry.path), file_size))
+        except OSError as e:
+            # Undecodable bytes in a name would break the UTF-8 envelope.
+            shown = str(current_dir).encode("utf-8", "backslashreplace").decode("utf-8")
+            errors.append({"file": shown, "error": str(e)})
+            continue
 
     # Apply limit
     if limit:
@@ -376,11 +449,10 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
 
     # Extract metadata
     tracks = []
-    errors = []
 
-    for file in audio_files:
+    for file, file_size in audio_files:
         try:
-            info = extract_metadata(file)
+            info = extract_metadata(file, file_size=file_size)
             if info:
                 tracks.append(asdict(info))
         except Exception as e:

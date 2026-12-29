@@ -59,9 +59,46 @@ export function parseSqliteUtc(value: string): Date | null {
     return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
+export type RelativeTimeStyle = 'long' | 'compact' | 'hours'
+
+export interface FormatRelativeTimeOptions {
+    /**
+     * Output style:
+     * - `'long'` (default): `'Just now'`, `'5 min ago'`, `'2 hours ago'`, `'Yesterday'`, `'3 days ago'`, locale date `>= 30d`
+     * - `'compact'`: `'Just now'`, `'5m ago'`, `'2h ago'`, `'3d ago'`
+     * - `'hours'`: `'Just now'` (`< 1h`), `'2h ago'`, `'1 day ago'`, `'3 days ago'`
+     */
+    style?: RelativeTimeStyle
+}
+
 /** Relative formatting of a past timestamp ("Just now", "5 min ago", ...). */
-export function formatRelativeTime(date: Date, now: number = Date.now()): string {
-    const diffSec = Math.round((now - date.getTime()) / 1000)
+export function formatRelativeTime(
+    date: Date | null,
+    now: number = Date.now(),
+    options: FormatRelativeTimeOptions = {},
+): string {
+    const { style = 'long' } = options
+    if (!date) return 'Just now'
+    const time = date.getTime()
+    if (Number.isNaN(time)) return 'Just now'
+
+    if (style === 'compact') {
+        const diffSec = Math.floor((now - time) / 1000)
+        if (diffSec < 60) return 'Just now'
+        if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`
+        if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`
+        return `${Math.floor(diffSec / 86400)}d ago`
+    }
+
+    if (style === 'hours') {
+        const hours = Math.floor((now - time) / (1000 * 60 * 60))
+        if (hours < 1) return 'Just now'
+        if (hours < 24) return `${hours}h ago`
+        const days = Math.floor(hours / 24)
+        return days === 1 ? '1 day ago' : `${days} days ago`
+    }
+
+    const diffSec = Math.round((now - time) / 1000)
     // Future timestamps (clock skew) are reported as "Just now" rather than negative values.
     if (diffSec < 60) return 'Just now'
     if (diffSec < 3600) {
@@ -78,15 +115,28 @@ export function formatRelativeTime(date: Date, now: number = Date.now()): string
     return date.toLocaleDateString()
 }
 
+export interface FormatDownloadSpeedOptions {
+    /** Returned when `kbps` is nullish, non-finite, or `<= 0`. Defaults to `'—'`. */
+    empty?: string
+    /** Use IEC binary unit labels (`KiB/s` / `MiB/s`) instead of `KB/s` / `MB/s`. Defaults to `false`. */
+    binaryUnits?: boolean
+}
+
 /**
  * Format a download speed given in KB/s. The backend computes
  * instant_kbps/average_kbps as delta_bytes / 1024 / elapsed_seconds, i.e. KB/s.
  * Returns an em dash when there is no active download to measure.
  */
-export function formatDownloadSpeed(kbps: number | null): string {
-    if (kbps === null || !Number.isFinite(kbps) || kbps <= 0) return '—'
-    if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`
-    return `${Math.round(kbps)} KB/s`
+export function formatDownloadSpeed(
+    kbps: number | null | undefined,
+    options: FormatDownloadSpeedOptions = {},
+): string {
+    const { empty = '—', binaryUnits = false } = options
+    if (kbps == null || !Number.isFinite(kbps) || kbps <= 0) return empty
+    const mbUnit = binaryUnits ? 'MiB/s' : 'MB/s'
+    const kbUnit = binaryUnits ? 'KiB/s' : 'KB/s'
+    if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} ${mbUnit}`
+    return `${Math.round(kbps)} ${kbUnit}`
 }
 
 /** Human-friendly duration for an ETA estimate. */

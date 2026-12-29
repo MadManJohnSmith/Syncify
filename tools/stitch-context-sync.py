@@ -53,8 +53,9 @@ ALL_STREAMS: tuple[str, ...] = (
 )
 STREAM_DESCRIPTIONS: dict[str, str] = {
     "ci_e2e_telemetry": (
-        "Syncify GitHub Actions CI and E2E workflow durations, pass/fail counts, "
-        "and E2E rerun flake rate summary."
+        "Syncify GitHub Actions CI and E2E workflow durations, per-job bottleneck "
+        "breakdown (including Rust windows-latest vs ubuntu-latest ratio), pass/fail "
+        "counts, and E2E rerun flake rate summary."
     ),
     "code_health_ratchets": (
         "Syncify AGENTS claims, Rust/UI/SQLx ratchet counts vs baselines, ESLint "
@@ -83,6 +84,7 @@ STREAM_SCHEMAS: dict[str, dict[str, Any]] = {
             "available": {"type": "boolean"},
             "workflows": {"type": "object"},
             "e2e_flake_summary": {"type": "object"},
+            "job_bottleneck": {"type": "object"},
         },
     },
     "code_health_ratchets": {
@@ -375,6 +377,117 @@ def _duration_summary(durations: list[float]) -> dict[str, float | None]:
 # ---------------------------------------------------------------------------
 
 
+def _collect_ci_job_bottleneck(
+    repo_root: Path,
+    *,
+    run_cmd: CommandRunner,
+    repo: str | None,
+    ci_runs: Sequence[dict[str, Any]],
+    max_runs: int = 5,
+) -> dict[str, Any]:
+    """Summarize per-job CI durations and Rust windows-latest vs ubuntu-latest bottleneck."""
+    completed_ids = [
+        run.get("databaseId")
+        for run in ci_runs
+        if isinstance(run, dict)
+        and str(run.get("status") or "").lower() == "completed"
+        and run.get("databaseId") is not None
+    ][:max_runs]
+
+    durations_by_job: dict[str, list[float]] = {}
+    sampled_runs = 0
+    for run_id in completed_ids:
+        cmd = _gh_cmd(["run", "view", str(run_id), "--json", "jobs"], repo)
+        res = run_cmd(cmd, repo_root)
+        if res.returncode != 0:
+            continue
+        try:
+            parsed = json.loads(res.stdout or "{}")
+        except json.JSONDecodeError:
+            continue
+        jobs = parsed.get("jobs") if isinstance(parsed, dict) else None
+        if not isinstance(jobs, list):
+            continue
+        sampled_runs += 1
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            if str(job.get("status") or "").lower() != "completed":
+                continue
+            name = str(job.get("name") or "").strip()
+            started = _parse_iso(job.get("startedAt"))
+            completed = _parse_iso(job.get("completedAt"))
+            if not name or started is None or completed is None:
+                continue
+            delta = max(0.0, (completed - started).total_seconds())
+            durations_by_job.setdefault(name, []).append(delta)
+
+    if not durations_by_job:
+        return {
+            "available": False,
+            "sample_runs": sampled_runs,
+            "rust_ubuntu_seconds": _duration_summary([]),
+            "rust_windows_seconds": _duration_summary([]),
+            "windows_vs_ubuntu_ratio": None,
+            "slowest_job": None,
+            "bottleneck_is_windows_rust": False,
+            "job_durations_seconds": {},
+        }
+
+    job_summaries: dict[str, dict[str, float | None]] = {
+        name: _duration_summary(vals) for name, vals in sorted(durations_by_job.items())
+    }
+    rust_ubuntu_vals = [
+        v
+        for name, vals in durations_by_job.items()
+        if "rust" in name.lower() and "ubuntu" in name.lower()
+        for v in vals
+    ]
+    rust_windows_vals = [
+        v
+        for name, vals in durations_by_job.items()
+        if "rust" in name.lower() and "windows" in name.lower()
+        for v in vals
+    ]
+    rust_ubuntu = _duration_summary(rust_ubuntu_vals)
+    rust_windows = _duration_summary(rust_windows_vals)
+
+    win_med = rust_windows["median"]
+    ubu_med = rust_ubuntu["median"]
+    ratio = (
+        round(win_med / ubu_med, 2)
+        if win_med is not None and ubu_med is not None and ubu_med > 0
+        else None
+    )
+
+    slowest_name, slowest_stats = max(
+        job_summaries.items(),
+        key=lambda item: float(item[1]["median"] or 0.0),
+    )
+    bottleneck_is_windows_rust = (
+        "rust" in slowest_name.lower()
+        and "windows" in slowest_name.lower()
+        and ratio is not None
+        and ratio >= 2.0
+    )
+
+    return {
+        "available": True,
+        "sample_runs": sampled_runs,
+        "rust_ubuntu_seconds": rust_ubuntu,
+        "rust_windows_seconds": rust_windows,
+        "windows_vs_ubuntu_ratio": ratio,
+        "slowest_job": {
+            "name": slowest_name,
+            "median_seconds": slowest_stats["median"],
+            "p90_seconds": slowest_stats["p90"],
+            "max_seconds": slowest_stats["max"],
+        },
+        "bottleneck_is_windows_rust": bottleneck_is_windows_rust,
+        "job_durations_seconds": job_summaries,
+    }
+
+
 def collect_ci_e2e_telemetry(
     repo_root: Path,
     *,
@@ -384,9 +497,10 @@ def collect_ci_e2e_telemetry(
     workflows: Sequence[str] = DEFAULT_WORKFLOWS,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Collect recent GitHub Actions run durations, outcomes, and E2E flake summary."""
+    """Collect recent GitHub Actions run durations, per-job bottlenecks, and E2E flake summary."""
     collected_at = _iso_utc(_utc_now(now))
     workflow_stats: dict[str, Any] = {}
+    ci_runs_raw: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
     any_ok = False
 
@@ -410,6 +524,8 @@ def collect_ci_e2e_telemetry(
             continue
 
         any_ok = True
+        if wf == "ci.yml":
+            ci_runs_raw = [r for r in runs if isinstance(r, dict)]
         conclusions: dict[str, int] = {
             "success": 0,
             "failure": 0,
@@ -502,12 +618,20 @@ def collect_ci_e2e_telemetry(
             "failure_rate": None,
         }
 
+    job_bottleneck = _collect_ci_job_bottleneck(
+        repo_root,
+        run_cmd=run_cmd,
+        repo=repo,
+        ci_runs=ci_runs_raw,
+    )
+
     payload: dict[str, Any] = {
         "stream": "ci_e2e_telemetry",
         "collected_at": collected_at,
         "available": any_ok,
         "workflows": workflow_stats,
         "e2e_flake_summary": e2e_flake_summary,
+        "job_bottleneck": job_bottleneck,
     }
     if errors:
         payload["errors"] = errors

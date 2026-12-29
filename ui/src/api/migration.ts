@@ -6,9 +6,13 @@ import { asArray, asNumber, asRecord, asString, optionalNumber, optionalString }
 import type {
     MigrationJob,
     MigrationItem,
+    MigrationItemFilter,
+    MigrationItemsPage,
+    MigrationItemSummary,
     MigrationJournalEntry,
     MigrationUndoReport,
     MigrationTemplate,
+    MigrationTemplateScheduleInput,
     MigrationOptions,
     MigrationPreviewResult,
     MigrationDestinationCapability,
@@ -46,10 +50,79 @@ export async function getMigrationDetails(jobId: string): Promise<MigrationJob> 
 
 export async function getMigrationItemsByStatus(
     jobId: string,
-    status?: string
+    status?: string,
+    limit?: number,
+    offset?: number
 ): Promise<MigrationItem[]> {
-    const raw = await invoke<unknown>('get_migration_items_by_status', { jobId, status });
+    const raw = await invoke<unknown>('get_migration_items_by_status', { jobId, status, limit, offset });
     return asArray<MigrationItem>(raw);
+}
+
+export async function getMigrationItemsPage(
+    jobId: string,
+    filter?: MigrationItemFilter,
+    limit?: number,
+    offset?: number
+): Promise<MigrationItemsPage> {
+    const raw = await invoke<unknown>('get_migration_items_page', { jobId, filter, limit, offset });
+    const rec = asRecord(raw);
+    return {
+        items: asArray<MigrationItem>(rec?.items),
+        total: asNumber(rec?.total),
+        has_more: rec?.has_more === true,
+    };
+}
+
+export async function getMigrationItemSummary(
+    jobId: string
+): Promise<MigrationItemSummary> {
+    const raw = await invoke<unknown>('get_migration_item_summary', { jobId });
+    const rec = asRecord(raw);
+    const kindRec = asRecord(rec?.transferred_by_kind);
+    const transferredByKind: Record<string, number> = {};
+    if (kindRec) {
+        for (const [kind, count] of Object.entries(kindRec)) {
+            transferredByKind[kind] = asNumber(count);
+        }
+    }
+    return {
+        total: asNumber(rec?.total),
+        matched: asNumber(rec?.matched),
+        failed: asNumber(rec?.failed),
+        skipped: asNumber(rec?.skipped),
+        manual_matched: asNumber(rec?.manual_matched),
+        transferred_by_kind: transferredByKind,
+    };
+}
+
+export interface MigrationUnmatchedExportResult {
+    job_id: string;
+    item_count: number;
+    failed_count: number;
+    skipped_count: number;
+    file_path: string;
+    bytes_written: number;
+}
+
+export async function exportMigrationUnmatchedCsv(
+    jobId: string,
+    filePath: string,
+    grantToken?: string | null,
+): Promise<MigrationUnmatchedExportResult> {
+    const raw = await invoke<unknown>('export_migration_unmatched_csv', {
+        jobId,
+        filePath,
+        grantToken: grantToken ?? null,
+    });
+    const rec = asRecord(raw);
+    return {
+        job_id: asString(rec?.job_id, jobId),
+        item_count: asNumber(rec?.item_count),
+        failed_count: asNumber(rec?.failed_count),
+        skipped_count: asNumber(rec?.skipped_count),
+        file_path: asString(rec?.file_path, filePath),
+        bytes_written: asNumber(rec?.bytes_written),
+    };
 }
 
 export async function deleteMigration(jobId: string): Promise<string> {
@@ -445,15 +518,24 @@ export async function saveMigrationTemplate(
     description: string | null,
     sourceService: string,
     destinationService: string,
-    options: MigrationOptions
+    options: MigrationOptions,
+    schedule?: MigrationTemplateScheduleInput
 ): Promise<number> {
-    return invoke('save_migration_template', {
+    const payload: Record<string, unknown> = {
         name,
         description,
         sourceService,
         destinationService,
-        options
-    });
+        options,
+    };
+    if (schedule) {
+        payload.scheduleEnabled = schedule.schedule_enabled ?? false;
+        payload.scheduleIntervalHours = schedule.schedule_interval_hours ?? null;
+        payload.sourceAccountId = schedule.source_account_id ?? null;
+        payload.destinationAccountId = schedule.destination_account_id ?? null;
+        payload.playlistIds = schedule.playlist_ids ?? null;
+    }
+    return invoke('save_migration_template', payload);
 }
 
 export async function deleteMigrationTemplate(templateId: number): Promise<string> {
@@ -614,6 +696,9 @@ export const migrationApi = {
     getMigrationHistory,
     getMigrationDetails,
     getMigrationItemsByStatus,
+    getMigrationItemsPage,
+    getMigrationItemSummary,
+    exportMigrationUnmatchedCsv,
     deleteMigration,
     getMigrationDestinations,
     previewMigration,

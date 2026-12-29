@@ -80,7 +80,7 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::services::identity_duplicates::find_merge_groups;
+use crate::services::identity_duplicates::{find_merge_groups, IdentityDuplicatesCache};
 use crate::services::sync_quarantine::{self, QuarantineFilter};
 use crate::services::track_appearances;
 
@@ -283,10 +283,14 @@ pub enum DuplicatesFilter {
     Exclude,
 }
 
+fn default_include_duplicates() -> bool {
+    true
+}
+
 /// Consulta de biblioteca v2 (issue #98). AND entre dimensiones, OR dentro
 /// de cada lista. Cuenta y servicio se evalúan sobre la misma pertenencia
 /// cuando ambos vienen.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LibraryQuery {
     /// Texto libre (título, artista, álbum, género, ISRC). L02: FTS5 con
@@ -314,6 +318,11 @@ pub struct LibraryQuery {
     /// clave fuerte o tienen una fusión propuesta; `exclude` las quita. Misma
     /// definición que la vista.
     pub duplicates: Option<DuplicatesFilter>,
+    /// Cuando es `false` y `duplicates` es `None`, `build_counts` omite el
+    /// recuento de duplicados (y no ejecuta `find_merge_groups`), devolviendo
+    /// `duplicates: 0`. Por defecto `true` para mantener compatibilidad.
+    #[serde(default = "default_include_duplicates")]
+    pub include_duplicates: bool,
     /// Pistas con una fusión propuesta (#779). Las rellena el servidor
     /// ([`fill_identity_duplicates`]): SQL no puede evaluar la puerta.
     #[serde(skip)]
@@ -333,6 +342,32 @@ pub struct LibraryQuery {
     pub offset: i64,
     /// Por defecto 100, máximo 200.
     pub limit: Option<i64>,
+}
+
+impl Default for LibraryQuery {
+    fn default() -> Self {
+        Self {
+            text: None,
+            service_ids: Vec::new(),
+            account_ids: Vec::new(),
+            collections: Vec::new(),
+            favorites_only: false,
+            download_statuses: Vec::new(),
+            quality_buckets: Vec::new(),
+            in_playlists: None,
+            duplicates: None,
+            include_duplicates: true,
+            identity_duplicate_ids: Vec::new(),
+            quarantine: QuarantineMode::default(),
+            genre: Vec::new(),
+            metadata_issues: Vec::new(),
+            metadata_score_sql: None,
+            sort: LibrarySortKey::default(),
+            direction: SortDirection::default(),
+            offset: 0,
+            limit: None,
+        }
+    }
 }
 
 /// Contadores de cabecera (solo en la primera página: `offset == 0`).
@@ -963,8 +998,17 @@ pub(crate) async fn fill_identity_duplicates(
 
 async fn identity_duplicates_for(
     db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
     mut query: LibraryQuery,
 ) -> Result<LibraryQuery, String> {
+    if let Some(cache) = cache {
+        let ids = cache
+            .get_or_compute(db)
+            .await
+            .map_err(|e| format!("query_library: error buscando duplicados: {e}"))?;
+        query.identity_duplicate_ids = (*ids).clone();
+        return Ok(query);
+    }
     let mut conn = db
         .acquire()
         .await
@@ -1230,8 +1274,26 @@ pub async fn query_library(
     db: &SqlitePool,
     query: LibraryQuery,
 ) -> Result<LibraryQueryResult, String> {
+    query_library_inner(db, None, query).await
+}
+
+/// Variante con caché en memoria por epoch del catálogo, usada por el comando
+/// Tauri para evitar recomputar `find_merge_groups` entre lecturas consecutivas.
+pub async fn query_library_cached(
+    db: &SqlitePool,
+    cache: &IdentityDuplicatesCache,
+    query: LibraryQuery,
+) -> Result<LibraryQueryResult, String> {
+    query_library_inner(db, Some(cache), query).await
+}
+
+async fn query_library_inner(
+    db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
+    query: LibraryQuery,
+) -> Result<LibraryQueryResult, String> {
     let query = match query.duplicates {
-        Some(_) => identity_duplicates_for(db, query).await?,
+        Some(_) => identity_duplicates_for(db, cache, query).await?,
         None => query,
     };
     let offset = query.offset.max(0);
@@ -1346,14 +1408,31 @@ pub async fn query_library_counts(
     db: &SqlitePool,
     query: LibraryQuery,
 ) -> Result<LibraryQueryCounts, String> {
-    // El contador de duplicados las necesita aunque el filtro no esté activo.
-    let mut query = identity_duplicates_for(db, query).await?;
+    query_library_counts_inner(db, None, query).await
+}
+
+/// Variante con caché en memoria por epoch del catálogo, usada por el comando
+/// Tauri para evitar recomputar `find_merge_groups` entre búsquedas y filtros.
+pub async fn query_library_counts_cached(
+    db: &SqlitePool,
+    cache: &IdentityDuplicatesCache,
+    query: LibraryQuery,
+) -> Result<LibraryQueryCounts, String> {
+    query_library_counts_inner(db, Some(cache), query).await
+}
+
+async fn query_library_counts_inner(
+    db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
+    mut query: LibraryQuery,
+) -> Result<LibraryQueryCounts, String> {
     if !query.metadata_issues.is_empty() {
         query.metadata_score_sql = Some(metadata_score_sql(db).await);
     }
-    let (where_all, binds_all) = build_where(&query, Dimension::All)?;
-    let total = fetch_total(db, &where_all, &binds_all).await?;
-    build_counts(db, &query, total).await
+    if query.duplicates.is_some() {
+        query = identity_duplicates_for(db, cache, query).await?;
+    }
+    build_counts(db, cache, &query).await
 }
 
 /// Plan de la consulta de conteo (EXPLAIN QUERY PLAN) para la verificación
@@ -1362,7 +1441,7 @@ pub async fn query_library_counts(
 /// `idx_track_sources_*`) y los de L00 en `library_memberships`
 /// (`idx_library_memberships_track_added`, `idx_library_memberships_account_track`,
 /// 0112). Esta función es el punto de re-verificación del plan.
-#[allow(dead_code)] // Cubierta por `tests/library_query_test.rs` (el IPC no la expone).
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn query_plan(db: &SqlitePool, query: &LibraryQuery) -> Result<Vec<String>, String> {
     let (where_all, binds) = build_where(query, Dimension::All)?;
     let sql =
@@ -1439,36 +1518,11 @@ async fn count_artists(db: &SqlitePool, query: &LibraryQuery) -> Result<i64, Str
     Ok(count)
 }
 
-/// Contadores de cabecera. Cada uno sobre el filtro SIN su propia dimensión.
-async fn build_counts(
+/// Por servicio (badges: track_sources), sin el propio filtro de servicios.
+async fn count_by_service(
     db: &SqlitePool,
     query: &LibraryQuery,
-    total: i64,
-) -> Result<LibraryQueryCounts, String> {
-    let favorites = count_matching(db, query, Dimension::Favorites, "t.is_favorite = 1").await?;
-    let downloaded = count_matching(
-        db,
-        query,
-        Dimension::DownloadStatus,
-        &format!("{DOWNLOAD_STATUS_SQL} = 'downloaded'"),
-    )
-    .await?;
-    let in_playlists =
-        count_matching(db, query, Dimension::InPlaylists, &live_playlist_sql("t")).await?;
-    let albums = count_albums(db, query).await?;
-    let artists = count_artists(db, query).await?;
-    let duplicates =
-        count_matching(db, query, Dimension::Duplicates, &duplicate_sql(query)).await?;
-
-    // Contador del chip de cuarentena: SIEMPRE el conjunto `only` (pistas sin
-    // pertenencia viva y con al menos una marca), con el resto del filtro
-    // actual intacto. Así el número no depende del modo visible (por defecto
-    // `exclude`, que las oculta) y coincide con el total al aplicar `only`.
-    let mut quarantine_query = query.clone();
-    quarantine_query.quarantine = QuarantineMode::Only;
-    let quarantine = count_matching(db, &quarantine_query, Dimension::All, "1 = 1").await?;
-
-    // Por servicio (badges: track_sources), sin el propio filtro de servicios.
+) -> Result<Vec<ServiceCount>, String> {
     let (where_svc, binds_svc) = build_where(query, Dimension::Services)?;
     let by_service_sql = format!(
         "SELECT s.id AS service_id, s.name AS service_name, COUNT(DISTINCT t.id) AS count \
@@ -1483,22 +1537,27 @@ async fn build_counts(
     for bind in &binds_svc {
         by_service_query = by_service_query.bind(bind);
     }
-    let by_service = by_service_query
+    by_service_query
         .fetch_all(db)
         .await
-        .map_err(|e| format!("query_library: error contando servicios: {e}"))?;
+        .map_err(|e| format!("query_library: error contando servicios: {e}"))
+}
 
-    // Por cuenta (L00, #97 + L09, #457): pertenencias de las TRES fuentes
-    // (favoritos por cuenta, playlists con dueño y pertenencias completas
-    // de library_memberships: álbumes, artistas, compras e importación
-    // local), sin el propio filtro de cuentas, y cada fuente según el modo
-    // de cuarentena. El UNION deduplica los pares (cuenta, pista) — las
-    // pertenencias espejo de L00 no duplican — y el COUNT es de PISTAS
-    // DISTINTAS por cuenta: puede superar el total global (una pista en dos
-    // cuentas cuenta en las dos). El conjunto filtrado va en un CTE para no
-    // duplicar sus placeholders, MATERIALIZED (#622): las cuatro ramas lo
-    // leen y, sin materializar, cada una recorría otra vez el filtro de
-    // pertenencia viva sobre toda la tabla.
+/// Por cuenta (L00, #97 + L09, #457): pertenencias de las TRES fuentes
+/// (favoritos por cuenta, playlists con dueño y pertenencias completas
+/// de library_memberships: álbumes, artistas, compras e importación
+/// local), sin el propio filtro de cuentas, y cada fuente según el modo
+/// de cuarentena. El UNION deduplica los pares (cuenta, pista) — las
+/// pertenencias espejo de L00 no duplican — y el COUNT es de PISTAS
+/// DISTINTAS por cuenta: puede superar el total global (una pista en dos
+/// cuentas cuenta en las dos). El conjunto filtrado va en un CTE para no
+/// duplicar sus placeholders, MATERIALIZED (#622): las cuatro ramas lo
+/// leen y, sin materializar, cada una recorría otra vez el filtro de
+/// pertenencia viva sobre toda la tabla.
+async fn count_by_account(
+    db: &SqlitePool,
+    query: &LibraryQuery,
+) -> Result<Vec<AccountCount>, String> {
     let filter = query.quarantine.filter();
     let entry_match = sync_quarantine::favorite_entry_matches_filter_sql("le", filter);
     let playlist_match = sync_quarantine::playlist_track_matches_filter_sql("pl", "pt", filter);
@@ -1535,10 +1594,84 @@ async fn build_counts(
     for bind in &binds_acc {
         by_account_query = by_account_query.bind(bind);
     }
-    let by_account = by_account_query
+    by_account_query
         .fetch_all(db)
         .await
-        .map_err(|e| format!("query_library: error contando cuentas: {e}"))?;
+        .map_err(|e| format!("query_library: error contando cuentas: {e}"))
+}
+
+/// Contadores de cabecera. Cada uno sobre el filtro SIN su propia dimensión,
+/// ejecutados en paralelo sobre el pool WAL.
+async fn build_counts(
+    db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
+    query: &LibraryQuery,
+) -> Result<LibraryQueryCounts, String> {
+    let downloaded_condition = format!("{DOWNLOAD_STATUS_SQL} = 'downloaded'");
+    let in_playlists_condition = live_playlist_sql("t");
+
+    // Contador del chip de cuarentena: SIEMPRE el conjunto `only` (pistas sin
+    // pertenencia viva y con al menos una marca), con el resto del filtro
+    // actual intacto. Así el número no depende del modo visible (por defecto
+    // `exclude`, que las oculta) y coincide con el total al aplicar `only`.
+    let mut quarantine_query = query.clone();
+    quarantine_query.quarantine = QuarantineMode::Only;
+
+    let total_fut = async {
+        let (where_all, binds_all) = build_where(query, Dimension::All)?;
+        fetch_total(db, &where_all, &binds_all).await
+    };
+    let favorites_fut = count_matching(db, query, Dimension::Favorites, "t.is_favorite = 1");
+    let downloaded_fut =
+        count_matching(db, query, Dimension::DownloadStatus, &downloaded_condition);
+    let in_playlists_fut =
+        count_matching(db, query, Dimension::InPlaylists, &in_playlists_condition);
+    let albums_fut = count_albums(db, query);
+    let artists_fut = count_artists(db, query);
+    let duplicates_fut = async {
+        if !query.include_duplicates && query.duplicates.is_none() {
+            return Ok(0);
+        }
+        if query.duplicates.is_some() {
+            count_matching(db, query, Dimension::Duplicates, &duplicate_sql(query)).await
+        } else {
+            let dup_query = identity_duplicates_for(db, cache, query.clone()).await?;
+            count_matching(
+                db,
+                &dup_query,
+                Dimension::Duplicates,
+                &duplicate_sql(&dup_query),
+            )
+            .await
+        }
+    };
+    let quarantine_fut = count_matching(db, &quarantine_query, Dimension::All, "1 = 1");
+    let by_service_fut = count_by_service(db, query);
+    let by_account_fut = count_by_account(db, query);
+
+    let (
+        total,
+        favorites,
+        downloaded,
+        in_playlists,
+        albums,
+        artists,
+        duplicates,
+        quarantine,
+        by_service,
+        by_account,
+    ) = tokio::try_join!(
+        total_fut,
+        favorites_fut,
+        downloaded_fut,
+        in_playlists_fut,
+        albums_fut,
+        artists_fut,
+        duplicates_fut,
+        quarantine_fut,
+        by_service_fut,
+        by_account_fut,
+    )?;
 
     Ok(LibraryQueryCounts {
         total,
@@ -1663,7 +1796,6 @@ pub struct TrackDetailQuarantine {
 /// Contrato del panel para el grupo de duplicados. La identidad ISRC∪huella
 /// llega con L10 (#73): `duplicate_group` es `None` hoy y la UI muestra la
 /// sección deshabilitada con su motivo. No se agrupa por título/artista.
-#[allow(dead_code)] // Contrato IPC del panel; L10 (#73) es quien lo construye.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackDetailDuplicateGroup {

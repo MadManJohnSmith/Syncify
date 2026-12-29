@@ -14,8 +14,10 @@ hermetic: no network, no writes, and the git-backed assertions degrade to
 `skipTest` outside a checkout instead of failing.
 """
 
+import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -233,6 +235,110 @@ class SweepArtifactHygieneTests(unittest.TestCase):
             "the Windows portable assembler no longer applies the exclusions source; "
             "drop it from the allowlist instead of keeping a dead exemption",
         )
+
+    def test_environment_symlinks_and_directories_are_ignored(self):
+        """`.gitignore` ignores both directory and symlink forms of env paths.
+
+        `tools/lane-setup.sh` links `.venv`, `node_modules`, and
+        `ui/node_modules` from the main checkout into lane worktrees. Trailing
+        slashes on `.gitignore` patterns only match real directories and leave
+        symlinks untracked in `git status`.
+        """
+        if shutil.which("git") is None:
+            self.skipTest("git is not available; the ignore gate needs git")
+
+        env_paths = (".venv", "node_modules", "ui/node_modules")
+
+        def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", "-c", "core.excludesfile=", *args],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            repo = tmp_root / "repo"
+            repo.mkdir()
+
+            init = run_git(repo, "init", "-q")
+            self.assertEqual(init.returncode, 0, init.stderr)
+
+            shutil.copyfile(REPO_ROOT / ".gitignore", repo / ".gitignore")
+            add = run_git(repo, "add", ".gitignore")
+            self.assertEqual(add.returncode, 0, add.stderr)
+            commit = run_git(
+                repo,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            )
+            self.assertEqual(commit.returncode, 0, commit.stderr)
+
+            # 1. Real directories (with nested files) must stay ignored.
+            for relative in env_paths:
+                target_dir = repo / relative
+                target_dir.mkdir(parents=True, exist_ok=True)
+                (target_dir / "marker.txt").write_text("ok\n", encoding="utf-8")
+
+            status_dirs = run_git(repo, "status", "--porcelain")
+            self.assertEqual(status_dirs.returncode, 0, status_dirs.stderr)
+            self.assertEqual(
+                status_dirs.stdout.strip(),
+                "",
+                f"environment directories showed up in git status: {status_dirs.stdout!r}",
+            )
+            for relative in env_paths:
+                with self.subTest(kind="directory", path=relative):
+                    ignored = run_git(repo, "check-ignore", "-q", "--", relative)
+                    self.assertEqual(
+                        ignored.returncode,
+                        0,
+                        f"directory {relative} is not ignored by .gitignore",
+                    )
+
+            # Remove directory forms before creating symlinks at the same paths.
+            for relative in env_paths:
+                shutil.rmtree(repo / relative)
+
+            # 2. Symlinks (as created by tools/lane-setup.sh) must also stay ignored.
+            external = tmp_root / "main_checkout"
+            for idx, relative in enumerate(env_paths):
+                source_dir = external / f"env_{idx}"
+                source_dir.mkdir(parents=True, exist_ok=True)
+                (source_dir / "marker.txt").write_text("ok\n", encoding="utf-8")
+                link_path = repo / relative
+                link_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.symlink(source_dir, link_path, target_is_directory=True)
+                except OSError as exc:
+                    self.skipTest(f"symlinks are not supported in this environment: {exc}")
+
+            status_links = run_git(repo, "status", "--porcelain")
+            self.assertEqual(status_links.returncode, 0, status_links.stderr)
+            self.assertEqual(
+                status_links.stdout.strip(),
+                "",
+                f"environment symlinks showed up in git status: {status_links.stdout!r}",
+            )
+            for relative in env_paths:
+                with self.subTest(kind="symlink", path=relative):
+                    ignored = run_git(repo, "check-ignore", "-q", "--", relative)
+                    self.assertEqual(
+                        ignored.returncode,
+                        0,
+                        f"symlink {relative} is not ignored by .gitignore",
+                    )
 
 
 if __name__ == "__main__":

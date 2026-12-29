@@ -17,17 +17,16 @@ Usage:
 
 import argparse
 import os
-import shutil
-import sqlite3
 import sys
-import time
 
-DEFAULT_DB_CANDIDATES = [
-    os.path.expanduser("~/.local/share/com.syncify.app/syncify.db"),
-    os.path.abspath("src-tauri/syncify.db"),
-    os.path.abspath("syncify.db"),
-    os.path.abspath("workspace/audit_archive/data/syncify.db"),
-]
+from services.bridge_protocol import BridgeFailure, run_cli  # noqa: E402
+from services.sqlite_maintenance import (  # noqa: E402
+    add_common_maintenance_args,
+    column_exists,
+    create_safety_backup,
+    open_maintenance_connection,
+    verify_integrity,
+)
 
 TARGET_VARIANTS = [
     "various interprets",
@@ -41,57 +40,12 @@ TARGET_VARIANTS = [
 ]
 
 
-def find_default_db() -> str:
-    for path in DEFAULT_DB_CANDIDATES:
-        if os.path.exists(path):
-            return path
-    return DEFAULT_DB_CANDIDATES[0]
-
-
-from services.bridge_protocol import BridgeFailure, run_cli  # noqa: E402
-
-
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Unify compilation artist variants into canonical 'Various Artists' in Syncify SQLite DB."
     )
-    default_db = find_default_db()
-    parser.add_argument(
-        "--db-path",
-        default=default_db,
-        help=f"Path to syncify.db (default: {default_db})",
-    )
-    parser.add_argument(
-        "--backup-dir",
-        default="/tmp",
-        help="Directory to save pre-repair backup snapshot (default: /tmp)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Simulate and report diagnostics without committing changes to disk",
-    )
+    add_common_maintenance_args(parser)
     return parser.parse_args(argv)
-
-
-def create_safety_backup(db_path: str, backup_dir: str) -> str:
-    timestamp = int(time.time())
-    backup_path = os.path.join(backup_dir, f"syncify_backup_pre_repair_TASK-137_{timestamp}.db")
-    os.makedirs(backup_dir, exist_ok=True)
-    print(f"[TASK-137] Creating safety snapshot at {backup_path}...")
-
-    try:
-        src_conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True)
-        src_conn.execute(f"VACUUM INTO '{backup_path}'")
-        src_conn.close()
-        print(f"[TASK-137] Safety snapshot created via VACUUM INTO: {backup_path}")
-        return backup_path
-    except Exception as e:
-        print(f"[TASK-137] VACUUM INTO fallback ({e}), attempting file copy...")
-
-    shutil.copy2(db_path, backup_path)
-    print(f"[TASK-137] Safety snapshot created via copy: {backup_path}")
-    return backup_path
 
 
 def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = False) -> bool:
@@ -102,18 +56,10 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
     print(f"[TASK-137] Target database: {db_path}")
 
     if not dry_run:
-        create_safety_backup(db_path, backup_dir)
+        create_safety_backup(db_path, backup_dir, task_tag="TASK-137")
 
-    uri_str = f"file:{os.path.abspath(db_path)}"
-    if dry_run:
-        uri_str += "?mode=ro&immutable=1"
-        conn = sqlite3.connect(uri_str, uri=True)
-    else:
-        conn = sqlite3.connect(db_path)
-
+    conn = open_maintenance_connection(db_path, dry_run=dry_run)
     cur = conn.cursor()
-    if not dry_run:
-        cur.execute("PRAGMA foreign_keys = ON;")
 
     # 1. Pre-execution Diagnostics
     cur.execute("SELECT id, name FROM artists WHERE LOWER(TRIM(name)) = 'various artists'")
@@ -156,8 +102,7 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
     print("\n--- Executing Unification ---")
     try:
         # Step A: Ensure is_compilation column on albums
-        album_cols = [col[1] for col in cur.execute("PRAGMA table_info(albums)").fetchall()]
-        if "is_compilation" not in album_cols:
+        if not column_exists(cur, "albums", "is_compilation"):
             print("[TASK-137] Adding is_compilation column to albums...")
             cur.execute("ALTER TABLE albums ADD COLUMN is_compilation INTEGER NOT NULL DEFAULT 0")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_albums_is_compilation ON albums(is_compilation)")
@@ -224,14 +169,13 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
             )
 
             # Step F: Check for albums.artist_id / tracks.artist_id if present
-            if "artist_id" in album_cols:
+            if column_exists(cur, "albums", "artist_id"):
                 cur.execute(
                     f"UPDATE albums SET artist_id = ? WHERE artist_id IN ({src_placeholders})",
                     [canonical_id] + source_ids,
                 )
 
-            track_cols = [col[1] for col in cur.execute("PRAGMA table_info(tracks)").fetchall()]
-            if "artist_id" in track_cols:
+            if column_exists(cur, "tracks", "artist_id"):
                 cur.execute(
                     f"UPDATE tracks SET artist_id = ? WHERE artist_id IN ({src_placeholders})",
                     [canonical_id] + source_ids,
@@ -355,19 +299,7 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
         )
 
         # Step M: Integrity & Foreign Key Verification
-        fk_violations = cur.execute("PRAGMA foreign_key_check;").fetchall()
-        if fk_violations:
-            print(f"[TASK-137] Foreign key check failed: {fk_violations}", file=sys.stderr)
-            conn.rollback()
-            conn.close()
-            return False
-
-        integrity_issues = cur.execute("PRAGMA integrity_check;").fetchall()
-        if integrity_issues != [("ok",)]:
-            print(f"[TASK-137] Integrity check failed: {integrity_issues}", file=sys.stderr)
-            conn.rollback()
-            conn.close()
-            return False
+        verify_integrity(conn, "TASK-137")
 
         conn.commit()
 
@@ -406,6 +338,9 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
         conn.close()
         return True
 
+    except BridgeFailure:
+        conn.close()
+        raise
     except Exception as e:
         print(f"[TASK-137] Execution failed with error: {e}", file=sys.stderr)
         conn.rollback()

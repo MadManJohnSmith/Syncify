@@ -1,7 +1,6 @@
 // Download orchestrator - coordinates multiple download services with resilience and cooperative cancellation
 
 use crate::download::amazon::AmazonDownloader;
-use crate::download::lyrics::{new_lyrics_client, LyricsClient};
 use crate::download::progress::{
     DownloadProgress, DownloadRequest, DownloadResult, PROGRESS_TRACKER,
 };
@@ -14,6 +13,7 @@ use crate::download::songlink::SongLinkClient;
 use crate::download::soundcloud::SoundCloudDownloader;
 use crate::download::tidal::TidalDownloader;
 
+#[cfg(test)]
 use crate::services::enrichment::{
     AudioAnalysisMetrics, AudioAnalyzer, EnrichedMetadata, EnrichmentEngine, OriginTrackMetadata,
 };
@@ -130,13 +130,7 @@ pub struct DownloadOrchestrator {
     qobuz: Arc<QobuzDownloader>,
     tidal: Arc<TidalDownloader>,
     songlink: Arc<SongLinkClient>,
-    // Cliente de letras: lo consume `enrich_staging_audio`, cubierta por el test
-    // unitario de este módulo.
-    #[allow(dead_code)]
-    lyrics: Arc<LyricsClient>,
-    // Motor de enriquecimiento: lo consume `enrich_staging_audio`, cubierta por el
-    // test unitario de este módulo.
-    #[allow(dead_code)]
+    #[cfg(test)]
     enrichment: Arc<EnrichmentEngine>,
     /// Service priority order
     service_priority: Vec<String>,
@@ -156,8 +150,7 @@ pub struct DownloadOrchestrator {
 }
 
 impl DownloadOrchestrator {
-    // Cubierto por el test unitario de este módulo (`analyze_staging_audio_and_enrichment_on_undecodable_file`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn analyze_staging_audio(
         &self,
         file_path: &std::path::Path,
@@ -165,8 +158,7 @@ impl DownloadOrchestrator {
         AudioAnalyzer::analyze_file(file_path).await
     }
 
-    // Cubierto por el test unitario de este módulo (`analyze_staging_audio_and_enrichment_on_undecodable_file`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn enrich_staging_audio(
         &self,
         file_path: &std::path::Path,
@@ -195,7 +187,7 @@ impl DownloadOrchestrator {
             qobuz,
             tidal,
             songlink: Arc::new(SongLinkClient::new()),
-            lyrics: Arc::new(new_lyrics_client()),
+            #[cfg(test)]
             enrichment: Arc::new(EnrichmentEngine::new()),
             service_priority: vec![
                 "qobuz".to_string(),
@@ -212,7 +204,7 @@ impl DownloadOrchestrator {
     /// A03-ter (#342): seam de pruebas para la puerta de refresco — el mismo
     /// patrón que `with_provider_override`. Producción nunca lo llama: usa el
     /// transporte real construido en `new()`.
-    #[allow(dead_code)] // Cubierta por `tests/account_refresh_wiring_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_refresh_transport(
         mut self,
         transport: Arc<dyn crate::commands::account_refresh::CredentialRefreshTransport>,
@@ -343,7 +335,7 @@ impl DownloadOrchestrator {
     /// Sustituye o añade un proveedor en el registro. Seam de pruebas: los
     /// tests inyectan el proveedor falso para probar job, enrutado y
     /// verificación sin red.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_provider_override(
         mut self,
         service: &str,
@@ -355,7 +347,10 @@ impl DownloadOrchestrator {
     }
 
     pub fn with_db(mut self, db: sqlx::SqlitePool) -> Self {
-        self.enrichment = Arc::new(EnrichmentEngine::with_db(db.clone()));
+        #[cfg(test)]
+        {
+            self.enrichment = Arc::new(EnrichmentEngine::with_db(db.clone()));
+        }
         // Amazon no tiene estado propio: se construye aquí y solo lo retiene el
         // adaptador del registro. Qobuz/Tidal se comparten con los campos.
         let amazon = Arc::new(AmazonDownloader::new());
@@ -366,9 +361,7 @@ impl DownloadOrchestrator {
         self
     }
 
-    // Consumido por los tests de este módulo (`#[cfg(test)] mod tests`) y por
-    // `tests/songlink_native_engines_test.rs`.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_songlink(mut self, songlink: Arc<SongLinkClient>) -> Self {
         self.songlink = songlink;
         self
@@ -379,8 +372,7 @@ impl DownloadOrchestrator {
     }
 
     /// Set custom service priority
-    // Cubierto por los tests de este módulo (`test_custom_priority`).
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn with_priority(mut self, priority: Vec<String>) -> Self {
         self.service_priority = priority;
         self
@@ -439,7 +431,7 @@ impl DownloadOrchestrator {
     }
 
     /// Download a track, trying services in priority order (backwards-compatible)
-    #[allow(dead_code)] // API pública consumida por tests de integración; el worker usa la variante cancelable.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn download_track(&self, request: &DownloadRequest) -> Result<DownloadResult> {
         Box::pin(self.download_track_cancellable(request, None)).await
     }
@@ -458,7 +450,7 @@ impl DownloadOrchestrator {
     /// Post-download quality gate: derives verified physical audio quality tier ("hires", "lossless", "lossy")
     /// directly from physical audio inspection.
     /// Rejects assigning the "hires" label if the stream is 16-bit/44.1kHz or <= 16-bit and <= 48kHz.
-    #[allow(dead_code)] // Cubierta por `tests/hires_quality_reconciliation_test.rs`.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn verify_post_download_quality_gate(res: &DownloadResult) -> &'static str {
         let path = std::path::Path::new(&res.file_path);
         let physical = res
@@ -1897,7 +1889,7 @@ impl DownloadOrchestrator {
     /// nunca cruza de servicio). Los tests de este módulo fijan cada caso.
     // Se conserva para los tests unitarios de clasificación por string; el
     // despacho en producción clasifica con la taxonomía compartida.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn planned_auth_retry<'a>(
         request: &'a DownloadRequest,
         error: &str,
@@ -3718,7 +3710,7 @@ impl DownloadOrchestrator {
     }
 
     /// Parse, resolve metadata via SongLink/native services, and enqueue track into download_queue
-    #[allow(dead_code)] // Cubierta por `tests/url_import_queue_test.rs` (`test_orchestrator_enqueue_from_url_integration`).
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn enqueue_from_url(
         &self,
         db: &sqlx::SqlitePool,

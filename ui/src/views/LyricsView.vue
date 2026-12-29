@@ -1383,7 +1383,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
-import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
@@ -1400,7 +1400,9 @@ import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import { useLyricsSettings } from '../composables/useLyricsSettings'
 import { syncLevelLabel } from '../utils/lyricsType'
-import { lrcOffsetSec } from '../utils/lrcParser'
+import { formatClock, lrcOffsetSec } from '../utils/lrcParser'
+import { formatClock as formatPlaybackClock } from '@/utils/clock'
+import { formatTrackDuration } from '@/utils/playerTrack'
 import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDirection } from '../utils/lyricsPresentation'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
@@ -1410,7 +1412,7 @@ import {
   normalizeText,
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard'
-import { reportActionError } from '@/composables/useActionError'
+import { formatActionError, reportActionError } from '@/composables/useActionError'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -1494,7 +1496,6 @@ const playbackPosition = computed(() => (isSelectedPlaying.value ? player.positi
 const tracks = ref<LibraryTrack[]>([])
 const route = useRoute()
 const currentLyrics = ref<Lyrics | null>(null)
-const allLyrics = ref<Lyrics[]>([])
 const lyricsStats = ref({
   total_tracks: 0,
   with_lyrics: 0,
@@ -1540,15 +1541,6 @@ function parseLrc(content: string): ParsedLine[] {
   }
   out.sort((a, b) => a.t - b.t)
   return out
-}
-
-function formatClock(sec: number): string {
-  const s = Math.max(0, sec)
-  const mm = Math.floor(s / 60)
-  const rest = s - mm * 60
-  const whole = Math.floor(rest)
-  const cents = Math.round((rest - whole) * 100)
-  return `${String(mm).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(Math.min(cents, 99)).padStart(2, '0')}`
 }
 
 /** Word timings (`<mm:ss.xx>`) of enhanced LRC. */
@@ -1691,6 +1683,15 @@ watch([searchQuery, filterType], () => {
   trackScrollTop.value = 0
 })
 
+watch(filterType, (val) => {
+  if (
+    (val === 'invalid-ts' || val === 'missing-ts' || val === 'not-embedded')
+    && !qualityReportLoaded
+  ) {
+    void loadQualityReport()
+  }
+})
+
 // A refreshed/filter-dependent list may become shorter while scrolled near its end.
 watch(filteredTracks, () => {
   const element = trackListRef.value
@@ -1744,7 +1745,7 @@ const currentTrack = computed(() => {
     ...track,
     artist: track.artist_name ?? 'Unknown Artist',
     album: track.album_name ?? 'Unknown Album',
-    duration: formatDuration(track.duration_ms),
+    duration: formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }),
     filePath: track.file_path,
     coverUrl: track.cover_art_url,
     lyricsStatus: lyricsStatus.value,
@@ -1793,13 +1794,8 @@ const progressPercent = computed(() => {
   return Math.min(100, Math.max(0, (playbackPosition.value / dur) * 100))
 })
 
-const currentTimeLabel = computed(() => formatDurationSec(playbackPosition.value))
-const totalTimeLabel = computed(() => formatDurationSec(effectiveDurationSec.value))
-
-function formatDurationSec(sec: number): string {
-  const s = Math.max(0, Math.floor(sec))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
+const currentTimeLabel = computed(() => formatPlaybackClock(playbackPosition.value, { showHours: false }))
+const totalTimeLabel = computed(() => formatPlaybackClock(effectiveDurationSec.value, { showHours: false }))
 
 const activeLineIndex = computed(() => {
   const lines = syncedLyrics.value
@@ -1859,7 +1855,7 @@ async function playCurrentTrack(): Promise<void> {
       coverUrl: track.coverUrl,
     })
   } catch (err) {
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -1942,7 +1938,7 @@ async function loadTracks() {
     tracksHasMore.value = result.tracks.length < result.total
   } catch (err) {
     if (seq !== tracksLoadSeq) return
-    loadError.value = err instanceof Error ? err.message : String(err)
+    loadError.value = formatActionError(err)
     console.error('Failed to load tracks:', err)
   } finally {
     if (seq === tracksLoadSeq) isLoading.value = false
@@ -1972,7 +1968,7 @@ async function refreshTracks() {
     loadedQuery.value = searchQuery.value.trim()
   } catch (err) {
     if (seq !== tracksLoadSeq) return
-    loadError.value = err instanceof Error ? err.message : String(err)
+    loadError.value = formatActionError(err)
     console.error('Failed to refresh tracks:', err)
   } finally {
     if (seq === tracksLoadSeq) isLoading.value = false
@@ -2017,14 +2013,25 @@ async function loadLyricsStats() {
   }
 }
 
-async function loadAllLyrics(): Promise<Lyrics[]> {
+let qualityReportLoadSeq = 0
+
+async function loadQualityReport(): Promise<void> {
+  const seq = ++qualityReportLoadSeq
   try {
-    allLyrics.value = await lyricsApi.getAllLyrics({ limit: 5000 })
+    const report = await lyricsApi.getLyricsQualityReport()
+    if (seq !== qualityReportLoadSeq) return
+    invalidTimestampTrackIds.value = new Set(report.invalid_timestamp_track_ids)
+    missingTimestampTrackIds.value = new Set(report.missing_timestamp_track_ids)
+    notEmbeddedTrackIds.value = new Set(report.not_embedded_track_ids)
+    qualityReportLoaded = true
   } catch (err) {
-    console.error('Failed to load all lyrics:', err)
-    allLyrics.value = []
+    if (seq !== qualityReportLoadSeq) return
+    console.error('Failed to load lyrics quality report:', err)
+    invalidTimestampTrackIds.value = new Set()
+    missingTimestampTrackIds.value = new Set()
+    notEmbeddedTrackIds.value = new Set()
+    qualityReportLoaded = false
   }
-  return allLyrics.value
 }
 
 /** Tracks already probed on disk this session (avoids re-reading files). */
@@ -2152,7 +2159,7 @@ async function cancelSweep(kind: SweepKind) {
     await lyricsApi.cancelLibrarySweep(kind)
     notify('Stopping after the current item…', 'info')
   } catch (err) {
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -2174,7 +2181,7 @@ async function scanDiskForLyrics() {
     await Promise.all([refreshTracks(), loadLyricsStats()])
   } catch (err) {
     console.error('Harvest failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isHarvestingLyrics.value = false
   }
@@ -2198,7 +2205,7 @@ async function materializeLrcSidecars() {
     await loadLyricsStats()
   } catch (err) {
     console.error('LRC sidecar materialization failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isMaterializingSidecars.value = false
   }
@@ -2222,7 +2229,7 @@ async function materializeCoverSidecars() {
     )
   } catch (err) {
     console.error('Cover sidecar materialization failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isMaterializingCovers.value = false
   }
@@ -2295,7 +2302,7 @@ async function runKaraokeRefetch(): Promise<void> {
     await refreshAfterBatch()
   } catch (err) {
     console.error('Karaoke refetch failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     if (unlisten) {
       activeListeners.delete(unlisten)
@@ -2390,7 +2397,7 @@ async function embedSingleLyrics() {
     notify('Lyrics embedded and verified in the file', 'success')
   } catch (err) {
     console.error('Failed to embed lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isEmbeddingSingle.value = false
   }
@@ -2421,7 +2428,7 @@ async function executeDeleteTrackLyrics() {
     notify('Lyrics deleted (the music file and the track are kept)', 'success')
   } catch (err) {
     console.error('Failed to delete lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -2456,14 +2463,6 @@ function parseTimestampSec(label: string): number {
   const s = parseInt(match[2], 10)
   const cs = match[3] ? parseInt(match[3].padEnd(2, '0').slice(0, 2), 10) : 0
   return m * 60 + s + cs / 100
-}
-
-function formatTimestampSec(sec: number): string {
-  const clamped = Math.max(0, sec)
-  const m = Math.floor(clamped / 60)
-  const s = Math.floor(clamped % 60)
-  const cs = Math.floor((clamped % 1) * 100)
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`
 }
 
 /** Header tags of the text the visual lines were read from. */
@@ -2533,7 +2532,7 @@ function nudgeVisualLine(idx: number, delta: number) {
   const line = visualLines.value[idx]
   if (!line) return
   const cur = parseTimestampSec(line.label)
-  line.label = formatTimestampSec(cur + delta)
+  line.label = formatClock(cur + delta, { centisecondRounding: 'floor' })
   updateTextFromVisualLines()
 }
 
@@ -2542,7 +2541,7 @@ function setVisualLineFromPlayer(idx: number) {
   if (!line || !requireSelectedPlaying()) return
   // The editor shows stored stamps; `[offset:]` is applied on top when playing.
   const t = (player.positionSec.value || 0) + lrcOffsetSec(editableLyrics.value)
-  line.label = formatTimestampSec(t)
+  line.label = formatClock(t, { centisecondRounding: 'floor' })
   updateTextFromVisualLines()
 }
 
@@ -2550,7 +2549,7 @@ function insertVisualLineAfter(idx: number) {
   const prevLine = visualLines.value.slice(0, idx + 1).reverse().find(l => l.label)
   const newTime = prevLine ? parseTimestampSec(prevLine.label) + 2.0 : 0
   visualLines.value.splice(idx + 1, 0, {
-    label: formatTimestampSec(newTime),
+    label: formatClock(newTime, { centisecondRounding: 'floor' }),
     text: '',
   })
   updateTextFromVisualLines()
@@ -2565,7 +2564,7 @@ function addVisualLine() {
   const last = [...visualLines.value].reverse().find(l => l.label)
   const newTime = last ? parseTimestampSec(last.label) + 3.0 : 0
   visualLines.value.push({
-    label: formatTimestampSec(newTime),
+    label: formatClock(newTime, { centisecondRounding: 'floor' }),
     text: '',
   })
   updateTextFromVisualLines()
@@ -2690,7 +2689,7 @@ async function saveLyricsEdit() {
     notify('Lyrics saved', 'success')
   } catch (err) {
     console.error('Failed to save lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isSavingEdit.value = false
   }
@@ -2763,7 +2762,7 @@ async function runLyricsSearch() {
     if (seq === lyricsSearchSeq) lyricsResults.value = results
   } catch (err) {
     console.error('Lyrics search failed:', err)
-    if (seq === lyricsSearchSeq) searchError.value = err instanceof Error ? err.message : String(err)
+    if (seq === lyricsSearchSeq) searchError.value = formatActionError(err)
   } finally {
     if (seq === lyricsSearchSeq) isSearching.value = false
   }
@@ -2810,7 +2809,7 @@ async function applySearchResult(result: LyricsSearchResult) {
     notify(`Lyrics applied from ${result.source}`, 'success')
   } catch (err) {
     console.error('Failed to apply search result:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isApplyingResult.value = false
   }
@@ -2853,7 +2852,7 @@ async function requestCancelBatchFetch(): Promise<void> {
   } catch (err) {
     console.error('Cancel failed:', err)
     batchProgress.value.cancelling = false
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -2942,7 +2941,7 @@ async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
     await refreshAfterBatch()
   } catch (err) {
     console.error('Batch fetch failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     // Clean up listener
     if (unlisten) {
@@ -2985,7 +2984,7 @@ async function upgradeSelectedToSynced() {
     notify(`Upgrade finished: ${upgraded} synced, ${alreadySynced} already were, ${failed} unchanged`, upgraded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Upgrade failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isUpgrading.value = false
     clearSelection()
@@ -3001,7 +3000,7 @@ async function embedSelectedLyrics() {
     notify(`Embed: ${res.embedded} ok, ${res.failed} failed, ${res.skipped} skipped`, res.embedded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Batch embed failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isEmbeddingBatch.value = false
   }
@@ -3027,7 +3026,7 @@ async function deleteSelectedLyrics() {
       await lyricsApi.deleteLyrics(trackId)
     } catch (err) {
       console.error('Failed to delete lyrics:', trackId, err)
-      failed.push(err instanceof Error ? err.message : String(err))
+      failed.push(formatActionError(err))
     }
   }
   await refreshAfterBatch()
@@ -3121,7 +3120,7 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
     }
   } catch (err) {
     console.error('Lyrics export failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -3141,40 +3140,16 @@ async function exportSelectedLyrics(fmt: 'lrc' | 'txt' | 'ttml') {
 
 const isReportLoading = ref(false)
 const isRunningAction = ref(false)
+let qualityReportLoaded = false
 
-const invalidTimestampTrackIds = computed(() => {
-  const ids = new Set<number>()
-  for (const lyr of allLyrics.value) {
-    if (lyr.format !== 'lrc') continue
-    const analysis = analyzeLrc(lyr.content)
-    if (!analysis.valid) ids.add(lyr.track_id)
-  }
-  return ids
-})
-
-const missingTimestampTrackIds = computed(() => {
-  const ids = new Set<number>()
-  for (const lyr of allLyrics.value) {
-    if (lyr.format !== 'lrc') continue
-    if (parseLrc(lyr.content).length === 0) ids.add(lyr.track_id)
-  }
-  return ids
-})
-
-const notEmbeddedTrackIds = computed(() => {
-  const ids = new Set<number>()
-  const downloaded = new Map(tracks.value.map(t => [t.id, t.download_status === 'downloaded']))
-  for (const lyr of allLyrics.value) {
-    if (lyr.embedded_in_file) continue
-    if (downloaded.get(lyr.track_id)) ids.add(lyr.track_id)
-  }
-  return ids
-})
+const invalidTimestampTrackIds = shallowRef<Set<number>>(new Set())
+const missingTimestampTrackIds = shallowRef<Set<number>>(new Set())
+const notEmbeddedTrackIds = shallowRef<Set<number>>(new Set())
 
 async function openQualityReport() {
   showQualityReport.value = true
   isReportLoading.value = true
-  await Promise.all([loadAllLyrics(), loadLyricsStats()])
+  await Promise.all([loadQualityReport(), loadLyricsStats()])
   isReportLoading.value = false
 }
 
@@ -3219,7 +3194,7 @@ async function runFetchMissing(limit = 100) {
     notify(`Bulk fetch: ${res.fetched} found, ${res.failed} with no result`, res.fetched > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('fetch_missing_lyrics failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3242,7 +3217,7 @@ async function runUpgradeUnsynced(cap = 100) {
     notify(`Upgrade: ${upgraded}/${targets.length} tracks now synced`, upgraded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Upgrade unsynced failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3253,12 +3228,12 @@ async function embedAllEligible(cap = 100) {
   try {
     const targets = [...notEmbeddedTrackIds.value].slice(0, cap)
     const res = await lyricsApi.batchEmbedLyrics(targets)
-    await loadAllLyrics()
+    await loadQualityReport()
     await loadLyricsStats()
     notify(`Embed: ${res.embedded} ok, ${res.failed} failed`, res.embedded > 0 ? 'success' : 'info')
   } catch (err) {
     console.error('Massive embed failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3270,13 +3245,13 @@ async function autoFixAll() {
     const fetched = await lyricsApi.fetchMissingLyrics(50)
     await refreshTracks()
     const upgraded = await runUpgradeUnsyncedQuiet(50)
-    await loadAllLyrics()
+    await loadQualityReport()
     await loadLyricsStats()
     if (fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
     else notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
   } catch (err) {
     console.error('Auto-fix failed:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isRunningAction.value = false
   }
@@ -3360,7 +3335,7 @@ async function toggleProvider(provider: LyricsProviderSetting) {
   } catch (err) {
     provider.enabled = !next
     console.error('Failed to toggle provider:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -3375,7 +3350,7 @@ async function moveProvider(index: number, dir: -1 | 1) {
     providers.value = await settingsApi.reorderLyricsProviders(ids)
   } catch (err) {
     console.error('Failed to reorder providers:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -3386,7 +3361,7 @@ async function testProvider(provider: LyricsProviderSetting) {
   } catch (err) {
     testResults.value[provider.provider_id] = false
     // La sonda dice qué falta (credencial, red): sin esto solo se vería una cruz.
-    notify(`${provider.provider_name}: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    notify(`${provider.provider_name}: ${formatActionError(err)}`, 'error')
   } finally {
     testingProviderId.value = null
   }
@@ -3401,7 +3376,7 @@ async function saveProviderSettings() {
     showProviderSettings.value = false
   } catch (err) {
     console.error('Failed to save lyrics config:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isSavingProviders.value = false
   }
@@ -3465,7 +3440,7 @@ async function pinVersion(version: LyricsVersion) {
     notify('Version pinned: it is now the active version', 'success')
   } catch (err) {
     console.error('Failed to pin lyrics version:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isPinningVersion.value = false
   }
@@ -3480,7 +3455,7 @@ async function unpinVersion(version: LyricsVersion) {
     notify('Version unpinned: the rule chooses the active version again', 'success')
   } catch (err) {
     console.error('Failed to unpin lyrics version:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isPinningVersion.value = false
   }
@@ -3777,7 +3752,7 @@ async function saveSyncEditor() {
     )
   } catch (err) {
     console.error('Failed to save sync:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatActionError(err), 'error')
   } finally {
     isSavingSync.value = false
   }
@@ -3904,11 +3879,6 @@ function mapLyricsType(type: string | null): 'synced' | 'unsynced' | 'instrument
   if (type === 'synced' || type === 'timed' || type === 'lrc' || type === 'ttml') return 'synced'
   if (type === 'plain') return 'unsynced'
   return 'none'
-}
-
-function formatDuration(ms: number | null): string {
-  if (!ms) return '0:00'
-  return formatDurationSec(ms / 1000)
 }
 
 // Initialize

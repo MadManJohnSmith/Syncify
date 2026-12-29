@@ -130,4 +130,33 @@ describe('TidalLoginPanel (#800)', () => {
     expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('redacts URLs, credentials, strips stack backtraces, and truncates long errors to 300 chars', async () => {
+    const longSuffix = 'x'.repeat(350)
+    mockInvoke((command) => {
+      if (command === 'get_tidal_login_link') return LINK
+      if (command === 'tidal_login_fallback_offered') return true
+      if (command === 'submit_tidal_login_redirect') {
+        throw new Error(
+          `Auth failed at https://login.tidal.com/cb?code=secret with Bearer tok123 and access_token=abc456 ${longSuffix}\nstack backtrace:\n  0: rust_begin_unwind`,
+        )
+      }
+      return null
+    })
+
+    const wrapper = await mountPanel()
+    await wrapper.find('[data-testid="tidal-login-redirect"]').setValue('https://tidal.com/cb?code=1')
+    await wrapper.find('[data-testid="tidal-login-submit"]').trigger('click')
+    await flushPromises()
+
+    const alertText = wrapper.find('[role="alert"]').text()
+    expect(alertText).toContain('[URL hidden]')
+    expect(alertText).toContain('[credential hidden]')
+    expect(alertText).not.toContain('https://login.tidal.com')
+    expect(alertText).not.toContain('tok123')
+    expect(alertText).not.toContain('abc456')
+    expect(alertText).not.toContain('stack backtrace')
+    expect(alertText.length).toBeLessThanOrEqual(300)
+    wrapper.unmount()
+  })
 })

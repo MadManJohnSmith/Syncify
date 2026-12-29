@@ -179,7 +179,7 @@ class ContributingCheckTests(unittest.TestCase):
     SHELL_COMMAND = re.compile(r"^(?:cargo|npm|npx|python3?|cd)\b")
 
     def _documented_commands(self):
-        commands = ["cargo test --locked --test batch_50_audit_test -- --test-threads=1"]
+        commands = ["cargo test --locked --features test-helpers --test batch_50_audit_test -- --test-threads=1"]
         for line in _read("CONTRIBUTING.md").splitlines():
             if not line.startswith("|"):
                 continue

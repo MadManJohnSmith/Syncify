@@ -1,11 +1,15 @@
 // Shared HTTP client with centralized connection pooling, exponential backoff with jitter,
 // strict Retry-After / 429 detection, and cooperative cancellation.
 
+#[cfg(any(test, feature = "test-helpers"))]
 use anyhow::{anyhow, Result};
 use rand::Rng;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::{header, Client, ClientBuilder, Response, StatusCode};
+#[cfg(any(test, feature = "test-helpers"))]
+use reqwest::Response;
+use reqwest::{header, Client, ClientBuilder, StatusCode};
 use std::net::{IpAddr, SocketAddr};
+#[cfg(any(test, feature = "test-helpers"))]
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -14,11 +18,16 @@ use syncify_core_domain::url_guard::{
     check_ip_allowed, redact_url_queries, validate_resolved_ips, validate_url_syntax,
     OutboundUrlPolicy, UrlValidationError, ValidatedUrl, MAX_REDIRECT_HOPS,
 };
+#[cfg(any(test, feature = "test-helpers"))]
 use tokio::fs::File;
+#[cfg(any(test, feature = "test-helpers"))]
 use tokio::io::AsyncWriteExt;
+#[cfg(any(test, feature = "test-helpers"))]
 use tokio::time::sleep;
+#[cfg(any(test, feature = "test-helpers"))]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(any(test, feature = "test-helpers"))]
 use crate::download::progress::{ByteStreamTracker, DownloadProgress, PROGRESS_TRACKER};
 use crate::services::rate_limiter::GLOBAL_RATE_LIMITER;
 
@@ -31,7 +40,7 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Maximum retry attempts for transient HTTP / network errors
 // Presupuesto de reintentos de `execute_with_retry`/`download_stream_to_file`, ambas
 // cubiertas por `tests/network_resilience_test.rs`; el binario no las invoca.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub const MAX_RETRIES: u32 = 3;
 
 /// User agents to rotate through
@@ -190,61 +199,14 @@ pub fn create_http_client() -> Client {
     SHARED_HTTP_CLIENT.clone()
 }
 
-/// Create a new HTTP client with custom timeout (retaining pooled transport settings)
-// Cubierta por `tests/http_client_resilience_test.rs`.
-#[allow(dead_code)]
-pub fn create_http_client_with_timeout(timeout: Duration) -> Client {
-    if timeout == DEFAULT_TIMEOUT {
-        SHARED_HTTP_CLIENT.clone()
-    } else {
-        build_central_http_client(timeout)
-    }
-}
-
-/// Helper to parse HTTP-date (IMF-fixdate / RFC 2822 / RFC 1123)
-fn parse_http_date_to_secs(date_str: &str) -> Option<i64> {
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(date_str) {
-        return Some(dt.timestamp());
-    }
-
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(date_str, "%a, %d %b %Y %H:%M:%S GMT")
-    {
-        return Some(naive.and_utc().timestamp());
-    }
-
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(date_str, "%d %b %Y %H:%M:%S GMT") {
-        return Some(naive.and_utc().timestamp());
-    }
-
-    None
-}
-
 /// Parses a `Retry-After` header value into a `Duration`.
 /// Supports integer seconds ("120") and HTTP-date ("Sun, 06 Nov 1994 08:49:37 GMT").
+///
+/// Delegates to the canonical parser in
+/// [`crate::services::http_retry::HttpRetryPolicy::parse_retry_after_header`].
 pub fn parse_retry_after(headers: &header::HeaderMap, now: SystemTime) -> Option<Duration> {
     let val_str = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
-    let trimmed = val_str.trim();
-
-    // 1. Try parsing integer seconds
-    if let Ok(seconds) = trimmed.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-
-    // 2. Try parsing HTTP-date
-    if let Some(target_secs) = parse_http_date_to_secs(trimmed) {
-        let now_secs = now
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-
-        if target_secs > now_secs {
-            return Some(Duration::from_secs((target_secs - now_secs) as u64));
-        } else {
-            return Some(Duration::from_secs(0));
-        }
-    }
-
-    None
+    crate::services::http_retry::HttpRetryPolicy::parse_retry_after_header(val_str, now)
 }
 
 /// Calculate exponential backoff with full jitter
@@ -268,16 +230,13 @@ pub fn calculate_backoff_with_jitter(
 ///
 /// One criterion, shared with the six service clients: see
 /// [`crate::services::http_retry::is_transient_status`].
-// Cubierta por `tests/network_resilience_test.rs`.
-#[allow(dead_code)]
 pub fn is_transient_status(status: StatusCode) -> bool {
     crate::services::http_retry::is_transient_status(status)
 }
 
 /// Execute an HTTP request with intelligent retry, exponential backoff with jitter,
 /// 429 rate limit penalty feedback, and cooperative cancellation.
-// Cubierta por `tests/network_resilience_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn execute_with_retry<F, Fut>(
     service: &str,
     cancel_token: Option<&CancellationToken>,
@@ -417,8 +376,7 @@ where
 
 /// Download a streaming HTTP payload to a file on disk with cooperative cancellation,
 /// real-time byte telemetry with max 4 updates/sec (250ms) throttling, and atomic cleanup.
-// Cubierta por `tests/network_resilience_test.rs` y `tests/download_progress_stream_test.rs`.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn download_stream_to_file<F>(
     response: Response,
     target_path: &Path,
@@ -527,14 +485,10 @@ impl RateLimiter {
 // Default rate limiters for each service
 pub static QOBUZ_LIMITER: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::with_service_name("qobuz"));
-pub static TIDAL_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::with_service_name("tidal"));
 pub static AMAZON_LIMITER: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::with_service_name("amazon"));
 pub static SONGLINK_LIMITER: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::with_service_name("songlink"));
-pub static LRCLIB_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::with_service_name("lrclib"));
 
 #[cfg(test)]
 mod tests {
@@ -542,6 +496,8 @@ mod tests {
 
     #[test]
     fn test_parse_retry_after_http_date() {
+        // Unix timestamp for "Sun, 06 Nov 1994 08:49:37 GMT".
+        const DATE_SECS: i64 = 784_111_777;
         // (valor de Retry-After, segundos respecto a la fecha, retardo esperado)
         let cases = [
             ("Sun, 06 Nov 1994 08:49:37 GMT", -30i64, 30u64),
@@ -555,8 +511,7 @@ mod tests {
             let mut headers = header::HeaderMap::new();
             headers.insert(header::RETRY_AFTER, header::HeaderValue::from_static(value));
 
-            let date_secs = parse_http_date_to_secs(value).unwrap();
-            let now = SystemTime::UNIX_EPOCH + Duration::from_secs((date_secs + now_offset) as u64);
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs((DATE_SECS + now_offset) as u64);
 
             assert_eq!(
                 parse_retry_after(&headers, now),

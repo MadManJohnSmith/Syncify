@@ -7,9 +7,10 @@
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { recordFavorite } from '@/composables/favoriteState';
+import { formatActionError } from '@/composables/useActionError';
 import { enqueueDownloads } from './downloadEnqueue';
 import { asArray, asNumber, asString, asBoolean, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
-import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TrackSourceAvailability, TrackPreflightResult } from './types';
+import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TrackSourceAvailability, TrackPreflightResult, QueueTrack } from './types';
 import type {
     LibraryQuery,
     SetFavoriteResult,
@@ -107,6 +108,14 @@ export async function getLibrary(offset?: number, limit?: number): Promise<Libra
  */
 export async function getFavoriteTracks(offset?: number, limit?: number): Promise<LibraryPage> {
     return normalizeLibraryPage(await invokeCommand<unknown>('get_favorite_tracks', { offset, limit }), offset, limit);
+}
+
+/**
+ * Get all unique favorite track IDs in a single query.
+ */
+export async function getFavoriteTrackIds(): Promise<number[]> {
+    const raw = await invokeCommand<unknown>('get_favorite_track_ids');
+    return asArray<number>(raw).filter((id): id is number => typeof id === 'number' && Number.isFinite(id));
 }
 
 /**
@@ -476,6 +485,38 @@ export async function getPlaylistTracks(
         offset,
         limit
     );
+}
+
+/**
+ * Get missing-download track IDs for a playlist in a single query.
+ */
+export async function getPlaylistMissingDownloadTrackIds(playlistId: number): Promise<number[]> {
+    const raw = await invokeCommand<unknown>('get_playlist_missing_download_track_ids', { playlistId });
+    return asArray<number>(raw).filter((id): id is number => typeof id === 'number' && Number.isFinite(id));
+}
+
+/**
+ * Get lightweight playback queue rows for all tracks in a playlist in one query.
+ */
+export async function getPlaylistQueueTracks(playlistId: number): Promise<QueueTrack[]> {
+    const raw = await invokeCommand<unknown>('get_playlist_queue_tracks', { playlistId });
+    return asArray<QueueTrack>(raw);
+}
+
+/**
+ * Get all live track IDs for an artist in a single query.
+ */
+export async function getArtistTrackIds(artistId: number): Promise<number[]> {
+    const raw = await invokeCommand<unknown>('get_artist_track_ids', { artistId });
+    return asArray<number>(raw).filter((id): id is number => typeof id === 'number' && Number.isFinite(id));
+}
+
+/**
+ * Get lightweight playback queue rows for all live tracks of an artist in one query.
+ */
+export async function getArtistQueueTracks(artistId: number): Promise<QueueTrack[]> {
+    const raw = await invokeCommand<unknown>('get_artist_queue_tracks', { artistId });
+    return asArray<QueueTrack>(raw);
 }
 
 /**
@@ -1423,11 +1464,14 @@ export const libraryApi = {
     queryLibraryAlbums,
     queryLibraryArtists,
     queryLibraryArtistTracks,
+    getArtistTrackIds,
+    getArtistQueueTracks,
     previewLibraryAction,
     runLibraryAction,
     previewLibraryMetadataEdit,
     runLibraryMetadataEdit,
     getFavoriteTracks,
+    getFavoriteTrackIds,
     getFavoritesTracks,
     getFavoritesAlbums,
     getFavoritesArtists,
@@ -1440,6 +1484,8 @@ export const libraryApi = {
     searchTracks,
     getPlaylists,
     getPlaylistTracks,
+    getPlaylistMissingDownloadTrackIds,
+    getPlaylistQueueTracks,
     addToPlaylist,
     createPlaylist,
     reconcileQueue,
@@ -1544,7 +1590,7 @@ export function normalizeTrackDetailError(error: unknown): TrackDetailError {
     if (raw !== null && typeof raw === 'object' && (raw as Record<string, unknown>).kind === 'track_not_found') {
         return { kind: 'track_not_found', trackId: asNumber((raw as Record<string, unknown>).trackId) };
     }
-    const message = error instanceof Error ? error.message : asString(error as string | undefined, 'Unknown error');
+    const message = formatActionError(error, 'Unknown error');
     return { kind: 'database', message };
 }
 

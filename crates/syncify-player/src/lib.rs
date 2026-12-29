@@ -18,19 +18,25 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
+use rodio::stream::MixerDeviceSink;
 use rodio::{Decoder, Player, Source};
 
 use crate::agc::{AgcSettings, AgcSource};
 use crate::crossfade::{
     CrossfadeCancel, CrossfadeConfig, CrossfadeError, CrossfadeSource, CutHandle, CutSource,
 };
+use crate::device::open_rodio_sink;
 use crate::eq::{EqSettings, EqSource};
 use crate::gain::{GainMode, GainSettings, GainSource, ReplayGain};
 
 pub mod agc;
 pub mod crossfade;
+pub mod device;
 pub mod sim;
+
+pub use crate::device::{
+    list_output_devices, resolve_output_device_status, OutputDeviceInfo, OutputDeviceStatus,
+};
 
 /// Errores del motor. Texto legible en inglés (la UI los sanea antes de mostrarlos).
 #[derive(Debug, thiserror::Error)]
@@ -125,16 +131,28 @@ struct RodioBackend {
 }
 
 impl RodioBackend {
-    /// Abre el dispositivo de salida por defecto una sola vez.
-    fn new() -> Result<Self, EngineError> {
-        let sink = DeviceSinkBuilder::open_default_sink()
-            .map_err(|e| EngineError::OutputUnavailable(e.to_string()))?;
+    /// Abre un dispositivo de salida en modo compartido (`None` = defecto del SO).
+    fn open(device_id: Option<&str>) -> Result<(Self, OutputDeviceStatus), EngineError> {
+        let (sink, status) = open_rodio_sink(device_id)?;
         let player = Player::connect_new(sink.mixer());
-        Ok(Self {
-            _sink: sink,
-            player,
-        })
+        Ok((
+            Self {
+                _sink: sink,
+                player,
+            },
+            status,
+        ))
     }
+}
+
+/// Abre un backend de salida nativo (`rodio` + `cpal`) en modo compartido sin
+/// necesitar el lock del motor. Útil para ejecutar la apertura en un hilo
+/// bloqueante y luego instalarlo con [`PlayerEngine::switch_backend`].
+pub fn open_output_backend(
+    device_id: Option<&str>,
+) -> Result<(Box<dyn PlaybackBackend>, OutputDeviceStatus), EngineError> {
+    let (backend, status) = RodioBackend::open(device_id)?;
+    Ok((Box::new(backend), status))
 }
 
 impl PlaybackBackend for RodioBackend {
@@ -300,17 +318,35 @@ pub struct PlayerEngine {
     mixing: Option<ArmedCrossfade>,
     /// Motivo por el que la próxima transición será gapless pese al ajuste.
     crossfade_fallback: Option<String>,
+    /// Estado observable del dispositivo de salida activo (incluido fallback).
+    output_status: OutputDeviceStatus,
 }
 
 impl PlayerEngine {
     /// Abre el dispositivo de salida por defecto una sola vez.
     pub fn new() -> Result<Self, EngineError> {
-        Ok(Self::with_backend(Box::new(RodioBackend::new()?)))
+        Self::with_output_device(None)
+    }
+
+    /// Abre un dispositivo de salida específico (`None` = defecto del SO),
+    /// degradando al defecto del SO si el dispositivo pedido no está disponible.
+    pub fn with_output_device(device_id: Option<&str>) -> Result<Self, EngineError> {
+        let (backend, status) = open_output_backend(device_id)?;
+        Ok(Self::with_backend_and_status(backend, status))
     }
 
     /// Motor sobre un backend inyectado: pruebas y tooling sin dispositivo de
-    /// audio. La producción usa [`PlayerEngine::new`].
+    /// audio. La producción usa [`PlayerEngine::new`] o
+    /// [`PlayerEngine::with_output_device`].
     pub fn with_backend(backend: Box<dyn PlaybackBackend>) -> Self {
+        Self::with_backend_and_status(backend, OutputDeviceStatus::system_default())
+    }
+
+    /// Motor sobre un backend inyectado con un estado de salida explícito.
+    pub fn with_backend_and_status(
+        backend: Box<dyn PlaybackBackend>,
+        output_status: OutputDeviceStatus,
+    ) -> Self {
         Self {
             backend,
             loaded: None,
@@ -329,7 +365,70 @@ impl PlayerEngine {
             armed: None,
             mixing: None,
             crossfade_fallback: None,
+            output_status,
         }
+    }
+
+    /// Estado del dispositivo de salida activo (incluye fallback si aplica).
+    pub fn output_device_status(&self) -> &OutputDeviceStatus {
+        &self.output_status
+    }
+
+    /// Sustituye el backend de salida en caliente, preservando la pista activa,
+    /// posición, volumen, ritmo, estado pausa/reproducción y cadena DSP (EQ,
+    /// ReplayGain, AGC, crossfade). Limpia el prefetch gapless pendiente para
+    /// que los metadatos de la siguiente pista no diverjan del nuevo sink.
+    pub fn switch_backend(
+        &mut self,
+        new_backend: Box<dyn PlaybackBackend>,
+        status: OutputDeviceStatus,
+    ) -> Result<(), EngineError> {
+        let active_restore = match (&self.loaded, self.state()) {
+            (Some(loaded), EngineState::Playing) => {
+                Some((loaded.path.clone(), self.position(), true))
+            }
+            (Some(loaded), EngineState::Paused) => {
+                Some((loaded.path.clone(), self.position(), false))
+            }
+            _ => None,
+        };
+
+        self.backend.stop();
+        self.backend = new_backend;
+        self.output_status = status;
+        self.chained = None;
+        self.chained_replaygain = None;
+        self.prefetch_failure = None;
+        self.clear_crossfade();
+
+        if let Some((path, position, was_playing)) = active_restore {
+            self.load_with_gain(&path, was_playing, self.loaded_replaygain)?;
+            if position > Duration::ZERO {
+                if let Err(err) = self.seek(position) {
+                    if !matches!(err, EngineError::SeekNotSupported) {
+                        return Err(err);
+                    }
+                    tracing::warn!(
+                        "player: seek not supported while restoring position after output switch"
+                    );
+                }
+            }
+        } else {
+            self.backend.set_volume(self.volume);
+            self.backend.set_speed(self.rate);
+        }
+
+        Ok(())
+    }
+
+    /// Cambia el dispositivo de salida nativo en caliente.
+    pub fn switch_output_device(
+        &mut self,
+        device_id: Option<&str>,
+    ) -> Result<OutputDeviceStatus, EngineError> {
+        let (backend, status) = open_output_backend(device_id)?;
+        self.switch_backend(backend, status.clone())?;
+        Ok(status)
     }
 
     /// Abre y decodifica un fichero con el EQ y la ganancia vigentes, sin

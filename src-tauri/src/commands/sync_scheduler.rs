@@ -10,6 +10,7 @@ use crate::sync_scheduler::{self, PauseCause, SchedulerSnapshot};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::SystemTime;
+use syncify_core_domain::account_failure::AccountDisposition;
 use tauri::State;
 
 /// Una cuenta participante con su próximo turno y su estado de pausa.
@@ -29,6 +30,21 @@ pub struct SyncSchedulerAccount {
     pub consecutive_failures: u32,
 }
 
+/// Una plantilla de migración programada con su próximo turno, pausa y fallo.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SyncSchedulerTemplate {
+    pub template_id: i64,
+    pub name: String,
+    pub source_service: String,
+    pub destination_service: String,
+    pub next_run: Option<String>,
+    pub paused: bool,
+    pub pause_cause: Option<String>,
+    pub consecutive_failures: u32,
+    pub last_failure: Option<String>,
+    pub needs_reauth: bool,
+}
+
 /// Estado observable del scheduler tal como lo consume la UI.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SyncSchedulerState {
@@ -36,6 +52,7 @@ pub struct SyncSchedulerState {
     pub paused: bool,
     pub pause_cause: Option<String>,
     pub accounts: Vec<SyncSchedulerAccount>,
+    pub templates: Vec<SyncSchedulerTemplate>,
 }
 
 impl SyncSchedulerState {
@@ -66,6 +83,35 @@ impl SyncSchedulerState {
                         .map(PauseCause::as_str)
                         .map(str::to_string),
                     consecutive_failures: account.consecutive_failures,
+                })
+                .collect(),
+            templates: snapshot
+                .templates
+                .into_iter()
+                .map(|template| {
+                    let needs_reauth = template.last_failure.is_some_and(|failure| {
+                        matches!(
+                            failure.disposition(template.consecutive_failures),
+                            AccountDisposition::PauseForReauth
+                        )
+                    });
+                    SyncSchedulerTemplate {
+                        template_id: template.template_id,
+                        name: template.name,
+                        source_service: template.source_service,
+                        destination_service: template.destination_service,
+                        next_run: system_time_to_rfc3339(template.next_run),
+                        paused: template.paused,
+                        pause_cause: template
+                            .pause_cause
+                            .map(PauseCause::as_str)
+                            .map(str::to_string),
+                        consecutive_failures: template.consecutive_failures,
+                        last_failure: template
+                            .last_failure
+                            .map(|failure| failure.as_str().to_string()),
+                        needs_reauth,
+                    }
                 })
                 .collect(),
         }
@@ -158,6 +204,19 @@ mod tests {
             paused: true,
             pause_cause: Some(PauseCause::Offline),
             accounts: vec![account(7, "qobuz", timestamp(1_700_000_000))],
+            templates: vec![crate::sync_scheduler::TemplateScheduleState {
+                template_id: 42,
+                name: "Daily Spotify to Qobuz".to_string(),
+                source_service: "spotify".to_string(),
+                destination_service: "qobuz".to_string(),
+                next_run: Some(timestamp(1_700_003_600)),
+                paused: true,
+                pause_cause: Some(PauseCause::Offline),
+                consecutive_failures: 1,
+                last_failure: Some(
+                    syncify_core_domain::account_failure::AccountFailure::AuthExpired,
+                ),
+            }],
         };
         let names = HashMap::from([(7, "Cuenta Qobuz".to_string())]);
 
@@ -174,5 +233,24 @@ mod tests {
             Some("2023-11-14T22:13:20Z"),
             "el próximo turno viaja en RFC 3339 UTC"
         );
+
+        assert_eq!(state.templates.len(), 1);
+        let projected_template = &state.templates[0];
+        assert_eq!(projected_template.template_id, 42);
+        assert_eq!(projected_template.name, "Daily Spotify to Qobuz");
+        assert_eq!(projected_template.source_service, "spotify");
+        assert_eq!(projected_template.destination_service, "qobuz");
+        assert_eq!(
+            projected_template.next_run.as_deref(),
+            Some("2023-11-14T23:13:20Z")
+        );
+        assert!(projected_template.paused);
+        assert_eq!(projected_template.pause_cause.as_deref(), Some("offline"));
+        assert_eq!(projected_template.consecutive_failures, 1);
+        assert_eq!(
+            projected_template.last_failure.as_deref(),
+            Some("auth_expired")
+        );
+        assert!(projected_template.needs_reauth);
     }
 }

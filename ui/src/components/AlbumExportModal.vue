@@ -74,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionError } from '@/composables/useActionError'
 import { ref, watch } from 'vue'
 import {
   applyAlbumExport,
@@ -107,7 +108,7 @@ const busy = ref(false)
 const error = ref<string | null>(null)
 let request = 0
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const message = (e: unknown) => formatActionError(e)
 
 async function preview() {
   const current = ++request
