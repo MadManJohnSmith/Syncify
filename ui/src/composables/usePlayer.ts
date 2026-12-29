@@ -493,7 +493,9 @@ async function topUpFromFeeder(): Promise<void> {
         const incoming = order.map(i => more[i]);
         let ids: string[] = [];
         try {
-            ids = await playbackQueueEnqueue(incoming.map(t => t.id), false);
+            ids = await enqueueSerializedQueueWrite(() =>
+                playbackQueueEnqueue(incoming.map(t => t.id), false),
+            );
         } catch (err) {
             console.warn(`[player] queue window not persisted: ${messageOf(err)}`);
         }
@@ -599,7 +601,9 @@ async function maybeAutoplay(): Promise<void> {
         if (stale || more.length === 0) return;
         let ids: string[] = [];
         try {
-            ids = await playbackQueueEnqueue(more.map(t => t.id), false);
+            ids = await enqueueSerializedQueueWrite(() =>
+                playbackQueueEnqueue(more.map(t => t.id), false),
+            );
         } catch (err) {
             console.warn(`[player] autoplay tracks not persisted: ${messageOf(err)}`);
         }
@@ -705,6 +709,19 @@ function isValidRepeat(v: string): v is RepeatMode {
 }
 
 /**
+ * Cadena FIFO que serializa todas las escrituras de mutación sobre la cola de
+ * reproducción en SQLite: evita que un `reorder` alcance al backend antes de un
+ * `set-current`/`remove`/`enqueue` previo (causa directa de `QueueReorderMismatch`).
+ */
+let queueWriteChain: Promise<unknown> = Promise.resolve();
+
+function enqueueSerializedQueueWrite<T>(op: () => Promise<T>): Promise<T> {
+    const next = queueWriteChain.then(() => Promise.resolve(op()));
+    queueWriteChain = next.catch(() => {});
+    return next;
+}
+
+/**
  * Cada mutación del agregado se refleja en el backend con SU comando (la
  * cola, el historial, la pista actual, la posición, los modos y el volumen
  * viven en SQLite desde #131). Un fallo de persistencia jamás corta la
@@ -712,15 +729,9 @@ function isValidRepeat(v: string): v is RepeatMode {
  * siguiente mutación que lo reconcilie.
  */
 function persistQueueWrite(what: string, op: () => Promise<unknown>): void {
-    try {
-        // Promise.resolve: nunca debe romper la reproducción, ni siquiera si
-        // la capa IPC devolviera algo que no es promesa.
-        Promise.resolve(op()).catch((err: unknown) => {
-            console.warn(`[player] persisting queue failed (${what}): ${messageOf(err)}`);
-        });
-    } catch (err) {
+    enqueueSerializedQueueWrite(() => Promise.resolve(op())).catch((err: unknown) => {
         console.warn(`[player] persisting queue failed (${what}): ${messageOf(err)}`);
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1585,7 +1596,9 @@ async function enqueueEntries(tracks: PlayerTrack[], atFront: boolean): Promise<
     if (tracks.length === 0) return [];
     let ids: string[] | null = null;
     try {
-        ids = await playbackQueueEnqueue(tracks.map(t => t.id), atFront);
+        ids = await enqueueSerializedQueueWrite(() =>
+            playbackQueueEnqueue(tracks.map(t => t.id), atFront),
+        );
         const missing = ids.length < tracks.length || tracks.some((_, i) => !ids![i]);
         if (missing) {
             console.warn(
@@ -1791,13 +1804,17 @@ async function loadReplacementQueue(
     const currentEntryId = firstEntry.entryId;
     let ids: string[] | null = null;
     try {
-        await playbackQueueSetCurrent(currentEntryId, tracks[0].id);
-        await playbackQueueClear();
-        await playbackHistoryClear();
-        ids = await playbackQueueEnqueue(
-            tracks.slice(1).map(t => t.id),
-            false,
-        );
+        await enqueueSerializedQueueWrite(async () => {
+            await playbackQueueSetCurrent(currentEntryId, tracks[0].id);
+            await playbackQueueClear();
+            await playbackHistoryClear();
+            ids = tracks.length > 1
+                ? await playbackQueueEnqueue(
+                    tracks.slice(1).map(t => t.id),
+                    false,
+                )
+                : [];
+        });
     } catch (err) {
         console.warn(`[player] queue replacement not persisted: ${messageOf(err)}`);
     }
@@ -1817,10 +1834,12 @@ async function loadReplacementQueue(
     // El orden base es el PRE-permutación (apagar shuffle lo restaura); la
     // permutación vigente es la que se persiste en el backend.
     baseOrder = rest.map(e => e.entryId);
-    currentEntry.value = { entryId: currentEntryId, trackId: tracks[0].id, track: tracks[0] };
-    if (ids !== null && shuffle.value) {
+    if (ids !== null && shuffle.value && ordered.length > 0) {
+        // Enqueue the shuffle permutation before topUpFromFeeder appends more
+        // entries to SQLite, preventing QueueReorderMismatch.
         persistQueueWrite('reorder-shuffle', () => playbackQueueReorder(ordered.map(e => e.entryId)));
     }
+    currentEntry.value = { entryId: currentEntryId, trackId: tracks[0].id, track: tracks[0] };
     void topUpFromFeeder();
 }
 
@@ -1980,7 +1999,8 @@ function pausePlayback(): void {
     setMediaSessionPlaybackState('paused');
     void playerPause()
         .then(() => {
-            persistQueueWrite('position', () => playbackStateSetPosition(positionSec.value));
+            const pos = positionSec.value;
+            persistQueueWrite('position', () => playbackStateSetPosition(pos));
         })
         .catch((err: unknown) => {
             // A failed pause is corrected by the next tick (ticks self-heal state).
@@ -2052,7 +2072,11 @@ function setVolume(v: number, { persist = true }: { persist?: boolean } = {}): v
     void playerSetVolume(effectiveEngineVolume()).catch(() => {
         // Before the first load there is no engine yet; the load applies the volume.
     });
-    if (persist) persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
+    if (persist) {
+        const vol = volume.value;
+        const isMuted = muted.value;
+        persistQueueWrite('volume', () => playbackStateSetVolume(vol, isMuted));
+    }
 }
 
 function setMuted(m: boolean): void {
@@ -2060,7 +2084,9 @@ function setMuted(m: boolean): void {
     void playerSetVolume(effectiveEngineVolume()).catch(() => {
         // Before the first load there is no engine yet; the load applies the volume.
     });
-    persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
+    const vol = volume.value;
+    const isMuted = muted.value;
+    persistQueueWrite('volume', () => playbackStateSetVolume(vol, isMuted));
 }
 
 function toggleShuffle(): void {
@@ -2070,27 +2096,46 @@ function toggleShuffle(): void {
         shuffle.value = false;
         const byId = new Map(queue.value.map(e => [e.entryId, e]));
         const restored: PlaybackQueueEntry[] = [];
+        const seen = new Set<string>();
         for (const id of baseOrder) {
             const e = byId.get(id);
-            if (e) restored.push(e);
+            if (e && !seen.has(id)) {
+                restored.push(e);
+                seen.add(id);
+            }
+        }
+        // Preserve any pending entry not yet listed in baseOrder so the
+        // restored list stays a complete permutation of SQLite pending rows.
+        for (const e of queue.value) {
+            if (!seen.has(e.entryId)) {
+                restored.push(e);
+                seen.add(e.entryId);
+            }
         }
         queue.value = restored;
-        persistQueueWrite('reorder', () => playbackQueueReorder(restored.map(e => e.entryId)));
+        baseOrder = restored.map(e => e.entryId);
+        const ids = restored.map(e => e.entryId);
+        persistQueueWrite('reorder', () => playbackQueueReorder(ids));
     } else {
         // Turning shuffle on permutes the pending entries; the pre-shuffle base order
         // is kept so it can be restored. The permuted order is what persists: the
         // backend stores the queue as it plays now.
         shuffle.value = true;
         queue.value = shuffled(queue.value);
-        persistQueueWrite('reorder', () => playbackQueueReorder(queue.value.map(e => e.entryId)));
+        const ids = queue.value.map(e => e.entryId);
+        persistQueueWrite('reorder', () => playbackQueueReorder(ids));
     }
-    persistQueueWrite('modes', () => playbackStateSetModes(shuffle.value, repeat.value));
+    const nextShuffle = shuffle.value;
+    const nextRepeat = repeat.value;
+    persistQueueWrite('modes', () => playbackStateSetModes(nextShuffle, nextRepeat));
 }
 
 function cycleRepeat(): void {
     queueEndedSeq = null;
     repeat.value = repeat.value === 'off' ? 'all' : repeat.value === 'all' ? 'one' : 'off';
-    persistQueueWrite('modes', () => playbackStateSetModes(shuffle.value, repeat.value));
+    const nextShuffle = shuffle.value;
+    const nextRepeat = repeat.value;
+    persistQueueWrite('modes', () => playbackStateSetModes(nextShuffle, nextRepeat));
 }
 
 // ---------------------------------------------------------------------------
@@ -2138,7 +2183,9 @@ async function restoreFromPersistence(): Promise<void> {
     // arranca a 100 % y se persiste; el mute explícito sí se respeta.
     if (volume.value === 0) {
         volume.value = 1;
-        persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
+        const vol = volume.value;
+        const isMuted = muted.value;
+        persistQueueWrite('volume', () => playbackStateSetVolume(vol, isMuted));
     }
     const storedSuggestions = new Set(storedAutoplayEntryIds());
     queue.value = pending.map(mapQueueEntry);
@@ -2207,7 +2254,8 @@ async function restoreFromPersistence(): Promise<void> {
 if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
-            persistQueueWrite('position', () => playbackStateSetPosition(positionSec.value));
+            const pos = positionSec.value;
+            persistQueueWrite('position', () => playbackStateSetPosition(pos));
         }
     });
 }

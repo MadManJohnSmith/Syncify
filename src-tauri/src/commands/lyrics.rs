@@ -6224,6 +6224,15 @@ pub async fn sweep_animated_covers(
         );
 
         let client = crate::download::http_client::shared_http_client();
+        let embed_animated_cover: bool = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM settings WHERE key = 'dl_embed_animated_cover'",
+        )
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
 
         for (idx, (artist, album, dir)) in albums.iter().enumerate() {
             if S202_COVER_SWEEP_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
@@ -6267,12 +6276,32 @@ pub async fn sweep_animated_covers(
                 .acquire("apple_music")
                 .await;
 
-            match crate::services::animated_cover::resolve_and_download_animated_cover(
-                client, artist, album, dir,
+            // Always bypass cached NotFound in sweep so any stale/false "no" is re-checked.
+            match crate::services::animated_cover::resolve_and_download_animated_cover_with_options(
+                client, artist, album, dir, true,
             )
             .await
             {
-                crate::services::animated_cover::AnimatedCoverStatus::Success(_) => {
+                crate::services::animated_cover::AnimatedCoverStatus::Success(webp_path) => {
+                    if let Err(err) =
+                        crate::services::animated_cover::apply_animated_cover_to_album_dir(
+                            &state.db,
+                            dir,
+                            &webp_path,
+                            embed_animated_cover,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            album = %label,
+                            error = %err,
+                            "[S202] Animated cover sidecars/FLAC embedding partially failed"
+                        );
+                    }
+                    crate::services::animated_cover::clear_pending_animated_cover(
+                        &state.db, artist, album,
+                    )
+                    .await;
                     result.downloaded += 1;
                     s202_emit_sweep_progress(
                         &window,

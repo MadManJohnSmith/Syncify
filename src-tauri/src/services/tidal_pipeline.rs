@@ -3798,25 +3798,17 @@ where
         }
     }
 
-    // Ensure track_sources is recorded for the verified canonical track
-    if let Err(err) = sqlx::query(
-        r#"INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, available, last_checked)
-           VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
-           ON CONFLICT(track_id, service_id) DO UPDATE SET
-               service_track_id = excluded.service_track_id,
-               format = excluded.format,
-               bit_depth = excluded.bit_depth,
-               sample_rate = excluded.sample_rate,
-               available = 1,
-               last_checked = CURRENT_TIMESTAMP"#
+    // Ensure track_sources is recorded for the verified canonical track without
+    // losing or silently reassigning another track's existing (service_id, service_track_id) row.
+    if let Err(err) = record_tidal_track_source(
+        &mut tx,
+        track_db_id,
+        service_id,
+        &tidal_id.to_string(),
+        db_file_format,
+        stream_res.bit_depth as i64,
+        stream_res.sample_rate,
     )
-    .bind(track_db_id)
-    .bind(service_id)
-    .bind(tidal_id.to_string())
-    .bind(db_file_format)
-    .bind(stream_res.bit_depth as i64)
-    .bind(stream_res.sample_rate)
-    .execute(&mut *tx)
     .await
     {
         warn!(track_id = track_db_id, error = %err, "[Pipeline §8] Failed to update track_sources");
@@ -5513,6 +5505,93 @@ pub async fn reenrich_download_file_with_baseline(
     })
 }
 
+/// Record a verified Tidal track source for `track_db_id` without violating
+/// `UNIQUE(service_id, service_track_id)` or silently reassigning another track's source.
+///
+/// If `(service_id, service_track_id)` already belongs to a different track in
+/// `track_sources`, that owner row is preserved untouched and the association for
+/// `track_db_id` is recorded in the ED-01 edition ledger (`edition_provider_items`
+/// + `edition_item_tracks`).
+async fn record_tidal_track_source(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    track_db_id: i64,
+    service_id: i64,
+    service_track_id: &str,
+    file_format: &str,
+    bit_depth: i64,
+    sample_rate: f64,
+) -> Result<(), sqlx::Error> {
+    let existing_owner: Option<i64> = sqlx::query_scalar(
+        "SELECT track_id FROM track_sources WHERE service_id = ? AND service_track_id = ? LIMIT 1",
+    )
+    .bind(service_id)
+    .bind(service_track_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    if let Some(owner_track_id) = existing_owner {
+        if owner_track_id != track_db_id {
+            sqlx::query(
+                "INSERT INTO edition_provider_items (service_id, service_track_id, evidence_status, provenance)
+                 VALUES (?, ?, 'observed', 'tidal')
+                 ON CONFLICT(service_id, service_track_id) DO NOTHING",
+            )
+            .bind(service_id)
+            .bind(service_track_id)
+            .execute(&mut **tx)
+            .await?;
+
+            let item_id: i64 = sqlx::query_scalar(
+                "SELECT id FROM edition_provider_items WHERE service_id = ? AND service_track_id = ?",
+            )
+            .bind(service_id)
+            .bind(service_track_id)
+            .fetch_one(&mut **tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO edition_item_tracks (item_id, track_id, validation_status, provenance)
+                 VALUES (?, ?, 'observed', 'tidal')
+                 ON CONFLICT(item_id, track_id) DO NOTHING",
+            )
+            .bind(item_id)
+            .bind(track_db_id)
+            .execute(&mut **tx)
+            .await?;
+
+            info!(
+                track_id = track_db_id,
+                owner_track_id,
+                service_track_id,
+                "[Pipeline §8] Tidal source already owned by another track in track_sources; preserved existing owner and linked via edition ledger"
+            );
+            return Ok(());
+        }
+    }
+
+    sqlx::query(
+        r#"INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, available, last_checked)
+           VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+           ON CONFLICT(track_id, service_id) DO UPDATE SET
+               service_track_id = excluded.service_track_id,
+               format = excluded.format,
+               bit_depth = excluded.bit_depth,
+               sample_rate = excluded.sample_rate,
+               available = 1,
+               last_checked = CURRENT_TIMESTAMP"#,
+    )
+    .bind(track_db_id)
+    .bind(service_id)
+    .bind(service_track_id)
+    .bind(file_format)
+    .bind(bit_depth)
+    .bind(sample_rate)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
 /// Backwards-compatible alias for re_enrich_download_file
 #[cfg(any(test, feature = "test-helpers"))]
 pub async fn re_enrich_download_file(
@@ -5919,5 +5998,87 @@ mod tidal_label_tests {
             syncify_core_domain::composer_from_credit_string(&credits).as_deref(),
             Some("Carla Muestra")
         );
+    }
+
+    #[tokio::test]
+    async fn record_tidal_track_source_preserves_existing_owner_and_links_edition_ledger() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let tidal_service_id: i64 =
+            sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        let track_a: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, duration_ms) VALUES ('Track A', 200000) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let track_b: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, duration_ms) VALUES ('Track B', 200000) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Track A already owns Tidal ID "99887766".
+        {
+            let mut tx = pool.begin().await.unwrap();
+            record_tidal_track_source(
+                &mut tx,
+                track_a,
+                tidal_service_id,
+                "99887766",
+                "FLAC",
+                16,
+                44100.0,
+            )
+            .await
+            .expect("first owner insert must succeed");
+            tx.commit().await.unwrap();
+        }
+
+        // Downloading the same Tidal ID for Track B must not fail with UNIQUE
+        // constraint error and must not steal Track A's track_sources row.
+        {
+            let mut tx = pool.begin().await.unwrap();
+            record_tidal_track_source(
+                &mut tx,
+                track_b,
+                tidal_service_id,
+                "99887766",
+                "FLAC",
+                24,
+                96000.0,
+            )
+            .await
+            .expect("conflicting owner must be resolved cleanly via edition ledger");
+            tx.commit().await.unwrap();
+        }
+
+        // Track A still owns the canonical track_sources row untouched.
+        let owner: (i64, i64, i32) = sqlx::query_as(
+            "SELECT track_id, bit_depth, sample_rate FROM track_sources WHERE service_id = ? AND service_track_id = '99887766'",
+        )
+        .bind(tidal_service_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(owner, (track_a, 16, 44100));
+
+        // Track B is linked to the same Tidal item in the edition ledger.
+        let linked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM edition_provider_items epi
+             JOIN edition_item_tracks eit ON eit.item_id = epi.id
+             WHERE epi.service_id = ? AND epi.service_track_id = '99887766' AND eit.track_id = ?",
+        )
+        .bind(tidal_service_id)
+        .bind(track_b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(linked, 1);
     }
 }

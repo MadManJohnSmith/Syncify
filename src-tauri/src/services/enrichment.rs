@@ -162,6 +162,16 @@ pub fn unify_origin_album_tracks(
     }
 }
 
+/// Outcome of a MusicBrainz lookup so background workers can distinguish
+/// genuine not-found results from cooldown deferrals and transient errors.
+#[derive(Debug)]
+pub(crate) enum MusicBrainzQueryOutcome {
+    Found(MusicBrainzRecording),
+    NotFound,
+    Cooldown(std::time::Duration),
+    Error(String),
+}
+
 /// Metadata Enrichment Engine for `src-tauri`
 pub struct EnrichmentEngine {
     musicbrainz: MusicBrainzClient,
@@ -187,6 +197,25 @@ impl EnrichmentEngine {
         }
     }
 
+    /// Create an enrichment engine for the background `EnrichmentWorker` so
+    /// foreground downloads get MusicBrainz priority and the worker manages
+    /// full cooldown sleeps itself.
+    pub(crate) fn for_background_worker(db: crate::db::DbPool) -> Self {
+        Self {
+            musicbrainz: MusicBrainzClient::for_background_worker(db),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_db_and_mb_base_url(
+        db: crate::db::DbPool,
+        api_base: impl Into<String>,
+    ) -> Self {
+        Self {
+            musicbrainz: MusicBrainzClient::with_db_and_base_url(db, api_base),
+        }
+    }
+
     /// Resolve enriched metadata for a track following strict precedence rules.
     pub async fn resolve_track_metadata(
         &self,
@@ -198,6 +227,26 @@ impl EnrichmentEngine {
     ) -> EnrichedMetadata {
         self.resolve_track_metadata_internal(artist, album, title, isrc_hint, origin_meta, true)
             .await
+    }
+
+    /// Resolve enriched metadata and also return the MusicBrainz lookup outcome
+    /// so `EnrichmentWorker` can pause on cooldown and back off transient errors.
+    pub(crate) async fn resolve_track_metadata_with_outcome(
+        &self,
+        artist: &str,
+        album: &str,
+        title: &str,
+        isrc_hint: Option<&str>,
+        origin_meta: Option<&OriginTrackMetadata>,
+    ) -> (EnrichedMetadata, MusicBrainzQueryOutcome) {
+        let sources = match origin_meta {
+            Some(o) => vec![o.clone()],
+            None => Vec::new(),
+        };
+        self.resolve_exhaustive_track_metadata_with_outcome(
+            artist, album, title, isrc_hint, &sources, true, false,
+        )
+        .await
     }
 
     /// Resolve enriched metadata with configurable secondary provider queries.
@@ -268,6 +317,29 @@ impl EnrichmentEngine {
         query_musicbrainz: bool,
         force: bool,
     ) -> EnrichedMetadata {
+        self.resolve_exhaustive_track_metadata_with_outcome(
+            artist,
+            album,
+            title,
+            isrc_hint,
+            origin_sources,
+            query_musicbrainz,
+            force,
+        )
+        .await
+        .0
+    }
+
+    async fn resolve_exhaustive_track_metadata_with_outcome(
+        &self,
+        artist: &str,
+        album: &str,
+        title: &str,
+        isrc_hint: Option<&str>,
+        origin_sources: &[OriginTrackMetadata],
+        query_musicbrainz: bool,
+        force: bool,
+    ) -> (EnrichedMetadata, MusicBrainzQueryOutcome) {
         let mut meta = EnrichedMetadata::default();
         let now_ts = chrono_now_iso();
         meta.enriched_at = now_ts.clone();
@@ -943,11 +1015,15 @@ impl EnrichmentEngine {
 
         // 3. Query MusicBrainz (if enabled)
         let has_existing_mbid = meta.musicbrainz_recording_id.value().is_some();
-        let mb_recording = if query_musicbrainz && !has_existing_mbid {
-            self.query_musicbrainz(artist, album, title, meta.isrc.value())
+        let mb_outcome = if query_musicbrainz && !has_existing_mbid {
+            self.query_musicbrainz_with_outcome(artist, album, title, meta.isrc.value())
                 .await
         } else {
-            None
+            MusicBrainzQueryOutcome::NotFound
+        };
+        let mb_recording = match &mb_outcome {
+            MusicBrainzQueryOutcome::Found(rec) => Some(rec.clone()),
+            _ => None,
         };
 
         if let Some(ref rec) = mb_recording {
@@ -1469,9 +1545,10 @@ impl EnrichmentEngine {
             );
         }
 
-        meta
+        (meta, mb_outcome)
     }
 
+    #[cfg(test)]
     async fn query_musicbrainz(
         &self,
         artist: &str,
@@ -1479,17 +1556,54 @@ impl EnrichmentEngine {
         title: &str,
         isrc_opt: Option<&str>,
     ) -> Option<MusicBrainzRecording> {
-        // 1. Try ISRC lookup first. Un error (429/503, red) deja la pista sin
-        // MBID para la siguiente pasada, pero no en silencio (#646).
+        match self
+            .query_musicbrainz_with_outcome(artist, album, title, isrc_opt)
+            .await
+        {
+            MusicBrainzQueryOutcome::Found(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
+    async fn query_musicbrainz_with_outcome(
+        &self,
+        artist: &str,
+        album: &str,
+        title: &str,
+        isrc_opt: Option<&str>,
+    ) -> MusicBrainzQueryOutcome {
+        let mut isrc_error: Option<String> = None;
+
+        // 1. Try ISRC lookup first. When MusicBrainz is in cooldown, warn once
+        // per cooldown window and skip the redundant text search.
         if let Some(isrc) = isrc_opt {
             match self.musicbrainz.lookup_by_isrc(isrc).await {
-                Ok(Some(rec)) => return Some(rec),
+                Ok(Some(rec)) => return MusicBrainzQueryOutcome::Found(rec),
                 Ok(None) => {}
-                Err(error) => tracing::warn!(
-                    %error,
-                    isrc,
-                    "[Enrichment] MusicBrainz ISRC lookup failed; recording ID left unresolved"
-                ),
+                Err(error) => {
+                    if crate::services::musicbrainz::is_musicbrainz_busy_error(&error) {
+                        let remaining =
+                            crate::services::musicbrainz::musicbrainz_cooldown_remaining()
+                                .unwrap_or(std::time::Duration::from_secs(1));
+                        if crate::services::musicbrainz::take_musicbrainz_cooldown_warning()
+                            .is_some()
+                        {
+                            tracing::warn!(
+                                %error,
+                                isrc,
+                                cooldown_secs = remaining.as_secs().max(1),
+                                "[Enrichment] MusicBrainz in cooldown; pausing MusicBrainz lookups until cooldown expires"
+                            );
+                        }
+                        return MusicBrainzQueryOutcome::Cooldown(remaining);
+                    }
+                    tracing::warn!(
+                        %error,
+                        isrc,
+                        "[Enrichment] MusicBrainz ISRC lookup failed; recording ID left unresolved"
+                    );
+                    isrc_error = Some(error);
+                }
             }
         }
 
@@ -1500,19 +1614,33 @@ impl EnrichmentEngine {
             .await
         {
             Err(error) => {
+                if crate::services::musicbrainz::is_musicbrainz_busy_error(&error) {
+                    let remaining = crate::services::musicbrainz::musicbrainz_cooldown_remaining()
+                        .unwrap_or(std::time::Duration::from_secs(1));
+                    if crate::services::musicbrainz::take_musicbrainz_cooldown_warning().is_some() {
+                        tracing::warn!(
+                            %error,
+                            artist,
+                            title,
+                            cooldown_secs = remaining.as_secs().max(1),
+                            "[Enrichment] MusicBrainz in cooldown; pausing MusicBrainz lookups until cooldown expires"
+                        );
+                    }
+                    return MusicBrainzQueryOutcome::Cooldown(remaining);
+                }
                 tracing::warn!(
                     %error,
                     artist,
                     title,
                     "[Enrichment] MusicBrainz text search failed; recording ID left unresolved"
                 );
-                None
+                MusicBrainzQueryOutcome::Error(error)
             }
             Ok(recordings) => {
                 let recs_vec: Vec<_> = recordings.into_iter().collect();
                 let norm_album = normalize_title(album);
 
-                recs_vec
+                let matched = recs_vec
                     .iter()
                     .find(|&r| {
                         if let Some(ref rels) = r.releases {
@@ -1527,7 +1655,15 @@ impl EnrichmentEngine {
                         }
                     })
                     .cloned()
-                    .or_else(|| recs_vec.into_iter().next())
+                    .or_else(|| recs_vec.into_iter().next());
+
+                match matched {
+                    Some(rec) => MusicBrainzQueryOutcome::Found(rec),
+                    None => match isrc_error {
+                        Some(err) => MusicBrainzQueryOutcome::Error(err),
+                        None => MusicBrainzQueryOutcome::NotFound,
+                    },
+                }
             }
         }
     }
@@ -3531,7 +3667,10 @@ impl EnrichmentEngine {
         for feat_name in feat_from_artist.iter().chain(feat_from_title.iter()) {
             let clean_feat = syncify_core_domain::metadata::sanitize_artist_name(feat_name);
             let clean_feat = clean_feat.trim();
-            if clean_feat.is_empty() {
+            if clean_feat.is_empty()
+                || !FieldValidator::is_valid_artist(clean_feat)
+                || es_artista_no_utilizable(clean_feat)
+            {
                 continue;
             }
             let feat_aid: Option<i64> = sqlx::query_scalar(
@@ -3583,7 +3722,10 @@ impl EnrichmentEngine {
                 } else {
                     c_role_clean
                 };
-                if FieldValidator::is_valid_artist(&c_name_clean) && !c_name_clean.is_empty() {
+                if FieldValidator::is_valid_artist(&c_name_clean)
+                    && !c_name_clean.is_empty()
+                    && !es_artista_no_utilizable(&c_name_clean)
+                {
                     let c_art_id: i64 = match sqlx::query_scalar("SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1")
                         .bind(&c_name_clean).fetch_optional(&mut **tx).await.ok().flatten() {
                         Some(id) => id,
@@ -3618,7 +3760,10 @@ impl EnrichmentEngine {
                 } else {
                     p_role_clean
                 };
-                if FieldValidator::is_valid_artist(&p_name_clean) && !p_name_clean.is_empty() {
+                if FieldValidator::is_valid_artist(&p_name_clean)
+                    && !p_name_clean.is_empty()
+                    && !es_artista_no_utilizable(&p_name_clean)
+                {
                     let p_art_id: i64 = match sqlx::query_scalar("SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1")
                         .bind(&p_name_clean).fetch_optional(&mut **tx).await.ok().flatten() {
                         Some(id) => id,
@@ -4932,9 +5077,10 @@ mod tests {
         }
     }
 
-    /// #646: con MusicBrainz ocupado (503/429 abren el enfriamiento) fallan
-    /// la búsqueda por ISRC y la de texto. La pista queda sin MBID y la
-    /// siguiente pasada lo reintenta, pero cada fallo deja un `warn`.
+    /// Con MusicBrainz en cooldown (503/429), `query_musicbrainz` avisa una
+    /// sola vez por ventana de enfriamiento, no cae a `search_recordings` tras
+    /// el rechazo de ISRC, y no impide que las demás fuentes de metadatos
+    /// (Qobuz/Tidal/Spotify) sigan resolviendo.
     #[tokio::test]
     async fn musicbrainz_ocupado_deja_warn_por_cada_busqueda_fallida() {
         let logs = LogBuffer::default();
@@ -4948,7 +5094,7 @@ mod tests {
 
         crate::services::musicbrainz::force_busy_cooldown_for_tests();
         let engine = EnrichmentEngine::new();
-        let recording = engine
+        let first = engine
             .query_musicbrainz(
                 "Artista 646",
                 "Album 646",
@@ -4956,13 +5102,138 @@ mod tests {
                 Some("ZZ6460000001"),
             )
             .await;
+        let second = engine
+            .query_musicbrainz(
+                "Artista 646 B",
+                "Album 646 B",
+                "Titulo 646 B",
+                Some("ZZ6460000002"),
+            )
+            .await;
 
-        assert!(recording.is_none());
+        // Other enrichment sources still advance while MusicBrainz is cooling down.
+        let origin = OriginTrackMetadata {
+            title: Some("Titulo 646".to_string()),
+            artist: Some("Artista 646".to_string()),
+            album: Some("Album 646".to_string()),
+            genre: Some("Electronic".to_string()),
+            label: Some("Warp Records".to_string()),
+            source_name: "qobuz".to_string(),
+            ..Default::default()
+        };
+        let resolved = engine
+            .resolve_track_metadata(
+                "Artista 646",
+                "Album 646",
+                "Titulo 646",
+                Some("ZZ6460000003"),
+                Some(&origin),
+            )
+            .await;
+        crate::services::musicbrainz::clear_busy_cooldown_for_tests();
+
+        assert!(first.is_none());
+        assert!(second.is_none());
+        assert_eq!(resolved.genre.value(), Some("Electronic"));
+        assert_eq!(resolved.label.value(), Some("Warp Records"));
+
         let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN")).collect();
-        assert_eq!(warns.len(), 2, "un warn por búsqueda fallida:\n{text}");
+        assert_eq!(
+            warns.len(),
+            1,
+            "exactly one warn per cooldown window across all tracks:\n{text}"
+        );
         assert!(warns[0].contains("ZZ6460000001"), "{text}");
-        assert!(warns.iter().all(|l| l.contains("busy")), "{text}");
+        assert!(warns[0].contains("cooldown"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn enrich_credit_artist_filters_trigger_rejected_names_without_warns() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let service_id = servicio_de_prueba(&pool, "qobuz").await;
+        let account_id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active, state) VALUES (?, 'Test Account', 1, 'enabled') RETURNING id",
+        )
+        .bind(service_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let logs = LogBuffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let engine = EnrichmentEngine::with_db(pool.clone());
+        let input = SyncTrackInput {
+            origin_meta: OriginTrackMetadata {
+                title: Some("Real Track (feat. Unknown Artist, Real Guest)".to_string()),
+                artist: Some("Real Artist".to_string()),
+                album: Some("Real Album".to_string()),
+                composer: Some(
+                    "Unknown, Unknown Artist, \\p, Unknown Mortal Orchestra, Real Composer"
+                        .to_string(),
+                ),
+                // Real Qobuz "Name, Role - Name, Role" format mixing trigger-rejected
+                // names with valid artists (including one starting with a role token).
+                performers: Some(
+                    "Unknown Artist, MainArtist - \\p, Producer - V.A., Ensemble - DJ Shadow, Turntables - Real Performer, Vocals, Piano"
+                        .to_string(),
+                ),
+                source_name: "qobuz".to_string(),
+                ..Default::default()
+            },
+            service_track_id: "qobuz-credit-filter-1".to_string(),
+            service_name: "qobuz".to_string(),
+            service_id,
+            account_id,
+            query_musicbrainz: false,
+            ..Default::default()
+        };
+
+        let result = engine
+            .enrich_and_persist_sync_track(&pool, input)
+            .await
+            .expect("track persistence must succeed");
+
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            !text.contains("enrich_credit_artist"),
+            "garbage/trigger-rejected credit artists must be filtered before INSERT:\n{text}"
+        );
+
+        let credit_names: Vec<String> = sqlx::query_scalar(
+            "SELECT a.name FROM track_credits tc JOIN artists a ON a.id = tc.artist_id WHERE tc.track_id = ? ORDER BY a.name",
+        )
+        .bind(result.track_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for expected in [
+            "DJ Shadow",
+            "Real Composer",
+            "Real Performer",
+            "Unknown Mortal Orchestra",
+        ] {
+            assert!(
+                credit_names.iter().any(|n| n == expected),
+                "valid credit artist '{expected}' must not be filtered out: {credit_names:?}"
+            );
+        }
+        for rejected in ["Unknown", "Unknown Artist", "\\p", "V.A."] {
+            assert!(
+                !credit_names.iter().any(|n| n == rejected),
+                "trigger-rejected artist '{rejected}' must not be persisted: {credit_names:?}"
+            );
+        }
+        assert!(!FieldValidator::is_valid_artist("Voices - Unparsed"));
+        assert!(FieldValidator::is_valid_artist("DJ Shadow"));
+        assert!(FieldValidator::is_valid_artist("Unknown Mortal Orchestra"));
     }
 
     /// ED-04c: rellenar el ISRC que falta en una pista no puede chocar con otra

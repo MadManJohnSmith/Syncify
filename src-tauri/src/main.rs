@@ -656,6 +656,18 @@ fn main() {
                 )
                 .iter()
                 .any(|candidate| candidate == std::path::Path::new(&python_cmd));
+                let check_mode = crate::cmd_utils::python_startup_check_mode(
+                    crate::cmd_utils::is_running_in_appimage(),
+                    bundled_python,
+                );
+                if check_mode
+                    == crate::cmd_utils::PythonStartupCheckMode::SkipAppImageWithoutBundledPython
+                {
+                    tracing::info!(
+                        "Running from AppImage without bundled Python runtime; skipping .venv/pip startup check."
+                    );
+                    return;
+                }
                 let is_venv = std::path::Path::new(&python_cmd)
                     .starts_with(project_root.join(".venv"))
                     || python_cmd.contains(".venv");
@@ -1038,6 +1050,13 @@ fn main() {
             crate::services::lyrics_sweep::spawn_background_sweep(
                 db_pool_clone.clone(),
                 app.handle().clone(),
+            );
+
+            // Retry albums whose animated cover lookup failed transiently (429/5xx)
+            // during downloads, completing both sidecars and FLAC embedding.
+            crate::services::animated_cover::register_pending_db(db_pool_clone.clone());
+            crate::services::animated_cover::spawn_pending_animated_cover_worker(
+                db_pool_clone.clone(),
             );
 
             // ═══════════════════════════════════════════════════════

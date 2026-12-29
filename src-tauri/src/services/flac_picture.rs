@@ -71,7 +71,7 @@ pub fn ensure_valid_sidecar<P: AsRef<Path>>(dest_path: P, content: &[u8]) -> std
         }
     }
 
-    std::fs::write(p, content)?;
+    crate::download::promotion::write_bytes_atomic_blocking(p, content)?;
     Ok(true)
 }
 
