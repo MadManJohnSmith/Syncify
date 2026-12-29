@@ -257,7 +257,16 @@ async fn clean_files(files: &[PathBuf], changes: &[Change]) -> Result<u64, Strin
                     // Un `.lrc` sin tiempos no lo entiende ningún reproductor; el
                     // texto sigue en la base de datos y en la etiqueta.
                     let written = if change.after.format == "lrc" {
-                        tokio::fs::write(&sidecar, &change.after.content).await
+                        let target = sidecar.clone();
+                        let content = change.after.content.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::download::promotion::write_bytes_atomic_blocking(
+                                &target,
+                                content.as_bytes(),
+                            )
+                        })
+                        .await
+                        .map_err(|e| format!("{}: {e}", sidecar.display()))?
                     } else {
                         tokio::fs::remove_file(&sidecar).await
                     };
@@ -367,18 +376,56 @@ async fn save_changes(db: &SqlitePool, changes: &[Change]) -> Result<(), String>
                 .execute(&mut *tx)
                 .await
                 .map_err(failed)?;
-                // Ya había una letra plana de esta pista: la de tiempos ajenos sobra.
+                // Ya había una letra plana de esta pista. La de tiempos ajenos solo
+                // sobra si dice lo mismo; si no, se queda limpia: su `.lrc` ya no
+                // está y este es el texto que se conserva.
                 if updated.rows_affected() == 0 {
-                    sqlx::query("DELETE FROM lyrics WHERE id = ?")
+                    let removed = sqlx::query(
+                        "DELETE FROM lyrics WHERE id = ?1 AND EXISTS ( \
+                             SELECT 1 FROM lyrics AS kept WHERE kept.id <> ?1 \
+                               AND kept.track_id = lyrics.track_id AND kept.format = ?2 \
+                               AND TRIM(kept.content) = TRIM(?3))",
+                    )
+                    .bind(before.id)
+                    .bind(&after.format)
+                    .bind(&after.content)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                    if removed.rows_affected() == 0 {
+                        sqlx::query(
+                            "UPDATE lyrics SET content = ?, sync_level = 'none' WHERE id = ?",
+                        )
+                        .bind(&after.content)
                         .bind(before.id)
                         .execute(&mut *tx)
                         .await
                         .map_err(failed)?;
+                    }
                 }
             }
         }
     }
     tx.commit().await.map_err(failed)
+}
+
+/// El ledger describe los ficheros reescritos (tamaño y hash).
+async fn refresh_fingerprints(db: &SqlitePool, track_id: i64) -> Result<(), String> {
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, file_path FROM downloads WHERE track_id = ?")
+            .bind(track_id)
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Failed to read the downloads of track #{track_id}: {e}"))?;
+    for (download_id, path) in rows {
+        crate::services::enriched_file_tags::refresh_file_fingerprint(
+            db,
+            download_id,
+            Path::new(&path),
+        )
+        .await;
+    }
+    Ok(())
 }
 
 async fn clean_track(
@@ -412,7 +459,11 @@ async fn clean_track(
     let changes = plan_track(db, track, &files).await?.changes;
     // Primero los ficheros: si uno falla, la base de datos sigue sucia y la
     // próxima pasada lo vuelve a intentar.
-    report.files_updated += clean_files(&files, &changes).await?;
+    let files_updated = clean_files(&files, &changes).await?;
+    report.files_updated += files_updated;
+    if files_updated > 0 {
+        refresh_fingerprints(db, track.id).await?;
+    }
     save_changes(db, &changes).await?;
     report.cleaned += u64::from(!changes.is_empty());
     Ok(())
