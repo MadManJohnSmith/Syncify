@@ -46,7 +46,7 @@
             @click="chooseMbDumpArchive"
             :disabled="mbDumpImporting || mbDumpBrowsing"
             data-testid="mb-catalog-choose-archive"
-            class="min-h-8 px-4 py-2 bg-elevated border border-line hover:bg-shell text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0 cursor-pointer"
+            class="min-h-8 px-4 py-2 bg-elevated border border-line-control hover:bg-shell text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0 cursor-pointer"
           >
             <span class="material-symbols-outlined text-[16px]" aria-hidden="true">folder_open</span>
             <span>{{ mbDumpBrowsing ? 'Selecting…' : 'Choose archive…' }}</span>

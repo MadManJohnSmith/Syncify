@@ -59,7 +59,7 @@
           placeholder="Search settings…"
           aria-label="Search settings"
           data-testid="settings-search-input"
-          class="settings-search-input w-full h-9 pl-8 pr-9 rounded-[8px] border border-line-control bg-lowest text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent"
+          class="settings-search-input w-full h-9 pl-8 pr-9 rounded-[8px] border border-line-control bg-lowest text-sm text-ink placeholder:text-ink-3 focus-visible:focus-ring"
         />
         <button
           v-if="searchQuery"

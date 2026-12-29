@@ -186,13 +186,13 @@ describe('SettingsView', () => {
         // Select Core & UI group first (does not include Audio Quality or Audio Processing)
         await wrapper.get('[data-testid="settings-group-core"]').trigger('click');
         await flushPromises();
-        expect(wrapper.findAll('aside nav button')).toHaveLength(3);
+        expect(wrapper.findAll('.settings-nav nav button')).toHaveLength(3);
 
         // Search by keyword "flac" finds Audio Quality across all groups
         const searchInput = wrapper.get('[data-testid="settings-search-input"]');
         await searchInput.setValue('flac');
         await flushPromises();
-        const flacItems = wrapper.findAll('aside nav button');
+        const flacItems = wrapper.findAll('.settings-nav nav button');
         expect(flacItems).toHaveLength(1);
         expect(flacItems[0].text()).toMatch(/Audio Quality/);
         expect(wrapper.get('h2').text()).toBe('Audio Quality');
@@ -201,14 +201,14 @@ describe('SettingsView', () => {
         // Search by keyword "replaygain" finds Audio Processing
         await searchInput.setValue('replaygain');
         await flushPromises();
-        const replaygainItems = wrapper.findAll('aside nav button');
+        const replaygainItems = wrapper.findAll('.settings-nav nav button');
         expect(replaygainItems).toHaveLength(1);
         expect(replaygainItems[0].text()).toMatch(/Audio Processing/);
 
         // Search by keyword "proxy" finds Advanced
         await searchInput.setValue('proxy');
         await flushPromises();
-        const proxyItems = wrapper.findAll('aside nav button');
+        const proxyItems = wrapper.findAll('.settings-nav nav button');
         expect(proxyItems).toHaveLength(1);
         expect(proxyItems[0].text()).toMatch(/Advanced/);
 
@@ -221,7 +221,7 @@ describe('SettingsView', () => {
 
         // Clearing search restores the selected Core & UI group tab filter
         expect((searchInput.element as HTMLInputElement).value).toBe('');
-        expect(wrapper.findAll('aside nav button')).toHaveLength(3);
+        expect(wrapper.findAll('.settings-nav nav button')).toHaveLength(3);
         wrapper.unmount();
     });
 
@@ -319,7 +319,7 @@ describe('SettingsView', () => {
         failTray = false;
 
         // 2. Quality tab global ceiling -> Saving… -> Changes saved
-        const qualityTab = wrapper.findAll('aside nav button').find(b => b.text().includes('Audio Quality'));
+        const qualityTab = wrapper.findAll('.settings-nav nav button').find(b => b.text().includes('Audio Quality'));
         await qualityTab!.trigger('click');
         await flushPromises();
         await wrapper.get('[data-testid="global-max-quality-select"]').setValue('lossless');
@@ -330,7 +330,7 @@ describe('SettingsView', () => {
         expect(saveStatusOf(wrapper)).toBe('Changes saved');
 
         // 3. Services tab preferred account -> Changes saved
-        const servicesTab = wrapper.findAll('aside nav button').find(b => b.text().includes('Services & Priorities'));
+        const servicesTab = wrapper.findAll('.settings-nav nav button').find(b => b.text().includes('Services & Priorities'));
         await servicesTab!.trigger('click');
         await flushPromises();
         const prefSelect = wrapper.find('[data-testid="preferred-account-select-qobuz"]');

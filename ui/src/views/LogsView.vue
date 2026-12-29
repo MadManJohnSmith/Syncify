@@ -352,7 +352,6 @@ const levelTabs = computed<FilterOption[]>(() => {
   }))
 })
 const autoScroll = ref(true)
-const logContainerRef = ref<HTMLElement | null>(null)
 
 function setLogContainerRef(inst: unknown) {
   logContainerRef.value = inst instanceof HTMLElement
