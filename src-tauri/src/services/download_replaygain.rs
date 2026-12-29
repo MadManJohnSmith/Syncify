@@ -248,9 +248,15 @@ async fn persist_track(db: &SqlitePool, track_id: i64, m: Measurement) {
     }
 }
 
-/// Ganancia de pista de una descarga recién terminada. Devuelve `true` si
-/// reescribió el fichero.
+/// Últimos retoques del fichero de una descarga recién terminada, antes del gate:
+/// completa el contenedor FLAC (siempre) y escribe la ganancia de pista (según
+/// los ajustes). Devuelve `true` si reescribió el fichero.
 pub async fn apply_to_new_download(db: &SqlitePool, track_id: i64, path: &Path) -> bool {
+    let completed = crate::services::flac_container::complete(path).await;
+    write_track_gain(db, track_id, path).await || completed
+}
+
+async fn write_track_gain(db: &SqlitePool, track_id: i64, path: &Path) -> bool {
     let Some(settings) = load_settings(db).await else {
         return false;
     };
@@ -351,6 +357,7 @@ async fn has_active_album_queue_items(
 /// `queued` o `downloading`. Se llama con la descarga ya en el ledger o al
 /// cerrar en estado terminal una pista hermana.
 pub async fn refresh_album_gain(db: &SqlitePool, track_id: i64) {
+    crate::services::enriched_file_tags::refresh_download_record(db, track_id).await;
     let Some(settings) = load_settings(db).await else {
         return;
     };

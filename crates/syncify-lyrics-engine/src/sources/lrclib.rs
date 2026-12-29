@@ -247,6 +247,7 @@ impl LyricsClient {
             source: "lrclib.net".to_string(),
             elrc_content: None,
             matched: Some(lrc.matched()),
+            vocals: None,
         })
     }
 
@@ -290,6 +291,7 @@ impl LyricsClient {
             source: "lrclib.net".to_string(),
             elrc_content: elrc,
             matched: Some(lrc.matched()),
+            vocals: None,
         })
     }
 }

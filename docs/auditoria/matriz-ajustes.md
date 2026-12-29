@@ -963,6 +963,12 @@ Retención de descargas rechazadas (#891, #675, 2026-12-23):
 |---|---|---|---|---|---|---|
 | AJ-891 | `src-tauri/src/download/rejection_retention.rs` (nuevo), `src-tauri/src/commands/rejected_downloads.rs` (nuevo), `src-tauri/src/settings_defaults.rs` (`SETTINGS_KV_KEYS`), `ui/src/components/settings/RejectedDownloadsSection.vue` (nuevo), `ui/src/api/rejectedDownloads.ts` (nuevo) | KV `dl_rejected_max_age_days` y `dl_rejected_max_size_gb` (default `0`, sin límite) | Borran lo rechazado que supera la edad y, después, lo más antiguo hasta caber en el tamaño. Se guardan tras confirmar cuántos ficheros y bytes se borrarían ya. | La cuarentena solo crecía (4,5 GiB en la biblioteca real). El borrado es decisión del dueño: de fábrica no se borra nada. | Medio: borra ficheros, solo los que llevan la marca `rejected-q<id>` dentro de `.syncify-quarantine`. | aplicado |
 
+Recorte de silencio (ADR-0030, 2026-12-29):
+
+| ID | Fichero | Superficie | Qué se hizo | Por qué | Riesgo | Estado |
+|---|---|---|---|---|---|---|
+| AJ-ADR30 | `src-tauri/migrations/0177_downloads_trimmed_edges.sql` (nueva), `src-tauri/src/services/silence_trimmer.rs`, `src-tauri/src/commands/trimmed_downloads.rs` (nuevo), `src-tauri/src/settings_defaults.rs` (`SETTINGS_KV_KEYS`), `ui/src/components/settings/SilenceTrimSection.vue` (nuevo), `ui/src/api/trimmedDownloads.ts` (nuevo) | KV `dl_trim_digital_silence` (default `false`) y botón «Find trimmed songs» | El recorte, antes siempre activo, pasa a ser opcional y solo quita muestras a cero. El botón busca lo recortado por versiones anteriores y lo vuelve a bajar si se confirma. | El recorte anterior cortaba finales suaves y fundidos. | Medio: volver a bajar sustituye ficheros, solo tras verificar el nuevo. | aplicado |
+
 ### Auditoría de pestañas (#759): un ajuste, una vez, en su categoría
 
 Mudanzas hechas (el componente conserva sus `data-testid`; las pruebas se movieron con ellas):

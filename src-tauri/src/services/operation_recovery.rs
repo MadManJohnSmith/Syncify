@@ -1164,6 +1164,8 @@ pub fn classify_operation_error(
         || error.contains("404")
         || error.contains("StaleSource")
         || error.contains("track/get failed")
+        || error.contains("ProviderEntityFailure")
+        || error.contains(syncify_tidal_downloader::ASSET_NOT_READY)
     {
         return ErrorTaxonomy::UnavailableFromProvider {
             provider,

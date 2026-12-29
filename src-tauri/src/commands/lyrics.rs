@@ -6,6 +6,8 @@ use super::*;
 
 // Note: Most imports come from mod.rs via include!()
 // Only import what's specifically needed here
+use crate::download::lyrics::ReleaseHints;
+use crate::services::lyrics_timing::fit_to_download;
 use sqlx::FromRow;
 
 /// Default timeout for keyed lyrics/FLAC file lock acquisition.
@@ -278,7 +280,7 @@ async fn acquire_lyrics_track_guards(
         .await
 }
 
-async fn acquire_lyrics_path_guards(
+pub(crate) async fn acquire_lyrics_path_guards(
     paths: &[String],
     operation_id: &str,
 ) -> Result<LyricsFileGuard, String> {
@@ -336,6 +338,11 @@ pub struct Lyrics {
     #[sqlx(default)]
     #[serde(default)]
     pub censored_words: i64,
+    /// TTML canónico con cantantes, coros y crédito (ADR-0031). `content` sigue
+    /// siendo el LRC que ven el editor y los ficheros.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub vocal_ttml: Option<String>,
 }
 
 /// One row of the persisted version listing (`get_lyrics_versions`).
@@ -386,6 +393,9 @@ pub struct SaveLyricsParams {
     pub sync_level: Option<String>, // 'syllable', 'word', 'line', 'none'
     pub source: Option<String>,
     pub language: Option<String>,
+    /// TTML canónico que acompaña a `content` (ADR-0031).
+    #[serde(default)]
+    pub vocal_ttml: Option<String>,
 }
 
 /// Batch operation result
@@ -402,6 +412,14 @@ pub struct BatchLyricsResult {
     /// completed `synced_only` batch run.
     #[serde(default)]
     pub pruned: i64,
+}
+
+/// Result of `batch_embed_lyrics`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchEmbedResult {
+    pub embedded: i64,
+    pub failed: i64,
+    pub skipped: i64,
 }
 
 /// Per-track failure reported by `batch_delete_lyrics`.
@@ -440,6 +458,7 @@ pub struct LyricsSearchResult {
     pub plain_lyrics: Option<String>,
     pub sync_type: String, // 'LINE_SYNCED', 'WORD_SYNCED', 'NOT_SYNCED'
     pub instrumental: bool,
+    pub vocal_ttml: Option<String>,
 }
 
 use syncify_lyrics_domain::{LyricsSyncType, ResolutionStatus};
@@ -460,6 +479,7 @@ pub struct LyricsResolutionPayload {
     pub duration_ms: u64,
     pub provenance: String,
     pub embedded_in_file: bool,
+    pub vocal_ttml: Option<String>,
 }
 
 /// Command: Resolve lyrics for a track using domain contract orchestrator.
@@ -873,7 +893,7 @@ pub async fn resolve_track_lyrics_with_client(
         track_id,
         &artist,
         &title,
-        album.as_deref(),
+        ReleaseHints::new(album.as_deref(), track_isrc(db, track_id).await.as_deref()),
         dur,
         deletion_mark_standing,
     )
@@ -882,6 +902,21 @@ pub async fn resolve_track_lyrics_with_client(
     let path_buf = file_path.as_deref().map(std::path::Path::new);
     process_and_persist_resolution(db, report.resolution, report.elapsed_ms, path_buf, track_id)
         .await
+}
+
+/// ISRC de la pista para las Fuentes que buscan por él. Solo afina la búsqueda:
+/// si no se puede leer, se busca sin él.
+async fn track_isrc(db: &sqlx::SqlitePool, track_id: Option<i64>) -> Option<String> {
+    let isrc: Result<Option<Option<String>>, _> =
+        sqlx::query_scalar("SELECT isrc FROM tracks WHERE id = ?")
+            .bind(track_id?)
+            .fetch_optional(db)
+            .await;
+    isrc.unwrap_or_else(|error| {
+        tracing::warn!(track_id, error = %error, "lyrics search without ISRC: track lookup failed");
+        None
+    })
+    .flatten()
 }
 
 /// Text a resolved lyric is stored as, whatever `storage_format` says (#792).
@@ -904,15 +939,32 @@ pub(crate) fn resolution_content(resolution: &syncify_lyrics_domain::LyricsResol
         .unwrap_or_default()
 }
 
+/// ADR-0030: los tiempos del proveedor, a los del fichero descargado.
+async fn fit_resolution_to_download(
+    db: &crate::DbPool,
+    track_id: i64,
+    resolution: &mut syncify_lyrics_domain::LyricsResolution,
+) {
+    let synced = resolution.generate_sidecar_lrc().unwrap_or_default();
+    let mut fitted = synced.clone();
+    fit_to_download(db, track_id, &mut fitted, &mut resolution.vocal_ttml).await;
+    if fitted != synced {
+        resolution.synced_content = Some(fitted);
+    }
+}
+
 /// Process domain resolution, execute strict FLAC verification (if path provided),
 /// and persist to SQLite ONLY if re-read verification succeeded.
 pub async fn process_and_persist_resolution(
     db: &sqlx::SqlitePool,
-    resolution: syncify_lyrics_domain::LyricsResolution,
+    mut resolution: syncify_lyrics_domain::LyricsResolution,
     latency_ms: u64,
     file_path: Option<&std::path::Path>,
     track_id: Option<i64>,
 ) -> Result<LyricsResolutionPayload, String> {
+    if let Some(tid) = track_id {
+        fit_resolution_to_download(db, tid, &mut resolution).await;
+    }
     let mut embedded_in_file = false;
     // Read-only configuration query runs outside the per-track/per-path lock.
     let storage = if file_path.is_some() {
@@ -948,14 +1000,28 @@ pub async fn process_and_persist_resolution(
                     duration_ms: latency_ms,
                     provenance: resolution.provenance,
                     embedded_in_file: false,
+                    vocal_ttml: None,
                 });
             }
         }
     }
 
+    // Lo que el usuario escribió, importó o fijó no se pisa: antes de escribir en
+    // `lyrics` se aparta, y el fichero que ya la lleva no se toca.
+    let user_choice = match track_id {
+        Some(tid) if resolution.status == ResolutionStatus::Resolved => {
+            crate::services::lyrics_versions::archive_user_lyrics(db, tid).await?;
+            crate::services::lyrics_versions::list_unified_versions(db, tid)
+                .await?
+                .iter()
+                .any(crate::services::lyrics_versions::is_user_choice)
+        }
+        _ => false,
+    };
+
     // Phase 4: File validation and embedding. `storage_format` decides which
     // files an automatic resolution may touch (#761).
-    if let (Some(path), Some(storage)) = (file_path, storage) {
+    if let (Some(path), Some(storage)) = (file_path, storage.filter(|_| !user_choice)) {
         if resolution.status == ResolutionStatus::Resolved {
             // Write sidecar .lrc if synced lyrics are available
             if let Some(lrc) = resolution
@@ -1052,17 +1118,19 @@ pub async fn process_and_persist_resolution(
                 // LY08b write-through: the same observation enters the version
                 // store with its canonical Fuente. The historical row above is
                 // still written until the old read paths are retired.
-                if let Err(error) = crate::services::lyrics_versions::record_legacy_observation(
-                    db,
-                    tid,
-                    &resolution.provider,
-                    detected_lang.as_deref(),
-                    format,
-                    Some(sync_level),
-                    content,
-                    embedded_in_file,
-                )
-                .await
+                if let Err(error) =
+                    crate::services::lyrics_versions::record_legacy_observation_with_vocals(
+                        db,
+                        tid,
+                        &resolution.provider,
+                        detected_lang.as_deref(),
+                        format,
+                        Some(sync_level),
+                        content,
+                        embedded_in_file,
+                        resolution.vocal_ttml.as_deref(),
+                    )
+                    .await
                 {
                     tracing::warn!(
                         track_id = tid,
@@ -1095,6 +1163,7 @@ pub async fn process_and_persist_resolution(
         duration_ms: latency_ms,
         provenance: resolution.provenance,
         embedded_in_file,
+        vocal_ttml: resolution.vocal_ttml,
     })
 }
 
@@ -1134,6 +1203,7 @@ fn unified_to_lyrics(version: crate::services::lyrics_versions::UnifiedLyricsVer
         } else {
             Some(version.obtained_at)
         },
+        vocal_ttml: version.vocal_ttml,
     }
 }
 
@@ -1313,9 +1383,46 @@ pub(crate) async fn save_lyrics_and_files(
     db: &crate::DbPool,
     params: &SaveLyricsParams,
 ) -> Result<Lyrics, String> {
-    let saved = upsert_lyrics(db, params).await?;
+    let mut params = params.clone();
+    // El TTML llega de la búsqueda interactiva pasando por la interfaz: se guarda
+    // la forma canónica o nada.
+    params.vocal_ttml = params
+        .vocal_ttml
+        .as_deref()
+        .map(syncify_lyrics_domain::VocalLyrics::parse_ttml)
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .map(|vocals| vocals.to_ttml());
+    let from_provider = !matches!(params.source.as_deref(), Some("manual" | "manual_import"));
+    if from_provider && !lyrics_already_stored(db, &params).await? {
+        fit_to_download(
+            db,
+            params.track_id,
+            &mut params.content,
+            &mut params.vocal_ttml,
+        )
+        .await;
+    }
+    let saved = upsert_lyrics(db, &params).await?;
     write_saved_lyrics_files(db, saved.track_id, &saved.format, &saved.content, true).await;
     Ok(saved)
+}
+
+/// Guardar otra vez una letra que la pista ya tiene (cambiarle el idioma, por
+/// ejemplo): ya va a los tiempos de su fichero.
+async fn lyrics_already_stored(
+    db: &crate::DbPool,
+    params: &SaveLyricsParams,
+) -> Result<bool, String> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM lyrics WHERE track_id = ?1 AND content = ?2) \
+         OR EXISTS(SELECT 1 FROM lyrics_versions WHERE track_id = ?1 AND content = ?2)",
+    )
+    .bind(params.track_id)
+    .bind(&params.content)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) async fn lyrics_auto_blocked(
@@ -1379,11 +1486,18 @@ pub(crate) enum AutoFetchOutcome {
 /// whose mark deletion is reserved to explicit user saves/imports).
 pub(crate) async fn save_auto_fetched(
     db: &crate::DbPool,
-    params: SaveLyricsParams,
+    mut params: SaveLyricsParams,
 ) -> Result<AutoFetchOutcome, String> {
     if lyrics_auto_blocked(db, params.track_id, &params.format).await? {
         return Ok(AutoFetchOutcome::Blocked);
     }
+    fit_to_download(
+        db,
+        params.track_id,
+        &mut params.content,
+        &mut params.vocal_ttml,
+    )
+    .await;
     match auto_upsert_lyrics(db, &params).await? {
         Some(lyrics) => {
             write_saved_lyrics_files(db, lyrics.track_id, &lyrics.format, &lyrics.content, false)
@@ -1468,6 +1582,7 @@ async fn fetch_lyrics_params(
         crate::download::lyrics::lyrics_client_from_db_with_min_level(db, min_sync_level).await;
     let dur_sec = duration_ms.map(|ms| ms as f64 / 1000.0).unwrap_or(0.0);
     let deletion_mark_standing = lyrics_track_blocked(db, track_id).await?;
+    let isrc = track_isrc(db, Some(track_id)).await;
 
     let report = crate::services::lyrics_negative_cache::fetch_with_negative_cache_and_album(
         db,
@@ -1476,7 +1591,7 @@ async fn fetch_lyrics_params(
             track_id: Some(track_id),
             artist: &artist,
             title: &title,
-            album: album.as_deref(),
+            release: ReleaseHints::new(album.as_deref(), isrc.as_deref()),
             duration_sec: dur_sec,
         },
         deletion_mark_standing,
@@ -1490,6 +1605,7 @@ async fn fetch_lyrics_params(
             };
 
             let detected_lang = syncify_lyrics_domain::detect_language_heuristic(&content);
+            let vocal_ttml = response.vocal_ttml();
 
             Ok(Some(SaveLyricsParams {
                 track_id,
@@ -1501,6 +1617,7 @@ async fn fetch_lyrics_params(
                 // canonical provider id from it.
                 source: Some(response.provider),
                 language: detected_lang,
+                vocal_ttml,
             }))
         }
         None => {
@@ -1549,6 +1666,12 @@ fn is_synced_lyrics_format(format: &str) -> bool {
 fn is_manual_lyrics_version(v: &crate::services::lyrics_versions::UnifiedLyricsVersion) -> bool {
     matches!(v.provider_id.as_str(), "manual" | "manual_import")
         || matches!(v.source.as_str(), "manual" | "manual_import")
+}
+
+pub(crate) fn is_user_chosen_version(
+    v: &crate::services::lyrics_versions::UnifiedLyricsVersion,
+) -> bool {
+    v.pinned_at.is_some() || is_manual_lyrics_version(v)
 }
 
 /// Core of one mass-fetch track: skips tracks that already hold any lyric row,
@@ -1690,6 +1813,7 @@ async fn auto_upsert_lyrics(
     if lyrics_auto_blocked(db, params.track_id, &params.format).await? {
         return Ok(None);
     }
+    crate::services::lyrics_versions::archive_user_lyrics(db, params.track_id).await?;
     let row: Option<Lyrics> = sqlx::query_as(
         "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, created_at) \
          SELECT ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM lyrics_deletion_marks m WHERE m.track_id = ? AND (m.format = ? OR (m.format = '*' AND NOT EXISTS (SELECT 1 FROM lyrics_restored_formats r WHERE r.track_id = ? AND r.format = ?)))) \
@@ -1702,7 +1826,7 @@ async fn auto_upsert_lyrics(
     .fetch_optional(db).await.map_err(|e| e.to_string())?;
 
     if row.is_some() {
-        crate::services::lyrics_versions::record_legacy_observation(
+        crate::services::lyrics_versions::record_legacy_observation_with_vocals(
             db,
             params.track_id,
             params.source.as_deref().unwrap_or_default(),
@@ -1711,6 +1835,7 @@ async fn auto_upsert_lyrics(
             params.sync_level.as_deref(),
             &params.content,
             false,
+            params.vocal_ttml.as_deref(),
         )
         .await
         .map_err(|e| format!("lyrics version write-through failed: {e}"))?;
@@ -1759,7 +1884,7 @@ pub(crate) async fn upsert_lyrics(
 
     // LY08b: every explicit save also records the observation in the version
     // store, so different Fuentes/languages can coexist for the same track.
-    crate::services::lyrics_versions::record_legacy_observation(
+    crate::services::lyrics_versions::record_legacy_observation_with_vocals(
         db,
         params.track_id,
         params.source.as_deref().unwrap_or_default(),
@@ -1768,6 +1893,7 @@ pub(crate) async fn upsert_lyrics(
         params.sync_level.as_deref(),
         &params.content,
         false,
+        params.vocal_ttml.as_deref(),
     )
     .await
     .map_err(|e| format!("lyrics version write-through failed: {e}"))?;
@@ -2107,6 +2233,7 @@ pub async fn import_lyrics_file(
         }),
         source: Some("manual_import".to_string()),
         language: None,
+        vocal_ttml: None,
     };
     save_lyrics(state, params).await
 }
@@ -2866,7 +2993,10 @@ pub(crate) async fn batch_export_lyrics_to_dir(
             skipped += 1;
             continue;
         };
-        let Some(content) = build_export_content(&active.format, &active.content, &fmt) else {
+        let vocal_ttml = active.vocal_ttml.clone().filter(|_| fmt == "ttml");
+        let Some(content) =
+            vocal_ttml.or_else(|| build_export_content(&active.format, &active.content, &fmt))
+        else {
             skipped += 1;
             continue;
         };
@@ -2921,14 +3051,17 @@ pub async fn search_lyrics(
     artist: String,
     album: Option<String>,
     duration_ms: Option<i64>,
+    track_id: Option<i64>,
 ) -> Result<Vec<LyricsSearchResult>, String> {
     tracing::info!("search_lyrics: {} - {}", artist, title);
 
     let lyrics_client = crate::download::lyrics::lyrics_client_from_db(&state.db).await;
     let dur_sec = duration_ms.map(|ms| ms as f64 / 1000.0).unwrap_or(0.0);
 
+    let isrc = track_isrc(&state.db, track_id).await;
+    let release = ReleaseHints::new(album.as_deref(), isrc.as_deref());
     let responses = lyrics_client
-        .search_all_providers(&artist, &title, dur_sec)
+        .search_all_providers(&artist, &title, release, dur_sec)
         .await;
 
     let mut out = Vec::new();
@@ -2949,6 +3082,7 @@ pub async fn search_lyrics(
             plain_lyrics: response.plain_lyrics.clone(),
             sync_type: response.sync_type.clone(),
             instrumental: response.instrumental,
+            vocal_ttml: response.vocal_ttml(),
         });
     }
 
@@ -3660,7 +3794,7 @@ mod batch_queue_tests {
 // ==============================================
 
 /// Writes a lyric into the FLAC's Vorbis comments and re-reads it.
-fn write_flac_lyrics_tags(
+pub(crate) fn write_flac_lyrics_tags(
     path: &std::path::Path,
     format: &str,
     content: &str,
@@ -3840,6 +3974,57 @@ async fn write_saved_lyrics_files(
     }
 }
 
+/// Tras una descarga: si la letra activa es la que eligió el usuario, vuelve a
+/// ponerla donde la descarga acaba de escribir la del proveedor.
+pub(crate) async fn keep_user_lyrics_in_file(db: &crate::DbPool, track_id: i64, embed: bool) {
+    let active = match crate::services::lyrics_versions::active_version(db, track_id).await {
+        Ok(Some(active)) if crate::services::lyrics_versions::is_user_choice(&active) => active,
+        Ok(_) => return,
+        Err(error) => {
+            tracing::warn!(track_id, %error, "The user's lyrics could not be read after the download");
+            return;
+        }
+    };
+    let storage = load_lyrics_engine_config(db).await.storage_policy();
+    if storage.write_sidecar {
+        write_saved_lyrics_files(db, track_id, &active.format, &active.content, true).await;
+    }
+    if !embed || !storage.embed_in_tags || !matches!(active.format.as_str(), "lrc" | "plain") {
+        return;
+    }
+    let path: Option<String> = sqlx::query_scalar(
+        "SELECT file_path FROM downloads WHERE track_id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(track_id, %error, "The user's lyrics were not embedded: no download lookup");
+        None
+    });
+    let Some(path) = path.map(std::path::PathBuf::from).filter(|path| {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("flac"))
+    }) else {
+        return;
+    };
+    let embedded =
+        match acquire_lyrics_file_guard(Some(track_id), Some(&path), "keep_user_lyrics_in_file")
+            .await
+        {
+            Ok(_guard) => {
+                crate::download::file_io::run_flac_write_blocking(move || {
+                    write_flac_lyrics_tags(&path, &active.format, &active.content)
+                })
+                .await
+            }
+            Err(error) => Err(error),
+        };
+    if let Err(error) = embedded {
+        tracing::warn!(track_id, %error, "The user's lyrics could not be embedded in the new file");
+    }
+}
+
 /// #761: the download pipelines record a lyric through its `.lrc`; when
 /// `storage_format` asks for no sidecar, the database row comes from the
 /// resolved lyric itself so "Database only" never loses it.
@@ -3870,6 +4055,7 @@ pub(crate) async fn persist_pipeline_lyrics(
         sync_level: Some(sync_level.to_string()),
         source: Some(resolution.provider.clone()),
         language: syncify_lyrics_domain::detect_language_heuristic(content),
+        vocal_ttml: resolution.vocal_ttml.clone(),
     };
     if auto_upsert_lyrics(db, &params).await?.is_some() && embedded {
         sqlx::query("UPDATE lyrics SET embedded_in_file = 1 WHERE track_id = ? AND format = ?")
@@ -3882,13 +4068,33 @@ pub(crate) async fn persist_pipeline_lyrics(
     Ok(())
 }
 
+/// Limpia las letras ya guardadas sin usar la red: título, créditos, entidades
+/// HTML y tiempos imposibles, en la base de datos, el `.lrc` y las etiquetas. Va
+/// por lotes: `after` es el `next_after` del anterior.
+#[tauri::command]
+pub async fn clean_stored_lyrics(
+    state: State<'_, AppState>,
+    after: Option<i64>,
+) -> Result<crate::services::lyrics_cleanup::LyricsCleanupReport, String> {
+    crate::services::lyrics_cleanup::clean_batch(
+        &state.db,
+        after.unwrap_or(0),
+        crate::services::lyrics_cleanup::CLEANUP_BATCH_LIMIT,
+    )
+    .await
+}
+
 /// Embed lyrics into audio file
 #[tauri::command]
 pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<bool, String> {
+    embed_active_lyrics(&state.db, track_id).await
+}
+
+async fn embed_active_lyrics(db: &crate::DbPool, track_id: i64) -> Result<bool, String> {
     tracing::info!("embed_lyrics: track_id={}", track_id);
 
     // LY08b: embed whatever the active version is, from either store.
-    let active = crate::services::lyrics_versions::active_version(&state.db, track_id).await?;
+    let active = crate::services::lyrics_versions::active_version(db, track_id).await?;
     let active = match active {
         Some(version) => version,
         None => return Err("No lyrics found for track".to_string()),
@@ -3899,7 +4105,7 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
     let file_path: Option<(String,)> =
         sqlx::query_as("SELECT file_path FROM downloads WHERE track_id = ? LIMIT 1")
             .bind(track_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(db)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -3929,7 +4135,7 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
     let _file_guard = acquire_lyrics_file_guard(Some(track_id), Some(path), "embed_lyrics").await?;
     // Re-check the active version under the guard so a deletion or replacement
     // that completed while waiting cannot be overwritten by stale text.
-    let current = crate::services::lyrics_versions::active_version(&state.db, track_id).await?;
+    let current = crate::services::lyrics_versions::active_version(db, track_id).await?;
     let Some(current) = current else {
         return Err("No lyrics found for track".to_string());
     };
@@ -3938,7 +4144,9 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
     }
     let flac_path = path.to_path_buf();
     let format_owned = lyrics.format.clone();
-    let content_owned = lyrics.content.clone();
+    // Un TTML guardado a mano se escribe como LRC: otros reproductores no leen XML.
+    let content_owned =
+        syncify_lyrics_domain::ttml_to_lrc(&lyrics.content).unwrap_or(lyrics.content);
     crate::download::file_io::run_flac_write_blocking(move || {
         write_flac_lyrics_tags(&flac_path, &format_owned, &content_owned)
     })
@@ -3955,7 +4163,7 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
     };
     let result = sqlx::query(update)
         .bind(active.id)
-        .execute(&state.db)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
     if result.rows_affected() == 0 {
@@ -3971,34 +4179,174 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
 pub async fn batch_embed_lyrics(
     state: State<'_, AppState>,
     track_ids: Vec<i64>,
-) -> Result<BatchLyricsResult, String> {
+) -> Result<BatchEmbedResult, String> {
     tracing::info!("batch_embed_lyrics: {} tracks", track_ids.len());
+    Ok(embed_batch(&state.db, track_ids).await)
+}
 
+async fn embed_batch(db: &crate::DbPool, track_ids: Vec<i64>) -> BatchEmbedResult {
     let mut embedded = 0i64;
     let mut failed = 0i64;
     let mut skipped = 0i64;
 
     for track_id in track_ids {
-        match embed_lyrics(state.clone(), track_id).await {
+        match embed_active_lyrics(db, track_id).await {
             Ok(true) => embedded += 1,
             Ok(false) => skipped += 1,
             Err(_) => failed += 1,
         }
     }
 
-    Ok(BatchLyricsResult {
-        fetched: embedded, // Reusing field for "embedded" count
+    BatchEmbedResult {
+        embedded,
         failed,
         skipped,
-        // Embedding has no cancellation flow: it always runs to the end.
-        cancelled: false,
-        pruned: 0,
-    })
+    }
 }
 
 #[cfg(test)]
 mod lyrics_commands_tests {
     use super::*;
+
+    /// Una pista descargada en `audio`, a la que se le quitaron `trimmed_ms`.
+    async fn downloaded_track(audio: &std::path::Path, trimmed_ms: i64) -> crate::DbPool {
+        let db = crate::db::test_migrated_memory_pool().await;
+        std::fs::write(audio, b"audio").unwrap();
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Invented song')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, trimmed_start_ms) VALUES (1, ?, ?)",
+        )
+        .bind(audio.to_str())
+        .bind(trimmed_ms)
+        .execute(&db)
+        .await
+        .unwrap();
+        db
+    }
+
+    fn provider_duet() -> LyricsResolution {
+        let mut resolution = LyricsResolution::new_resolved(
+            "lrclib",
+            "test",
+            LyricsSyncType::LineSynced,
+            Some("[00:10.00]Line\n[00:13.00]Other\n".to_string()),
+            None,
+            Vec::new(),
+            false,
+            "test",
+        );
+        resolution.vocal_ttml = Some(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\" \
+             xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><body><div>\
+             <p begin=\"10.000\" ttm:agent=\"v1\">Line</p>\
+             <p begin=\"13.000\" ttm:agent=\"v2\">Other</p></div></body></tt>"
+                .to_string(),
+        );
+        resolution
+    }
+
+    #[tokio::test]
+    async fn every_provider_save_moves_the_voices_with_the_trimmed_file() {
+        let params = || {
+            let duet = provider_duet();
+            SaveLyricsParams {
+                track_id: 1,
+                format: "lrc".to_string(),
+                content: resolution_content(&duet),
+                sync_level: Some("line".to_string()),
+                source: Some(duet.provider),
+                language: None,
+                vocal_ttml: duet.vocal_ttml,
+            }
+        };
+        for path in ["resolve", "save", "auto"] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = downloaded_track(&dir.path().join("song.m4a"), 3000).await;
+            match path {
+                "resolve" => {
+                    process_and_persist_resolution(&db, provider_duet(), 0, None, Some(1))
+                        .await
+                        .unwrap();
+                }
+                "save" => {
+                    save_lyrics_and_files(&db, &params()).await.unwrap();
+                }
+                _ => {
+                    save_auto_fetched(&db, params()).await.unwrap();
+                }
+            }
+            let active = crate::services::lyrics_versions::active_version(&db, 1)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(active.content.starts_with("[00:07.00]"), "{path}");
+            let voices = syncify_lyrics_domain::VocalLyrics::parse_ttml(
+                active.vocal_ttml.as_deref().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(voices.lines[0].begin_ms, 7_000, "{path}");
+        }
+    }
+
+    /// Una letra manual anterior al almacén de versiones solo está en `lyrics`.
+    #[tokio::test]
+    async fn an_automatic_fetch_keeps_an_old_manual_lyric() {
+        const MINE: &str = "[00:01.00]My own words";
+        for path in ["refresh", "auto"] {
+            let dir = tempfile::tempdir().unwrap();
+            let audio = dir.path().join("song.m4a");
+            let db = downloaded_track(&audio, 0).await;
+            let sidecar = audio.with_extension("lrc");
+            std::fs::write(&sidecar, MINE).unwrap();
+            sqlx::query(
+                "INSERT INTO lyrics (track_id, format, sync_level, source, content) \
+                 VALUES (1, 'lrc', 'line', 'manual', ?)",
+            )
+            .bind(MINE)
+            .execute(&db)
+            .await
+            .unwrap();
+
+            if path == "refresh" {
+                process_and_persist_resolution(&db, provider_duet(), 0, Some(&audio), Some(1))
+                    .await
+                    .unwrap();
+            } else {
+                let duet = provider_duet();
+                let params = SaveLyricsParams {
+                    track_id: 1,
+                    format: "lrc".to_string(),
+                    content: resolution_content(&duet),
+                    sync_level: Some("line".to_string()),
+                    source: Some(duet.provider),
+                    language: None,
+                    vocal_ttml: None,
+                };
+                save_auto_fetched(&db, params).await.unwrap();
+            }
+
+            let active = crate::services::lyrics_versions::active_version(&db, 1)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(active.content, MINE, "{path}");
+            assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), MINE, "{path}");
+        }
+    }
+
+    /// La interfaz lee `embedded`: con otro nombre el aviso de «Embed» decía 0.
+    #[tokio::test]
+    async fn batch_embed_answers_with_the_fields_the_ui_reads() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let answer = serde_json::to_value(embed_batch(&db, vec![1]).await).unwrap();
+        assert_eq!(
+            answer,
+            serde_json::json!({ "embedded": 0, "failed": 1, "skipped": 0 })
+        );
+    }
     use sqlx::sqlite::SqlitePoolOptions;
     use syncify_lyrics_domain::{
         LyricsLineDomain, LyricsResolution, LyricsSyncType, ResolutionStatus,
@@ -4073,6 +4421,7 @@ mod lyrics_commands_tests {
                 embedded_in_file INTEGER NOT NULL DEFAULT 0,
                 obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 pinned_at TEXT,
+                vocal_ttml TEXT,
                 UNIQUE (track_id, provider_id, language, format, content_hash)
             );
             CREATE UNIQUE INDEX idx_lyrics_versions_pin_per_track
@@ -4218,6 +4567,7 @@ mod lyrics_commands_tests {
             sync_level: Some("line".into()),
             source: Some("LRCLIB".into()),
             language: None,
+            vocal_ttml: None,
         }
     }
 
@@ -4317,6 +4667,7 @@ mod lyrics_commands_tests {
             source: "kugou.com".to_string(),
             elrc_content: Some("[00:10.00]<00:10.00>Heroes <00:11.00>forever\n".to_string()),
             matched: None,
+            vocals: None,
         }
     }
 
@@ -4448,6 +4799,126 @@ mod lyrics_commands_tests {
                 .await
                 .unwrap();
         assert_eq!(version.0, "syllable");
+    }
+
+    /// Letra inventada con dos cantantes y un coro, por palabra.
+    const VOCAL_TTML: &str = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word"><head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/></metadata></head><body><div><p begin="00:10.000" end="00:12.000" ttm:agent="v1"><span begin="00:10.000" end="00:11.000">Paper</span> <span begin="00:11.000" end="00:12.000">boats</span><span ttm:role="x-bg" begin="00:11.500" end="00:12.000"><span begin="00:11.500" end="00:12.000">drift</span></span></p><p begin="00:13.000" end="00:14.000" ttm:agent="v2"><span begin="00:13.000" end="00:14.000">Tin</span></p></div></body></tt>"#;
+
+    /// La misma letra como la entrega el motor.
+    fn vocal_resolution() -> LyricsResolution {
+        let vocals = syncify_lyrics_domain::VocalLyrics::parse_ttml(VOCAL_TTML).unwrap();
+        let mut response = karaoke_response();
+        response.provider = "LyricsPlus Karaoke".to_string();
+        response.elrc_content = vocals.to_elrc();
+        response.lines = vocals.plain_lines().into_iter().map(Into::into).collect();
+        response.vocals = Some(vocals);
+        response.to_domain_resolution()
+    }
+
+    async fn stored_lyrics(db: &crate::DbPool) -> Lyrics {
+        let active = crate::services::lyrics_versions::active_version(db, 1).await;
+        unified_to_lyrics(active.unwrap().unwrap())
+    }
+
+    /// ADR-0031: el TTML vive en la BD; el `.lrc` y los tags llevan ELRC
+    /// estándar, sin XML ni marcas de voz y con los coros entre paréntesis.
+    #[tokio::test]
+    async fn voices_stay_in_the_database_and_files_keep_a_clean_lrc() {
+        for format in ["lrc", "embedded"] {
+            let flac = create_valid_test_flac();
+            let db = migrated_download(format, &flac.path).await;
+            process_and_persist_resolution(&db, vocal_resolution(), 0, Some(&flac.path), Some(1))
+                .await
+                .unwrap();
+
+            let sidecar = flac.path.with_extension("lrc");
+            let written = if format == "lrc" {
+                std::fs::read_to_string(&sidecar).unwrap()
+            } else {
+                read_embedded_flac_lyrics(&flac.path).unwrap().0
+            };
+            let stored = stored_lyrics(&db).await;
+            for text in [&written, &stored.content] {
+                assert!(text.contains("(drift)"), "{format}: {text}");
+                assert!(text.contains("[00:13.00]"), "{format}: {text}");
+                for mark in ["<tt", "<span", "v1:", "v2:", "[bg:", "bg:"] {
+                    assert!(!text.contains(mark), "{format}: {mark} en {text}");
+                }
+            }
+            assert_eq!(stored.format, "lrc");
+            assert_eq!(stored.sync_level.as_deref(), Some("word"));
+            let vocals =
+                syncify_lyrics_domain::VocalLyrics::parse_ttml(&stored.vocal_ttml.unwrap())
+                    .unwrap();
+            assert_eq!(vocals.agents.len(), 2);
+            assert!(!vocals.lines[0].backing.is_empty());
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+
+    /// Una letra elegida en la búsqueda conserva sus voces; un XML roto no se
+    /// guarda a medias.
+    #[tokio::test]
+    async fn a_picked_lyric_keeps_its_voices_and_rejects_broken_xml() {
+        let flac = create_valid_test_flac();
+        let db = migrated_download("database", &flac.path).await;
+        let mut params = saved_params();
+        params.vocal_ttml = Some(VOCAL_TTML.into());
+        save_lyrics_and_files(&db, &params).await.unwrap();
+        let stored = stored_lyrics(&db).await;
+        assert!(stored.vocal_ttml.unwrap().contains("x-bg"));
+
+        params.content = "[00:10.00]Other".into();
+        params.vocal_ttml = Some("<tt><body>".into());
+        assert!(save_lyrics_and_files(&db, &params).await.is_err());
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM lyrics_versions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    /// Volver a buscar mejora una letra guardada del mismo Nivel si añade
+    /// voces, y nunca toca la que el usuario escribió o fijó.
+    #[tokio::test]
+    async fn a_refetch_adds_voices_and_respects_the_user_choice() {
+        let flac = create_valid_test_flac();
+        let db = migrated_download("database", &flac.path).await;
+        let with_voices = vocal_resolution();
+        let active = || crate::services::lyrics_versions::active_version(&db, 1);
+
+        persist_pipeline_lyrics(&db, 1, &karaoke_response().to_domain_resolution(), false)
+            .await
+            .unwrap();
+        let old = active().await.unwrap().unwrap();
+        assert!(s202_adds_voices(&old, &with_voices));
+        assert!(!s202_adds_voices(
+            &old,
+            &karaoke_response().to_domain_resolution()
+        ));
+        assert!(!is_user_chosen_version(&old));
+
+        crate::services::lyrics_versions::pin_version(&db, 1, old.id)
+            .await
+            .unwrap();
+        assert!(is_user_chosen_version(&active().await.unwrap().unwrap()));
+        crate::services::lyrics_versions::clear_pin(&db, 1)
+            .await
+            .unwrap();
+
+        persist_pipeline_lyrics(&db, 1, &with_voices, false)
+            .await
+            .unwrap();
+        let improved = active().await.unwrap().unwrap();
+        assert!(improved.vocal_roles);
+        assert!(!s202_adds_voices(&improved, &with_voices));
+
+        let mut edited = saved_params();
+        edited.source = Some("manual".into());
+        upsert_lyrics(&db, &edited).await.unwrap();
+        let manual = active().await.unwrap().unwrap();
+        assert!(is_user_chosen_version(&manual));
+        assert!(manual.vocal_ttml.is_none());
     }
 
     /// #792: ningún `storage_format` degrada la letra por palabra a línea ni
@@ -4713,7 +5184,7 @@ fn sidecar_candidates(audio_path: &str) -> Vec<std::path::PathBuf> {
 /// Embedded-lyrics probe for one FLAC file (blocking IO — call from
 /// `spawn_blocking`). Multi-line values are stored as ONE vorbis comment whose
 /// value contains `\n`; metaflac surfaces them verbatim.
-fn read_embedded_flac_lyrics(path: &std::path::Path) -> Option<(String, bool)> {
+pub(crate) fn read_embedded_flac_lyrics(path: &std::path::Path) -> Option<(String, bool)> {
     let tag = metaflac::Tag::read_from_path(path).ok()?;
     let comments = tag.vorbis_comments()?;
     const KEYS: [&str; 3] = ["LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS"];
@@ -4864,6 +5335,7 @@ pub async fn probe_track_lyrics(
             sync_level: Some(if synced { "line".into() } else { "none".into() }),
             source: Some("embedded".into()),
             language: None,
+            vocal_ttml: None,
         })
     } else {
         // Sidecar probe: first existing readable sibling wins.
@@ -4885,6 +5357,7 @@ pub async fn probe_track_lyrics(
                             sync_level: Some(if synced { "line".into() } else { "none".into() }),
                             source: Some("sidecar".into()),
                             language: None,
+                            vocal_ttml: None,
                         },
                     )
                     .await;
@@ -4965,6 +5438,7 @@ pub async fn harvest_missing_lyrics(
                 sync_level: Some(if synced { "line".into() } else { "none".into() }),
                 source: Some("embedded".into()),
                 language: None,
+                vocal_ttml: None,
             }
         } else {
             let mut sidecar = None;
@@ -4987,6 +5461,7 @@ pub async fn harvest_missing_lyrics(
                         sync_level: Some(if synced { "line".into() } else { "none".into() }),
                         source: Some("sidecar".into()),
                         language: None,
+                        vocal_ttml: None,
                     }
                 }
                 None => continue,
@@ -5031,7 +5506,7 @@ mod durable_deletion_tests {
             .connect_with(options)
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE tracks (id INTEGER PRIMARY KEY); CREATE TABLE lyrics (id INTEGER PRIMARY KEY, track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, sync_level TEXT, source TEXT, content TEXT NOT NULL, language TEXT, embedded_in_file INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(track_id,format)); CREATE TABLE lyrics_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider_id TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'und', format TEXT NOT NULL, sync_level TEXT NOT NULL DEFAULT 'none', content TEXT NOT NULL, content_hash TEXT NOT NULL, embedded_in_file INTEGER NOT NULL DEFAULT 0, obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, pinned_at TEXT, UNIQUE(track_id, provider_id, language, format, content_hash)); CREATE UNIQUE INDEX idx_lyrics_versions_pin_per_track ON lyrics_versions(track_id) WHERE pinned_at IS NOT NULL; CREATE TABLE lyrics_deletion_marks (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); CREATE TABLE lyrics_restored_formats (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); INSERT INTO tracks VALUES (1)")
+        sqlx::query("CREATE TABLE tracks (id INTEGER PRIMARY KEY); CREATE TABLE lyrics (id INTEGER PRIMARY KEY, track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, sync_level TEXT, source TEXT, content TEXT NOT NULL, language TEXT, embedded_in_file INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(track_id,format)); CREATE TABLE lyrics_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider_id TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'und', format TEXT NOT NULL, sync_level TEXT NOT NULL DEFAULT 'none', content TEXT NOT NULL, content_hash TEXT NOT NULL, embedded_in_file INTEGER NOT NULL DEFAULT 0, obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, pinned_at TEXT, vocal_ttml TEXT, UNIQUE(track_id, provider_id, language, format, content_hash)); CREATE UNIQUE INDEX idx_lyrics_versions_pin_per_track ON lyrics_versions(track_id) WHERE pinned_at IS NOT NULL; CREATE TABLE lyrics_deletion_marks (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); CREATE TABLE lyrics_restored_formats (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); INSERT INTO tracks VALUES (1)")
             .execute(&db).await.unwrap();
         db
     }
@@ -5043,6 +5518,7 @@ mod durable_deletion_tests {
             sync_level: Some("line".into()),
             source: Some("sidecar".into()),
             language: None,
+            vocal_ttml: None,
         }
     }
     /// Tabla de borrado: `None` borra ambas caras (sidecar y tags) y deja el
@@ -5286,7 +5762,7 @@ mod ly07_deletion_mark_routes_tests {
         sqlx::query(
             "CREATE TABLE tracks (id INTEGER PRIMARY KEY); \
              CREATE TABLE lyrics (id INTEGER PRIMARY KEY, track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, sync_level TEXT, source TEXT, content TEXT NOT NULL, language TEXT, embedded_in_file INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(track_id,format)); \
-             CREATE TABLE lyrics_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider_id TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'und', format TEXT NOT NULL, sync_level TEXT NOT NULL DEFAULT 'none', content TEXT NOT NULL, content_hash TEXT NOT NULL, embedded_in_file INTEGER NOT NULL DEFAULT 0, obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, pinned_at TEXT, UNIQUE(track_id, provider_id, language, format, content_hash)); \
+             CREATE TABLE lyrics_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider_id TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'und', format TEXT NOT NULL, sync_level TEXT NOT NULL DEFAULT 'none', content TEXT NOT NULL, content_hash TEXT NOT NULL, embedded_in_file INTEGER NOT NULL DEFAULT 0, obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, pinned_at TEXT, vocal_ttml TEXT, UNIQUE(track_id, provider_id, language, format, content_hash)); \
              CREATE UNIQUE INDEX idx_lyrics_versions_pin_per_track ON lyrics_versions(track_id) WHERE pinned_at IS NOT NULL; \
              CREATE TABLE lyrics_deletion_marks (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id, format)); \
              CREATE TABLE lyrics_restored_formats (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id, format)); \
@@ -5345,6 +5821,7 @@ mod ly07_deletion_mark_routes_tests {
             sync_level: Some("line".into()),
             source: Some("fixture".into()),
             language: None,
+            vocal_ttml: None,
         }
     }
 
@@ -5527,6 +6004,19 @@ fn s202_decide_upgrade(
     }
 }
 
+/// ADR-0031: a igual Nivel, la letra nueva mejora la guardada si distingue
+/// cantantes o coros y la guardada no.
+fn s202_adds_voices(
+    existing: &crate::services::lyrics_versions::UnifiedLyricsVersion,
+    resolution: &syncify_lyrics_domain::LyricsResolution,
+) -> bool {
+    !existing.vocal_roles
+        && resolution.vocal_ttml.as_deref().is_some_and(|ttml| {
+            syncify_lyrics_domain::VocalLyrics::parse_ttml(ttml)
+                .is_ok_and(|vocals| vocals.has_roles())
+        })
+}
+
 fn s202_emit_karaoke_progress(
     window: &tauri::Window,
     status: &str,
@@ -5645,9 +6135,11 @@ async fn s202_load_tracks(
 }
 
 /// Re-fetch lyrics for library tracks INCLUDING those that already have them,
-/// aiming at karaoke / word-synced level. Applies an upgrade only when the new
-/// resolution ranks STRICTLY higher than what is stored; equal or worse results
-/// keep the existing row (honest counters report every outcome).
+/// aiming at karaoke / word-synced level. Applies an upgrade when the new
+/// resolution ranks STRICTLY higher than what is stored, or ranks equal and adds
+/// singers or backing vocals (ADR-0031); anything else keeps the existing row
+/// (honest counters report every outcome). Lyrics the user edited or pinned are
+/// never replaced.
 #[tauri::command]
 pub async fn refetch_karaoke_lyrics(
     window: tauri::Window,
@@ -5732,12 +6224,24 @@ pub async fn refetch_karaoke_lyrics(
 
             // Best stored level for this track comes from the active union
             // candidate (pin-aware), not from the historical row alone.
-            let existing_level =
-                crate::services::lyrics_versions::active_version(&state.db, tr.track_id)
-                    .await?
-                    .map(|version| version.sync_level);
+            let existing =
+                crate::services::lyrics_versions::active_version(&state.db, tr.track_id).await?;
 
             let label = format!("{} - {}", tr.artist, tr.title);
+            // La letra que el usuario escribió o fijó no se toca, tampoco en el
+            // fichero.
+            if existing.as_ref().is_some_and(is_user_chosen_version) {
+                result.kept += 1;
+                s202_emit_karaoke_progress(
+                    &window,
+                    "kept",
+                    current,
+                    total,
+                    &label,
+                    "Letra editada o fijada por el usuario: se conserva",
+                );
+                continue;
+            }
             s202_emit_karaoke_progress(
                 &window,
                 "checking",
@@ -5753,6 +6257,7 @@ pub async fn refetch_karaoke_lyrics(
                 .await;
 
             let duration_sec = tr.duration_ms.map(|ms| ms as f64 / 1000.0).unwrap_or(0.0);
+            let isrc = track_isrc(&state.db, Some(tr.track_id)).await;
             // A tombstoned track was skipped above; this route never records a
             // deletion mark as a resolution failure.
             let report = crate::services::lyrics_negative_cache::resolve_with_negative_cache(
@@ -5761,12 +6266,13 @@ pub async fn refetch_karaoke_lyrics(
                 Some(tr.track_id),
                 &tr.artist,
                 &tr.title,
-                tr.album.as_deref(),
+                ReleaseHints::new(tr.album.as_deref(), isrc.as_deref()),
                 duration_sec,
                 false,
             )
             .await?;
-            let resolution = report.resolution;
+            let mut resolution = report.resolution;
+            fit_resolution_to_download(&state.db, tr.track_id, &mut resolution).await;
 
             if resolution.status != ResolutionStatus::Resolved {
                 result.failed += 1;
@@ -5817,10 +6323,21 @@ pub async fn refetch_karaoke_lyrics(
             }
 
             let new_sync_level = resolution.stored_sync_level();
-            let decision = s202_decide_upgrade(
-                existing_level.as_ref().map(|level| Some(level.as_str())),
+            let level_decision = s202_decide_upgrade(
+                existing
+                    .as_ref()
+                    .map(|version| Some(version.sync_level.as_str())),
                 new_sync_level,
             );
+            let adds_voices = level_decision == S202UpgradeDecision::KeepExisting
+                && existing
+                    .as_ref()
+                    .is_some_and(|version| s202_adds_voices(version, &resolution));
+            let decision = if adds_voices {
+                S202UpgradeDecision::ApplyUpgrade
+            } else {
+                level_decision
+            };
 
             match decision {
                 S202UpgradeDecision::KeepExisting => {
@@ -5923,6 +6440,7 @@ pub async fn refetch_karaoke_lyrics(
                         sync_level: Some(sync_level.to_string()),
                         source: Some(resolution.provider.clone()),
                         language: None,
+                        vocal_ttml: resolution.vocal_ttml.clone(),
                     };
                     // Automatic re-check: the save never deletes a mark (the
                     // per-format gate above already refused marked formats).
@@ -5982,7 +6500,17 @@ pub async fn refetch_karaoke_lyrics(
                         );
                     }
 
-                    if matches!(decision, S202UpgradeDecision::ApplyUpgrade) {
+                    if adds_voices {
+                        result.upgraded_other += 1;
+                        s202_emit_karaoke_progress(
+                            &window,
+                            "upgraded_other",
+                            current,
+                            total,
+                            &label,
+                            "Ahora distingue cantantes y coros",
+                        );
+                    } else if matches!(decision, S202UpgradeDecision::ApplyUpgrade) {
                         if new_sync_level == "syllable" {
                             result.upgraded_to_word += 1;
                             let msg = if embedded_ok {
@@ -6224,6 +6752,15 @@ pub async fn sweep_animated_covers(
         );
 
         let client = crate::download::http_client::shared_http_client();
+        let embed_animated_cover: bool = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM settings WHERE key = 'dl_embed_animated_cover'",
+        )
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
 
         for (idx, (artist, album, dir)) in albums.iter().enumerate() {
             if S202_COVER_SWEEP_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
@@ -6242,6 +6779,29 @@ pub async fn sweep_animated_covers(
             .await
             .unwrap_or(false);
             if !force && fresh {
+                // ADR-0032: even when `cover.webp` is already on disk, apply the
+                // current coexistence setting to already-downloaded FLACs and
+                // `cover.jpg` when animated cover embedding is enabled.
+                if embed_animated_cover {
+                    let existing_webp = dir.join("cover.webp");
+                    if existing_webp.is_file() {
+                        if let Err(err) =
+                            crate::services::animated_cover::apply_animated_cover_to_album_dir(
+                                &state.db,
+                                dir,
+                                &existing_webp,
+                                true,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                album = %label,
+                                error = %err,
+                                "[S202] Failed to reconcile animated cover coexistence for existing album"
+                            );
+                        }
+                    }
+                }
                 result.already_animated += 1;
                 s202_emit_sweep_progress(
                     &window,
@@ -6267,12 +6827,32 @@ pub async fn sweep_animated_covers(
                 .acquire("apple_music")
                 .await;
 
-            match crate::services::animated_cover::resolve_and_download_animated_cover(
-                client, artist, album, dir,
+            // Always bypass cached NotFound in sweep so any stale/false "no" is re-checked.
+            match crate::services::animated_cover::resolve_and_download_animated_cover_with_options(
+                client, artist, album, dir, true,
             )
             .await
             {
-                crate::services::animated_cover::AnimatedCoverStatus::Success(_) => {
+                crate::services::animated_cover::AnimatedCoverStatus::Success(webp_path) => {
+                    if let Err(err) =
+                        crate::services::animated_cover::apply_animated_cover_to_album_dir(
+                            &state.db,
+                            dir,
+                            &webp_path,
+                            embed_animated_cover,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            album = %label,
+                            error = %err,
+                            "[S202] Animated cover sidecars/FLAC embedding partially failed"
+                        );
+                    }
+                    crate::services::animated_cover::clear_pending_animated_cover(
+                        &state.db, artist, album,
+                    )
+                    .await;
                     result.downloaded += 1;
                     s202_emit_sweep_progress(
                         &window,
@@ -6460,6 +7040,7 @@ pub async fn materialize_missing_lrc_sidecars_with_cancel(
             continue;
         }
 
+        let content = syncify_lyrics_domain::ttml_to_lrc(&content).unwrap_or(content);
         match tokio::fs::write(&lrc_path, &content).await {
             Ok(()) => {
                 tracing::info!("[TASK-111] Wrote missing sidecar: {}", lrc_path.display());
@@ -7044,7 +7625,10 @@ mod lyrics_source_credentials_tests {
                 .unwrap();
         assert_eq!(remaining_failures, 0);
 
-        let (after_save_res, _) = empty_pipeline
+        let crate::download::lyrics::LyricsDelivery {
+            resolution: after_save_res,
+            ..
+        } = empty_pipeline
             .resolve_lyrics_and_sidecar("Cred Artist", "Cache Song", Some("Cred Album"), 120.0)
             .await
             .expect("empty pipeline resolve after save");
@@ -7078,7 +7662,10 @@ mod lyrics_source_credentials_tests {
                 .unwrap();
         assert_eq!(after_clear, 0);
 
-        let (after_clear_res, _) = empty_pipeline
+        let crate::download::lyrics::LyricsDelivery {
+            resolution: after_clear_res,
+            ..
+        } = empty_pipeline
             .resolve_lyrics_and_sidecar("Cred Artist", "Cache Song", Some("Cred Album"), 120.0)
             .await
             .expect("empty pipeline resolve after clear");
@@ -7143,19 +7730,17 @@ mod per_track_lock_and_blocking_io_tests {
             CREATE TABLE lyrics_versions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-                source_kind TEXT NOT NULL,
-                provider_id TEXT,
-                language TEXT,
+                provider_id TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'und',
                 format TEXT NOT NULL,
-                sync_level TEXT,
+                sync_level TEXT NOT NULL DEFAULT 'none',
                 content TEXT NOT NULL,
                 content_hash TEXT NOT NULL,
-                is_active INTEGER NOT NULL DEFAULT 0,
-                is_user_pinned INTEGER NOT NULL DEFAULT 0,
                 embedded_in_file INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(track_id, source_kind, provider_id, format, content_hash)
+                obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                pinned_at TEXT,
+                vocal_ttml TEXT,
+                UNIQUE(track_id, provider_id, language, format, content_hash)
             );
             "#,
         )
@@ -7663,7 +8248,8 @@ mod batch_lyrics_commands_tests {
                 content_hash TEXT NOT NULL,
                 embedded_in_file INTEGER NOT NULL DEFAULT 0,
                 obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                pinned_at TEXT
+                pinned_at TEXT,
+                vocal_ttml TEXT
             );
             CREATE TABLE lyrics_deletion_marks (
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,

@@ -88,6 +88,31 @@ async fn a_permanent_failure_keeps_the_attempted_route_on_the_row() {
     assert_eq!(route_of(&pool, queue_id).await.2, some("123"));
 }
 
+/// Un identificador que contiene «401» o «403» no es una respuesta del servicio:
+/// tomarlo por una negaba la cuenta durante una hora.
+#[tokio::test]
+async fn only_an_auth_status_blames_the_account() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+    for (error, expected) in [
+        ("Track 142401376 has no stream, file 40312", None),
+        ("HTTP 401 Unauthorized", Some("RequiresAuth")),
+        ("status 403", Some("RequiresAuth")),
+    ] {
+        let queue_id = downloading_row(&pool).await;
+        worker
+            .mark_permanent_failure(queue_id, "failed", error)
+            .await;
+        let decision: Option<String> =
+            sqlx::query_scalar("SELECT quality_decision FROM download_queue WHERE id = ?")
+                .bind(queue_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(decision.as_deref(), expected, "{error}");
+    }
+}
+
 /// Mina de AGENTS: una BD recién migrada no demuestra el upgrade.
 #[tokio::test]
 async fn upgrading_adds_the_release_columns_and_keeps_the_row() {
