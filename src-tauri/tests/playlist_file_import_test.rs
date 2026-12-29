@@ -590,3 +590,35 @@ async fn test_large_fixture_matching_precedence_hyphenated_isrc_duplicates_and_s
     assert_eq!(rows[6], (1, 6));
     assert_eq!(rows[519], (514, 519));
 }
+
+/// Las consultas por índice no ven títulos con espacios sobrantes ni ISRC con
+/// guiones; esas filas deben casar igual y respetar el desempate por id menor.
+#[tokio::test]
+async fn test_unnormalized_library_rows_still_match() {
+    let pool = create_test_db().await;
+    for sql in [
+        "INSERT INTO tracks (id, title, isrc) VALUES (101, 'Hyphen Song', 'GB-LEG-22-00111')",
+        "INSERT INTO tracks (id, title) VALUES (102, ' Padded Title ')",
+        "INSERT INTO tracks (id, title) VALUES (103, 'Padded Title')",
+        "INSERT INTO tracks (id, title) VALUES (104, 'Padded Duet ')",
+        "INSERT INTO artists (id, name) VALUES (201, 'Duet Artist')",
+        "INSERT INTO track_artists (track_id, artist_id, role) VALUES (104, 201, 'primary')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    let m3u = "#EXTM3U\n#EXTINF:200,Someone - Something Else\n# ISRC: GBLEG2200111\n\
+               /music/missing.flac\nPadded Title\nDuet Artist - padded duet\n";
+    let result = import_playlist_from_file_core(&pool, "legacy.m3u", m3u, None, None)
+        .await
+        .expect("import must succeed");
+
+    let track_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position",
+    )
+    .bind(result.playlist_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(track_ids, [101, 102, 104]);
+}

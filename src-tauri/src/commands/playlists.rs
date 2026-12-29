@@ -3608,6 +3608,23 @@ JOIN tracks t ON t.title = j.value COLLATE NOCASE
 GROUP BY j.value
 "#;
 
+/// Filas cuyo ISRC o título no están guardados en la forma que buscan las
+/// consultas por índice (guiones, espacios sobrantes). Se leen una sola vez por
+/// import para que sigan casando como con la comparación `TRIM`/`REPLACE`.
+const PLAYLIST_IMPORT_UNNORMALIZED_ISRC_SQL: &str = r#"
+SELECT isrc, id FROM tracks
+WHERE isrc IS NOT NULL AND isrc <> UPPER(REPLACE(TRIM(isrc), '-', ''))
+"#;
+const PLAYLIST_IMPORT_UNTRIMMED_TITLE_ARTIST_SQL: &str = r#"
+SELECT LOWER(TRIM(t.title)), LOWER(TRIM(a.name)), t.id
+FROM tracks t
+JOIN track_artists ta ON ta.track_id = t.id
+JOIN artists a ON a.id = ta.artist_id
+WHERE t.title <> TRIM(t.title)
+"#;
+const PLAYLIST_IMPORT_UNTRIMMED_TITLE_SQL: &str =
+    "SELECT LOWER(TRIM(title)), id FROM tracks WHERE title <> TRIM(title)";
+
 #[derive(Serialize)]
 struct TitleArtistLookupKey<'a> {
     t: &'a str,
@@ -3677,6 +3694,16 @@ async fn match_entries_to_tracks(
                         .or_insert(track_id);
                 }
             }
+        }
+        let legacy_rows: Vec<(String, i64)> = sqlx::query_as(PLAYLIST_IMPORT_UNNORMALIZED_ISRC_SQL)
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Database error matching ISRC: {}", e))?;
+        for (db_isrc, track_id) in legacy_rows {
+            isrc_map
+                .entry(crate::services::track_identity::normalize_isrc(&db_isrc))
+                .and_modify(|existing| *existing = (*existing).min(track_id))
+                .or_insert(track_id);
         }
         for (idx, norm_isrc) in entry_norm_isrcs.iter().enumerate() {
             if let Some(norm) = norm_isrc {
@@ -3780,6 +3807,17 @@ async fn match_entries_to_tracks(
                     .or_insert(track_id);
             }
         }
+        let untrimmed_rows: Vec<(String, String, i64)> =
+            sqlx::query_as(PLAYLIST_IMPORT_UNTRIMMED_TITLE_ARTIST_SQL)
+                .fetch_all(db)
+                .await
+                .map_err(|e| format!("Database error matching title+artist: {}", e))?;
+        for (title_key, artist_key, track_id) in untrimmed_rows {
+            title_artist_map
+                .entry((title_key, artist_key))
+                .and_modify(|existing| *existing = (*existing).min(track_id))
+                .or_insert(track_id);
+        }
         for idx in 0..entries.len() {
             if resolved[idx].is_some() {
                 continue;
@@ -3826,6 +3864,17 @@ async fn match_entries_to_tracks(
                     .and_modify(|existing| *existing = (*existing).min(track_id))
                     .or_insert(track_id);
             }
+        }
+        let untrimmed_rows: Vec<(String, i64)> =
+            sqlx::query_as(PLAYLIST_IMPORT_UNTRIMMED_TITLE_SQL)
+                .fetch_all(db)
+                .await
+                .map_err(|e| format!("Database error matching title: {}", e))?;
+        for (title_key, track_id) in untrimmed_rows {
+            title_map
+                .entry(title_key)
+                .and_modify(|existing| *existing = (*existing).min(track_id))
+                .or_insert(track_id);
         }
         for idx in 0..entries.len() {
             if resolved[idx].is_some() {
