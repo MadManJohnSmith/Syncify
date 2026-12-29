@@ -2654,6 +2654,7 @@ pub async fn delete_account<R: tauri::Runtime>(
         Some(state.worker_state.cancellations()),
     )
     .await?;
+    state.storage_stats_cache.invalidate_all();
 
     let _ = app.emit(
         "auth-state-updated",

@@ -419,14 +419,15 @@ pub async fn reconcile_downloads_from_storage(
     // Run the complete operation on Tokio's blocking pool so those calls cannot starve IPC workers.
     let db = state.db.clone();
     let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         runtime.block_on(perform_reconcile_downloads_from_storage(
             &db,
             music_dir_override,
         ))
     })
-    .await
-    .map_err(|e| format!("Storage reconciliation worker failed: {}", e))?
+    .await;
+    state.storage_stats_cache.invalidate_all();
+    result.map_err(|e| format!("Storage reconciliation worker failed: {}", e))?
 }
 
 #[cfg(test)]

@@ -1970,7 +1970,7 @@ impl DownloadWorker {
         let library_root = PathBuf::from(self.resolve_download_output_dir().await);
         let previous = self.previous.clone();
         // #586: mover, comparar y podar carpetas es IO síncrona.
-        tokio::task::spawn_blocking(move || {
+        let quarantined = tokio::task::spawn_blocking(move || {
             crate::download::rejection_cleanup::quarantine_rejected_delivery(
                 &source,
                 queue_id,
@@ -1986,7 +1986,9 @@ impl DownloadWorker {
         .unwrap_or_else(|error| {
             tracing::error!(queue_id, file_path, %error, "[Worker] The rejection cleanup did not finish");
             None
-        })
+        });
+        self.invalidate_storage_stats_cache();
+        quarantined
     }
 
     /// La calidad pedida original de la fila (la misma fuente que usa
@@ -2462,6 +2464,8 @@ impl DownloadWorker {
                         None => CompletionOutcome::Completed,
                     };
                 }
+                // El fichero está en la biblioteca aunque no conste en ella.
+                self.invalidate_storage_stats_cache();
                 tracing::error!(
                     "Failed to record the completed download for queue_id {}: {}",
                     queue_id,

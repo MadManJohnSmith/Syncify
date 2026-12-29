@@ -6987,6 +6987,8 @@ pub async fn sweep_animated_covers(
 
     let out = run.await;
     S202_COVER_SWEEP_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Incrustar la portada animada añade megas a cada FLAC del álbum.
+    state.storage_stats_cache.invalidate_all();
     out
 }
 
