@@ -1,4 +1,8 @@
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import {
+  formatServiceName,
+  getServiceBgClass,
+  getServiceMaterialIcon,
+} from '@/utils/serviceMetadata'
 /**
  * useAccountsStatus - Composable for service account status management
  *
@@ -24,30 +28,6 @@ import { accountsApi } from '@/api/accounts'
 import { useToast } from '@/composables/useToast'
 import { formatActionError } from './useActionError'
 import type { Service, Account, ServiceStatus, StoredCredentialState, SubscriptionValidity, AccountPause } from '@/api/types'
-
-// Service icon/style mappings.
-// Icons use the canonical Material Symbols set (the same vocabulary used by
-// the settings cards) instead of arbitrary emoji, so Accounts cards look like
-// the rest of the app and stay consistent across platforms/fonts.
-export const SERVICE_ICON_SYMBOLS: Record<string, string> = {
-  'spotify': 'library_music',
-  'apple': 'music_note',
-  'apple_music': 'music_note',
-  'qobuz': 'album',
-  'tidal': 'waves',
-  'deezer': 'graphic_eq',
-  'soundcloud': 'cloud_queue',
-}
-
-const SERVICE_BG_CLASSES: Record<string, string> = {
-  'spotify': 'bg-provider-spotify/10 text-provider-spotify',
-  'apple': 'bg-provider-apple/10 text-provider-apple',
-  'apple_music': 'bg-provider-apple/10 text-provider-apple',
-  'qobuz': 'bg-provider-qobuz/10 text-provider-qobuz',
-  'tidal': 'bg-provider-tidal/10 text-provider-tidal',
-  'deezer': 'bg-provider-deezer/10 text-provider-deezer',
-  'soundcloud': 'bg-provider-soundcloud/10 text-provider-soundcloud',
-}
 
 export type ServiceAccountStatus = 'connected' | 'disconnected' | 'expiring' | 'invalid' | 'syncing' | 'error'
 
@@ -549,7 +529,7 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
       return {
         id: status.name.toLowerCase(),
         name: formatServiceName(status.name),
-        icon: getServiceIcon(status.name),
+        icon: getServiceMaterialIcon(status.name, 'cloud'),
         bgClass: getServiceBgClass(status.name),
         status: cardStatus,
         importedTracks: (status.library_count ?? 0).toLocaleString(), // real total, active account
@@ -572,14 +552,6 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
       }
     })
   })
-
-  function getServiceIcon(name: string): string {
-    return SERVICE_ICON_SYMBOLS[name.toLowerCase()] || 'cloud'
-  }
-
-  function getServiceBgClass(name: string): string {
-    return SERVICE_BG_CLASSES[name.toLowerCase()] || 'bg-elevated text-ink-2'
-  }
 
   /** Fetch all service data from backend with reactive error handling */
   async function fetchData() {
@@ -656,7 +628,7 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     subscriptionValidityFor,
     accountPauseFor,
     accountsForService,
-    getServiceIcon,
+    getServiceMaterialIcon,
     getServiceBgClass,
     NO_IDENTITY_LABEL,
     resolveAccountIdentity,

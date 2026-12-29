@@ -10,13 +10,16 @@
     @dismiss-attempt="handleClose"
   >
     <div class="space-y-4">
-      <ErrorMessage
-        v-if="error"
-        variant="inline"
-        :title="error"
-        secondary-label="Dismiss"
-        @secondary="error = null"
-      />
+      <div aria-live="assertive" aria-atomic="true">
+        <ErrorMessage
+          v-if="error"
+          :id="errorId"
+          variant="inline"
+          :title="error"
+          secondary-label="Dismiss"
+          @secondary="error = null"
+        />
+      </div>
       <div v-if="track?.id">
         <EdicionesDePista :track-id="track.id" />
       </div>
@@ -26,23 +29,29 @@
         <div class="grid grid-cols-1 gap-4">
           <div class="form-group">
             <label :for="`${formId}-title`" class="form-label">Title</label>
-            <input 
+            <input
               :id="`${formId}-title`"
-              v-model="form.title" 
-              type="text" 
+              v-model="form.title"
+              type="text"
               required
-              class="form-field"
+              aria-required="true"
+              :aria-invalid="titleField.ariaInvalid.value"
+              :aria-describedby="titleField.describedBy.value"
+              :class="['form-field', { 'border-error': titleField.isInvalid.value }]"
             >
           </div>
 
           <div class="form-group">
             <label :for="`${formId}-artist`" class="form-label">Artist</label>
-            <input 
+            <input
               :id="`${formId}-artist`"
-              v-model="form.artist" 
-              type="text" 
+              v-model="form.artist"
+              type="text"
               required
-              class="form-field"
+              aria-required="true"
+              :aria-invalid="artistField.ariaInvalid.value"
+              :aria-describedby="artistField.describedBy.value"
+              :class="['form-field', { 'border-error': artistField.isInvalid.value }]"
             >
           </div>
         </div>
@@ -171,8 +180,10 @@ import {
 } from '@/composables/useUnsavedChangesGuard';
 import { nextFormId } from '@/utils/formId';
 import { formatActionError } from '@/composables/useActionError';
+import { useFieldError } from '@/composables/useFieldError';
 
 const formId = nextFormId('metadata-edit');
+const errorId = `${formId}-error`;
 
 // Define a more flexible track input type that works with both LibraryTrack and MetadataTrack
 interface TrackInput {
@@ -209,6 +220,20 @@ const emit = defineEmits<{
 // Reactive state
 const isSaving = ref(false);
 const error = ref<string | null>(null);
+const invalidField = ref<'title' | 'artist' | 'both' | null>(null);
+
+watch(error, (value) => {
+  if (!value) invalidField.value = null;
+});
+
+const titleField = useFieldError({
+  errorId,
+  error: () => Boolean(error.value) && (invalidField.value === 'title' || invalidField.value === 'both'),
+});
+const artistField = useFieldError({
+  errorId,
+  error: () => Boolean(error.value) && (invalidField.value === 'artist' || invalidField.value === 'both'),
+});
 
 const form = ref({
   title: '',
@@ -278,6 +303,17 @@ async function handleClose() {
 // Save handler
 async function saveMetadata() {
   if (!props.track || isSaving.value) return;
+
+  if (form.value.title.trim() === '') {
+    invalidField.value = 'title';
+    error.value = 'Track title is required. Enter a title before saving.';
+    return;
+  }
+  if (form.value.artist.trim() === '') {
+    invalidField.value = 'artist';
+    error.value = 'Artist name is required. Enter an artist before saving.';
+    return;
+  }
   
   isSaving.value = true;
   error.value = null;
@@ -310,6 +346,7 @@ async function saveMetadata() {
     emit('update:modelValue', false);
     error.value = null;
   } catch (err) {
+    invalidField.value = 'both';
     error.value = formatActionError(err, 'Failed to save metadata');
   } finally {
     isSaving.value = false;

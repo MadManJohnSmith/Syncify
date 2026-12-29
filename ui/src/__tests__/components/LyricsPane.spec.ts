@@ -151,6 +151,22 @@ describe('LyricsPane (#793)', () => {
       await wrapper.get('[data-testid="lyrics-scroll"]').trigger('pointerdown')
       expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(true)
     })
+
+    it('el contenedor de letras es enfocable por teclado y las teclas de scroll pausan el auto-scroll', async () => {
+      const plain = mount(LyricsPane, {
+        props: { lyricsDocument: docOf('Verso uno\n\nVerso dos', 'plain', 'none'), positionSec: 0 },
+      })
+      const plainScroller = plain.get('[data-testid="lyrics-scroll"]')
+      expect(plainScroller.attributes('tabindex')).toBe('0')
+      expect(plainScroller.attributes('role')).toBe('region')
+      expect(plainScroller.attributes('aria-label')).toBe('Lyrics')
+
+      const { wrapper } = mountWithScrollSpy(false)
+      const syncedScroller = wrapper.get('[data-testid="lyrics-scroll"]')
+      expect(syncedScroller.attributes('tabindex')).toBe('0')
+      await syncedScroller.trigger('keydown', { key: 'ArrowDown' })
+      expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(true)
+    })
   })
   // #823: entre ticks de posición el relleno avanza por frame sin re-renderizar.
   describe('interpolación por frame (#823)', () => {

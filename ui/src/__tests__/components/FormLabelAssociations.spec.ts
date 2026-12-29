@@ -99,6 +99,89 @@ describe('shared settings form primitives', () => {
     expect(wrapper.find('input').attributes('id')).toBe('custom-host-input')
   })
 
+  it('BaseInput wires error, required, aria-invalid, combined aria-describedby, and persistent role="alert"', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+
+    const wrapper = mount(BaseInput, {
+      attachTo: host,
+      props: {
+        id: 'proxy-port',
+        label: 'Proxy port',
+        modelValue: '',
+        subtitle: 'Port number from 1 to 65535',
+        required: true,
+      },
+    })
+
+    const input = wrapper.find('input')
+    const liveRegion = wrapper.find('[aria-live="assertive"]')
+    expect(liveRegion.exists()).toBe(true)
+    expect(liveRegion.text()).toBe('')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(input.attributes('aria-required')).toBe('true')
+    expect(input.attributes('aria-invalid')).toBeUndefined()
+    expect(input.attributes('aria-describedby')).toBe('proxy-port-subtitle')
+
+    await wrapper.setProps({ error: 'Enter a port between 1 and 65535.' })
+    await nextTick()
+
+    expect(input.attributes('aria-invalid')).toBe('true')
+    expect(input.attributes('aria-describedby')).toBe('proxy-port-error proxy-port-subtitle')
+    const errorEl = wrapper.find('#proxy-port-error')
+    expect(errorEl.exists()).toBe(true)
+    expect(errorEl.attributes('role')).toBe('alert')
+    expect(errorEl.text()).toBe('Enter a port between 1 and 65535.')
+    expect(liveRegion.element.contains(errorEl.element)).toBe(true)
+
+    await expectNoLabelViolations(host)
+
+    wrapper.unmount()
+    host.remove()
+  })
+
+  it('BaseSelect wires error, required, aria-invalid, combined aria-describedby, and persistent role="alert"', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+
+    const wrapper = mount(BaseSelect, {
+      attachTo: host,
+      props: {
+        id: 'audio-codec',
+        label: 'Codec',
+        subtitle: 'Preferred output codec',
+        modelValue: '',
+        options: ['flac', 'mp3'],
+        required: true,
+      },
+    })
+
+    const select = wrapper.find('select')
+    const liveRegion = wrapper.find('[aria-live="assertive"]')
+    expect(liveRegion.exists()).toBe(true)
+    expect(liveRegion.text()).toBe('')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(select.attributes('aria-required')).toBe('true')
+    expect(select.attributes('aria-invalid')).toBeUndefined()
+    expect(select.attributes('aria-describedby')).toBe('audio-codec-subtitle')
+
+    await wrapper.setProps({ error: 'Select an audio codec.' })
+    await nextTick()
+
+    expect(select.attributes('aria-invalid')).toBe('true')
+    expect(select.attributes('aria-describedby')).toBe('audio-codec-error audio-codec-subtitle')
+    const errorEl = wrapper.find('#audio-codec-error')
+    expect(errorEl.exists()).toBe(true)
+    expect(errorEl.attributes('role')).toBe('alert')
+    expect(errorEl.text()).toBe('Select an audio codec.')
+    expect(liveRegion.element.contains(errorEl.element)).toBe(true)
+
+    await expectNoLabelViolations(host)
+
+    wrapper.unmount()
+    host.remove()
+  })
+
   it('BaseSelect wires label for/id, optional subtitle aria-describedby, unique IDs, and passes axe checks', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)

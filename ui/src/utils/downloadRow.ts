@@ -1,7 +1,7 @@
 /** Una fila de la cola, tal como la pintan la lista y el panel de Descargas. */
 import { formatDownloadSpeed, parseSqliteUtc } from '@/utils/statusTelemetry'
 import type { QueueItem } from '@/api/types'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { formatDownloadPhase } from '@/utils/downloadPhase'
 import { deliveredSpec, formatQualityLabel } from '@/utils/downloadQuality'
 import { describeFailure, type FailureAction, type FailureInfo } from '@/utils/downloadFailure'

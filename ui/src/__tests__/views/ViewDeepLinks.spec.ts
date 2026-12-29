@@ -259,13 +259,13 @@ describe('Standardized view deep links (useRouteQuery)', () => {
       await wrapper.find('[data-testid="settings-group-core"]').trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-testid="settings-group-core"]').attributes('aria-selected')).toBe('true')
-      expect(wrapper.findAll('aside nav button').some(b => b.text().includes('Audio Quality'))).toBe(false)
+      expect(wrapper.findAll('nav[aria-label="Settings categories"] button').some(b => b.text().includes('Audio Quality'))).toBe(false)
 
       // Same-view deep link to ?tab=quality activates Audio Quality and aligns activeGroup to media.
       await router.push('/settings?tab=quality')
       await flushPromises()
       expect(wrapper.find('[data-testid="settings-group-media"]').attributes('aria-selected')).toBe('true')
-      const activeQualityBtn = wrapper.find('aside nav button[aria-current="page"]')
+      const activeQualityBtn = wrapper.find('nav[aria-label="Settings categories"] button[aria-current="page"]')
       expect(activeQualityBtn.exists()).toBe(true)
       expect(activeQualityBtn.text().endsWith('Audio Quality')).toBe(true)
 
@@ -279,13 +279,13 @@ describe('Standardized view deep links (useRouteQuery)', () => {
       await router.push('/settings?category=sync')
       await flushPromises()
       expect(wrapper.find('[data-testid="settings-group-sync"]').attributes('aria-selected')).toBe('true')
-      expect(wrapper.find('aside nav button[aria-current="page"]').text().endsWith('Sync & Scheduling')).toBe(true)
+      expect(wrapper.find('nav[aria-label="Settings categories"] button[aria-current="page"]').text().endsWith('Sync & Scheduling')).toBe(true)
 
       // Unknown tab is ignored and preserves current state.
       await router.push('/settings?tab=unknown-tab')
       await flushPromises()
       expect(wrapper.find('[data-testid="settings-group-sync"]').attributes('aria-selected')).toBe('true')
-      expect(wrapper.find('aside nav button[aria-current="page"]').text().endsWith('Sync & Scheduling')).toBe(true)
+      expect(wrapper.find('nav[aria-label="Settings categories"] button[aria-current="page"]').text().endsWith('Sync & Scheduling')).toBe(true)
 
       wrapper.unmount()
     })

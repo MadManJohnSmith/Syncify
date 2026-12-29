@@ -180,4 +180,12 @@ describe('SettingsGeneral.vue & PathSelector Integration', () => {
     errorSpy.mockRestore()
     wrapper.unmount()
   })
+
+  it('does not render the destructive Reset Database action in General', async () => {
+    const wrapper = mount(SettingsGeneral)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="reset-database"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

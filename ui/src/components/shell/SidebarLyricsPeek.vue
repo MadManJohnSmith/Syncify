@@ -23,11 +23,33 @@
             @seek="onSeek"
           />
           <p
+            v-else-if="searching"
+            class="m-auto text-xs text-ink-3 text-center"
+            role="status"
+            data-testid="peek-lyrics-searching"
+          >Searching for lyrics…</p>
+          <div
+            v-else-if="error"
+            class="m-auto flex flex-col items-center gap-2 px-2 text-center"
+            role="alert"
+            data-testid="peek-lyrics-error"
+          >
+            <p class="text-xs text-error leading-snug break-words" data-testid="peek-lyrics-error-detail">
+              Couldn't load lyrics: {{ error }}
+            </p>
+            <button
+              type="button"
+              class="btn btn--secondary btn--compact text-xs"
+              data-testid="peek-lyrics-retry"
+              @click="retryLyrics"
+            >Retry</button>
+          </div>
+          <p
             v-else
             class="m-auto text-xs text-ink-3 text-center"
             role="status"
-            :data-testid="searching ? 'peek-lyrics-searching' : 'peek-lyrics-empty'"
-          >{{ searching ? 'Searching for lyrics…' : 'No lyrics for this track' }}</p>
+            data-testid="peek-lyrics-empty"
+          >No lyrics for this track</p>
         </div>
       </div>
     </div>
@@ -37,6 +59,7 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
 import LyricsPane from '../player/LyricsPane.vue'
+import { ensureLyrics } from '../../composables/useNowPlayingExtras'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
 import { useTrackLyrics } from '../../composables/useTrackLyrics'
 
@@ -53,7 +76,11 @@ const positionSec = computed(() => player.positionSec?.value ?? 0)
 const playing = computed(() => player.isPlaying?.value ?? false)
 const playbackRate = computed(() => player.playbackRate?.value ?? 1)
 
-const { lyricsDocument, searching } = useTrackLyrics(toRef(props, 'track'), computed(() => props.open || props.prefetch === true))
+const { lyricsDocument, searching, error } = useTrackLyrics(toRef(props, 'track'), computed(() => props.open || props.prefetch === true))
+
+function retryLyrics() {
+  if (props.track) void ensureLyrics(props.track, true)
+}
 
 const hasLyrics = computed(() => lyricsDocument.value.quality !== 'none')
 // PL-34: la tarjeta abierta siempre dice algo, también sin letra o buscándola.

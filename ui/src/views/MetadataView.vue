@@ -318,7 +318,7 @@
                   <span class="material-symbols-outlined text-[20px]">database</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">MusicBrainz Lookup</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">MusicBrainz Lookup</SectionHeading>
                   <p class="text-xs text-ink-2 mt-1">Fetch canonical metadata using ISRC</p>
                   <p class="text-xs text-ok mt-1">Available for {{ tracksWithIsrcNoMb }} tracks with ISRC</p>
                 </div>
@@ -349,7 +349,7 @@
                   <span class="material-symbols-outlined text-[20px]">fingerprint</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">AcoustID Fingerprint</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">AcoustID Fingerprint</SectionHeading>
                   <p class="text-xs text-ink-2 mt-1">Identify tracks using audio fingerprint · up to 25 per run</p>
                   <p :class="['text-xs mt-1', unidentifiedWithFiles > 0 ? 'text-warn' : 'text-ok']">
                     {{ unidentifiedWithFiles }} track(s) without MBID with a local file
@@ -373,7 +373,7 @@
                   <span class="material-symbols-outlined text-[20px]">sell</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">Last.fm Tags</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">Last.fm Tags</SectionHeading>
                   <p class="text-xs text-ink-2 mt-1">Fetch community genre tags for the whole library</p>
                   <p class="text-xs mt-1" :class="tracksWithoutGenre > 0 ? 'text-warn' : 'text-ok'">
                     {{ tracksWithoutGenre }} track(s) without genre · only fills empty ones
@@ -397,7 +397,7 @@
                     v-model="lastfmKeyInput"
                     type="password"
                     :placeholder="lastfmKeyStatus?.configured ? `Configured (${lastfmKeyStatus.masked})` : 'Paste your API key…'"
-                    class="flex-1 min-w-0 px-2 py-2 text-xs bg-surface border border-line-control rounded-lg focus:outline-none focus:ring-1 focus:ring-accent"
+                    class="flex-1 min-w-0 px-2 py-2 text-xs bg-surface border border-line-control rounded-lg focus-visible:focus-ring"
                     autocomplete="off"
                   >
                   <button
@@ -424,7 +424,7 @@
                   <span class="material-symbols-outlined text-[20px]">image</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-ink text-sm">Album Art Search</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">Album Art Search</SectionHeading>
                   <p class="text-xs text-ink-2 mt-0.5">Cover Art Archive via ISRC → release-group · whole library, up to 100 albums per run</p>
                   <p :class="['text-xs mt-1', tracksWithoutArt > 0 ? 'text-error' : 'text-ok']">
                     {{ tracksWithoutArt }} track(s) without album art
@@ -448,7 +448,7 @@
                   <span class="material-symbols-outlined text-[20px]">build</span>
                 </div>
                 <div class="flex-1">
-                  <h5 class="font-medium text-ink text-sm">Fix Common Issues</h5>
+                  <SectionHeading class="font-medium text-ink text-sm">Fix Common Issues</SectionHeading>
                   <p class="text-xs text-ink-2 mt-0.5">
                     Auto-correct over {{ fixTargets.length }} track(s) ({{ selectedTracks.length > 0 ? 'selection' : 'filtered list' }})
                   </p>
@@ -486,7 +486,7 @@
         <div class="h-20 w-20 rounded-full bg-elevated flex items-center justify-center mb-4">
           <span class="material-symbols-outlined text-5xl text-ink-2">edit_note</span>
         </div>
-        <h3 class="text-xl font-semibold text-ink mb-2">Select a Track</h3>
+        <SectionHeading class="text-xl font-semibold text-ink mb-2">Select a Track</SectionHeading>
         <p class="text-ink-2 max-w-md">Choose a track from the list to view and edit its metadata</p>
       </div>
 
@@ -500,7 +500,7 @@
                 <span class="material-symbols-outlined text-accent text-2xl">library_music</span>
               </div>
               <div>
-                <h3 class="text-lg font-semibold text-ink">Editing {{ selectedTracks.length }} tracks</h3>
+                <SectionHeading class="text-lg font-semibold text-ink">Editing {{ selectedTracks.length }} tracks</SectionHeading>
                 <p class="text-sm text-ink-2">Changes will apply to all selected tracks</p>
               </div>
             </div>
@@ -509,30 +509,30 @@
           <!-- Batch Fields -->
           <div class="editor-form space-y-6">
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">album</span>
                 Common Fields
-              </h4>
+              </SectionHeading>
               <div class="space-y-4">
                 <div class="flex items-start gap-3">
                   <input type="checkbox" v-model="batchFields.album" aria-label="Apply Album to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
                   <div class="flex-1">
                     <label :for="`${formId}-batch-album`" class="block text-xs text-ink-2 mb-1">Album</label>
-                    <input :id="`${formId}-batch-album`" v-model="batchEditForm.album" type="text" placeholder="Album name..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-batch-album`" v-model="batchEditForm.album" type="text" placeholder="Album name..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                   </div>
                 </div>
                 <div class="flex items-start gap-3">
                   <input type="checkbox" v-model="batchFields.year" aria-label="Apply Year to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
                   <div class="flex-1">
                     <label :for="`${formId}-batch-year`" class="block text-xs text-ink-2 mb-1">Year</label>
-                    <input :id="`${formId}-batch-year`" v-model="batchEditForm.year" type="number" placeholder="2024" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-batch-year`" v-model="batchEditForm.year" type="number" placeholder="2024" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                   </div>
                 </div>
                 <div class="flex items-start gap-3">
                   <input type="checkbox" v-model="batchFields.genre" aria-label="Apply Genre to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
                   <div class="flex-1">
                     <label :for="`${formId}-batch-genre`" class="block text-xs text-ink-2 mb-1">Genre</label>
-                    <input :id="`${formId}-batch-genre`" v-model="batchEditForm.genre" type="text" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-batch-genre`" v-model="batchEditForm.genre" type="text" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                   </div>
                 </div>
               </div>
@@ -599,40 +599,40 @@
 
             <!-- Basic Info -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">info</span>
                 Basic Info
-              </h4>
+              </SectionHeading>
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-title`" class="block text-xs text-ink-2 mb-1">Title</label>
-                  <input :id="`${formId}-title`" type="text" v-model="editForm.title" data-testid="edit-title" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-title`" type="text" v-model="editForm.title" data-testid="edit-title" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                   <p v-if="currentTrack && currentTrack.title !== currentTrack.canonicalTitle" class="mt-1 text-label-sm text-ink-2 break-words">Shown in lists as “{{ currentTrack.title }}”</p>
                 </div>
                 <div>
                   <label :for="`${formId}-artist`" class="block text-xs text-ink-2 mb-1">Artist</label>
-                  <input :id="`${formId}-artist`" type="text" v-model="editForm.artist" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-artist`" type="text" v-model="editForm.artist" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-album`" class="block text-xs text-ink-2 mb-1">Album</label>
-                  <input :id="`${formId}-album`" type="text" v-model="editForm.album" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-album`" type="text" v-model="editForm.album" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-album-artist`" class="block text-xs text-ink-2 mb-1">Album Artist</label>
-                  <input :id="`${formId}-album-artist`" type="text" v-model="editForm.albumArtist" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-album-artist`" type="text" v-model="editForm.albumArtist" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-year`" class="block text-xs text-ink-2 mb-1">Year</label>
-                  <input :id="`${formId}-year`" type="number" v-model="editForm.year" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-year`" type="number" v-model="editForm.year" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div class="flex gap-2">
                   <div class="flex-1">
                     <label :for="`${formId}-track-number`" class="block text-xs text-ink-2 mb-1">Track #</label>
-                    <input :id="`${formId}-track-number`" type="text" v-model="editForm.trackNumber" placeholder="3 / 12" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-track-number`" type="text" v-model="editForm.trackNumber" placeholder="3 / 12" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                   </div>
                   <div class="flex-1">
                     <label :for="`${formId}-disc-number`" class="block text-xs text-ink-2 mb-1">Disc #</label>
-                    <input :id="`${formId}-disc-number`" type="text" v-model="editForm.discNumber" placeholder="1 / 1" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-disc-number`" type="text" v-model="editForm.discNumber" placeholder="1 / 1" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                   </div>
                 </div>
               </div>
@@ -640,30 +640,30 @@
 
             <!-- Details -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">tune</span>
                 Details
-              </h4>
+              </SectionHeading>
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-genre`" class="block text-xs text-ink-2 mb-1">Genre</label>
-                  <input :id="`${formId}-genre`" type="text" v-model="editForm.genre" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-genre`" type="text" v-model="editForm.genre" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-subgenre`" class="block text-xs text-ink-2 mb-1">Subgenre</label>
-                  <input :id="`${formId}-subgenre`" type="text" v-model="editForm.subgenre" placeholder="Alternative, Indie..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-subgenre`" type="text" v-model="editForm.subgenre" placeholder="Alternative, Indie..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-composer`" class="block text-xs text-ink-2 mb-1">Composer</label>
-                  <input :id="`${formId}-composer`" type="text" v-model="editForm.composer" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-composer`" type="text" v-model="editForm.composer" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-label`" class="block text-xs text-ink-2 mb-1">Label</label>
-                  <input :id="`${formId}-label`" type="text" v-model="editForm.label" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-label`" type="text" v-model="editForm.label" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-release-type`" class="block text-xs text-ink-2 mb-1">Release Type</label>
-                  <select :id="`${formId}-release-type`" v-model="editForm.releaseType" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <select :id="`${formId}-release-type`" v-model="editForm.releaseType" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                     <option value="album">Album</option>
                     <option value="single">Single</option>
                     <option value="ep">EP</option>
@@ -682,18 +682,18 @@
 
             <!-- Audio Analysis -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">equalizer</span>
                 Audio Analysis
-              </h4>
+              </SectionHeading>
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-bpm`" class="block text-xs text-ink-2 mb-1">BPM</label>
-                  <input :id="`${formId}-bpm`" type="number" v-model="editForm.bpm" placeholder="—" step="0.1" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-bpm`" type="number" v-model="editForm.bpm" placeholder="—" step="0.1" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                 </div>
                 <div>
                   <label :for="`${formId}-musical-key`" class="block text-xs text-ink-2 mb-1">Musical Key</label>
-                  <select :id="`${formId}-musical-key`" v-model="editForm.musicalKey" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <select :id="`${formId}-musical-key`" v-model="editForm.musicalKey" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus-visible:focus-ring">
                     <option value="">Unknown</option>
                     <option value="C">C Major</option>
                     <option value="Cm">C Minor</option>
@@ -749,10 +749,10 @@
 
             <!-- Identifiers -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">fingerprint</span>
                 Identifiers
-              </h4>
+              </SectionHeading>
               <div class="space-y-4">
                 <div class="flex gap-2">
                   <div class="flex-1">
@@ -766,19 +766,19 @@
                 <div class="grid grid-cols-2 gap-4">
                   <div>
                     <label :for="`${formId}-mb-track-id`" class="block text-xs text-ink-2 mb-1">MusicBrainz Track ID</label>
-                    <input :id="`${formId}-mb-track-id`" type="text" v-model="editForm.mbTrackId" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-mb-track-id`" type="text" v-model="editForm.mbTrackId" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus-visible:focus-ring">
                   </div>
                   <div>
                     <label :for="`${formId}-mb-release-id`" class="block text-xs text-ink-2 mb-1">MusicBrainz Release ID</label>
-                    <input :id="`${formId}-mb-release-id`" type="text" v-model="editForm.mbReleaseId" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-mb-release-id`" type="text" v-model="editForm.mbReleaseId" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus-visible:focus-ring">
                   </div>
                   <div>
                     <label :for="`${formId}-upc`" class="block text-xs text-ink-2 mb-1">UPC (Album Barcode)</label>
-                    <input :id="`${formId}-upc`" type="text" v-model="editForm.upc" placeholder="000000000000" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-upc`" type="text" v-model="editForm.upc" placeholder="000000000000" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus-visible:focus-ring">
                   </div>
                   <div>
                     <label :for="`${formId}-copyright`" class="block text-xs text-ink-2 mb-1">Copyright</label>
-                    <input :id="`${formId}-copyright`" type="text" v-model="editForm.copyright" placeholder="© 2024 Label Name" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-copyright`" type="text" v-model="editForm.copyright" placeholder="© 2024 Label Name" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink text-xs focus-visible:focus-ring">
                   </div>
                 </div>
               </div>
@@ -787,10 +787,10 @@
             <!-- Provider Provenance & Availability -->
             <div class="form-section">
               <div class="flex items-center justify-between mb-3">
-                <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                <SectionHeading :level="3" class="text-sm font-semibold text-ink flex items-center gap-2">
                   <span class="material-symbols-outlined text-[18px] text-ink-3">hub</span>
                   Provider Provenance &amp; Availability
-                </h4>
+                </SectionHeading>
               </div>
 
               <div class="fluid-card-pad bg-elevated rounded-xl space-y-4">
@@ -850,10 +850,10 @@
 
             <!-- Audio Info (Read-only) -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">graphic_eq</span>
                 Audio Info
-              </h4>
+              </SectionHeading>
               <div class="fluid-card-pad bg-elevated rounded-xl">
                 <div class="grid grid-cols-3 gap-4">
                   <div>
@@ -903,10 +903,10 @@
           <!-- S191: File Tag Editor (FLAC facets written by the container) -->
           <div class="form-section mt-8 fluid-card-pad border border-line rounded-xl">
             <div class="flex items-center justify-between mb-3">
-              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+              <SectionHeading :level="3" class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">sell</span>
                 File Tags
-              </h4>
+              </SectionHeading>
               <button @click="readTrackFileTags" :disabled="isReadingFileTags || !currentTrack?.filePath" :title="currentTrack?.filePath ? undefined : NEEDS_FILE" data-testid="read-file-tags" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
                 <span v-if="isReadingFileTags" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 <span v-else class="material-symbols-outlined text-[14px]">visibility</span>
@@ -949,15 +949,15 @@
               <div class="grid grid-cols-2 gap-x-4 gap-y-3 mb-4">
                 <label v-for="field in editableTagFields" :key="field.key" class="text-xs">
                   <span class="text-ink-2 block mb-1">{{ field.label }}</span>
-                  <input v-model="editableFileTags[field.key]" type="text" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
+                  <input v-model="editableFileTags[field.key]" type="text" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus-visible:focus-ring" />
                 </label>
                 <label class="text-xs">
                   <span class="text-ink-2 block mb-1">Track #</span>
-                  <input v-model="editableFileTags.track_number" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
+                  <input v-model="editableFileTags.track_number" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus-visible:focus-ring" />
                 </label>
                 <label class="text-xs">
                   <span class="text-ink-2 block mb-1">BPM</span>
-                  <input v-model="editableFileTags.bpm" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
+                  <input v-model="editableFileTags.bpm" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus-visible:focus-ring" />
                 </label>
               </div>
               <button v-if="isFlacPath(fileTagsSnapshot.file_path)" @click="writeTrackFileTags" :disabled="isWritingFileTags || !currentTrack" data-testid="write-file-tags" class="mb-4 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
@@ -1103,7 +1103,7 @@
             </div>
           </div>
           <div>
-            <h4 class="text-xl font-semibold text-ink">Overall Quality</h4>
+            <SectionHeading class="text-xl font-semibold text-ink">Overall Quality</SectionHeading>
             <p class="text-ink-2 mt-1">{{ qualityReportData.averageScore >= 80 ? 'Your library metadata is in great shape!' : qualityReportData.averageScore >= 60 ? 'Your library has some metadata gaps that can be improved' : 'Your library needs metadata attention' }}</p>
             <div class="flex items-center gap-4 mt-3">
               <span class="flex items-center gap-1 text-sm text-ok"><span class="w-2 h-2 rounded-full bg-ok"></span> {{ qualityReportData.complete }} complete</span>
@@ -1115,7 +1115,7 @@
 
         <!-- Issues Breakdown -->
         <div class="mb-8">
-          <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
+          <SectionHeading class="font-semibold text-ink mb-3">Issues Found</SectionHeading>
           <div class="space-y-2">
             <button @click="setQualityFilter('no-art')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-highest transition-colors">
               <div class="flex items-center gap-3">
@@ -1157,7 +1157,7 @@
 
         <!-- Recommendations -->
         <div class="mb-6">
-          <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
+          <SectionHeading class="font-semibold text-ink mb-3">Recommendations</SectionHeading>
           <div class="space-y-3">
             <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
               <span class="material-symbols-outlined text-info">database</span>
@@ -1214,41 +1214,43 @@
         </div>
 
         <!-- Diff table -->
-        <table v-else-if="comparisonRows.length > 0" class="w-full text-sm">
-          <thead class="bg-elevated sticky top-0">
-            <tr>
-              <th class="px-4 py-3 text-left font-medium text-ink-2">Field</th>
-              <th class="px-4 py-3 text-left font-medium text-ink-2">Database (editable)</th>
-              <th class="px-4 py-3 text-left font-medium text-ink-2">File Tags ({{ comparisonFileTags?.file_format?.toUpperCase() || 'file' }})</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-line">
-            <tr
-              v-for="row in comparisonRows"
-              :key="row.field"
-              :class="['hover:bg-elevated cursor-pointer', row.differs ? 'bg-warn/5' : '']"
-              @click="adoptComparisonValue(row)"
+        <DataTable
+          v-else-if="comparisonRows.length > 0"
+          class="text-sm"
+          caption="Database and file tag comparison"
+          :columns="comparisonColumns"
+          :rows="comparisonRows"
+          :row-key="(row) => row.field"
+          sticky-header
+          thead-class="bg-elevated"
+          header-cell-class="px-4 py-3 font-medium text-ink-2"
+          tbody-class="divide-y divide-line"
+          :row-class="(row) => ['hover:bg-elevated cursor-pointer', row.differs ? 'bg-warn/5' : '']"
+          :row-attrs="(row) => ({ 'data-testid': 'comparison-diff-row', 'data-diff-field': row.field, 'data-differs': row.differs })"
+          @row-click="(row) => adoptComparisonValue(row)"
+        >
+          <template #cell-field="{ row }">
+            <button
+              type="button"
+              class="w-full text-left font-medium text-ink hover:text-accent-ink appearance-none bg-transparent border-0 p-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded"
+              :aria-label="`Adopt file value for ${row.field}`"
+              @click.stop="adoptComparisonValue(row)"
             >
-              <td class="px-4 py-3 font-medium text-ink">
-                <button
-                  type="button"
-                  class="w-full text-left font-medium text-ink hover:text-accent-ink appearance-none bg-transparent border-0 p-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded"
-                  :aria-label="`Adopt file value for ${row.field}`"
-                  @click.stop="adoptComparisonValue(row)"
-                >
-                  {{ row.field }}
-                </button>
-              </td>
-              <td :class="['px-4 py-3', row.differs ? 'text-ink font-medium' : 'text-ink-2']">
-                {{ row.dbDisplay || '—' }}
-                <AppBadge v-if="row.adoptedFromFile" tone="accent" class="ml-2">from file</AppBadge>
-              </td>
-              <td :class="['px-4 py-3', row.differs ? 'text-warn font-medium' : 'text-ink-2']">
-                {{ row.fileDisplay || '—' }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              {{ row.field }}
+            </button>
+          </template>
+          <template #cell-db="{ row }">
+            {{ row.dbDisplay || '—' }}
+            <AppBadge v-if="row.adoptedFromFile" tone="accent" class="ml-2">from file</AppBadge>
+          </template>
+          <template #cell-file="{ row }">
+            {{ row.fileDisplay || '—' }}
+          </template>
+          <template #cell-differs="{ row }">
+            <AppBadge v-if="row.differs" tone="warn" :icon="ICONS.status.warning">Differs</AppBadge>
+            <AppBadge v-else tone="neutral" :icon="ICONS.status.check">Same</AppBadge>
+          </template>
+        </DataTable>
 
         <p v-else class="py-12 text-center text-sm text-ink-2 italic">
           Select a track to compare its sources.
@@ -1256,7 +1258,7 @@
       </div>
       <template #footer>
         <div class="flex w-full flex-wrap items-center justify-between gap-2">
-          <p class="text-xs text-ink-2">Click a row to adopt the file value in the form · highlighted rows differ</p>
+          <p class="text-xs text-ink-2">Click a row to adopt the file value in the form · see the Differs column for mismatches</p>
           <button type="button" class="btn btn--primary shrink-0" @click="showComparison = false; notifyComparisonHint()">
             Done
           </button>
@@ -1520,6 +1522,7 @@
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import { getServiceBadgeClass } from '@/utils/serviceMetadata'
 import { formatTrackDuration } from '@/utils/playerTrack'
 import { formatBytes } from '@/utils/downloadRow'
 import { nextFormId } from '@/utils/formId'
@@ -1528,6 +1531,7 @@ const formId = nextFormId('metadata-view')
 import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes'
 import { useCopy } from '@/composables/useCopy'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import AppBadge from '@/components/ui/AppBadge.vue'
@@ -1540,6 +1544,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
@@ -3065,17 +3070,6 @@ watch(currentTrack, async (track) => {
   if (currentTrack.value?.id === track.id) trackSources.value = sources
 })
 
-function getServiceBadgeClass(serviceName: string): string {
-  const s = (serviceName || '').toLowerCase()
-  if (s === 'qobuz') return 'bg-provider-qobuz/15 text-provider-qobuz'
-  if (s === 'tidal') return 'bg-provider-tidal/15 text-provider-tidal'
-  if (s === 'spotify') return 'bg-provider-spotify/15 text-provider-spotify'
-  if (s === 'deezer') return 'bg-provider-deezer/15 text-provider-deezer'
-  if (s === 'apple' || s === 'apple_music') return 'bg-provider-apple/15 text-provider-apple'
-  if (s === 'soundcloud') return 'bg-provider-soundcloud/15 text-provider-soundcloud'
-  return 'bg-elevated text-ink-2'
-}
-
 function getAvailabilityBadgeClass(status: string): string {
   switch (status) {
     case 'available':
@@ -3830,6 +3824,29 @@ function firstTag(key: string): string {
   }
   return ''
 }
+
+const comparisonColumns = computed<DataTableColumn<ComparisonRow>[]>(() => [
+  { key: 'field', label: 'Field', align: 'left', cellClass: 'px-4 py-3 font-medium text-ink' },
+  {
+    key: 'db',
+    label: 'Database (editable)',
+    align: 'left',
+    cellClass: (row) => (row.differs ? 'px-4 py-3 text-ink font-medium' : 'px-4 py-3 text-ink-2'),
+  },
+  {
+    key: 'file',
+    label: `File Tags (${comparisonFileTags.value?.file_format?.toUpperCase() || 'file'})`,
+    align: 'left',
+    cellClass: (row) => (row.differs ? 'px-4 py-3 text-warn font-medium' : 'px-4 py-3 text-ink-2'),
+  },
+  {
+    key: 'differs',
+    label: 'Differs',
+    align: 'left',
+    cellClass: 'px-4 py-3 whitespace-nowrap',
+    cellTestid: 'comparison-diff-cell',
+  },
+])
 
 const comparisonRows = computed<ComparisonRow[]>(() => {
   if (!comparisonFileTags.value || !currentTrack.value) return []

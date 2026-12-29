@@ -122,6 +122,37 @@
           </button>
         </div>
       </div>
+      <div
+        v-if="!collapsed && hasPlaybackError"
+        class="mt-2 rounded-lg border border-error/30 bg-error/10 px-2 py-2 flex flex-col gap-2"
+        role="alert"
+        data-testid="sidebar-player-error"
+      >
+        <div class="flex items-start gap-2 min-w-0">
+          <span
+            class="material-symbols-outlined text-[16px] text-error shrink-0"
+            aria-hidden="true"
+          >{{ statusView.icon }}</span>
+          <p
+            class="text-xs text-ink leading-snug break-words min-w-0"
+            data-testid="sidebar-player-error-detail"
+          >{{ playbackStatusDetail || statusView.label }}</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="btn btn--secondary btn--compact text-xs flex-1"
+            data-testid="sidebar-player-retry"
+            @click="retryCurrent"
+          >Retry</button>
+          <button
+            type="button"
+            class="btn btn--ghost btn--compact text-xs flex-1"
+            data-testid="sidebar-player-skip"
+            @click="next"
+          >Skip</button>
+        </div>
+      </div>
     </div>
     <!-- #49: el menú contextual central también en el mini reproductor -->
     <ContextMenu
@@ -176,13 +207,18 @@ const fullscreenOpen = computed(() => player.isFullscreenOpen?.value === true)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
 const toggle = () => player.toggle?.()
+const retryCurrent = () => (player.retryCurrent ? player.retryCurrent() : player.toggle?.())
 const next = () => player.next?.()
 const previous = () => player.previous?.()
 const seek = (sec: number) => player.seek?.(sec)
 
 const playbackStatus = computed<PlaybackStatus>(() => player.playbackStatus?.value ?? 'idle')
+const playbackStatusDetail = computed<string | null>(() => player.playbackStatusDetail?.value ?? null)
+const hasPlaybackError = computed(() =>
+  playbackStatus.value === 'error' || playbackStatus.value === 'unavailable',
+)
 const statusView = computed(() =>
-  describePlaybackStatus(playbackStatus.value, player.playbackStatusDetail?.value ?? null),
+  describePlaybackStatus(playbackStatus.value, playbackStatusDetail.value),
 )
 
 // Letras: las abre y las cierra el botón (o Esc); se quedan abiertas aunque

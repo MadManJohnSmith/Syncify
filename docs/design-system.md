@@ -87,7 +87,7 @@ servicio. Se definen igual que los estándar (bloque `[data-theme]` en
 | `--shadow-card` / `--shadow-pop` | `box-shadow: var(--shadow-card)` | Elevaciones |
 
 `MAX_LEGACY_VIEWS` ya llegó a `0`, `CURRENT_SCREENS` cubre todo
-`ui/src/components/**/*.vue` y todas las vistas no-prototipo de `ui/src/views/`,
+`ui/src/components/**/*.vue` y todas las vistas de `ui/src/views/`,
 y los alias legacy (`bg-primary`, `bg-surface-dark`, `bg-background-dark`,
 `border-border-dark`, `text-text-secondary`, `text-success`…) junto con
 `@custom-variant dark` fueron eliminados de `ui/src/styles/main.css`. Solo se
@@ -101,7 +101,7 @@ de calidad de audio (`ui/src/utils/serviceBadges.ts`).
 2. Se mueve la ruta en `ui/eslint-local/screen-registry.js` desde `LEGACY_VIEWS`
    a `CURRENT_SCREENS` y se reduce `MAX_LEGACY_VIEWS` en el mismo PR.
 3. `ui/src/__tests__/styles/designTokens.spec.ts` exige que toda vista de
-   `ui/src/views/` (excepto `__prototype__/`) pertenezca exactamente a uno de
+   `ui/src/views/` pertenezca exactamente a uno de
    los dos conjuntos y que `LEGACY_VIEWS.length === MAX_LEGACY_VIEWS`.
 
 ## Cómo añadir un tema nuevo

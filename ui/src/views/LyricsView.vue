@@ -42,18 +42,18 @@
       <button
         @click="scanDiskForLyrics"
         :disabled="isHarvestingLyrics"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
       >
         <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
         {{ isHarvestingLyrics ? `Scanning ${sweepLabel('lyrics')}` : 'Scan disk' }}
       </button>
-      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
+      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
       <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
       <button
         @click="openKaraokeDialog"
         :disabled="isKaraokeRunning"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
       >
         <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
@@ -63,24 +63,24 @@
       <button
         @click="materializeLrcSidecars"
         :disabled="isMaterializingSidecars"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
         {{ isMaterializingSidecars ? `Sidecars ${sweepLabel('lrc_sidecars')}` : 'Sidecars .lrc' }}
       </button>
-      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
+      <button v-if="isMaterializingSidecars" type="button" data-testid="sweep-cancel-lrc_sidecars" class="whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('lrc_sidecars')">Cancel</button>
       <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
       <button
         @click="materializeCoverSidecars"
         :disabled="isMaterializingCovers"
-        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line-control hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
         {{ isMaterializingCovers ? `Covers ${sweepLabel('covers')}` : 'Cover sidecars' }}
       </button>
-      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
+      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line-control text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
     </div>
     </div>
     <div class="lyrics-split flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line" :data-has-selection="selectedTrackId ? 'true' : 'false'">
@@ -283,7 +283,7 @@
         <div class="h-20 w-20 rounded-full bg-elevated flex items-center justify-center mb-4">
           <span class="material-symbols-outlined text-5xl text-ink-2">lyrics</span>
         </div>
-        <h3 class="text-xl font-semibold text-ink mb-2">Select a Track</h3>
+        <SectionHeading class="text-xl font-semibold text-ink mb-2">Select a Track</SectionHeading>
         <p class="text-ink-2 max-w-md">Choose a track from the list to view and edit its lyrics</p>
       </div>
       
@@ -508,7 +508,7 @@
                   type="text"
                   :aria-label="`Line ${idx + 1} timestamp`"
                   placeholder="00:00.00"
-                  class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+                  class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus-visible:focus-ring"
                 />
                 <button
                   type="button"
@@ -540,7 +540,7 @@
                   type="text"
                   :aria-label="`Line ${idx + 1} lyrics text`"
                   placeholder="Verse text..."
-                  class="flex-1 px-3 py-1 bg-surface border border-line rounded text-sm text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+                  class="flex-1 px-3 py-1 bg-surface border border-line rounded text-sm text-ink focus-visible:focus-ring"
                 />
                 <button
                   type="button"
@@ -579,7 +579,7 @@
               v-model="editableLyrics"
               aria-label="Lyrics text"
               @input="onTextareaInput"
-              class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus:outline-none focus:ring-2 focus:ring-accent/50"
+              class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus-visible:focus-ring"
               placeholder="Enter lyrics here... (use [mm:ss.xx] for synced lyrics — Ctrl+S saves)"
             ></textarea>
           </div>
@@ -647,11 +647,11 @@
           </div>
           
           <!-- Unsynced Lyrics Display -->
-          <div v-else class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
+          <ScrollRegion v-else label="Unsynced lyrics" class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
             <div class="max-w-2xl mx-auto">
               <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" dir="auto" class="text-lg text-ink-2 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
             </div>
-          </div>
+          </ScrollRegion>
           
           <!-- Playback Controls (for synced lyrics) -->
           <div v-if="currentTrack?.lyricsStatus === 'synced'" class="shrink-0 px-6 py-4 border-t border-line bg-elevated">
@@ -660,13 +660,25 @@
                 <span class="material-symbols-outlined text-[20px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
               </button>
               <div class="flex-1">
-                <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-accent cursor-pointer">
+                <SeekBar
+                  :value="playbackPosition"
+                  :max="effectiveDurationSec"
+                  label="Playback position"
+                  @seek="seekSelected"
+                />
               </div>
               <span class="text-sm font-mono text-ink-2 w-28 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
-              <button @click="autoScroll = !autoScroll" :class="[
-                'p-2 rounded-lg transition-colors',
-                autoScroll ? 'bg-accent-soft text-accent' : 'hover:bg-highest text-ink-2'
-              ]" title="Auto-scroll">
+              <button
+                type="button"
+                @click="autoScroll = !autoScroll"
+                :class="[
+                  'p-2 rounded-lg transition-colors',
+                  autoScroll ? 'bg-accent-soft text-accent' : 'hover:bg-highest text-ink-2'
+                ]"
+                title="Auto-scroll"
+                aria-label="Auto-scroll"
+                :aria-pressed="autoScroll"
+              >
                 <span class="material-symbols-outlined text-[18px]">sync</span>
               </button>
             </div>
@@ -832,7 +844,7 @@
 
           <!-- Sync Level Breakdown -->
           <div class="mb-6" v-if="reportData.withLyrics > 0">
-            <h5 class="font-semibold text-ink mb-3">Sync Level Breakdown</h5>
+            <SectionHeading class="font-semibold text-ink mb-3">Sync Level Breakdown</SectionHeading>
             <div class="space-y-2">
               <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
                 <span class="text-sm text-ink">Syllable-level</span>
@@ -855,7 +867,7 @@
 
           <!-- Issues Found -->
           <div class="mb-6">
-            <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
+            <SectionHeading class="font-semibold text-ink mb-3">Issues Found</SectionHeading>
             <div class="space-y-2">
               <button @click="filterByIssue('invalid-ts')" :disabled="reportData.invalidTs === 0" class="w-full flex items-center justify-between p-3 bg-warn/5 border border-warn/20 rounded-lg hover:bg-warn/10 transition-colors disabled:opacity-40 disabled:cursor-default">
                 <span class="text-sm text-ink">Invalid or out-of-order timestamps (LRC)</span>
@@ -874,7 +886,7 @@
 
           <!-- Recommendations -->
           <div>
-            <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
+            <SectionHeading class="font-semibold text-ink mb-3">Recommendations</SectionHeading>
             <div class="space-y-3">
               <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
                 <span class="material-symbols-outlined text-info">download</span>
@@ -920,7 +932,7 @@
       <div>
         <!-- Provider List -->
         <div class="mb-6">
-          <h5 class="text-sm font-medium text-ink mb-3">Priority Order (first = highest priority)</h5>
+          <SectionHeading class="text-sm font-medium text-ink mb-3">Priority Order (first = highest priority)</SectionHeading>
           <div class="provider-list space-y-2">
             <div v-for="(provider, pi) in providers" :key="provider.provider_id" class="flex items-center gap-2 p-3 bg-elevated rounded-lg">
               <div class="flex flex-col gap-0.5">
@@ -956,7 +968,7 @@
 
         <!-- Preferences -->
         <div class="mb-6" v-if="providerForm">
-          <h5 class="text-sm font-medium text-ink mb-3">Preferences</h5>
+          <SectionHeading class="text-sm font-medium text-ink mb-3">Preferences</SectionHeading>
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label :for="`${formId}-preferred-language`" class="form-label">Preferred language</label>
@@ -1029,7 +1041,7 @@
           <!-- Header -->
           <div class="px-6 py-4 border-b border-line flex items-center justify-between bg-shell">
             <div class="flex items-center gap-4">
-              <h3 id="lyrics-sync-editor-title" class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
+              <SectionHeading id="lyrics-sync-editor-title" class="text-lg font-semibold text-ink">Advanced Sync Editor</SectionHeading>
               <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
@@ -1104,13 +1116,13 @@
                     :value="line.t !== null ? formatClock(line.t) : '—'"
                     :aria-label="`Timestamp for line ${index + 1}`"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
-                    class="relative z-10 w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="relative z-10 w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus-visible:focus-ring"
                   >
                   <input 
                     type="text" 
                     v-model="line.text"
                     :aria-label="`Lyric text for line ${index + 1}`"
-                    class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus-visible:focus-ring"
                   >
                   <button type="button" @click.stop="markLineAtPlayhead(index)" class="relative z-10 p-2 text-ink-2 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100" title="Mark at current position (Space)" :aria-label="`Mark line ${index + 1} at current position`">
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">play_arrow</span>
@@ -1119,7 +1131,7 @@
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
                   </button>
                 </div>
-                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
+                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line-control rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
                   <span class="material-symbols-outlined text-[18px]">add</span>
                   Add Line
                 </button>
@@ -1128,10 +1140,10 @@
             
             <!-- Tools Sidebar -->
             <div class="w-64 border-l border-line bg-shell p-4 overflow-y-auto custom-scrollbar">
-              <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
+              <SectionHeading :level="3" class="text-sm font-medium text-ink-2 mb-4">Tools</SectionHeading>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
-                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input v-model.number="shiftSeconds" type="number" step="0.1" aria-label="Shift timestamps in seconds" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus-visible:focus-ring">
                   <button @click="shiftAllTimestamps" class="flex-1 flex items-center gap-2 px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-sm font-medium transition-colors">
                     <span class="material-symbols-outlined text-[18px]">schedule</span>
                     Shift all
@@ -1151,7 +1163,7 @@
                 </button>
               </div>
               
-              <h5 class="text-sm font-medium text-ink-2 mt-6 mb-3">Keyboard Shortcuts</h5>
+              <SectionHeading :level="3" class="text-sm font-medium text-ink-2 mt-6 mb-3">Keyboard Shortcuts</SectionHeading>
               <div class="space-y-2 text-xs">
                 <div class="flex justify-between text-ink-2">
                   <span>Mark timestamp</span>
@@ -1187,11 +1199,16 @@
               <span class="material-symbols-outlined text-[24px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
             </button>
             <div class="flex-1">
-              <input type="range" aria-label="Playback position" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
+              <SeekBar
+                :value="playbackPosition"
+                :max="effectiveDurationSec"
+                label="Playback position"
+                @seek="seekSelected"
+              />
             </div>
             <span class="text-sm font-mono text-ink-2 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
             <div class="flex items-center gap-2">
-              <button v-for="r in [0.5, 1, 1.5]" :key="r" :class="['min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-2 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
+              <button v-for="r in [0.5, 1, 1.5]" :key="r" type="button" :aria-pressed="playbackRateValue === r" :class="['min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-2 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
             </div>
           </div>
         </div>
@@ -1368,6 +1385,7 @@ import { nextFormId } from '@/utils/formId'
 
 const formId = nextFormId('lyrics-view')
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { useDensity } from '@/composables/useDensity'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
@@ -1380,9 +1398,11 @@ import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import SeekBar from '@/components/ui/SeekBar.vue'
 import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
@@ -1786,12 +1806,6 @@ function extractTtmlText(xml: string): string {
 const effectiveDurationSec = computed(() => {
   if (player.durationSec.value > 0 && playerTrackId.value === selectedTrackId.value) return player.durationSec.value
   return (currentTrack.value?.duration_ms ?? 0) / 1000
-})
-
-const progressPercent = computed(() => {
-  const dur = effectiveDurationSec.value
-  if (dur <= 0) return 0
-  return Math.min(100, Math.max(0, (playbackPosition.value / dur) * 100))
 })
 
 const currentTimeLabel = computed(() => formatPlaybackClock(playbackPosition.value, { showHours: false }))
@@ -2456,7 +2470,7 @@ const tokenDocument = ref<TokenDocument | null>(null)
 const editorMode = ref<'visual' | 'text'>('visual')
 
 function parseTimestampSec(label: string): number {
-  const clean = label.replace(/[\[\]]/g, '').trim()
+  const clean = label.replace(/[[\]]/g, '').trim()
   const match = clean.match(/^(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?$/)
   if (!match) return 0
   const m = parseInt(match[1], 10)
@@ -2499,7 +2513,7 @@ function updateVisualLinesFromText() {
 function updateTextFromVisualLines() {
   if (visualLines.value.length === 0) return
   const body = visualLines.value.map(l => {
-    const cleanLabel = l.label.replace(/[\[\]]/g, '').trim()
+    const cleanLabel = l.label.replace(/[[\]]/g, '').trim()
     return `${l.blankBefore ? '\n' : ''}${cleanLabel ? `[${cleanLabel}] ` : ''}${l.text}`
   })
   editableLyrics.value = [...visualHeader, ...body].join('\n')

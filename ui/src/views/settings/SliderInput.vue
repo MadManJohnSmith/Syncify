@@ -28,6 +28,7 @@
       :id="sliderId"
       type="range"
       :aria-describedby="describedBy"
+      :aria-valuetext="ariaValueText"
       class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
       :min="min ?? 0"
       :max="max ?? 10"
@@ -42,6 +43,7 @@
 import { computed } from 'vue'
 import { nextTooltipId } from '@/components/settings/tooltipId'
 import { nextFormId } from '@/utils/formId'
+import { formatScaleValuetext } from '@/utils/sliderValuetext'
 
 const props = withDefaults(
   defineProps<{
@@ -53,6 +55,8 @@ const props = withDefaults(
     min?: number
     max?: number
     step?: number
+    unit?: string
+    formatValueText?: (value: number, min: number, max: number) => string
   }>(),
   {
     subtitle: '',
@@ -60,6 +64,8 @@ const props = withDefaults(
     min: 0,
     max: 10,
     step: 1,
+    unit: '',
+    formatValueText: undefined,
   }
 )
 defineEmits(['update:modelValue'])
@@ -73,5 +79,16 @@ const describedBy = computed(() => {
   if (props.tooltip) ids.push(tooltipId)
   if (props.subtitle) ids.push(subtitleId.value)
   return ids.length ? ids.join(' ') : undefined
+})
+const ariaValueText = computed(() => {
+  if (props.formatValueText) {
+    const custom = props.formatValueText(props.modelValue, props.min, props.max).trim()
+    if (custom) return custom
+  }
+  const trimmedUnit = props.unit.trim()
+  if (trimmedUnit) {
+    return trimmedUnit === '%' ? `${props.modelValue}%` : `${props.modelValue} ${trimmedUnit}`
+  }
+  return formatScaleValuetext(props.modelValue, props.max)
 })
 </script>
