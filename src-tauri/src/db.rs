@@ -3179,19 +3179,33 @@ mod pool_pragma_tests {
                 .fetch_one(&partial)
                 .await
                 .expect("max after upgrade");
-        assert_eq!(
-            Some(max_after_upgrade),
-            test_migrator().iter().map(|m| m.version).max()
-        );
+        let latest_version = test_migrator().iter().map(|m| m.version).max();
+        assert_eq!(Some(max_after_upgrade), latest_version);
 
-        let full_fk_off = test_memory_pool_through(None, false).await;
-        let fk_off: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(&full_fk_off)
+        // `test_memory_pool_through(None, false)` delega en `test_migrated_memory_pool()`,
+        // que usa el pool de SQLx por defecto (`PRAGMA foreign_keys = ON` en `SqliteConnectOptions`).
+        let full_default = test_memory_pool_through(None, false).await;
+        let max_full_default: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&full_default)
             .await
-            .expect("PRAGMA foreign_keys off");
-        assert_eq!(fk_off, 0);
+            .expect("max version on full default pool");
+        assert_eq!(Some(max_full_default), latest_version);
+        let fk_default: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&full_default)
+            .await
+            .expect("PRAGMA foreign_keys default");
+        let expected_fk_default: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&test_migrated_memory_pool().await)
+            .await
+            .expect("PRAGMA foreign_keys from test_migrated_memory_pool");
+        assert_eq!(fk_default, expected_fk_default);
 
         let full_fk_on = test_memory_pool_through(None, true).await;
+        let max_full_fk_on: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&full_fk_on)
+            .await
+            .expect("max version on full fk_on pool");
+        assert_eq!(Some(max_full_fk_on), latest_version);
         let fk_on_full: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&full_fk_on)
             .await
