@@ -656,16 +656,18 @@ async fn insert_cache_album(
 /// Anota en la recopilación los identificadores de su edición, para que la
 /// siguiente importación la reconozca por ellos y no por el título.
 async fn record_release_ids(db: &SqlitePool, album_id: i64, release: &ReleaseIdentity<'_>) {
-    if release.spotify_id.is_none() && release.upc.is_none() {
+    if release.spotify_id.is_none() && release.tidal_id.is_none() && release.upc.is_none() {
         return;
     }
     let _ = crate::db::write_or_log(
         "record_release_ids",
         sqlx::query(
-            "UPDATE albums SET spotify_id = COALESCE(spotify_id, ?), upc = COALESCE(upc, ?)
+            "UPDATE albums SET spotify_id = COALESCE(spotify_id, ?),
+                 tidal_id = COALESCE(tidal_id, ?), upc = COALESCE(upc, ?)
              WHERE id = ?",
         )
         .bind(release.spotify_id)
+        .bind(release.tidal_id)
         .bind(release.upc)
         .bind(album_id)
         .execute(db),

@@ -173,12 +173,18 @@ impl ImportCache {
         let canonical_key = if effective_is_compilation {
             // La edición forma parte de la clave: con el título solo, el segundo
             // «Greatest Hits» de la importación heredaba el álbum del primero.
-            let edition = release
-                .spotify_id
-                .or(release.upc)
-                .or(release.release_date)
-                .unwrap_or_default();
-            format!("va:{}:{}", clean_name.to_lowercase(), edition)
+            // Entra todo lo que identifique la edición: con un solo dato, dos
+            // recopilaciones sin UPC y con la misma fecha compartían la entrada.
+            // Si dos claves son el mismo álbum, la base de datos las reúne.
+            format!(
+                "va:{}:{}:{}:{}:{}:{}",
+                clean_name.to_lowercase(),
+                release.spotify_id.unwrap_or_default(),
+                release.tidal_id.unwrap_or_default(),
+                release.upc.unwrap_or_default(),
+                release.release_date.unwrap_or_default(),
+                release.total_tracks.unwrap_or_default(),
+            )
         } else {
             format!("{}:{}", primary_artist_id, clean_name.to_lowercase())
         };
@@ -238,5 +244,40 @@ pub fn process_track_title(track_title: &str, album_title: Option<&str>) -> Stri
         syncify_core_domain::metadata::strip_redundant_remaster(&clean_title, album)
     } else {
         clean_title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn homonymous_compilations_are_told_apart_by_any_provider_identity() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let mut cache = ImportCache::new();
+        let release = |tidal_id| ReleaseIdentity {
+            tidal_id: Some(tidal_id),
+            release_date: Some("2001-05-04"),
+            ..Default::default()
+        };
+        let mut ids = Vec::new();
+        for tidal_id in [111, 222, 111] {
+            ids.push(
+                cache
+                    .get_or_create_release_album(
+                        &db,
+                        "",
+                        "Greatest Hits",
+                        0,
+                        &release(tidal_id),
+                        None,
+                        true,
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[0], ids[2]);
     }
 }
