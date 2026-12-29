@@ -165,8 +165,36 @@
           </div>
         </header>
 
+        <div
+          v-if="hasPlaybackError"
+          class="relative z-20 px-4 pt-3 shrink-0"
+          data-testid="fullscreen-playback-error"
+        >
+          <ShellBanner
+            tone="error"
+            :icon="playbackStatus === 'unavailable' ? ICONS.sync.offline : ICONS.status.error"
+            :title="playbackStatus === 'unavailable' ? 'Source unavailable' : 'Playback error'"
+          >
+            {{ playbackStatusDetail || toggleView.label }}
+            <template #actions>
+              <button
+                type="button"
+                class="btn btn--secondary btn--compact target-min text-xs"
+                data-testid="fullscreen-playback-retry"
+                @click="retryCurrent"
+              >Retry</button>
+              <button
+                type="button"
+                class="btn btn--ghost btn--compact target-min text-xs"
+                data-testid="fullscreen-playback-skip"
+                @click="next"
+              >Skip</button>
+            </template>
+          </ShellBanner>
+        </div>
+
         <!-- Main stage -->
-        <main
+        <div
           class="now-playing-stage relative z-10 flex-1 min-h-0"
           :class="{ 'now-playing-stage--booklet': activeTab === 'booklet' }"
         >
@@ -608,7 +636,15 @@
                             <p class="text-xs font-medium text-ink truncate">{{ row.track?.title ?? `Track #${row.entry.trackId}` }}</p>
                             <ExplicitBadge :explicit="row.track?.explicit" />
                           </div>
-                          <p class="text-label-md text-ink-2 truncate">
+                          <p
+                            v-if="row.entry.promotionError"
+                            data-testid="queue-row-error"
+                            class="text-label-md text-error truncate"
+                            :title="row.entry.promotionError"
+                          >
+                            <AppIcon :name="ICONS.status.error" size="xs" class="inline align-text-bottom mr-1" />{{ row.entry.promotionError }}
+                          </p>
+                          <p v-else class="text-label-md text-ink-2 truncate">
                             <span>{{ row.track?.artist || '—' }}</span>
                             <span v-if="row.track?.album" data-testid="queue-row-album"> · {{ row.track.album }}</span>
                           </p>
@@ -616,6 +652,18 @@
                       </div>
 
                       <div class="flex items-center gap-2 shrink-0">
+                        <button
+                          v-if="row.entry.promotionError"
+                          type="button"
+                          class="btn btn--secondary btn--compact target-min text-xs shrink-0"
+                          data-testid="queue-row-retry"
+                          title="Retry loading track"
+                          aria-label="Retry loading track"
+                          @click.stop="playEntryNow(row.entry.entryId)"
+                        >
+                          <AppIcon :name="ICONS.sync.retry" size="xs" />
+                          <span>Retry</span>
+                        </button>
                         <span
                           v-if="row.track?.quality"
                           data-testid="queue-row-quality"
@@ -645,6 +693,9 @@
                 v-else
                 :icon="ICONS.nav.playlists"
                 title="No more tracks in the queue"
+                hint="Add tracks from your library to keep the music going."
+                action-label="Go to Library"
+                @action="goToLibrary"
               />
             </div>
 
@@ -802,6 +853,28 @@
               hint="Asking all your enabled sources at once."
             />
 
+            <div
+              v-else-if="lyricsError"
+              class="m-auto w-full max-w-md px-4"
+              data-testid="lyrics-error"
+            >
+              <ShellBanner
+                tone="error"
+                :icon="ICONS.status.error"
+                title="Couldn't load lyrics"
+              >
+                {{ lyricsError }}
+                <template #actions>
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--compact target-min text-xs"
+                    data-testid="lyrics-error-retry"
+                    @click="refreshLyrics"
+                  >Retry</button>
+                </template>
+              </ShellBanner>
+            </div>
+
             <EmptyState
               v-else
               :icon="ICONS.nav.lyrics"
@@ -811,7 +884,7 @@
               @action="refreshLyrics"
             />
           </section>
-        </main>
+        </div>
 
         <!-- Floating bottom playback dock -->
         <footer class="now-playing-dock fixed z-20 pointer-events-none flex">
@@ -966,6 +1039,7 @@
                 step="0.01"
                 :value="muted ? 0 : volume"
                 aria-label="Volume"
+                :aria-valuetext="formatVolumeValuetext(volume, muted)"
                 class="w-20 h-1 bg-elevated rounded-full cursor-pointer accent-accent"
                 data-testid="fullscreen-volume"
                 @input="onVolumeInput"
@@ -981,7 +1055,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
@@ -1004,6 +1078,7 @@ import LyricsPane from './LyricsPane.vue'
 import { describePlaybackStatus, type PlaybackStatus } from '../../composables/playerPlaybackStatus'
 import { isTypingTarget } from '../../composables/useKeyboardShortcuts'
 import { formatClock as formatClockTime } from '../../utils/clock'
+import { formatVolumeValuetext } from '../../utils/sliderValuetext'
 import ContextMenu from '../ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
@@ -1086,6 +1161,7 @@ const visibleQueueRows = computed(() => visibleQueueEntries.value.map((entry, in
 })))
 
 const toggle = player.toggle ?? (() => {})
+const retryCurrent = () => (player.retryCurrent ? player.retryCurrent() : toggle())
 const next = player.next ?? (() => {})
 const previous = player.previous ?? (() => {})
 const seek = player.seek ?? (() => {})
@@ -1099,9 +1175,13 @@ const clearQueue = player.clearQueue ?? (() => {})
 const playEntryNow = player.playEntryNow ?? (() => {})
 const playbackStatus = computed<PlaybackStatus>(() =>
   player.playbackStatus?.value ?? (isPlaying.value ? 'playing' : 'paused'))
+const playbackStatusDetail = computed<string | null>(() => player.playbackStatusDetail?.value ?? null)
+const hasPlaybackError = computed(() =>
+  playbackStatus.value === 'error' || playbackStatus.value === 'unavailable',
+)
 // PL-28: el botón principal dice lo mismo que el del mini reproductor.
 const toggleView = computed(() => {
-  const view = describePlaybackStatus(playbackStatus.value, player.playbackStatusDetail?.value ?? null)
+  const view = describePlaybackStatus(playbackStatus.value, playbackStatusDetail.value)
   return { ...view, icon: (view.icon ?? ICONS.media.play) as typeof ICONS.media.play | 'error' | 'cloud_off' }
 })
 const autoplayOn = computed(() => player.autoplay?.value === true)
@@ -1207,7 +1287,7 @@ watch(queue, (entries) => {
   if (kept.length !== selectedQueueIds.value.size) selectedQueueIds.value = new Set(kept)
 })
 
-type QueueEntryLike = { entryId: string; trackId: number; track?: PlayerTrack | null }
+type QueueEntryLike = { entryId: string; trackId: number; track?: PlayerTrack | null; promotionError?: string | null }
 const queueMenu = ref<{ x: number; y: number; entry: QueueEntryLike } | null>(null)
 const entityActions = useEntityActions()
 
@@ -1363,7 +1443,7 @@ const playerTabs = useTablist<'lyrics' | 'metadata' | 'queue' | 'booklet'>({
 // Metadata & Lyrics
 const metadata = ref<TrackMetadataWithSources | null>(null)
 const fileTags = ref<Record<string, string[]>>({})
-const { lyrics, searching: lyricsLoading } = useTrackLyricsLookup(current)
+const { lyrics, searching: lyricsLoading, error: lyricsError } = useTrackLyricsLookup(current)
 const isNativeFullscreen = ref(false)
 
 // #793: what is shown is the active version `get_lyrics` serves (the pin first,

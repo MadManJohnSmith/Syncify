@@ -509,6 +509,20 @@ html.render-lite .logo-container {
   }
 }
 
+/* WCAG 2.2 SC 2.4.7 & SC 1.4.11: preserve native focus outlines and OS system
+   colors when Windows Forced Colors / High Contrast mode is active. */
+@media (forced-colors: active) {
+  :root {
+    --focus-outline: 2px solid Highlight;
+    --focus-outline-offset: 2px;
+  }
+
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 /* Official service marks: the two black wordmarks (Tidal, Discogs) turn white
    on every dark theme and stay dark on the light Riso paper. */
 .service-logo--mono-dark {

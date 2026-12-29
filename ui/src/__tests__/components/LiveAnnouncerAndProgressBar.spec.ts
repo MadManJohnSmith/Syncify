@@ -103,7 +103,6 @@ describe('LiveAnnouncer & ProgressBar primitives', () => {
           ToastNotifications: true,
           CommandPalette: true,
           KeyboardShortcuts: true,
-          OnboardingWizard: true,
         },
       },
     })

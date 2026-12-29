@@ -141,7 +141,7 @@ import { getAccounts } from '@/api/accounts'
 import { getGlobalMaxQuality } from '@/api/settings'
 import { formatSizeMb } from '@/utils/downloadRow'
 import { qualityName, type JobQuality } from '@/utils/downloadQuality'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useToast } from '@/composables/useToast'
 
 const props = defineProps<{

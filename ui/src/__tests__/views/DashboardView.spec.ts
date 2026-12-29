@@ -145,7 +145,7 @@ function listTexts(wrapper: ReturnType<typeof mount>, selector: string) {
 /** Textos de los `span` hoja con contenido: la fila tal como se lee. */
 function rowParts(row: ReturnType<ReturnType<typeof mount>['get']>) {
   return row.findAll('span')
-    .filter(span => span.findAll('span').length === 0 && span.text().trim() !== '')
+    .filter(span => span.findAll('span').length === 0 && span.attributes('aria-hidden') !== 'true' && span.text().trim() !== '')
     .map(span => span.text().trim())
 }
 
@@ -638,11 +638,14 @@ describe('DashboardView.vue — providers', () => {
     expect(listTexts(wrapper, '[data-testid="provider-name"]')).toEqual(['Qobuz', 'Spotify', 'Tidal'])
     expect(listTexts(wrapper, '[data-testid="provider-count"]')).toEqual(['120', '40', '0'])
     const groups = wrapper.findAll('[data-testid="provider-group"]')
-    expect(groups.map(g => g.get('[role="img"]').attributes('aria-label'))).toEqual(['Connected', 'Needs attention', 'Not connected'])
+    expect(groups.map(g => g.get('[data-testid="provider-status"] .status-indicator__label').text())).toEqual(['Connected', 'Needs attention', 'Not connected'])
+    expect(groups.map(g => g.get('[data-testid="provider-status"] .app-icon').text())).toEqual(['check_circle', 'warning', 'wifi_off'])
 
     // El primero con cuentas abre solo; la archivada no aparece.
     const qobuzAccounts = groups[0].findAll('[data-testid="provider-account"]')
-    expect(qobuzAccounts.map(rowParts)).toEqual([['Main', '120'], ['Old', '· Disabled', '0']])
+    expect(qobuzAccounts.map(rowParts)).toEqual([['Connected', 'Main', '120'], ['Not connected', 'Old', '· Disabled', '0']])
+    expect(qobuzAccounts.map(a => a.get('[data-testid="provider-account-status"]').attributes('aria-hidden'))).toEqual([undefined, undefined])
+    expect(qobuzAccounts.map(a => a.get('[data-testid="provider-account-status"] .app-icon').text())).toEqual(['check_circle', 'wifi_off'])
     expect(groups[1].findAll('[data-testid="provider-account"]')).toHaveLength(1)
   })
 
@@ -657,7 +660,8 @@ describe('DashboardView.vue — providers', () => {
     await toggle.trigger('click')
     expect(toggle.attributes('aria-expanded')).toBe('true')
     const spotifyAccount = wrapper.findAll('[data-testid="provider-group"]')[1].get('[data-testid="provider-account"]')
-    expect(rowParts(spotifyAccount)).toEqual(['Me', '· Needs sign-in', '40'])
+    expect(rowParts(spotifyAccount)).toEqual(['Needs attention', 'Me', '· Needs sign-in', '40'])
+    expect(spotifyAccount.get('[data-testid="provider-account-status"] .app-icon').text()).toBe('warning')
 
     const connect = buttonWithText(tidal as unknown as ReturnType<typeof mount>, 'Connect')
     expect(connect).toBeDefined()
@@ -721,6 +725,36 @@ describe('DashboardView.vue — WP-24', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       await flushPromises()
       expect(new Set(calls)).toEqual(new Set(['get_queue_stats', 'get_dashboard_snapshot', 'get_storage_stats', 'query_library_counts']))
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('passes includeDuplicates: false to query_library_counts on loadProviders and figuresRefresh', async () => {
+    vi.useFakeTimers()
+    try {
+      const countQueries: Array<Record<string, unknown>> = []
+      const base = baseHandler()
+      mockInvoke((cmd: string, args?: unknown) => {
+        if (cmd === 'query_library_counts' && args && typeof args === 'object' && 'query' in args) {
+          countQueries.push((args as { query: Record<string, unknown> }).query)
+        }
+        return base(cmd, args)
+      })
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+
+      expect(countQueries.length).toBeGreaterThanOrEqual(1)
+      expect(countQueries.every(q => q.includeDuplicates === false)).toBe(true)
+
+      const initialCalls = countQueries.length
+      emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'completed', terminal: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+
+      expect(countQueries.length).toBeGreaterThan(initialCalls)
+      expect(countQueries.every(q => q.includeDuplicates === false)).toBe(true)
       wrapper.unmount()
     } finally {
       vi.useRealTimers()

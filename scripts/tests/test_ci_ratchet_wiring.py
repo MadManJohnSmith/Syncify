@@ -28,11 +28,19 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+DOCS_CHECK_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "docs-check.yml"
 
+SILENT_WRITE_RATCHET_MODULE = "scripts/tests/test_silent_write_ratchet.py"
 RATCHET_MODULES = (
     "scripts/tests/test_allow_and_copy_ratchets.py",
     "scripts/tests/test_dead_code_allow_ratchet.py",
-    "scripts/tests/test_silent_write_ratchet.py",
+    SILENT_WRITE_RATCHET_MODULE,
+)
+
+DOCS_CHECK_GUARDED_PATHS = (
+    "docs/Deuda_Tecnica_y_UX.md",
+    "docs/DT-M-protocolo-audio-identidad.md",
+    "docs/DT-M-protocolo-audio-identidad.sha256",
 )
 
 GUARDED_CODE_PATTERNS = (
@@ -209,6 +217,78 @@ def _job_runs_unfiltered_discovery(job: dict, area: str) -> bool:
     return False
 
 
+def _step_is_disabled(step: dict) -> bool:
+    cond = str(step.get("if") or "").strip().lower()
+    return cond in ("false", "${{ false }}")
+
+
+def _job_executes_unittest_module(job: dict, module: str) -> bool:
+    """Return True if an unconditional job runs `module` via `python -m unittest`."""
+    module_name = Path(module).name
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict) or _step_is_disabled(step):
+            continue
+        run_cmd = str(step.get("run") or "")
+        for raw_line in run_cmd.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "python -m unittest" not in line:
+                continue
+            if "discover -s scripts/tests" in line:
+                try:
+                    tokens = shlex.split(line)
+                except ValueError:
+                    continue
+                pattern = _extract_discover_pattern(tokens)
+                if pattern is None or fnmatch.fnmatch(module_name, pattern):
+                    return True
+                continue
+            if module in line:
+                return True
+    return False
+
+
+def _job_executes_audio_freeze_check(job: dict) -> bool:
+    """Return True if an unconditional job runs `identity_audio_bench freeze --check`."""
+    job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict) or _step_is_disabled(step):
+            continue
+        step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
+        env_has_tools = "tools" in str(step_env.get("PYTHONPATH") or job_env.get("PYTHONPATH") or "").split(":")
+        run_cmd = str(step.get("run") or "")
+        for raw_line in run_cmd.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            has_pythonpath = env_has_tools or any(
+                tok.startswith("PYTHONPATH=") and "tools" in tok.split("=", 1)[1].split(":")
+                for tok in tokens
+            )
+            if (
+                has_pythonpath
+                and "identity_audio_bench" in tokens
+                and "freeze" in tokens
+                and "--check" in tokens
+            ):
+                return True
+    return False
+
+
+def _workflow_push_paths(workflow: dict) -> list[str]:
+    triggers = workflow.get("on") if "on" in workflow else workflow.get(True)
+    if not isinstance(triggers, dict):
+        return []
+    push = triggers.get("push")
+    if not isinstance(push, dict):
+        return []
+    paths = push.get("paths")
+    return [str(pattern) for pattern in paths] if isinstance(paths, list) else []
+
+
 class CiRatchetWiringTests(unittest.TestCase):
     """Contract tests verifying CI runs all three ratchet suites on guarded paths."""
 
@@ -217,6 +297,8 @@ class CiRatchetWiringTests(unittest.TestCase):
         cls.workflow = yaml.safe_load(CI_WORKFLOW_PATH.read_text(encoding="utf-8"))
         cls.filters = _load_ci_filters(cls.workflow)
         cls.jobs = cls.workflow.get("jobs") or {}
+        cls.docs_check_workflow = yaml.safe_load(DOCS_CHECK_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.docs_check_jobs = cls.docs_check_workflow.get("jobs") or {}
 
     def test_ratchet_test_files_exist(self) -> None:
         for rel_path in RATCHET_MODULES:
@@ -304,6 +386,33 @@ class CiRatchetWiringTests(unittest.TestCase):
         }
         self.assertTrue(_job_executes_all_ratchets(ratchet_only_job, "python"))
         self.assertFalse(_job_runs_unfiltered_discovery(ratchet_only_job, "python"))
+
+    def test_docs_check_workflow_executes_d06_ratchet_and_audio_freeze(self) -> None:
+        docs_job = self.docs_check_jobs.get("docs")
+        self.assertIsInstance(docs_job, dict, "docs-check.yml must define a `docs` job")
+        self.assertTrue(
+            _job_executes_unittest_module(docs_job, SILENT_WRITE_RATCHET_MODULE),
+            "The `docs` job in .github/workflows/docs-check.yml must run "
+            f"{SILENT_WRITE_RATCHET_MODULE} via `python -m unittest`.",
+        )
+        self.assertTrue(
+            _job_executes_audio_freeze_check(docs_job),
+            "The `docs` job in .github/workflows/docs-check.yml must run "
+            "`PYTHONPATH=tools python -m identity_audio_bench freeze --check`.",
+        )
+
+    def test_docs_check_push_paths_cover_d06_and_audio_protocol_freeze(self) -> None:
+        push_paths = _workflow_push_paths(self.docs_check_workflow)
+        self.assertTrue(
+            push_paths,
+            ".github/workflows/docs-check.yml must declare `on.push.paths`.",
+        )
+        for rel_path in DOCS_CHECK_GUARDED_PATHS:
+            with self.subTest(path=rel_path):
+                self.assertTrue(
+                    _matches_any(rel_path, push_paths),
+                    f"docs-check.yml `on.push.paths` ({push_paths}) must match `{rel_path}`.",
+                )
 
 
 if __name__ == "__main__":

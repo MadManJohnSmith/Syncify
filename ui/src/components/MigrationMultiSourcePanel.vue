@@ -408,7 +408,7 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
         </article>
       </section>
 
-      <aside class="space-y-4">
+      <aside class="space-y-4" aria-label="Migration summary and target">
         <section class="rounded-xl border border-line bg-surface p-4" aria-label="Selected manifest" data-testid="multi-manifest">
           <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-2">Selected manifest</h3>
           <div class="grid grid-cols-3 gap-2 text-center tabular-nums">

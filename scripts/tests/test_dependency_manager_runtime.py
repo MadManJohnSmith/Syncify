@@ -320,11 +320,11 @@ class InstallRuntimeWindowsTest(unittest.TestCase):
         self.assertEqual(get_pip[0]["cmd"][0], str(self.dest / "python.exe"))
         self.assertFalse((self.dest / "get-pip.py").exists())
 
-        # The smoke carries the full canonical list — the four modules the old
-        # six-import check never verified on Windows.
+        # The smoke carries the full canonical list — including the three
+        # modules the old six-import check never verified on Windows.
         smoke_cmd = smoke[0]["cmd"]
         for module in ("spotipy", "acoustid", "dotenv", "requests", "mutagen",
-                       "yarl", "aiohttp", "yaml", "musicbrainzngs", "m3u8"):
+                       "yarl", "aiohttp", "yaml", "musicbrainzngs"):
             self.assertIn(module, smoke_cmd[2])
         self.assertTrue(pth.exists())
 

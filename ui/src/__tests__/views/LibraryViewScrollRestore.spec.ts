@@ -253,7 +253,7 @@ describe('LibraryView — el scroll propio de grid y grupos también se restaura
 
     const el = gridScroller(wrapper)
     await scrollTo(el, 1144)
-    const firstTileBefore = wrapper.find('.grid-tile').attributes('title') ?? wrapper.find('.grid-tile h4').text()
+    const firstTileBefore = wrapper.find('.grid-tile').attributes('title') ?? wrapper.find('.grid-tile h2').text()
 
     await router.push('/album/1')
     await flushPromises()
@@ -266,7 +266,7 @@ describe('LibraryView — el scroll propio de grid y grupos también se restaura
     const fresh = wrapper.find('[data-testid="library-grid"]')
     expect(fresh.exists()).toBe(true)
     expect((fresh.element as HTMLElement).scrollTop).toBe(1144)
-    const firstTileAfter = wrapper.find('.grid-tile').attributes('title') ?? wrapper.find('.grid-tile h4').text()
+    const firstTileAfter = wrapper.find('.grid-tile').attributes('title') ?? wrapper.find('.grid-tile h2').text()
     expect(firstTileAfter).toBe(firstTileBefore)
     wrapper.unmount()
   })

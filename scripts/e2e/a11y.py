@@ -23,25 +23,47 @@ REPO = Path(__file__).resolve().parents[2]
 AXE = REPO / "ui/node_modules/axe-core/axe.min.js"
 BASELINE = Path(__file__).with_name("a11y_baseline.json")
 TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
+LANDMARK_RULES = [
+    "landmark-no-duplicate-main",
+    "landmark-main-is-top-level",
+    "landmark-unique",
+]
 OVERLAY_TAGS = ["wcag22aa"]
 # None = tema activo por defecto; "riso" = único tema claro (atrapa regresiones de contraste en modo claro).
 EVAL_THEMES: tuple[str | None, ...] = (None, "riso")
 
 
-def run_axe(app, *, theme: str | None = None, context: str | None = None, tags: list[str] | None = None) -> dict[str, dict]:
+def run_axe(
+    app,
+    *,
+    theme: str | None = None,
+    context: str | None = None,
+    tags: list[str] | None = None,
+    rules: list[str] | None = None,
+) -> dict[str, dict]:
     if not app.eval("return !!window.axe"):
         if not AXE.is_file():
             raise RuntimeError(f"falta {AXE}: npm --prefix ui ci")
         app.eval(AXE.read_text(encoding="utf-8") + "\nreturn !!window.axe", timeout=60)
     target = f"document.querySelector({json.dumps(context)}) || document" if context else "document"
     run_tags = TAGS if tags is None else tags
+    run_rules = LANDMARK_RULES if (rules is None and tags is None) else list(rules or ())
+    extra_rules_js = (
+        f" const rRules = await axe.run({target}, {{runOnly: {{type: 'rule', values: "
+        + json.dumps(run_rules)
+        + "}, resultTypes: ['violations']});"
+        " const violations = [...r.violations, ...rRules.violations];"
+        if run_rules
+        else " const violations = r.violations;"
+    )
     axe_body = (
         f"const r = await axe.run({target}, {{runOnly: {{type: 'tag', values: " + json.dumps(run_tags) + "},"
         " resultTypes: ['violations']});"
+        + extra_rules_js
         # Se cuentan elementos distintos, no nodos: N filas iguales de una lista
         # (Logs, cola) son un solo defecto. Sin esto la cifra seguía al contenido.
-        " const kind = n => n.target.join(' ').replace(/:nth-(child|of-type)\\(\\d+\\)/g, '');"
-        " return r.violations.map(v => ({id: v.id, impact: v.impact, help: v.help,"
+        + " const kind = n => n.target.join(' ').replace(/:nth-(child|of-type)\\(\\d+\\)/g, '');"
+        " return violations.map(v => ({id: v.id, impact: v.impact, help: v.help,"
         " nodes: new Set(v.nodes.map(kind)).size, sample: v.nodes.slice(0, 3).map(n => n.target.join(' '))}))"
     )
     if theme is not None:

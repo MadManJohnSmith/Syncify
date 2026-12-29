@@ -27,7 +27,7 @@
             <button
               type="button"
               data-testid="output-device-refresh"
-              class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated shrink-0"
+              class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated shrink-0"
               :disabled="isLoadingOutputDevices || isSwitchingOutputDevice"
               @click="refreshOutputDevices"
             >{{ isLoadingOutputDevices ? 'Refreshing…' : 'Refresh' }}</button>
@@ -169,6 +169,7 @@
               aria-describedby="rg-lufs-tip"
               min="-23" max="-9" step="0.5"
               :value="audioProcessing.target_loudness_lufs"
+              :aria-valuetext="formatLufsValuetext(audioProcessing.target_loudness_lufs)"
               @input="setTargetLoudness(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -226,6 +227,7 @@
               step="1"
               :value="playbackGain.target_lufs"
               aria-label="Playback gain target loudness"
+              :aria-valuetext="formatLufsValuetext(playbackGain.target_lufs)"
               @input="setPlaybackGainTarget(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -255,7 +257,7 @@
               <button
                 type="button"
                 data-testid="eq-flatten"
-                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated"
+                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated"
                 :disabled="eqBands.length === 0"
                 @click="flattenEq"
               >Flatten</button>
@@ -297,6 +299,7 @@
                   step="0.5"
                   :value="eqGraphicGains[index]"
                   :aria-label="`${frequency} Hz gain`"
+                  :aria-valuetext="formatDecibelsValuetext(eqGraphicGains[index])"
                   :data-testid="`eq-graphic-${index}`"
                   class="flex-1 h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent"
                   @change="setEqGraphicGain(index, $event)"
@@ -420,6 +423,7 @@
               step="0.5"
               :value="crossfadeSeconds"
               aria-label="Crossfade duration"
+              :aria-valuetext="formatCrossfadeValuetext(crossfadeSeconds)"
               @input="setCrossfade(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -464,6 +468,11 @@ import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
 import { nextFormId } from '@/utils/formId'
+import {
+  formatCrossfadeValuetext,
+  formatDecibelsValuetext,
+  formatLufsValuetext,
+} from '@/utils/sliderValuetext'
 
 const formId = nextFormId('settings-processing')
 

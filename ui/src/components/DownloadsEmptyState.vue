@@ -1,7 +1,7 @@
 <template>
   <div class="downloads-empty flex flex-col items-center justify-center text-center py-16 px-6" data-testid="downloads-empty">
     <span :class="['material-symbols-outlined mb-4', variant === 'filtered' ? 'text-[60px]' : 'text-[72px]', iconClass]" aria-hidden="true">{{ icon }}</span>
-    <h3 class="text-xl font-bold text-ink mb-2" data-testid="downloads-empty-title">{{ title }}</h3>
+    <SectionHeading class="text-xl font-bold text-ink mb-2" data-testid="downloads-empty-title">{{ title }}</SectionHeading>
     <p v-if="description" class="text-ink-2 mb-6 max-w-md">{{ description }}</p>
     <div v-if="variant !== 'loading'" class="flex flex-wrap items-center justify-center gap-3">
       <button
@@ -27,6 +27,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { SectionHeading } from '@/components/ui'
 import { primaryButton, secondaryButton } from '@/utils/uiClasses'
 
 /**

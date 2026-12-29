@@ -8,7 +8,9 @@ import SettingsMetadata from '@/views/settings/SettingsMetadata.vue';
 import { useMetadataSettings } from '@/composables/useMetadataSettings';
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation';
 import * as settingsApi from '@/api/settings';
-import { mockInvoke, resetMocks } from '../setup';
+import { open } from '@tauri-apps/plugin-dialog';
+import { TauriEvents } from '@/api/tauri';
+import { mockInvoke, emitMockEvent, resetMocks } from '../setup';
 
 const FACTORY = {
     weight_album: 1, weight_isrc: 1, weight_mb_id: 1, weight_cover: 1, weight_year: 1, weight_genre: 1,
@@ -90,6 +92,144 @@ describe('Settings → Metadata: opciones del análisis de tempo', () => {
 
         expect(view.tempo.forceReanalyze.value).toBe(true);
         expect(view.tempo.onlyMissing.value).toBe(false);
+        wrapper.unmount();
+    });
+});
+
+describe('Settings → Metadata: Offline MusicBrainz Catalog', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.mocked(open).mockReset();
+    });
+    afterEach(() => resetMocks());
+
+    it('renders plain-language catalog summary without raw database column names', async () => {
+        mockInvoke(async (cmd: string) => {
+            if (cmd === 'get_metadata_preferences') return { id: 1, ...FACTORY };
+            if (cmd === 'get_mb_dump_state') {
+                return {
+                    dump_path: '/data/mbdump.tar.bz2',
+                    dump_timestamp: '2026-10-01T12:00:00Z',
+                    schema_version: 1,
+                    recording_rows: 12500,
+                    isrc_rows: 8400,
+                    artist_rows: 2100,
+                    artist_credit_name_rows: 3200,
+                    status: 'completed',
+                    error: null,
+                    imported_at: '2026-10-02T14:30:00Z',
+                };
+            }
+            return [];
+        });
+
+        const wrapper = mount(SettingsMetadata);
+        await flushPromises();
+
+        const section = wrapper.get('[data-testid="offline-mb-catalog"]');
+        expect(section.find('input[type="text"]').exists()).toBe(false);
+        expect(section.get('[data-testid="mb-catalog-status"]').text()).toBe('Completed');
+        expect(section.get('[data-testid="mb-catalog-counts"]').text()).toMatch(
+            /12[,.]500 recordings · 3[,.]200 artist credits · 8[,.]400 ISRCs/
+        );
+        expect(section.get('[data-testid="mb-catalog-last-import"]').text()).toMatch(/^Last imported /);
+        expect(section.text()).not.toMatch(/recording_rows|artist_credit_name_rows|isrc_rows/);
+        wrapper.unmount();
+    });
+
+    it('picks an archive via native dialog, tracks live progress, imports, and cleans up listener on unmount', async () => {
+        let resolveImport: ((val: unknown) => void) | null = null;
+        const importedPaths: string[] = [];
+
+        vi.mocked(open).mockResolvedValue('/archives/mbdump-2026.tar.xz');
+        mockInvoke(async (cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'get_metadata_preferences') return { id: 1, ...FACTORY };
+            if (cmd === 'get_mb_dump_state') return null;
+            if (cmd === 'import_mb_dump') {
+                importedPaths.push(String(args?.dumpPath ?? ''));
+                return new Promise((res) => {
+                    resolveImport = res;
+                });
+            }
+            return [];
+        });
+
+        const wrapper = mount(SettingsMetadata);
+        await flushPromises();
+
+        const importBtn = wrapper.get('[data-testid="mb-catalog-import"]');
+        expect((importBtn.element as HTMLButtonElement).disabled).toBe(true);
+
+        await wrapper.get('[data-testid="mb-catalog-choose-archive"]').trigger('click');
+        await flushPromises();
+
+        expect(open).toHaveBeenCalledWith(expect.objectContaining({
+            directory: false,
+            multiple: false,
+            filters: [{ name: 'MusicBrainz Archive', extensions: ['tar', 'bz2', 'xz'] }],
+        }));
+        expect(wrapper.get('[data-testid="mb-catalog-selected-file"]').text()).toBe('mbdump-2026.tar.xz');
+        expect((importBtn.element as HTMLButtonElement).disabled).toBe(false);
+
+        await importBtn.trigger('click');
+        await flushPromises();
+        expect(importedPaths).toEqual(['/archives/mbdump-2026.tar.xz']);
+
+        emitMockEvent(TauriEvents.MB_DUMP_PROGRESS, {
+            table: 'artist_credit_name',
+            rows: 500,
+            expected: 1000,
+        });
+        await flushPromises();
+
+        const progress = wrapper.get('[data-testid="mb-catalog-progress"]');
+        expect(progress.attributes('role')).toBe('status');
+        expect(progress.text()).toMatch(/Importing Artist credits: 500 of 1[,.]000 entries/);
+        expect(progress.text()).toMatch(/50%/);
+
+        resolveImport!({
+            recording: 1200,
+            artist: 300,
+            artist_credit_name: 450,
+            isrc: 900,
+        });
+        await flushPromises();
+
+        const success = wrapper.get('[data-testid="mb-catalog-success"]');
+        expect(success.attributes('role')).toBe('status');
+        expect(success.text()).toMatch(/1[,.]200 recordings/);
+        expect(wrapper.find('[data-testid="mb-catalog-progress"]').exists()).toBe(false);
+
+        wrapper.unmount();
+
+        // After unmount, emitting MB_DUMP_PROGRESS must not throw or leave active listeners
+        emitMockEvent(TauriEvents.MB_DUMP_PROGRESS, {
+            table: 'recording',
+            rows: 10,
+            expected: 100,
+        });
+    });
+
+    it('surfaces import errors in an alert banner', async () => {
+        vi.mocked(open).mockResolvedValue('/archives/bad.tar');
+        mockInvoke(async (cmd: string) => {
+            if (cmd === 'get_metadata_preferences') return { id: 1, ...FACTORY };
+            if (cmd === 'get_mb_dump_state') return null;
+            if (cmd === 'import_mb_dump') throw new Error('Corrupted archive');
+            return [];
+        });
+
+        const wrapper = mount(SettingsMetadata);
+        await flushPromises();
+
+        await wrapper.get('[data-testid="mb-catalog-choose-archive"]').trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="mb-catalog-import"]').trigger('click');
+        await flushPromises();
+
+        const alert = wrapper.get('[data-testid="mb-catalog-error"]');
+        expect(alert.attributes('role')).toBe('alert');
+        expect(alert.text()).toMatch(/Corrupted archive/);
         wrapper.unmount();
     });
 });

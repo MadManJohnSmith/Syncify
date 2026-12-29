@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
 import { ensureAnimatedCover, ensureLyrics, useNowPlayingPreload, useTrackLyricsLookup } from '@/composables/useNowPlayingExtras'
+import { useTrackLyrics } from '@/composables/useTrackLyrics'
 import { usePlayer, type PlayerTrack } from '@/composables/usePlayer'
 import { mockInvoke } from '../setup'
 
@@ -112,6 +113,51 @@ describe('ensureLyrics', () => {
     expect(lyrics).toMatchObject({ content: LRC, format: 'lrc', source: 'lrclib' })
     await ensureLyrics(provider)
     expect(callsTo('resolve_track_lyrics')).toHaveLength(1)
+  })
+
+  it('captures lookup failures in error and clears error on successful retry', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const playing = track('Outage')
+    const trackRef = ref<PlayerTrack | null>(playing)
+    const { lyrics, searching, error } = useTrackLyricsLookup(trackRef)
+    const active = ref(false)
+    const trackLyrics = useTrackLyrics(trackRef, active)
+
+    let failLookup = true
+    mockInvoke((cmd, args) => {
+      calls.push({ cmd, args })
+      if (cmd === 'get_lyrics') return stored[playing.id] ? { id: 1, track_id: playing.id, format: 'lrc', sync_level: 'line', source: 'lrclib', content: stored[playing.id] } : null
+      if (cmd === 'get_track_metadata') {
+        return { track_id: playing.id, title: playing.title, artist_name: 'Artist', album_name: 'Album', duration_ms: 180_000, sources: [] }
+      }
+      if (cmd === 'resolve_track_lyrics') {
+        if (failLookup) throw new Error('Lyrics provider timed out')
+        stored[playing.id] = LRC
+        return { status: 'resolved', provider: 'lrclib', strategy: 'race', synced_content: LRC, plain_text: 'First line' }
+      }
+      return null
+    })
+
+    await ensureLyrics(playing)
+    expect(searching.value).toBe(false)
+    expect(lyrics.value).toBeNull()
+    expect(error.value).toBe('Lyrics provider timed out')
+    expect(trackLyrics.error.value).toBe('Lyrics provider timed out')
+
+    failLookup = false
+    await ensureLyrics(playing, true)
+    expect(error.value).toBeNull()
+    expect(trackLyrics.error.value).toBeNull()
+    expect(lyrics.value?.content).toBe(LRC)
+  })
+
+  it('keeps error null when a successful lookup returns no lyrics', async () => {
+    const playing = track('InstrumentalWithoutLyrics')
+    const { lyrics, error } = useTrackLyricsLookup(ref(playing))
+
+    await ensureLyrics(playing)
+    expect(lyrics.value).toBeNull()
+    expect(error.value).toBeNull()
   })
 })
 
