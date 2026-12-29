@@ -143,6 +143,12 @@ pub enum QueueGuardrailMatch {
     },
 }
 
+/// Un fallo de lectura no es «no hay filas»: tomarlo así volvía a encolar pistas
+/// ya descargadas o las daba por «sin proveedor».
+fn preflight_read_error(error: sqlx::Error) -> String {
+    format!("Could not read the library to check the download: {error}")
+}
+
 /// Guardrail preventivo en cola (Mitiga C3):
 /// Verifica si ya existe una pista descargada (en `downloads`) o encolada
 /// (en `download_queue` con status NOT IN ('cancelled', 'failed')) con:
@@ -582,13 +588,9 @@ async fn perform_add_to_queue_inner(
                 ));
             }
             Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(
-                    "[perform_add_to_queue] Guardrail check error for track {}: {}",
-                    track_id,
-                    e
-                );
-            }
+            // Sin esta lectura no se sabe si ya está descargada: encolarla
+            // podría bajarla otra vez.
+            Err(e) => return Err(preflight_read_error(e)),
         }
     }
 
@@ -747,7 +749,7 @@ async fn perform_add_to_queue_inner(
                             .bind(track_id)
                             .fetch_optional(db)
                             .await
-                            .unwrap_or(None);
+                            .map_err(preflight_read_error)?;
 
                     let mut found_exact_pos = None;
                     if let Some((Some(ref qid),)) = track_qobuz {
@@ -769,7 +771,7 @@ async fn perform_add_to_queue_inner(
                             )
                             .fetch_all(db)
                             .await
-                            .unwrap_or_default()
+                            .map_err(preflight_read_error)?
                             .into_iter()
                             .collect();
 
@@ -816,7 +818,7 @@ async fn perform_add_to_queue_inner(
                         )
                         .fetch_all(db)
                         .await
-                        .unwrap_or_default()
+                        .map_err(preflight_read_error)?
                         .into_iter()
                         .collect();
 
@@ -834,7 +836,7 @@ async fn perform_add_to_queue_inner(
                         .bind(track_id)
                         .fetch_all(db)
                         .await
-                        .unwrap_or_default();
+.map_err(preflight_read_error)?;
 
                     if all_candidates.is_empty() {
                         return Err(format!(
@@ -1288,7 +1290,7 @@ async fn evaluate_track_preflight_inner(
             .bind(queue_id)
             .fetch_optional(db)
             .await
-            .unwrap_or(None);
+.map_err(preflight_read_error)?;
 
             let (s_name, s_trk_id, q_pref) = q_info.unwrap_or((None, None, None));
             return Ok(TrackPreflightResult {
@@ -1310,7 +1312,8 @@ async fn evaluate_track_preflight_inner(
                 quality_decision: None,
             });
         }
-        _ => {}
+        Ok(None) => {}
+        Err(e) => return Err(preflight_read_error(e)),
     }
 
     let queue_row: Option<(Option<String>,)> = sqlx::query_as(
@@ -1319,7 +1322,7 @@ async fn evaluate_track_preflight_inner(
     .bind(track_id)
     .fetch_optional(db)
     .await
-    .unwrap_or(None);
+.map_err(preflight_read_error)?;
 
     let last_queue_failed_error: Option<String> = queue_row.and_then(|r| r.0);
 
@@ -1356,7 +1359,7 @@ async fn evaluate_track_preflight_inner(
     .bind(track_id)
     .fetch_all(db)
     .await
-    .unwrap_or_default();
+.map_err(preflight_read_error)?;
 
     let eff_req_service = requested_service.and_then(|s| {
         let trimmed = s.trim();
@@ -1380,14 +1383,16 @@ async fn evaluate_track_preflight_inner(
     .bind(track_id)
     .fetch_optional(db)
     .await
-    .unwrap_or(None);
+    .map_err(preflight_read_error)?;
     let origin_service_name = origin_service_opt
         .map(|r| r.0)
         .unwrap_or_else(|| "unknown".to_string());
 
     // 5. Evaluate direct candidates on downloadable services
     // S-04: un servicio apagado en Ajustes no se presenta como listo.
-    let disabled = crate::download::resolver::disabled_download_services_or_none(db).await;
+    let disabled = crate::download::resolver::disabled_download_services(db)
+        .await
+        .map_err(|e| format!("Could not read the library to check the download: {e}"))?;
     let switched_off = |name: &str| disabled.contains(&name.to_ascii_lowercase());
     let switched_off_source = all_sources
         .iter()
@@ -1456,7 +1461,7 @@ async fn evaluate_track_preflight_inner(
                 )
                 .fetch_all(db)
                 .await
-                .unwrap_or_default()
+                .map_err(preflight_read_error)?
                 .into_iter()
                 .collect();
 
@@ -1609,7 +1614,7 @@ async fn evaluate_track_preflight_inner(
             .bind(isrc_code)
             .fetch_all(db)
             .await
-            .unwrap_or_default();
+.map_err(preflight_read_error)?;
 
             if isrc_matches.iter().any(|c| !switched_off(&c.service_name)) {
                 let with_active: Vec<CandSource> = isrc_matches
@@ -1724,7 +1729,7 @@ async fn evaluate_track_preflight_inner(
             .bind(mb_code)
             .fetch_all(db)
             .await
-            .unwrap_or_default();
+.map_err(preflight_read_error)?;
 
             if mb_matches.iter().any(|c| !switched_off(&c.service_name)) {
                 let with_active: Vec<CandSource> = mb_matches
@@ -1915,7 +1920,7 @@ async fn evaluate_track_preflight_inner(
         .bind(&title)
         .fetch_all(db)
         .await
-        .unwrap_or_default();
+.map_err(preflight_read_error)?;
 
         if loose_matches.iter().any(|c| !switched_off(&c.service_name)) {
             return Ok(TrackPreflightResult {
@@ -2059,18 +2064,20 @@ pub async fn evaluate_tracks_preflight_batch(
     )
     .fetch_all(db)
     .await
-    .unwrap_or_default()
+    .map_err(preflight_read_error)?
     .into_iter()
     .collect();
 
-    let disabled = crate::download::resolver::disabled_download_services_or_none(db).await;
+    let disabled = crate::download::resolver::disabled_download_services(db)
+        .await
+        .map_err(|e| format!("Could not read the library to check the download: {e}"))?;
 
     let active_accounts_by_service: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
         "SELECT service_id, COUNT(*) FROM accounts WHERE is_active = 1 GROUP BY service_id",
     )
     .fetch_all(db)
     .await
-    .unwrap_or_default()
+    .map_err(preflight_read_error)?
     .into_iter()
     .collect();
 
@@ -2082,7 +2089,7 @@ pub async fn evaluate_tracks_preflight_batch(
         )
         .fetch_all(db)
         .await
-        .unwrap_or_default();
+        .map_err(preflight_read_error)?;
 
         let mut filtered: Vec<(String, String, i64)> = raw_services
             .into_iter()
@@ -2250,8 +2257,11 @@ pub async fn evaluate_tracks_preflight_batch(
                 sep.push_bind(tid);
             }
             qb.push(")");
-            let rows: Vec<BatchDownloadRow> =
-                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            let rows: Vec<BatchDownloadRow> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(preflight_read_error)?;
             for row in rows {
                 downloads_by_id.entry(row.track_id).or_default().push(row);
             }
@@ -2269,8 +2279,11 @@ pub async fn evaluate_tracks_preflight_batch(
                 sep.push_bind(tid);
             }
             qb.push(") ORDER BY dq.id DESC");
-            let rows: Vec<BatchActiveQueueRow> =
-                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            let rows: Vec<BatchActiveQueueRow> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(preflight_read_error)?;
             for row in rows {
                 active_queue_by_id.entry(row.track_id).or_insert(row);
             }
@@ -2287,8 +2300,11 @@ pub async fn evaluate_tracks_preflight_batch(
                 sep.push_bind(tid);
             }
             qb.push(") ORDER BY id DESC");
-            let rows: Vec<(i64, Option<String>)> =
-                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            let rows: Vec<(i64, Option<String>)> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(preflight_read_error)?;
             for (tid, err_msg) in rows {
                 failed_error_by_id.entry(tid).or_insert(err_msg);
             }
@@ -2320,8 +2336,11 @@ pub async fn evaluate_tracks_preflight_batch(
                 sep.push_bind(tid);
             }
             qb.push(") ORDER BY ts.id ASC");
-            let rows: Vec<BatchSourceRow> =
-                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            let rows: Vec<BatchSourceRow> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(preflight_read_error)?;
             for row in rows {
                 origin_service_by_id
                     .entry(row.track_id)
@@ -2366,8 +2385,11 @@ pub async fn evaluate_tracks_preflight_batch(
                 sep.push_bind(tid);
             }
             qb.push(")");
-            let rows: Vec<(i64, Option<String>)> =
-                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            let rows: Vec<(i64, Option<String>)> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(preflight_read_error)?;
             for (tid, q_pref) in rows {
                 complete_prefs_by_id.entry(tid).or_default().push(q_pref);
             }
@@ -2771,8 +2793,11 @@ pub async fn evaluate_tracks_preflight_batch(
                      AND ts.service_track_id IS NOT NULL AND TRIM(ts.service_track_id) != '' \
                      AND COALESCE(ts.availability_status, '') NOT IN ('stale_404', 'not_found')",
                 );
-                let rows: Vec<FallbackKeySourceRow> =
-                    qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+                let rows: Vec<FallbackKeySourceRow> = qb
+                    .build_query_as()
+                    .fetch_all(db)
+                    .await
+                    .map_err(preflight_read_error)?;
                 for row in rows {
                     let active_accounts = active_accounts_by_service
                         .get(&row.service_id)
@@ -2959,8 +2984,11 @@ pub async fn evaluate_tracks_preflight_batch(
                          AND ts.service_track_id IS NOT NULL AND TRIM(ts.service_track_id) != '' \
                          AND COALESCE(ts.availability_status, '') NOT IN ('stale_404', 'not_found')",
                     );
-                    let rows: Vec<FallbackKeySourceRow> =
-                        qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+                    let rows: Vec<FallbackKeySourceRow> = qb
+                        .build_query_as()
+                        .fetch_all(db)
+                        .await
+                        .map_err(preflight_read_error)?;
                     for row in rows {
                         let active_accounts = active_accounts_by_service
                             .get(&row.service_id)
@@ -3251,8 +3279,11 @@ pub async fn evaluate_tracks_preflight_batch(
                     sep.push_bind(tid);
                 }
                 qb.push(") ORDER BY ts.id ASC");
-                let rows: Vec<BatchSourceRow> =
-                    qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+                let rows: Vec<BatchSourceRow> = qb
+                    .build_query_as()
+                    .fetch_all(db)
+                    .await
+                    .map_err(preflight_read_error)?;
                 for row in rows {
                     origin_service_by_id
                         .entry(row.track_id)
@@ -3330,8 +3361,11 @@ pub async fn evaluate_tracks_preflight_batch(
                 ") AND ts.available = 1 \
                  AND ts.service_track_id IS NOT NULL AND TRIM(ts.service_track_id) != ''",
             );
-            let rows: Vec<(String, String)> =
-                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            let rows: Vec<(String, String)> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(preflight_read_error)?;
             for (norm_title, service_name) in rows {
                 if !switched_off(&service_name) {
                     loose_title_hits.insert(norm_title);

@@ -1149,3 +1149,77 @@ async fn benchmark_500_tracks_on_30k_library_and_query_count_regression() {
     baseline_db.close().await;
     batch_db.close().await;
 }
+
+/// Una lectura que falla no es «no hay filas»: la pista ya descargada no puede
+/// salir como nueva ni volver a la cola, y una con fuente no es «sin proveedor».
+#[tokio::test]
+async fn an_unreadable_table_stops_the_preflight_instead_of_looking_empty() {
+    for broken in [
+        "ALTER TABLE downloads RENAME COLUMN file_path TO unreadable",
+        "UPDATE track_sources SET quality_score = 'unreadable'",
+        "ALTER TABLE download_queue RENAME COLUMN error_message TO unreadable",
+        "ALTER TABLE service_preferences RENAME COLUMN priority TO unreadable",
+    ] {
+        let db = create_test_db().await;
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, duration_ms) VALUES ('Ready', 200000) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id, available) \
+             VALUES (?, 2, 'qb-ready', 1)",
+        )
+        .bind(track_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        let ids = [track_id];
+        let batch = || evaluate_tracks_preflight_batch(&db, &ids, None, None, false, false);
+        let single = || evaluate_track_preflight(&db, track_id, None, None, false, false);
+        assert!(batch().await.unwrap()[0].is_eligible);
+        assert!(single().await.unwrap().is_eligible);
+
+        sqlx::query(broken).execute(&db).await.unwrap();
+
+        for error in [batch().await.err(), single().await.err()] {
+            let error = error.unwrap_or_else(|| panic!("hidden read failure: {broken}"));
+            assert!(error.contains("Could not read the library"), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_track_is_not_queued_when_its_download_cannot_be_checked() {
+    let db = create_test_db().await;
+    let track_id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Unknown') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, 2, 'qb-1')",
+    )
+    .bind(track_id)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE downloads RENAME COLUMN file_path TO unreadable")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let error = perform_add_to_queue(
+        &db, track_id, None, None, None, None, None, None, None, None, None, None, None, None,
+        None, None, None, None,
+    )
+    .await
+    .expect_err("an unreadable downloads table must not enqueue");
+    assert!(error.contains("Could not read the library"), "{error}");
+    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(queued, 0);
+}
