@@ -3,12 +3,10 @@
  * Tests auto-cleanup of Tauri event listeners on component unmount and state updates.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { defineComponent } from 'vue';
-import { mount } from '@vue/test-utils';
 import * as tauriEvent from '@tauri-apps/api/event';
 import * as migrationApi from '@/api/migration';
 import { useMigration } from '@/composables/useMigration';
-import { resetMocks, emitMockEvent } from '../setup';
+import { resetMocks } from '../setup';
 
 describe('useMigration Composable (TASK-57)', () => {
     beforeEach(() => {

@@ -231,10 +231,6 @@ function qualityLabel(quality: string | null | undefined): string {
   return qualityTierLabel(quality)
 }
 
-function serviceLabel(service: string | null | undefined): string {
-  return service ? formatServiceName(service) : ''
-}
-
 function cancelTitle(job: DownloadJob): string {
   const jobCounts = counts(job)
   if (jobCounts.downloading > 0) {

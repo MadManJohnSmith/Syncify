@@ -58,6 +58,8 @@ mod repair_history_audit_test;
 mod repair_integrity_guardrail_test;
 #[path = "../reset_database_test.rs"]
 mod reset_database_test;
+#[path = "../storage_cache_invalidation_test.rs"]
+mod storage_cache_invalidation_test;
 #[path = "../track_duplicates_ipc_contract_test.rs"]
 mod track_duplicates_ipc_contract_test;
 #[path = "../uuid_rename_revert_test.rs"]

@@ -569,7 +569,7 @@ async function handleConnect(serviceIdOrName?: string | number) {
     if (name === 'spotify') {
       try {
         await getSpotifyApiConfig()
-      } catch (e) {
+      } catch {
         // ignore
       }
     }

@@ -17,7 +17,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import UserReportsModal from '@/components/UserReportsModal.vue'
-import SettingsAdvanced from '@/views/settings/SettingsAdvanced.vue'
 
 const { saveUserReport, toastSuccess, toastError } = vi.hoisted(() => ({
     saveUserReport: vi.fn(),

@@ -42,6 +42,7 @@ fn test_app(pool: SqlitePool) -> tauri::App<tauri::test::MockRuntime> {
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
     app
 }
@@ -404,6 +405,7 @@ async fn standalone_collection_runners_still_work_without_preinsertion() {
             title: "Song".to_string(),
             artist: "Artist".to_string(),
             album: None,
+            duration_ms: None,
             playlist_id: Some("pl-1".to_string()),
             playlist_name: Some("PL 1".to_string()),
         },
@@ -412,6 +414,7 @@ async fn standalone_collection_runners_still_work_without_preinsertion() {
             title: "Song".to_string(),
             artist: "Artist".to_string(),
             album: None,
+            duration_ms: None,
             playlist_id: Some("pl-2".to_string()),
             playlist_name: Some("PL 2".to_string()),
         },

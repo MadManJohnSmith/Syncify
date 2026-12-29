@@ -7,7 +7,6 @@
  * selección y caché del mosaico de portadas de una playlist.
  */
 import { describe, it, expect } from 'vitest';
-import { getArtGradient } from '@/utils/artGradient';
 import {
     aggregatePlaylists,
     buildPlaylistMosaic,

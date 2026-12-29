@@ -649,18 +649,37 @@ function normalizeReviewAction(value: unknown): MigrationReviewAction | null {
     return value === 'match' || value === 'skip' || value === 'clear' ? value : null;
 }
 
+function normalizeDestinationTrackMatch(raw: unknown): DestinationTrackMatch | null {
+    const rec = asRecord(raw);
+    const trackId = optionalString(rec?.track_id);
+    if (!trackId) return null;
+    const rawDuration = optionalNumber(rec?.duration_ms);
+    return {
+        track_id: trackId,
+        title: asString(rec?.title),
+        artist: asString(rec?.artist),
+        album: optionalString(rec?.album),
+        duration_ms: rawDuration !== undefined && rawDuration > 0 ? rawDuration : 0,
+        quality: optionalString(rec?.quality),
+        confidence: asNumber(rec?.confidence),
+    };
+}
+
 function normalizeReviewItem(raw: unknown): MigrationReviewItem {
     const rec = asRecord(raw);
+    const rawDuration = optionalNumber(rec?.duration_ms);
     return {
         source_external_id: asString(rec?.source_external_id),
         title: asString(rec?.title),
         artist: asString(rec?.artist),
         album: optionalString(rec?.album),
+        duration_ms: rawDuration !== undefined && rawDuration > 0 ? rawDuration : null,
         playlist_id: optionalString(rec?.playlist_id),
         playlist_name: optionalString(rec?.playlist_name),
         match_confidence: asNumber(rec?.match_confidence),
         match_method: asString(rec?.match_method),
         suggested_destination_track_id: optionalString(rec?.suggested_destination_track_id),
+        suggested_destination: normalizeDestinationTrackMatch(rec?.suggested_destination),
         decision_action: normalizeReviewAction(rec?.decision_action),
         decision_destination_track_id: optionalString(rec?.decision_destination_track_id),
     };

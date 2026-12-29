@@ -124,24 +124,6 @@ pub enum Evidence<T> {
     Verified(T),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecordingEvidence {
-    pub musicbrainz_recording_id: Evidence<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReleaseEvidence {
-    pub provider_release_id: Evidence<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderItemEvidence {
-    pub service_id: i64,
-    pub service_track_id: String,
-    pub release: ReleaseEvidence,
-    pub recording: RecordingEvidence,
-}
-
 /// A typed lock carries the exact provider item, not a search phrase or ISRC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderItemLock {
@@ -636,12 +618,6 @@ pub struct EditionIntentPlan {
     pub replacement_authorized: bool,
 }
 
-impl EditionIntentPlan {
-    pub fn preserves_lock(&self) -> bool {
-        self.replacement_authorized || self.original == self.selected
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditionBridgeOutcome {
     Linked { item_id: i64, track_source_id: i64 },
@@ -1083,7 +1059,7 @@ struct SourceRow {
 
 /// Fila de cuentas, con las mismas columnas que lee
 /// `get_service_fallback_account_ids` (`accounts.rs:676-688`).
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct AccountRow {
     id: i64,
     is_active: i64,
@@ -1965,4 +1941,206 @@ pub fn expand_attempt_sequence(plan: &DownloadPlan) -> Vec<AttemptStep> {
         }
     }
     steps
+}
+
+/// Snapshot input row representing a `track_sources` entry for batch primary
+/// candidate selection in [`BatchResolverContext`].
+#[derive(Debug, Clone)]
+pub(crate) struct BatchSourceInput {
+    pub id: i64,
+    pub service_id: i64,
+    pub service_name: String,
+    pub service_track_id: String,
+    pub format: Option<String>,
+    pub bit_depth: Option<i64>,
+    pub sample_rate: Option<i64>,
+    pub quality_score: Option<i64>,
+    pub available: i64,
+    pub availability_status: Option<String>,
+    pub supports_download: i64,
+    pub service_priority: Option<i64>,
+    pub isrc: Option<String>,
+}
+
+/// Hoisted resolver state loaded once per batch preflight call so primary
+/// candidate selection matches [`resolve_download_plan`] without per-track SQL
+/// queries.
+pub(crate) struct BatchResolverContext {
+    disabled_services: HashSet<String>,
+    service_preferred_accounts: HashMap<String, i64>,
+    routable_accounts_by_service: HashMap<String, Vec<AccountRow>>,
+    evidence_by_track: HashMap<i64, TrackEvidence>,
+}
+
+impl BatchResolverContext {
+    /// Loads hoisted resolver invariants (`service_preferred_accounts`, routable
+    /// accounts across all services, and chunked `download_entitlements`).
+    pub(crate) async fn load(
+        db: &SqlitePool,
+        track_ids: &[i64],
+        disabled_services: HashSet<String>,
+        chunk_size: usize,
+    ) -> Result<Self, String> {
+        let service_preferred_accounts: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+            "SELECT service_name, account_id FROM service_preferred_accounts",
+        )
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("reading service_preferred_accounts: {e}"))?
+        .into_iter()
+        .map(|(service, account_id)| (service.to_ascii_lowercase(), account_id))
+        .collect();
+
+        #[derive(sqlx::FromRow)]
+        struct ServiceAccountRow {
+            service_name: String,
+            id: i64,
+            is_active: i64,
+            credentials_invalid: Option<i64>,
+            streaming_entitled: Option<i64>,
+        }
+
+        let accounts_query = format!(
+            r#"
+            SELECT LOWER(s.name) as service_name,
+                   a.id,
+                   a.is_active,
+                   IFNULL(a.credentials_invalid, 0) as credentials_invalid,
+                   a.streaming_entitled
+            FROM accounts a
+            JOIN services s ON s.id = a.service_id
+            WHERE a.state = 'enabled'
+              AND {routes}
+            "#,
+            routes = crate::services::account_subscription::ROUTES_DOWNLOADS_SQL,
+        );
+        let account_rows: Vec<ServiceAccountRow> = sqlx::query_as(&accounts_query)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+
+        let mut routable_accounts_by_service: HashMap<String, Vec<AccountRow>> = HashMap::new();
+        for row in account_rows {
+            routable_accounts_by_service
+                .entry(row.service_name)
+                .or_default()
+                .push(AccountRow {
+                    id: row.id,
+                    is_active: row.is_active,
+                    credentials_invalid: row.credentials_invalid,
+                    streaming_entitled: row.streaming_entitled,
+                });
+        }
+
+        let evidence_by_track = entitlements::load_tracks_evidence_batch(db, track_ids, chunk_size)
+            .await
+            .map_err(|e| format!("reading download_entitlements: {e}"))?;
+
+        Ok(Self {
+            disabled_services,
+            service_preferred_accounts,
+            routable_accounts_by_service,
+            evidence_by_track,
+        })
+    }
+
+    /// Selects the primary `(service_id, service_track_id)` candidate for a
+    /// track using the exact same filtering and ranking predicates as
+    /// [`resolve_download_plan`] / `build_candidates`.
+    pub(crate) fn select_primary_candidate(
+        &self,
+        track_id: i64,
+        sources: &[BatchSourceInput],
+        preferred_destination: Option<&str>,
+        allow_fallback: bool,
+    ) -> Option<(i64, String)> {
+        let preferred_destination = preferred_destination
+            .map(str::trim)
+            .filter(|service| !service.is_empty());
+
+        let empty_evidence = TrackEvidence::default();
+        let evidence = self
+            .evidence_by_track
+            .get(&track_id)
+            .unwrap_or(&empty_evidence);
+
+        let mut prepared: Vec<PreparedSource> = Vec::with_capacity(sources.len());
+        for src in sources {
+            if src.supports_download != 1 || src.available != 1 {
+                continue;
+            }
+            if self
+                .disabled_services
+                .contains(&src.service_name.to_ascii_lowercase())
+            {
+                continue;
+            }
+            if matches!(
+                src.availability_status.as_deref(),
+                Some("stale_404") | Some("not_found")
+            ) {
+                continue;
+            }
+            let source_track_id = src.service_track_id.trim();
+            if source_track_id.is_empty() {
+                continue;
+            }
+            if !allow_fallback {
+                if let Some(preferred) = preferred_destination {
+                    if !src.service_name.eq_ignore_ascii_case(preferred) {
+                        continue;
+                    }
+                }
+            }
+
+            let tier = classify_audio_tier(
+                src.bit_depth.map(|v| v as i32),
+                src.sample_rate.map(|v| v as i32),
+                None,
+                src.format.as_deref(),
+            );
+            prepared.push(PreparedSource {
+                row: SourceRow {
+                    id: src.id,
+                    service_id: src.service_id,
+                    service_name: src.service_name.clone(),
+                    service_track_id: src.service_track_id.clone(),
+                    format: src.format.clone(),
+                    bit_depth: src.bit_depth,
+                    sample_rate: src.sample_rate,
+                    quality_score: src.quality_score,
+                    available: Some(src.available),
+                    availability_status: src.availability_status.clone(),
+                    supports_download: Some(src.supports_download),
+                    service_priority: src.service_priority,
+                    isrc: src.isrc.clone(),
+                },
+                tier,
+            });
+        }
+
+        rank_sources(&mut prepared, preferred_destination, evidence);
+        let prepared = take_bounded_destinations(prepared);
+
+        for source in prepared {
+            let row = source.row;
+            let service_key = row.service_name.to_ascii_lowercase();
+            let account_rows = self
+                .routable_accounts_by_service
+                .get(&service_key)
+                .cloned()
+                .unwrap_or_default();
+            let ranked = rank_accounts(
+                account_rows,
+                None,
+                self.service_preferred_accounts.get(&service_key).copied(),
+                Some((evidence, row.service_name.as_str())),
+            );
+            if !ranked.is_empty() {
+                return Some((row.service_id, row.service_track_id.trim().to_string()));
+            }
+        }
+
+        None
+    }
 }

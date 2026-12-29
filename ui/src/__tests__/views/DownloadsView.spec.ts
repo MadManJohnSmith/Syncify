@@ -4,12 +4,11 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createMemoryHistory } from 'vue-router'
 
 const confirmMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<boolean>>())
 vi.mock('@/composables/useToast', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/composables/useToast')>()
-  return { ...actual, confirm: confirmMock }
+  return { ...actual, confirm: confirmMock, confirmDestructive: confirmMock }
 })
 
 import { useToast } from '@/composables/useToast'

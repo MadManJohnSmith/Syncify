@@ -26,8 +26,6 @@ pub const ENQUEUE_BATCH_SIZE: usize = 500;
 /// Aproximación heredada del preflight de favoritos (35 MB por FLAC); las
 /// pérdidas usan una cota menor para no inflar la estimación.
 pub const SIZE_LOSSLESS_MB: i64 = 35;
-pub const SIZE_HIGH_MB: i64 = 10;
-pub const SIZE_LOSSY_MB: i64 = 5;
 
 /// Megabytes por minuto de audio según la calidad que se bajará (FLAC 24/96
 /// ronda 3,2 Mbps; FLAC 16/44,1, 0,9 Mbps; 320 kbps, 2,4 MB/min). Sustituyen

@@ -5645,7 +5645,6 @@ dependencies = [
  "md5",
  "metaflac",
  "serde",
- "serde_json",
  "syncify-core-domain",
  "syncify-lyrics-domain",
  "syncify-metadata-domain",
@@ -5697,7 +5696,6 @@ name = "syncify-metadata-domain"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "sha1",
  "tracing",
 ]
@@ -5714,7 +5712,7 @@ dependencies = [
 
 [[package]]
 name = "syncify-tauri"
-version = "0.6.6"
+version = "0.6.7"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -5725,7 +5723,6 @@ dependencies = [
  "dotenvy",
  "flate2",
  "futures",
- "futures-util",
  "gtk",
  "id3",
  "javascriptcore-rs",
@@ -5783,7 +5780,6 @@ dependencies = [
  "serde",
  "serde_json",
  "syncify-core-domain",
- "syncify-flac-writer",
  "syncify-fmp4-flac",
  "tempfile",
  "tokio",

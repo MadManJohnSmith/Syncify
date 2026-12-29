@@ -57,219 +57,12 @@ pub fn get_qobuz_app_secret() -> String {
     std::env::var("QOBUZ_APP_SECRET").unwrap_or_else(|_| QOBUZ_APP_SECRET.to_string())
 }
 
-/// Helper to deserialize ID as either string or integer
-pub fn deserialize_id<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error;
-    let value: serde_json::Value = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::String(s) => Ok(s),
-        serde_json::Value::Number(n) => Ok(n.to_string()),
-        _ => Err(D::Error::custom("expected string or number")),
-    }
-}
-
-/// Helper to deserialize track ID as i64 from either integer or string
-pub fn deserialize_id_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error;
-    let value: serde_json::Value = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::Number(n) => n
-            .as_i64()
-            .ok_or_else(|| D::Error::custom("invalid integer")),
-        serde_json::Value::String(s) => s.parse::<i64>().map_err(D::Error::custom),
-        _ => Err(D::Error::custom("expected integer or string")),
-    }
-}
-
-/// Helper to deserialize optional i64 from integer or string
-pub fn deserialize_opt_id_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        Some(serde_json::Value::Number(n)) => Ok(n.as_i64()),
-        Some(serde_json::Value::String(s)) => Ok(s.parse::<i64>().ok()),
-        _ => Ok(None),
-    }
-}
-
-/// Helper to deserialize track duration (seconds) from float, integer, or string
-pub fn deserialize_duration_secs<'de, D>(deserializer: D) -> Result<i64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        Some(serde_json::Value::Number(n)) => {
-            if let Some(i) = n.as_i64() {
-                Ok(i)
-            } else if let Some(f) = n.as_f64() {
-                Ok(f.round() as i64)
-            } else {
-                Ok(0)
-            }
-        }
-        Some(serde_json::Value::String(s)) => {
-            Ok(s.parse::<f64>().map(|f| f.round() as i64).unwrap_or(0))
-        }
-        _ => Ok(0),
-    }
-}
-
-/// Helper to deserialize string from either raw string, object, or array
-pub fn deserialize_string_or_stringify<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        Some(serde_json::Value::String(s)) => {
-            if s.trim().is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(s))
-            }
-        }
-        Some(serde_json::Value::Object(map)) => {
-            if let Some(t) = map.get("title").and_then(|v| v.as_str()) {
-                Ok(Some(t.to_string()))
-            } else if let Some(n) = map.get("name").and_then(|v| v.as_str()) {
-                Ok(Some(n.to_string()))
-            } else {
-                Ok(serde_json::to_string(&serde_json::Value::Object(map)).ok())
-            }
-        }
-        Some(serde_json::Value::Array(arr)) => {
-            Ok(serde_json::to_string(&serde_json::Value::Array(arr)).ok())
-        }
-        Some(serde_json::Value::Number(n)) => Ok(Some(n.to_string())),
-        _ => Ok(None),
-    }
-}
-
-/// Helper to deserialize artist from object or string
-pub fn deserialize_artist<'de, D>(deserializer: D) -> Result<Option<QobuzArtist>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        Some(serde_json::Value::Object(map)) => {
-            let id = map.get("id").and_then(|v| {
-                if let Some(n) = v.as_i64() {
-                    Some(n)
-                } else if let Some(s) = v.as_str() {
-                    s.parse::<i64>().ok()
-                } else {
-                    None
-                }
-            });
-            let name = map
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            Ok(Some(QobuzArtist { id, name }))
-        }
-        Some(serde_json::Value::String(s)) => {
-            if s.trim().is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(QobuzArtist {
-                    id: None,
-                    name: Some(s),
-                }))
-            }
-        }
-        _ => Ok(None),
-    }
-}
-
-/// Helper to deserialize label from object or string
-pub fn deserialize_label<'de, D>(deserializer: D) -> Result<Option<QobuzLabel>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        Some(serde_json::Value::Object(map)) => {
-            let id = map.get("id").and_then(|v| {
-                if let Some(n) = v.as_i64() {
-                    Some(n)
-                } else if let Some(s) = v.as_str() {
-                    s.parse::<i64>().ok()
-                } else {
-                    None
-                }
-            });
-            let name = map
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            Ok(Some(QobuzLabel { id, name }))
-        }
-        Some(serde_json::Value::String(s)) => {
-            if s.trim().is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(QobuzLabel {
-                    id: None,
-                    name: Some(s),
-                }))
-            }
-        }
-        _ => Ok(None),
-    }
-}
-
-/// Helper to deserialize tracks container from either { items: [...], total: ... } or [ ... ]
-pub fn deserialize_tracks_container<'de, D>(
-    deserializer: D,
-) -> Result<Option<QobuzTracksContainer>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error;
-    let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
-    let val = match value {
-        Some(v) => v,
-        None => return Ok(None),
-    };
-
-    match val {
-        serde_json::Value::Object(map) => {
-            if let Some(items_val) = map.get("items") {
-                let items: Vec<QobuzTrack> =
-                    serde_json::from_value(items_val.clone()).map_err(D::Error::custom)?;
-                let total = map
-                    .get("total")
-                    .and_then(|t| t.as_i64())
-                    .map(|t| t as i32)
-                    .unwrap_or(items.len() as i32);
-                Ok(Some(QobuzTracksContainer { items, total }))
-            } else {
-                Ok(Some(QobuzTracksContainer {
-                    items: Vec::new(),
-                    total: 0,
-                }))
-            }
-        }
-        serde_json::Value::Array(arr) => {
-            let items: Vec<QobuzTrack> =
-                serde_json::from_value(serde_json::Value::Array(arr)).map_err(D::Error::custom)?;
-            let total = items.len() as i32;
-            Ok(Some(QobuzTracksContainer { items, total }))
-        }
-        serde_json::Value::Null => Ok(None),
-        _ => Ok(None),
-    }
-}
+pub use crate::services::qobuz_wire::{
+    build_request_signature, deserialize_artist, deserialize_duration_secs, deserialize_id,
+    deserialize_id_i64, deserialize_label, deserialize_opt_id_i64, deserialize_string_or_stringify,
+    deserialize_tracks_container, sign_api_request, QobuzAlbum, QobuzArtist, QobuzGenre,
+    QobuzGoodie, QobuzImage, QobuzLabel, QobuzSearchResponse, QobuzTrack, QobuzTracksContainer,
+};
 
 /// Puntuación de calidad de un track de Qobuz (FLAC base + profundidad de
 /// bits + tasa de muestreo). Función libre para que la fase de favoritos del
@@ -289,114 +82,6 @@ pub fn compute_track_quality_score(track: &QobuzTrack) -> i32 {
     score
 }
 
-/// Qobuz track from API
-#[derive(Debug, Clone, Deserialize)]
-pub struct QobuzTrack {
-    #[serde(deserialize_with = "deserialize_id_i64")]
-    pub id: i64,
-    #[serde(default)]
-    pub title: Option<String>,
-    /// Qobuz keeps "Live", "Acoustic", "Remastered"… apart from the title.
-    #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    pub version: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_duration_secs")]
-    pub duration: i64,
-    #[serde(default)]
-    pub isrc: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    pub copyright: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    pub performers: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_artist")]
-    pub composer: Option<QobuzArtist>,
-    #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    pub work: Option<String>,
-    #[serde(default)]
-    pub track_number: Option<i32>,
-    #[serde(default)]
-    pub media_number: Option<i32>, // This is the disc number in Qobuz API
-    #[serde(default)]
-    pub maximum_bit_depth: Option<i32>,
-    #[serde(default)]
-    pub maximum_sampling_rate: Option<f64>,
-    #[serde(default, deserialize_with = "deserialize_artist")]
-    pub performer: Option<QobuzArtist>,
-    #[serde(default)]
-    pub album: Option<QobuzAlbum>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-pub struct QobuzArtist {
-    #[serde(default, deserialize_with = "deserialize_opt_id_i64")]
-    pub id: Option<i64>,
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-pub struct QobuzLabel {
-    #[serde(default, deserialize_with = "deserialize_opt_id_i64")]
-    pub id: Option<i64>,
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct QobuzAlbum {
-    #[serde(deserialize_with = "deserialize_id")]
-    pub id: String,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_id_i64")]
-    pub released_at: Option<i64>,
-    #[serde(default)]
-    pub image: Option<QobuzImage>,
-    #[serde(default, deserialize_with = "deserialize_label")]
-    pub label: Option<QobuzLabel>,
-    #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
-    pub upc: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_artist")]
-    pub artist: Option<QobuzArtist>,
-    #[serde(default)]
-    pub release_type: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_tracks_container")]
-    pub tracks: Option<QobuzTracksContainer>,
-    #[serde(default)]
-    pub tracks_count: Option<i32>,
-    // FIX 2026-08-25 (matriz de metadatos): la API de Qobuz trae el género del
-    // álbum; antes ni se deserializaba y `tracks.genre` quedaba NULL al 100%.
-    #[serde(default)]
-    pub genre: Option<QobuzGenre>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct QobuzGenre {
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-impl QobuzAlbum {
-    /// Nombre de género plano para `OriginTrackMetadata.genre`.
-    pub fn genre_name(&self) -> Option<String> {
-        // #875: Qobuz devuelve el nombre en el idioma de la cuenta; se lleva a su
-        // forma canónica en inglés antes de que llegue a ningún tag.
-        self.genre
-            .as_ref()
-            .and_then(|g| g.name.as_deref())
-            .map(syncify_metadata_domain::canonicalize_genre)
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct QobuzImage {
-    #[serde(default)]
-    pub small: Option<String>,
-    #[serde(default)]
-    pub large: Option<String>,
-    #[serde(default)]
-    pub thumbnail: Option<String>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct QobuzFavoritesResponse {
     pub tracks: QobuzTracksContainer,
@@ -411,14 +96,6 @@ pub struct QobuzUserIdentity {
     pub login: Option<String>,
     pub email: Option<String>,
     pub display_name: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-pub struct QobuzTracksContainer {
-    #[serde(default)]
-    pub items: Vec<QobuzTrack>,
-    #[serde(default)]
-    pub total: i32,
 }
 
 /// Qobuz albums favorites response (/favorite/getUserFavorites?type=albums)
@@ -501,12 +178,6 @@ pub struct QobuzArtistsContainer {
     // to be optional, so the default only widens what parses.
     #[serde(default)]
     pub total: i32,
-}
-
-/// Search result from Qobuz API
-#[derive(Debug, Clone, Deserialize)]
-pub struct QobuzSearchResponse {
-    pub tracks: Option<QobuzTracksContainer>,
 }
 
 /// Simplified search result for migration matching
@@ -594,26 +265,7 @@ impl QobuzClient {
 
     /// Sign a Qobuz API request
     fn sign_request(&self, method: &str, params: &mut Vec<(&str, String)>) {
-        // 1. Sort parameters alphabetically by key
-        params.sort_by(|a, b| a.0.cmp(b.0));
-
-        // 2. Concatenate: key1val1key2val2...
-        // Qobuz signs the method WITHOUT slashes (e.g. "userlogin" instead of "user/login")
-        let mut sig_base = method.replace('/', "").to_string();
-        for (key, val) in params.iter() {
-            sig_base.push_str(key);
-            sig_base.push_str(val);
-        }
-
-        // 3. Append app secret
-        sig_base.push_str(&self.app_secret);
-
-        // 4. Calculate MD5 hash
-        let digest = md5::compute(sig_base.as_bytes());
-        let sig = format!("{:x}", digest);
-
-        // 5. Add request_sig to params
-        params.push(("request_sig", sig));
+        sign_api_request(method, params, &self.app_secret);
     }
 
     pub(crate) async fn api_request<T: for<'de> Deserialize<'de>>(

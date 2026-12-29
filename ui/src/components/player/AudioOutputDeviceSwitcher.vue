@@ -46,8 +46,9 @@
       role="menu"
       aria-label="Audio output device"
       :data-testid="`${testIdPrefix}-popover`"
-      class="absolute bottom-[calc(100%+8px)] z-[60] w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-surface shadow-lg p-2 space-y-2"
-      :class="variant === 'sidebar' ? 'left-0' : 'right-0'"
+      class="absolute bottom-[calc(100%+8px)] w-64 max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-surface shadow-lg p-2 space-y-2"
+      :class="popoverClasses"
+      :style="popoverStyle"
       @keydown.down.prevent="moveFocus(1)"
       @keydown.up.prevent="moveFocus(-1)"
     >
@@ -195,7 +196,7 @@ import { nextFormId } from '@/utils/formId'
 
 const props = withDefaults(
   defineProps<{
-    variant?: 'sidebar' | 'fullscreen'
+    variant?: 'sidebar' | 'fullscreen' | 'statusbar'
     testIdPrefix?: string
   }>(),
   {
@@ -203,12 +204,14 @@ const props = withDefaults(
     testIdPrefix: 'output-device',
   },
 )
+const emit = defineEmits<{ (e: 'open-change', open: boolean): void }>()
 
 const popoverId = nextFormId('audio-output-popover')
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const popoverRef = ref<HTMLElement | null>(null)
 const isOpen = ref(false)
+const popoverStyle = ref<Record<string, string>>({})
 
 const {
   devices,
@@ -235,6 +238,14 @@ const triggerClasses = computed(() => {
       isOpen.value ? 'bg-accent-soft text-accent-ink' : '',
     ]
   }
+  if (props.variant === 'statusbar') {
+    return [
+      'relative icon-btn-target status-bar-btn target-min w-8 h-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0',
+      isOpen.value
+        ? 'bg-accent-soft text-accent-ink border border-accent/40'
+        : 'text-ink-2 hover:bg-elevated hover:text-ink',
+    ]
+  }
   return [
     'relative w-8 h-8 rounded-md flex items-center justify-center transition-colors',
     isOpen.value
@@ -242,6 +253,43 @@ const triggerClasses = computed(() => {
       : 'text-ink-2 hover:bg-elevated hover:text-ink',
   ]
 })
+
+const popoverClasses = computed(() => {
+  if (props.variant === 'sidebar') return 'left-0 z-[60]'
+  if (props.variant === 'statusbar') return 'right-0 z-[160]'
+  return 'right-0 z-[60]'
+})
+
+function updatePopoverPosition() {
+  if (props.variant !== 'statusbar' || !isOpen.value || typeof window === 'undefined') {
+    popoverStyle.value = {}
+    return
+  }
+  const host = rootRef.value
+  if (!host) {
+    popoverStyle.value = {}
+    return
+  }
+  const rect = host.getBoundingClientRect()
+  // In jsdom, layout rects are zeroed; fall back to CSS right-0 alignment.
+  if (rect.width === 0 && rect.left === 0 && rect.right === 0) {
+    popoverStyle.value = {}
+    return
+  }
+  const viewportWidth = window.innerWidth
+  const margin = 8
+  const panelWidth = Math.min(256, Math.max(0, viewportWidth - margin * 2))
+  const preferredLeft = rect.right - panelWidth
+  if (preferredLeft < margin) {
+    popoverStyle.value = { left: `${margin - rect.left}px`, right: 'auto' }
+    return
+  }
+  if (rect.right > viewportWidth - margin) {
+    popoverStyle.value = { right: `${rect.right - (viewportWidth - margin)}px`, left: 'auto' }
+    return
+  }
+  popoverStyle.value = {}
+}
 
 function refreshDevices() {
   void refreshAudioOutputDevices().catch(() => {
@@ -312,14 +360,20 @@ function onOutsidePointerDown(event: PointerEvent) {
 }
 
 watch(isOpen, (open) => {
+  emit('open-change', open)
   if (open) {
+    updatePopoverPosition()
     document.addEventListener('pointerdown', onOutsidePointerDown)
+    window.addEventListener('resize', updatePopoverPosition)
   } else {
+    popoverStyle.value = {}
     document.removeEventListener('pointerdown', onOutsidePointerDown)
+    window.removeEventListener('resize', updatePopoverPosition)
   }
 })
 
 onUnmounted(() => {
   document.removeEventListener('pointerdown', onOutsidePointerDown)
+  window.removeEventListener('resize', updatePopoverPosition)
 })
 </script>

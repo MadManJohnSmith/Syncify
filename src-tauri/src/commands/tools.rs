@@ -1884,7 +1884,7 @@ pub async fn export_playlist(
 /// `target_service` (`playlist_bridge.py match`).
 /// The target service catalog is NOT queried: the bridge only reports which entries
 /// carry an ISRC. Real ISRC matching against the local library lives in
-/// `commands::playlists::match_entry_to_track`.
+/// `commands::playlists::match_entries_to_tracks`.
 #[tauri::command]
 pub async fn match_playlist_to_service(
     state: State<'_, AppState>,

@@ -20,19 +20,22 @@ use syncify_tauri_lib::services::tidal::{get_tidal_cover_url, TidalAlbum, TidalA
 #[test]
 fn test_tidal_cover_url_construction_defaults_to_1280x1280() {
     let album = TidalAlbum {
-        tidal_id: 280721703,
+        id: Some(280721703),
         title: "Blackstar".to_string(),
         cover: Some("687d56f7-c051-4c32-854c-f5947e448738".to_string()),
         release_date: Some("2016-01-08".to_string()),
-        total_tracks: Some(7),
+        number_of_tracks: Some(7),
+        number_of_volumes: None,
         artist: Some(TidalArtist {
-            id: 4768,
+            id: Some(4768),
             name: "David Bowie".to_string(),
         }),
         artists: None,
         album_type: None,
+        copyright: None,
         upc: Some("886445642531".to_string()),
         label: Some("ISO Records/Columbia".to_string()),
+        tracks: None,
     };
 
     // Default cover_url must be 1280x1280 (high resolution >= 1000px)
@@ -62,16 +65,19 @@ fn test_tidal_cover_url_construction_defaults_to_1280x1280() {
 
     // Absolute URLs must pass through untouched
     let direct_album = TidalAlbum {
-        tidal_id: 12345,
+        id: Some(12345),
         title: "Direct Cover Album".to_string(),
         cover: Some("https://custom-cdn.example.com/artwork/cover.png".to_string()),
         release_date: None,
-        total_tracks: None,
+        number_of_tracks: None,
+        number_of_volumes: None,
         artist: None,
         artists: None,
         album_type: None,
+        copyright: None,
         upc: None,
         label: None,
+        tracks: None,
     };
     assert_eq!(
         direct_album.cover_url().as_deref(),
@@ -80,16 +86,19 @@ fn test_tidal_cover_url_construction_defaults_to_1280x1280() {
 
     // None cover returns None
     let no_cover_album = TidalAlbum {
-        tidal_id: 99999,
+        id: Some(99999),
         title: "No Cover Album".to_string(),
         cover: None,
         release_date: None,
-        total_tracks: None,
+        number_of_tracks: None,
+        number_of_volumes: None,
         artist: None,
         artists: None,
         album_type: None,
+        copyright: None,
         upc: None,
         label: None,
+        tracks: None,
     };
     assert!(no_cover_album.cover_url().is_none());
 }

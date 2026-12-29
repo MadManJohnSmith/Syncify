@@ -269,6 +269,65 @@ describe('Shared ARIA widget composables — component & axe-core verification',
     wrapper.unmount()
   })
 
+  it('SplitActionButton binds aria-busy, emits open, flips placement="auto" above 360px, and closes menu on primary click', async () => {
+    const wrapper = mount(SplitActionButton, {
+      props: {
+        testid: 'auto-split',
+        busy: true,
+        placement: 'auto',
+        options: [{ id: 'alt', label: 'Alternative' }],
+      },
+      slots: { default: 'Run' },
+      attachTo: document.body,
+    })
+
+    const primary = wrapper.find('[data-testid="auto-split"]')
+    const trigger = wrapper.find('[data-testid="auto-split-menu"]')
+    expect(primary.attributes('aria-busy')).toBe('true')
+
+    const rectSpy = vi.spyOn(wrapper.element, 'getBoundingClientRect')
+
+    // Below 360px threshold -> opens downward
+    rectSpy.mockReturnValue({ top: 120 } as DOMRect)
+    await trigger.trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('open')).toHaveLength(1)
+    expect(wrapper.find('[role="menu"]').classes()).toContain('top-full')
+    expect(wrapper.find('[role="menu"]').classes()).not.toContain('bottom-full')
+
+    // Primary click closes open menu before emitting primary
+    await primary.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+    expect(wrapper.emitted('primary')).toHaveLength(1)
+
+    // Above 360px threshold -> flips upward
+    rectSpy.mockReturnValue({ top: 420 } as DOMRect)
+    await trigger.trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('open')).toHaveLength(2)
+    expect(wrapper.find('[role="menu"]').classes()).toContain('bottom-full')
+    expect(wrapper.find('[role="menu"]').classes()).not.toContain('top-full')
+
+    // Clearing busy removes aria-busy
+    await wrapper.setProps({ busy: false })
+    expect(primary.attributes('aria-busy')).toBeUndefined()
+
+    rectSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('QualitySplitButton defaults trigger testid to quality-menu-toggle when testid is omitted', async () => {
+    const wrapper = mount(QualitySplitButton, {
+      slots: { default: 'Download' },
+      attachTo: document.body,
+    })
+
+    const trigger = wrapper.find('[data-testid="quality-menu-toggle"]')
+    expect(trigger.exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('SegmentedTabs exposes idPrefix helpers, roving tabindex, keyboard navigation, and passes axe-core', async () => {
     const Host = defineComponent({
       components: { SegmentedTabs },
@@ -426,10 +485,14 @@ describe('Shared ARIA widget composables — component & axe-core verification',
     await nextTick()
 
     expectValidTablistLinks(wrapper.element)
-    const transferTab = wrapper.find('[data-testid="mode-transfer"]')
-    await transferTab.trigger('keydown', { key: 'Home' })
+    const singleTab = wrapper.find('[data-testid="mode-single-source"]')
+    expect(singleTab.attributes('aria-selected')).toBe('true')
+    await singleTab.trigger('keydown', { key: 'End' })
     await nextTick()
-    expect(wrapper.find('[data-testid="mode-service-to-service"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="mode-multi-source"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="mode-multi-source"]').trigger('keydown', { key: 'Home' })
+    await nextTick()
+    expect(wrapper.find('[data-testid="mode-single-source"]').attributes('aria-selected')).toBe('true')
     expectValidTablistLinks(wrapper.element)
 
     await expectNoAriaViolations(wrapper.element)

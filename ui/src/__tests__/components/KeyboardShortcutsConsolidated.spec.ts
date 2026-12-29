@@ -3,14 +3,11 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import KeyboardShortcuts from '@/components/KeyboardShortcuts.vue'
 import {
-  useKeyboardShortcuts,
   showShortcutsHelp,
   openShortcutsHelp,
   closeShortcutsHelp,
   toggleShortcutsHelp,
-  registerShortcut,
   getRegisteredShortcuts,
-  formatKeys,
 } from '@/composables/useKeyboardShortcuts'
 
 describe('KeyboardShortcuts Consolidated Composable (TASK-59)', () => {

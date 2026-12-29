@@ -34,12 +34,17 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import sys
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
+
+_CI_DIR = str(Path(__file__).resolve().parent)
+if _CI_DIR not in sys.path:
+    sys.path.insert(0, _CI_DIR)
+
+from _gh_helpers import emit_github_output
 
 SEVERITY_ORDER = ("critical", "high", "moderate", "low", "unknown")
 CRITICAL = "critical"
@@ -294,11 +299,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     critical, noncritical = split_findings(findings)
     Path(args.out).write_text(render_body(args.week, findings), encoding="utf-8")
-    summary = f"critical={len(critical)}\nnoncritical={len(noncritical)}\n"
-    print(summary, end="")
-    if os.environ.get("GITHUB_OUTPUT"):
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-            handle.write(summary)
+    emit_github_output("critical", str(len(critical)))
+    emit_github_output("noncritical", str(len(noncritical)))
     return 0
 
 

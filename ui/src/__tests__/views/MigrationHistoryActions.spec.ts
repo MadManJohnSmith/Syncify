@@ -254,4 +254,72 @@ describe('historial de Migrate', () => {
     await flushPromises()
     expect(invokeCalls.filter(c => c.cmd === 'export_migration_unmatched_csv')).toHaveLength(1)
   })
+
+  it('multi-source view-details opens the details modal with failed items expanded', async () => {
+    const invokeCalls: Array<{ cmd: string; args: Record<string, unknown> }> = []
+    mockInvoke((cmd, args) => {
+      invokeCalls.push({ cmd, args: (args ?? {}) as Record<string, unknown> })
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_accounts') return defaultAccounts
+      if (cmd === 'get_migration_destinations') return ['qobuz']
+      if (cmd === 'get_migration_capabilities') return []
+      if (cmd === 'get_migration_history') return [job('job-partial', 'completed', 3, 1)]
+      if (cmd === 'get_migration_templates') return []
+      if (cmd === 'get_migration_details') return job('job-partial', 'completed', 3, 1)
+      if (cmd === 'get_migration_item_summary') {
+        return { total: 4, completed: 3, failed: 1, skipped: 0, manual_matched: 0, pending: 0 }
+      }
+      if (cmd === 'get_migration_items_page') {
+        return {
+          items: [
+            {
+              id: 77,
+              job_id: 'job-partial',
+              source_track_id: 'sp-77',
+              source_track_title: 'Failed Song',
+              source_track_artist: 'Artist',
+              source_track_album: 'Album',
+              status: 'failed',
+              error_message: 'Not found on Qobuz',
+            },
+          ],
+          total: 1,
+          has_more: false,
+        }
+      }
+      if (cmd === 'get_migration_journal') return []
+      return []
+    })
+
+    const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
+    await flushPromises()
+
+    // Switch to Multi-source tab
+    const multiTab = wrapper.findAll('[role="tab"]').find(t => t.text().includes('Multi-source'))
+    expect(multiTab).toBeDefined()
+    await multiTab!.trigger('click')
+    await flushPromises()
+
+    const panel = wrapper.findComponent({ name: 'MigrationMultiSourcePanel' })
+    expect(panel.exists()).toBe(true)
+    panel.vm.$emit('view-details', {
+      jobId: 'job-partial',
+      source: 'spotify',
+      sourceAccountId: 1,
+      dest: 'qobuz',
+      destinationAccountId: 2,
+      totalCount: 4,
+      successCount: 3,
+      failedCount: 1,
+      skippedCount: 0,
+      status: 'completed',
+      expandFailed: true,
+    })
+    await flushPromises()
+
+    const failedPageCall = invokeCalls.find(c => c.cmd === 'get_migration_items_page' && c.args.filter === 'failed')
+    expect(failedPageCall).toBeDefined()
+    expect(failedPageCall?.args.jobId).toBe('job-partial')
+    expect(wrapper.text()).toMatch(/Failed Song/)
+  })
 })

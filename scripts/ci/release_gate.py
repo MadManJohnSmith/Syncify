@@ -47,11 +47,16 @@ otro código de salida es un error de uso, no un veredicto.
 from __future__ import annotations
 
 import argparse
-import json
 import os
+from pathlib import Path
 import re
-import subprocess
 import sys
+
+_CI_DIR = str(Path(__file__).resolve().parent)
+if _CI_DIR not in sys.path:
+    sys.path.insert(0, _CI_DIR)
+
+from _gh_helpers import emit_error, parse_paginated_json_list, run_command as _run
 
 TAG_PATTERN = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 CI_WORKFLOW = "ci.yml"
@@ -72,15 +77,6 @@ REQUIRED_CHECK_CONTEXTS: tuple[str, ...] = (
 )
 
 
-def emit_error(message: str) -> None:
-    """Emit an annotation visible as an error in the Actions run log."""
-    print(f"::error::{message}", flush=True)
-
-
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
 def check_tag_format(tag: str) -> bool:
     """Rule 1: the tag must have the vX.Y.Z form."""
     if not TAG_PATTERN.match(tag):
@@ -92,37 +88,7 @@ def check_tag_format(tag: str) -> bool:
 
 def _parse_paginated_check_runs(raw_output: str) -> list[dict[str, object]] | None:
     """Parse one or more JSON pages emitted by `gh api .../check-runs --paginate`."""
-    decoder = json.JSONDecoder()
-    idx = 0
-    length = len(raw_output)
-    runs: list[dict[str, object]] = []
-    parsed_any = False
-
-    while idx < length:
-        while idx < length and raw_output[idx].isspace():
-            idx += 1
-        if idx >= length:
-            break
-        try:
-            payload, next_idx = decoder.raw_decode(raw_output, idx)
-        except json.JSONDecodeError:
-            return None
-        parsed_any = True
-        idx = next_idx
-
-        if not isinstance(payload, dict):
-            return None
-        page_runs = payload.get("check_runs")
-        if not isinstance(page_runs, list):
-            return None
-        for item in page_runs:
-            if not isinstance(item, dict):
-                return None
-            runs.append(item)
-
-    if not parsed_any:
-        return None
-    return runs
+    return parse_paginated_json_list(raw_output, "check_runs")
 
 
 def _fetch_check_runs(repo: str, sha: str) -> list[dict[str, object]] | None:

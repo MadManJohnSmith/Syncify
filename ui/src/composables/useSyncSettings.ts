@@ -1,13 +1,9 @@
 // useSyncSettings.ts - Manages per-service sync preferences
 // Now integrated with backend database via Tauri commands
-import { reactive, ref, computed, watch, onMounted } from 'vue'
+import { reactive, ref } from 'vue'
 import { settingsApi } from '@/api/settings'
 import { useEventBus } from '@/composables/useEventBus'
-import type {
-    ServicePreference,
-    SyncSettings as BackendSyncSettings,
-    ServiceSyncSettings as BackendServiceSyncSettings
-} from '@/api/types'
+import type { ServicePreference } from '@/api/types'
 
 export interface ServiceSyncSettingsLocal {
     syncFavorites: boolean

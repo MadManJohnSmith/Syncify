@@ -34,7 +34,14 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import sys
+
+_CI_DIR = str(Path(__file__).resolve().parent)
+if _CI_DIR not in sys.path:
+    sys.path.insert(0, _CI_DIR)
+
+from _gh_helpers import emit_github_output
 
 UBUNTU = "ubuntu-latest"
 WINDOWS = "windows-latest"
@@ -53,12 +60,7 @@ def rust_matrix(event_name: str | None, base_ref: str | None, ref: str | None) -
 
 def emit_rust_os(os_list: list[str]) -> None:
     """Escribe el output `rust_os` y lo deja tambien en el log."""
-    line = f"rust_os={json.dumps(os_list)}"
-    output_path = os.environ.get("GITHUB_OUTPUT")
-    if output_path:
-        with open(output_path, "a", encoding="utf-8") as output_file:
-            output_file.write(line + "\n")
-    print(line, flush=True)
+    emit_github_output("rust_os", json.dumps(os_list))
 
 
 def main(argv: list[str] | None = None) -> int:

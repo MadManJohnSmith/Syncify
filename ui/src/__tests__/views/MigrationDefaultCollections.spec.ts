@@ -78,7 +78,7 @@ function selectedCards(wrapper: VueWrapper): string[] {
   return wrapper
     .findAll('.content-card')
     .filter(card => card.attributes('aria-pressed') === 'true')
-    .map(card => card.find('h3').text())
+    .map(card => card.attributes('data-content-id') ?? '')
 }
 
 describe('#873 default collections', () => {
@@ -93,11 +93,10 @@ describe('#873 default collections', () => {
     const wrapper = await mountView()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    expect(selectedCards(wrapper)).toHaveLength(4)
-    await clickNext(wrapper) // -> destinations
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
+    expect(selectedCards(wrapper)).toHaveLength(4)
     expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
     await clickNext(wrapper) // -> review (preview runs)
     await clickNext(wrapper) // -> transfer step
@@ -122,37 +121,34 @@ describe('#873 default collections', () => {
     const wrapper = await mountView()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await clickNext(wrapper) // -> destinations
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="soundcloud"]').trigger('click')
     await flushPromises()
     // Nothing was picked by hand, so the default follows the destination
-    // instead of blocking the transfer with a conflict.
+    // and disables unsupported collections immediately.
+    expect(selectedCards(wrapper)).toEqual(['favorites'])
     expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('service mode: starts the job with every collection the destination declares', async () => {
+  it('single-source: requires explicit destination confirmation before writing', async () => {
     const calls: InvokeCalls = []
     backend(calls)
     const wrapper = await mountView()
-    await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
-    await flushPromises()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> destination
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
     await clickNext(wrapper) // -> review (preview runs)
     await clickNext(wrapper) // -> transfer step
 
     // M-03: sin confirmar la cuenta de destino no se escribe nada.
-    expect(wrapper.find('[data-testid="start-transfer-btn"]').attributes('disabled')).toBeDefined()
     await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
     await flushPromises()
     expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
 
-    await wrapper.find('[data-testid="svc-confirm-transfer"]').setValue(true)
+    await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
     await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
     await flushPromises()
 
@@ -164,20 +160,21 @@ describe('#873 default collections', () => {
     wrapper.unmount()
   })
 
-  it('M-03: con la vista previa fallida el modo servicio no avanza a escribir', async () => {
+  it('M-03: con la vista previa fallida no se puede iniciar la escritura', async () => {
     const calls: InvokeCalls = []
     backend(calls, { previewFails: true })
     const wrapper = await mountView()
-    await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
-    await flushPromises()
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper)
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
-    await clickNext(wrapper) // -> review; the preview fails
-    await clickNext(wrapper) // stays on review
-    expect(wrapper.find('[data-testid="svc-preview-error"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="svc-safety-review"]').exists()).toBe(false)
+    await clickNext(wrapper) // -> preview fails
+    expect(wrapper.find('[data-testid="preview-error"]').exists()).toBe(true)
+    await clickNext(wrapper) // -> transfer step shows disabled reason & cannot start
+    expect(wrapper.find('[data-testid="start-transfer-btn"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="confirm-transfer"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+    await flushPromises()
     expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
     wrapper.unmount()
   })
@@ -197,7 +194,7 @@ describe('#873 default collections', () => {
     // Las cuentas conectadas aparecen como orígenes seleccionables.
     expect(wrapper.find('[data-testid="multi-service-spotify"]').exists()).toBe(true)
 
-    await wrapper.find('[data-testid="mode-transfer"]').trigger('click')
+    await wrapper.find('[data-testid="mode-single-source"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="migration-multi-source"]').exists()).toBe(false)
     expect(wrapper.find('.step-progress').exists()).toBe(true)
@@ -234,31 +231,31 @@ describe('#873 default collections', () => {
 
     const wrapper = await mountView()
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await clickNext(wrapper) // -> content
+    await clickNext(wrapper) // -> destination & inline content
+
+    // Phase 2 destination (SoundCloud) disables unsupported Playlists immediately
+    await wrapper.find('[data-service-id="soundcloud"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-content-id="playlists"]').attributes('disabled')).toBeDefined()
+    expect(selectedCards(wrapper)).toEqual(['favorites'])
+
+    // Switch to Spotify: supported in Phase 1, enables all 4 collections
+    await wrapper.find('[data-service-id="spotify"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-content-id="playlists"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
 
     // Select only Playlists (deselect Tracks, Albums, Artists)
     for (const card of wrapper.findAll('.content-card')) {
-      const label = card.find('h3').text()
+      const id = card.attributes('data-content-id')
       const selected = card.attributes('aria-pressed') === 'true'
-      const wantSelected = label === 'Playlists'
+      const wantSelected = id === 'playlists'
       if (selected !== wantSelected) {
         await card.trigger('click')
         await flushPromises()
       }
     }
-    expect(selectedCards(wrapper)).toEqual(['Playlists'])
-    await clickNext(wrapper) // -> destinations
-
-    // Phase 2 destination (SoundCloud) still shows a capability conflict
-    await wrapper.find('[data-service-id="soundcloud"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(true)
-
-    // Switch to Spotify: supported in Phase 1, no conflict
-    await wrapper.find('[data-service-id="soundcloud"]').trigger('click')
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
+    expect(selectedCards(wrapper)).toEqual(['playlists'])
 
     await clickNext(wrapper) // -> review
     await clickNext(wrapper) // -> transfer

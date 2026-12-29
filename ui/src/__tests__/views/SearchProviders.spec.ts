@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import SearchView from '@/views/SearchView.vue';
 import { useToast } from '@/composables/useToast';
-import { emitMockEvent, mockInvoke, resetMocks } from '../setup';
+import { mockInvoke, resetMocks } from '../setup';
 import type {
     CatalogAlbum,
     CatalogArtist,
@@ -72,6 +72,12 @@ const daftPunk: CatalogArtist = {
     album_count: 8,
 };
 
+const spotifyTrack: CatalogTrack = {
+    ...discoveryTrack,
+    id: 'sp-track-1',
+    isrc: 'GBDUW0000059',
+};
+
 function page<T>(items: T[]): CatalogSection<T> {
     return { page: { items, total: items.length, offset: 0, limit: 20 } };
 }
@@ -106,52 +112,6 @@ function searchResponse(): CatalogSearchResponse {
                     },
                 },
                 artists: page([] as CatalogArtist[]),
-            },
-        ],
-    };
-}
-
-const spotifyTrack: CatalogTrack = {
-    ...discoveryTrack,
-    id: 'sp-track-1',
-    isrc: 'GBDUW0000059',
-};
-
-function searchResponseWithSpotify(): CatalogSearchResponse {
-    return {
-        query: 'daft punk',
-        page: { offset: 0, limit: 20 },
-        providers: [
-            ...searchResponse().providers,
-            {
-                provider: 'spotify',
-                service_id: 6,
-                account_id: 9,
-                supports_playback: false,
-                supports_download: false,
-                tracks: page([spotifyTrack]),
-                albums: page([discoveryAlbum]),
-                artists: page([daftPunk]),
-            },
-        ],
-    };
-}
-
-function searchResponseWithAppleMusic(): CatalogSearchResponse {
-    return {
-        query: 'daft punk',
-        page: { offset: 0, limit: 20 },
-        providers: [
-            ...searchResponse().providers,
-            {
-                provider: 'apple_music',
-                service_id: 7,
-                account_id: 12,
-                supports_playback: false,
-                supports_download: false,
-                tracks: page([{ ...discoveryTrack, id: 'am-track-1' }]),
-                albums: page([{ ...discoveryAlbum, id: 'am-alb-1' }]),
-                artists: page([{ ...daftPunk, id: 'am-art-1' }]),
             },
         ],
     };
@@ -366,5 +326,84 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
                 qualityPreference: 'lossless',
             },
         });
+    });
+
+    it('resolves provider account display_name, masked email, and Connected account fallback without numeric IDs', async () => {
+        const response: CatalogSearchResponse = {
+            query: 'daft punk',
+            page: { offset: 0, limit: 20 },
+            providers: [
+                {
+                    provider: 'qobuz',
+                    service_id: 2,
+                    account_id: 7,
+                    supports_playback: true,
+                    supports_download: true,
+                    tracks: page([discoveryTrack]),
+                    albums: page([]),
+                    artists: page([]),
+                },
+                {
+                    provider: 'spotify',
+                    service_id: 6,
+                    account_id: 9,
+                    supports_playback: false,
+                    supports_download: false,
+                    tracks: page([spotifyTrack]),
+                    albums: page([]),
+                    artists: page([]),
+                },
+                {
+                    provider: 'apple_music',
+                    service_id: 7,
+                    account_id: 12,
+                    supports_playback: false,
+                    supports_download: false,
+                    tracks: page([{ ...discoveryTrack, id: 'am-track-1' }]),
+                    albums: page([]),
+                    artists: page([]),
+                },
+            ],
+        };
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_accounts') {
+                return [
+                    { id: 7, service_id: 2, service_name: 'qobuz', display_name: 'Studio Qobuz', email: 'qobuz.user@example.com', is_active: true, last_synced: null, created_at: null },
+                    { id: 9, service_id: 6, service_name: 'spotify', display_name: null, email: 'spotify.user@example.com', is_active: true, last_synced: null, created_at: null },
+                    { id: 12, service_id: 7, service_name: 'apple_music', display_name: '   ', email: null, is_active: true, last_synced: null, created_at: null },
+                ];
+            }
+            if (cmd === 'catalog_search') return response;
+            return null;
+        });
+
+        const wrapper = mount(SearchView);
+        await flushPromises();
+
+        (first('search-tab-providers') as HTMLButtonElement).click();
+        await flushPromises();
+
+        const input = first('search-modal-input') as HTMLInputElement;
+        vi.useFakeTimers();
+        try {
+            input.value = 'daft punk';
+            input.dispatchEvent(new Event('input'));
+            await vi.advanceTimersByTimeAsync(600);
+        } finally {
+            vi.useRealTimers();
+        }
+        await flushPromises();
+
+        const qobuzAccount = document.body.querySelector('[data-provider="qobuz"] [data-testid="catalog-provider-account"]')?.textContent?.trim();
+        const spotifyAccount = document.body.querySelector('[data-provider="spotify"] [data-testid="catalog-provider-account"]')?.textContent?.trim();
+        const appleAccount = document.body.querySelector('[data-provider="apple_music"] [data-testid="catalog-provider-account"]')?.textContent?.trim();
+
+        expect(qobuzAccount).toBe('Studio Qobuz');
+        expect(spotifyAccount).toBe('sp•••@example.com');
+        expect(appleAccount).toBe('Connected account');
+        expect(document.body.textContent?.includes('account #')).toBe(false);
+        expect(document.body.textContent?.includes('spotify.user@example.com')).toBe(false);
+        wrapper.unmount();
     });
 });

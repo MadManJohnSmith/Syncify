@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import DashboardView from '@/views/DashboardView.vue'
 import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import { useDialog } from '@/composables/useToast'
@@ -189,24 +190,30 @@ describe('DashboardView.vue — empty library', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/accounts')
   })
 
-  it('L-19: offers a three-step setup checklist with completion status and dismissal while there are no accounts or tracks', async () => {
+  it('L-19: offers a three-step setup checklist with Pending download step on fresh install, tab deep-linking, and dismissal', async () => {
     localStorage.clear()
     mockInvoke(baseHandler({
-      get_download_settings: { library_root: '/music/Syncify', download_path: '/music/Syncify' },
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: false,
+      },
     }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     const checklist = wrapper.get('[data-testid="setup-checklist"]')
     expect(checklist.findAll('li')).toHaveLength(3)
+    expect(checklist.get('[data-testid="setup-checklist-progress"]').text()).toBe('0 of 3 completed')
     expect(checklist.get('[data-testid="setup-service"]').attributes('data-completed')).toBe('false')
     expect(checklist.get('[data-testid="setup-folder"]').attributes('data-completed')).toBe('false')
-    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('true')
+    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-location-status"]').text()).toBe('Pending')
 
     await checklist.get('[data-testid="setup-service"]').trigger('click')
-    expect(mockPush).toHaveBeenCalledWith('/accounts')
+    expect(mockPush).toHaveBeenCalledWith('/accounts?section=services')
     await checklist.get('[data-testid="setup-folder"]').trigger('click')
-    expect(mockPush).toHaveBeenCalledWith('/accounts')
+    expect(mockPush).toHaveBeenCalledWith('/accounts?section=local')
     await checklist.get('[data-testid="setup-location"]').trigger('click')
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=general')
 
@@ -218,30 +225,88 @@ describe('DashboardView.vue — empty library', () => {
     localStorage.clear()
   })
 
-  it('L-19: hides the checklist when there is an account but no tracks yet', async () => {
-    mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+  it('L-19: keeps the checklist visible with Step 1 Done when one account is connected and zero tracks exist', async () => {
+    localStorage.clear()
+    mockInvoke(baseHandler({
+      get_accounts: [{ id: 1, service_id: 1, is_active: true }],
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: false,
+      },
+    }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     expect(testText(wrapper, 'kpi-tracks-value')).toBe('0')
-    expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
+    const checklist = wrapper.get('[data-testid="setup-checklist"]')
+    expect(checklist.get('[data-testid="setup-checklist-progress"]').text()).toBe('1 of 3 completed')
+    expect(checklist.get('[data-testid="setup-service"]').attributes('data-completed')).toBe('true')
+    expect(checklist.get('[data-testid="setup-service-status"]').text()).toBe('Done')
+    expect(checklist.get('[data-testid="setup-folder"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('false')
     wrapper.unmount()
   })
 
-  it('L-19: shows the checklist again after the last account is deleted', async () => {
+  it('L-19: keeps the checklist visible with Step 2 Done when local tracks exist and zero services are connected', async () => {
+    localStorage.clear()
+    mockInvoke(baseHandler({
+      get_dashboard_snapshot: unifiedSnapshot({
+        stats: { total_tracks: 12, total_downloads: 0, total_albums: 2 },
+      }),
+      query_library_counts: { total: 12, downloaded: 0, albums: 2, artists: 2, byService: [], byAccount: [] },
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: false,
+      },
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const checklist = wrapper.get('[data-testid="setup-checklist"]')
+    expect(checklist.get('[data-testid="setup-checklist-progress"]').text()).toBe('1 of 3 completed')
+    expect(checklist.get('[data-testid="setup-service"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-folder"]').attributes('data-completed')).toBe('true')
+    expect(checklist.get('[data-testid="setup-folder-status"]').text()).toBe('Done')
+    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('L-19: marks Step 3 Done once a download location is saved and re-shows the checklist if an account is deleted', async () => {
+    localStorage.clear()
     vi.useFakeTimers()
     try {
-      mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+      mockInvoke(baseHandler({
+        get_accounts: [{ id: 1, service_id: 1, is_active: true }],
+        get_dashboard_snapshot: unifiedSnapshot({
+          stats: { total_tracks: 5, total_downloads: 5, total_albums: 1 },
+        }),
+        query_library_counts: { total: 5, downloaded: 5, albums: 1, artists: 1, byService: [], byAccount: [] },
+        get_download_settings: {
+          library_root: '/music/Syncify',
+          download_path: '/music/Syncify',
+          download_path_configured: true,
+        },
+      }))
       const wrapper = mount(DashboardView)
       await flushPromises()
       expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
 
-      mockInvoke(baseHandler())
+      mockInvoke(baseHandler({
+        get_download_settings: {
+          library_root: '/music/Syncify',
+          download_path: '/music/Syncify',
+          download_path_configured: true,
+        },
+      }))
       emitMockEvent('auth-state-updated', {})
       await vi.advanceTimersByTimeAsync(15_000)
       await flushPromises()
 
-      expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(true)
+      const checklist = wrapper.get('[data-testid="setup-checklist"]')
+      expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('true')
+      expect(checklist.get('[data-testid="setup-location-status"]').text()).toBe('Done')
       wrapper.unmount()
     } finally {
       vi.useRealTimers()
@@ -344,14 +409,186 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    await wrapper.get('[data-testid="kpi-reviews"]').trigger('click')
-    expect(mockPush).toHaveBeenLastCalledWith('/reviews')
-    await wrapper.get('[data-testid="kpi-queue"]').trigger('click')
-    expect(mockPush).toHaveBeenLastCalledWith('/downloads?filter=failed')
+    const expectedRoutes: Array<[string, string]> = [
+      ['kpi-tracks', '/library'],
+      ['kpi-identified', '/metadata'],
+      ['kpi-reviews', '/reviews'],
+      ['kpi-storage', '/settings'],
+      ['kpi-providers', '/accounts'],
+      ['kpi-queue', '/downloads?filter=failed'],
+    ]
+
+    for (const [testId, route] of expectedRoutes) {
+      const card = wrapper.get(`[data-testid="${testId}"]`)
+      expect(card.element.tagName).toBe('BUTTON')
+      expect(card.attributes('type')).toBe('button')
+      await card.trigger('click')
+      expect(mockPush).toHaveBeenLastCalledWith(route)
+    }
   })
 
-  it('L-19: hides the setup checklist once the library has content', async () => {
-    mockInvoke(populated())
+  it('isolates a storage query failure on initial load and recovers via inline retry without re-querying healthy cards', async () => {
+    let failStorage = true
+    const calls: string[] = []
+    const healthy = populated({
+      get_storage_stats: {
+        used_bytes: 1073741824,
+        total_bytes: 10737418240,
+        available_bytes: 9663676416,
+        path: '/music',
+        breakdown: [],
+      },
+    })
+    mockInvoke((command, args) => {
+      calls.push(command)
+      if (command === 'get_storage_stats' && failStorage) {
+        throw new Error('disk offline')
+      }
+      return healthy(command, args)
+    })
+
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+    expect(testText(wrapper, 'kpi-identified-value')).toBe('45')
+    expect(testText(wrapper, 'kpi-reviews-value')).toBe('6')
+    expect(testText(wrapper, 'kpi-providers-value')).toBe('1 / 2')
+    expect(testText(wrapper, 'kpi-queue-value')).toBe('5')
+
+    const storageCard = wrapper.get('[data-testid="kpi-storage"]')
+    expect(storageCard.element.tagName).toBe('DIV')
+    expect(testText(wrapper, 'kpi-storage-unavailable')).toBe('Unavailable')
+    const retryBtn = wrapper.get('[data-testid="kpi-storage-retry"]')
+    expect(retryBtn.text().trim()).toBe('Retry')
+    // No nested button elements during inline retry.
+    expect(storageCard.findAll('button')).toHaveLength(1)
+
+    failStorage = false
+    calls.length = 0
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(calls).toEqual(['get_storage_stats'])
+    expect(wrapper.find('[data-testid="kpi-storage-unavailable"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="kpi-storage"]').element.tagName).toBe('BUTTON')
+    expect(wrapper.get('[data-testid="kpi-storage"] .tp-kpi-value').text().trim()).toBe('1 GB')
+  })
+
+  it('isolates snapshot, providers, and queue failures individually and retries only the failed source', async () => {
+    const failures = new Set(['get_service_statuses', 'get_queue_stats'])
+    const calls: string[] = []
+    const healthy = populated()
+    mockInvoke((command, args) => {
+      calls.push(command)
+      if (failures.has(command)) throw new Error(`${command} failed`)
+      return healthy(command, args)
+    })
+
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+    expect(testText(wrapper, 'kpi-providers-unavailable')).toBe('Unavailable')
+    expect(testText(wrapper, 'kpi-queue-unavailable')).toBe('Unavailable')
+
+    failures.delete('get_service_statuses')
+    calls.length = 0
+    await wrapper.get('[data-testid="kpi-providers-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(calls).toEqual(['get_service_statuses'])
+    expect(testText(wrapper, 'kpi-providers-value')).toBe('1 / 2')
+    expect(testText(wrapper, 'kpi-queue-unavailable')).toBe('Unavailable')
+
+    failures.delete('get_queue_stats')
+    calls.length = 0
+    await wrapper.get('[data-testid="kpi-queue-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(calls).toEqual(['get_queue_stats'])
+    expect(testText(wrapper, 'kpi-queue-value')).toBe('5')
+  })
+
+  it('renders full-page dashboard-error only when all four primary KPI queries fail on initial load', async () => {
+    let failAll = true
+    const healthy = populated()
+    mockInvoke((command, args) => {
+      if (
+        failAll
+        && (
+          command === 'get_dashboard_snapshot'
+          || command === 'get_queue_stats'
+          || command === 'get_service_statuses'
+          || command === 'get_storage_stats'
+        )
+      ) {
+        throw new Error('backend unreachable')
+      }
+      return healthy(command, args)
+    })
+
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const errorContainer = wrapper.get('[data-testid="dashboard-error"]')
+    expect(wrapper.findAll('.stat-card')).toHaveLength(0)
+
+    failAll = false
+    await errorContainer.get('button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+  })
+
+  it('keeps resolved snapshot updates during figuresRefresh when storage fails', async () => {
+    vi.useFakeTimers()
+    try {
+      let tracks = 100
+      let failStorage = false
+      mockInvoke((command, args) => {
+        if (command === 'get_storage_stats' && failStorage) {
+          throw new Error('disk busy')
+        }
+        return populated({
+          get_dashboard_snapshot: unifiedSnapshot({
+            stats: { total_tracks: tracks, total_downloads: 60, total_albums: 12 },
+            metadata: { total_tracks: tracks, with_musicbrainz_id: 45 },
+          }),
+          query_library_counts: new Error('counts busy'),
+        })(command, args)
+      })
+
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+      expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+
+      tracks = 125
+      failStorage = true
+      emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'completed', terminal: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+
+      expect(testText(wrapper, 'kpi-tracks-value')).toBe('125')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('L-19: hides the setup checklist once all three setup steps are complete', async () => {
+    localStorage.clear()
+    mockInvoke(populated({
+      get_accounts: [{ id: 1, service_id: 1, is_active: true }],
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: true,
+      },
+    }))
     const wrapper = mount(DashboardView)
     await flushPromises()
     expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
@@ -498,6 +735,47 @@ describe('DashboardView.vue — listening', () => {
     expect(playerMock.toggle).toHaveBeenCalledOnce()
     await items[2].trigger('click')
     expect(playerMock.play).toHaveBeenCalledWith({ id: 2, title: 'Older', artist: 'Beto' })
+  })
+
+  it('does not re-render DashboardView or rebuild continueItems across 20 playback ticks while updating progress leaf', async () => {
+    mockInvoke(baseHandler())
+    playerMock.state!.current.value = { id: 1, title: 'Now', artist: 'Ana' }
+    playerMock.state!.durationSec.value = 200
+    playerMock.state!.positionSec.value = 50
+    playerMock.state!.history.value = []
+
+    let dashboardUpdates = 0
+    let scrollRegionUpdates = 0
+    const wrapper = mount(DashboardView, {
+      global: {
+        mixins: [{
+          updated() {
+            const type = this.$?.type as { name?: string; __name?: string } | undefined
+            if (type === DashboardView || type?.name === 'DashboardView' || type?.__name === 'DashboardView') {
+              dashboardUpdates += 1
+            } else if (type?.__name === 'ScrollRegion' || type?.name === 'ScrollRegion') {
+              scrollRegionUpdates += 1
+            }
+          },
+        }],
+      },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="continue-item"]')[0].findAll('p')[1].text()).toBe('Ana · 2:30 left')
+    dashboardUpdates = 0
+    scrollRegionUpdates = 0
+
+    for (let i = 1; i <= 20; i += 1) {
+      playerMock.state!.positionSec.value = 50 + i * 0.25
+      await nextTick()
+    }
+
+    expect(dashboardUpdates).toBe(0)
+    expect(scrollRegionUpdates).toBe(0)
+    const activeItem = wrapper.findAll('[data-testid="continue-item"]')[0]
+    expect(activeItem.findAll('p')[1].text()).toBe('Ana · 2:25 left')
+    const progressFill = activeItem.find('.bg-accent.rounded-full')
+    expect(progressFill.attributes('style')).toBe('width: 28%;')
   })
 })
 

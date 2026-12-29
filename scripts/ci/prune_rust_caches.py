@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Podador aislado de generaciones antiguas de caché Rust (`v0-rust-*`).
+"""Podador aislado de generaciones antiguas y cachés huérfanas/PR en Actions.
 
-Swatinem/rust-cache guarda una nueva clave en cada cambio de `Cargo.lock` o
-toolchain en `main`, pero GitHub Actions no borra las generaciones previas
-hasta que el almacenamiento del repositorio alcanza el tope de 10 GiB y
-empieza a expulsar entradas por LRU (incluidas las cachés de release).
+Los workflows de `main` generan nuevas claves de caché cuando cambian
+`Cargo.lock`, `requirements.txt`, `dependency_manager.py`,
+`install_native_deps.sh` o `package-lock.json`, pero GitHub Actions no borra
+las generaciones previas hasta que el almacenamiento del repositorio alcanza el
+tope de 10 GiB y empieza a expulsar entradas por LRU (incluidas las cachés de
+release).
 
-Este script consulta las cachés de Actions del repositorio vía `gh api`,
-filtra las entradas de `refs/heads/main` cuyo `key` empieza por `v0-rust-`,
-las agrupa por prefijo lógico (p. ej. `v0-rust-Linux`, `v0-rust-Windows`,
-`v0-rust-e2e-Linux`, `v0-rust-e2e-windows`, `v0-rust-build-linux`,
-`v0-rust-build-windows`, `v0-rust-mutants-*`) y conserva únicamente las `N`
-entradas más recientes por prefijo (por defecto `1`), borrando las anteriores.
+Este script consulta las cachés de Actions del repositorio vía `gh api` y:
+1. Para las familias activas en `refs/heads/main` (`v0-rust-*`, `pip-v2-*`,
+   `extbin-v1-*`, `apt-v1-*`, `node-cache-*`), agrupa por prefijo lógico y
+   conserva únicamente las `N` entradas más recientes por prefijo (por defecto
+   `1`), borrando las anteriores.
+2. Elimina prefijos legados huérfanos en `refs/heads/main` (`pip-v1-*`,
+   `apt-v1-mutants-*`, y `setup-python-*` en cuanto existe `pip-v2-*` para el
+   mismo OS; mientras no existe, poda generaciones antiguas de `setup-python-*`
+   por prefijo lógico).
+3. Elimina cachés residuales de pull requests (`refs/pull/*`).
 
 CLI:
 
@@ -27,26 +33,39 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-import json
 import os
+from pathlib import Path
 import re
-import subprocess
 import sys
 from typing import Any
 
+_CI_DIR = str(Path(__file__).resolve().parent)
+if _CI_DIR not in sys.path:
+    sys.path.insert(0, _CI_DIR)
+
+from _gh_helpers import emit_error, parse_paginated_json_list, run_command as _run
+
 DEFAULT_REF = "refs/heads/main"
-DEFAULT_KEY_PREFIX = "v0-rust-"
+DEFAULT_ACTIVE_PREFIXES: tuple[str, ...] = (
+    "v0-rust-",
+    "pip-v2-",
+    "extbin-v1-",
+    "apt-v1-",
+    "node-cache-",
+)
+DEFAULT_ORPHAN_PREFIXES: tuple[str, ...] = (
+    "pip-v1-",
+    "apt-v1-mutants-",
+)
+LEGACY_SETUP_PYTHON_PREFIX = "setup-python-"
+PR_REF_PREFIX = "refs/pull/"
 DEFAULT_KEEP = 1
 
-# Swatinem/rust-cache v2 añade 1 o más segmentos hexadecimales (8+ chars) al
-# final de la clave (`<prefix>-<base>-<env_hash>-<lock_hash>`). Quitarlos
-# recupera el prefijo lógico de cada familia de caché.
+# Swatinem/rust-cache, actions/cache y setup-node añaden 1 o más segmentos
+# hexadecimales (8+ chars) al final de la clave (`<prefix>-<hash>` o
+# `<prefix>-<env_hash>-<lock_hash>`). Quitarlos recupera el prefijo lógico de
+# cada familia de caché.
 _TRAILING_HEX_SEGMENT_RE = re.compile(r"(?:-[0-9a-fA-F]{8,})+$")
-
-
-def emit_error(message: str) -> None:
-    """Emit an Actions error annotation."""
-    print(f"::error::{message}", flush=True)
 
 
 def emit_warning(message: str) -> None:
@@ -54,52 +73,44 @@ def emit_warning(message: str) -> None:
     print(f"::warning::{message}", flush=True)
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True)
-
-
 def extract_cache_prefix(key: str) -> str:
-    """Extract the logical prefix of a `v0-rust-*` cache key.
+    """Extract the logical prefix of a cache key.
 
-    Strips trailing 8+ character hex hash segments appended by
-    `Swatinem/rust-cache` while preserving the base family identifier
-    (e.g. `v0-rust-Linux`, `v0-rust-e2e-windows`, `v0-rust-build-linux`).
+    Strips trailing 8+ character hex hash segments while preserving the base
+    family identifier (e.g. `v0-rust-Linux`, `pip-v2-Linux-py3.11`,
+    `extbin-v1-Windows`, `apt-v1-ci-Linux`, `node-cache-Linux-npm`).
     """
     stripped = _TRAILING_HEX_SEGMENT_RE.sub("", key)
     return stripped if stripped else key
 
 
+def _extract_pip_v2_os(key: str) -> str | None:
+    """Extract normalized OS token from a `pip-v2-*` cache key."""
+    if not key.startswith("pip-v2-"):
+        return None
+    parts = key.split("-")
+    # pip-v2-e2e-<OS>-py3.11-<hash> vs pip-v2-<OS>-py3.11-<hash>
+    if len(parts) >= 4 and parts[2] == "e2e":
+        return parts[3].lower()
+    if len(parts) >= 3:
+        return parts[2].lower()
+    return None
+
+
+def _extract_setup_python_os(key: str) -> str | None:
+    """Extract normalized OS token from a `setup-python-*` cache key."""
+    if not key.startswith(LEGACY_SETUP_PYTHON_PREFIX):
+        return None
+    parts = key.split("-")
+    # setup-python-<OS>-...
+    if len(parts) >= 3:
+        return parts[2].lower()
+    return None
+
+
 def _parse_paginated_caches(raw_output: str) -> list[dict[str, Any]] | None:
     """Parse one or more JSON pages emitted by `gh api .../actions/caches --paginate`."""
-    decoder = json.JSONDecoder()
-    idx = 0
-    length = len(raw_output)
-    caches: list[dict[str, Any]] = []
-    parsed_any = False
-
-    while idx < length:
-        while idx < length and raw_output[idx].isspace():
-            idx += 1
-        if idx >= length:
-            break
-        try:
-            payload, next_idx = decoder.raw_decode(raw_output, idx)
-        except json.JSONDecodeError:
-            return None
-        parsed_any = True
-        idx = next_idx
-
-        if not isinstance(payload, dict):
-            return None
-        page_caches = payload.get("actions_caches")
-        if not isinstance(page_caches, list):
-            return None
-        for item in page_caches:
-            if not isinstance(item, dict):
-                return None
-            caches.append(item)
-
-    return caches if parsed_any else None
+    return parse_paginated_json_list(raw_output, "actions_caches")
 
 
 def _sort_key(entry: dict[str, Any]) -> tuple[str, str, int]:
@@ -115,26 +126,70 @@ def plan_prune(
     caches: list[dict[str, Any]],
     *,
     target_ref: str = DEFAULT_REF,
-    key_prefix: str = DEFAULT_KEY_PREFIX,
+    key_prefixes: tuple[str, ...] = DEFAULT_ACTIVE_PREFIXES,
+    orphan_prefixes: tuple[str, ...] = DEFAULT_ORPHAN_PREFIXES,
+    prune_pr_caches: bool = True,
     keep: int = DEFAULT_KEEP,
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
-    """Group matching caches by logical prefix and partition into keep vs delete.
+    """Partition caches into kept active entries and entries to delete.
 
-    Returns `(kept_by_prefix, to_delete)` where `to_delete` is ordered
-    deterministically by prefix then oldest-first.
+    Returns `(kept_by_prefix, to_delete)` where:
+    - Active `target_ref` families matching `key_prefixes` retain the newest
+      `keep` entries per logical prefix and schedule older generations for
+      deletion.
+    - Legacy `orphan_prefixes` on `target_ref` (checked before `key_prefixes`
+      so `apt-v1-mutants-*` is never retained under `apt-v1-*`) are always
+      scheduled for deletion.
+    - Legacy `setup-python-*` entries on `target_ref` are scheduled for
+      deletion once a `pip-v2-*` entry exists for the same OS on `target_ref`;
+      otherwise older generations per logical prefix are pruned.
+    - Residual `refs/pull/*` caches are scheduled for deletion when
+      `prune_pr_caches=True`.
     """
     if keep < 1:
         raise ValueError(f"keep must be >= 1, got {keep}")
 
-    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    active_pip_v2_oses: set[str] = set()
     for entry in caches:
         if entry.get("ref") != target_ref:
             continue
         key = entry.get("key")
-        if not isinstance(key, str) or not key.startswith(key_prefix):
+        if isinstance(key, str):
+            os_name = _extract_pip_v2_os(key)
+            if os_name is not None:
+                active_pip_v2_oses.add(os_name)
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    orphan_deletes: list[dict[str, Any]] = []
+    pr_deletes: list[dict[str, Any]] = []
+
+    for entry in caches:
+        ref = entry.get("ref")
+        key = entry.get("key")
+        if not isinstance(ref, str) or not isinstance(key, str):
             continue
-        prefix = extract_cache_prefix(key)
-        grouped[prefix].append(entry)
+
+        if prune_pr_caches and ref.startswith(PR_REF_PREFIX):
+            pr_deletes.append(entry)
+            continue
+
+        if ref != target_ref:
+            continue
+
+        if any(key.startswith(prefix) for prefix in orphan_prefixes):
+            orphan_deletes.append(entry)
+            continue
+
+        if key.startswith(LEGACY_SETUP_PYTHON_PREFIX):
+            os_name = _extract_setup_python_os(key)
+            if orphan_prefixes and os_name is not None and os_name in active_pip_v2_oses:
+                orphan_deletes.append(entry)
+            elif orphan_prefixes:
+                grouped[extract_cache_prefix(key)].append(entry)
+            continue
+
+        if any(key.startswith(prefix) for prefix in key_prefixes):
+            grouped[extract_cache_prefix(key)].append(entry)
 
     kept_by_prefix: dict[str, list[dict[str, Any]]] = {}
     to_delete: list[dict[str, Any]] = []
@@ -143,6 +198,14 @@ def plan_prune(
         entries = sorted(grouped[prefix], key=_sort_key, reverse=True)
         kept_by_prefix[prefix] = entries[:keep]
         to_delete.extend(entries[keep:])
+
+    orphan_deletes.sort(key=lambda e: (str(e.get("key") or ""), _sort_key(e)))
+    to_delete.extend(orphan_deletes)
+
+    pr_deletes.sort(
+        key=lambda e: (str(e.get("ref") or ""), str(e.get("key") or ""), _sort_key(e))
+    )
+    to_delete.extend(pr_deletes)
 
     return kept_by_prefix, to_delete
 
@@ -210,6 +273,9 @@ def _render_summary(
     failed_count: int,
 ) -> str:
     freed_bytes = sum(int(e.get("size_in_bytes") or 0) for e in deleted)
+    pr_deleted_count = sum(
+        1 for e in deleted if str(e.get("ref") or "").startswith(PR_REF_PREFIX)
+    )
     kept_count = sum(len(v) for v in kept_by_prefix.values())
     kept_bytes = sum(
         int(e.get("size_in_bytes") or 0)
@@ -218,13 +284,13 @@ def _render_summary(
     )
     mode = " (dry-run)" if dry_run else ""
     lines = [
-        f"### Rust Cache Prune{mode}",
+        f"### Actions Cache Prune{mode}",
         "",
         f"- **Ref:** `{target_ref}`",
         f"- **Retained per prefix:** `{keep}`",
-        f"- **Prefixes found:** `{len(kept_by_prefix)}`",
+        f"- **Active prefixes retained:** `{len(kept_by_prefix)}`",
         f"- **Kept entries:** `{kept_count}` ({_format_mib(kept_bytes)})",
-        f"- **{'Would delete' if dry_run else 'Deleted'} entries:** `{len(deleted)}` ({_format_mib(freed_bytes)})",
+        f"- **{'Would delete' if dry_run else 'Deleted'} entries:** `{len(deleted)}` ({_format_mib(freed_bytes)}; PR refs: `{pr_deleted_count}`)",
     ]
     if failed_count:
         lines.append(f"- **Failed deletions:** `{failed_count}`")
@@ -240,7 +306,9 @@ def run_prune(
     *,
     repo: str,
     target_ref: str = DEFAULT_REF,
-    key_prefix: str = DEFAULT_KEY_PREFIX,
+    key_prefixes: tuple[str, ...] = DEFAULT_ACTIVE_PREFIXES,
+    orphan_prefixes: tuple[str, ...] = DEFAULT_ORPHAN_PREFIXES,
+    prune_pr_caches: bool = True,
     keep: int = DEFAULT_KEEP,
     dry_run: bool = False,
 ) -> int:
@@ -251,12 +319,14 @@ def run_prune(
     kept_by_prefix, to_delete = plan_prune(
         caches,
         target_ref=target_ref,
-        key_prefix=key_prefix,
+        key_prefixes=key_prefixes,
+        orphan_prefixes=orphan_prefixes,
+        prune_pr_caches=prune_pr_caches,
         keep=keep,
     )
 
     print(
-        f"Cachés totales: {len(caches)} | Prefijos {key_prefix}* en {target_ref}: "
+        f"Cachés totales: {len(caches)} | Prefijos activos retenidos en {target_ref}: "
         f"{len(kept_by_prefix)} | Candidatas a borrar: {len(to_delete)}",
         flush=True,
     )
@@ -266,6 +336,7 @@ def run_prune(
 
     for entry in to_delete:
         cache_id = entry.get("id")
+        ref = entry.get("ref", "<unknown>")
         key = entry.get("key", "<unknown>")
         size_bytes = int(entry.get("size_in_bytes") or 0)
         if not isinstance(cache_id, int):
@@ -273,7 +344,7 @@ def run_prune(
             continue
         if dry_run:
             print(
-                f"[dry-run] Borraría id={cache_id} key={key} ({_format_mib(size_bytes)})",
+                f"[dry-run] Borraría id={cache_id} ref={ref} key={key} ({_format_mib(size_bytes)})",
                 flush=True,
             )
             deleted.append(entry)
@@ -286,7 +357,7 @@ def run_prune(
             emit_warning(f"Caché id={cache_id} ({key}) ya no existía (404).")
         else:
             print(
-                f"Borrada id={cache_id} key={key} ({_format_mib(size_bytes)})",
+                f"Borrada id={cache_id} ref={ref} key={key} ({_format_mib(size_bytes)})",
                 flush=True,
             )
         deleted.append(entry)
@@ -309,7 +380,10 @@ def run_prune(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Prune superseded Swatinem/rust-cache entries on refs/heads/main."
+        description=(
+            "Prune superseded GitHub Actions caches across active main families, "
+            "orphaned legacy prefixes, and residual PR caches."
+        )
     )
     parser.add_argument(
         "--repo",
@@ -323,8 +397,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--prefix",
-        default=DEFAULT_KEY_PREFIX,
-        help=f"Cache key prefix to target (default: {DEFAULT_KEY_PREFIX}).",
+        action="append",
+        dest="prefixes",
+        default=None,
+        help=(
+            "Active cache key prefix to target (repeatable; default: "
+            + ", ".join(DEFAULT_ACTIVE_PREFIXES)
+            + ")."
+        ),
+    )
+    parser.add_argument(
+        "--no-prune-orphans",
+        action="store_true",
+        help="Skip deleting orphaned legacy cache prefixes.",
+    )
+    parser.add_argument(
+        "--no-prune-pr-caches",
+        action="store_true",
+        help="Skip deleting residual refs/pull/* caches.",
     )
     parser.add_argument(
         "--keep",
@@ -348,10 +438,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.keep < 1:
         emit_error(f"--keep debe ser >= 1, recibido {args.keep}.")
         return 2
+    key_prefixes = tuple(args.prefixes) if args.prefixes else DEFAULT_ACTIVE_PREFIXES
+    orphan_prefixes = () if args.no_prune_orphans else DEFAULT_ORPHAN_PREFIXES
     return run_prune(
         repo=args.repo,
         target_ref=args.ref,
-        key_prefix=args.prefix,
+        key_prefixes=key_prefixes,
+        orphan_prefixes=orphan_prefixes,
+        prune_pr_caches=not args.no_prune_pr_caches,
         keep=args.keep,
         dry_run=args.dry_run,
     )

@@ -7,7 +7,19 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-29
+
 ### Added
+- Lyrics show who sings: the second singer goes on the other side and backing vocals on their own smaller line. LyricsPlus and the new Unison source bring them, and at the same sync level they are preferred. The `.lrc` file and the tag stay standard.
+- Lyrics, Quality Report: "Clean saved lyrics" removes headers, credits and stray symbols from lyrics you already have, offline and after you confirm. Lyrics you edited or pinned are left alone.
+- Settings, Downloads: "Find trimmed songs" lists songs whose start or end earlier versions may have cut off, and downloads them again if you confirm.
+- Settings, Downloads: choose how animated and static covers live together. By default the animated one goes inside the audio file and the static one in the album folder; you can also embed both.
+- Scrobbling to Last.fm and ListenBrainz.
+- Pick the audio output device from the player and the status bar.
+- Keyboard media keys and system media controls on Windows (not yet confirmed on a real desktop).
+- Playlists can be cloned, merged, split, sorted, and exported to CSV, JSON and TXT.
+- Migration templates can run on a schedule, adding only what is missing. Migrate also finds albums and artists on Tidal and Spotify.
+- Search inside Settings, and grouped results for your own library in Search.
 - Your review choices are saved on this device so suggestions can improve; Settings > Advanced deletes that history. Suggestions you almost always dismiss go to the end of the Quality list.
 - Paste a Tidal mix link in Playlists > Import to import that mix as a playlist. Importing it again, or refreshing it, updates the same playlist.
 - Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
@@ -27,6 +39,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - SoundCloud tracks can be downloaded directly: originals the uploader made downloadable (when lossless is requested) and unprotected streams (AAC 160 or MP3 128). Go+ previews and protected streams are skipped. Settings shows whether the connected account can download (#124).
 
 ### Changed
+- Downloaded audio is kept exactly as the service delivers it. Trimming silence is now an option, off by default, and only removes digital silence.
+- "Copies in your accounts" takes one line, with the details one click away.
+- The animated/static switch of the full-screen player is only in the top bar.
+- Large libraries: favorites, search, logs, imports and the download queue load and save in batches.
 - Downloads are faster: Qobuz and Tidal fetch the cover and lyrics while the audio is arriving instead of after it (#43).
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
 - Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
@@ -34,6 +50,19 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - "Push to provider" on imported playlists is now "Copies in your accounts": it lists each copy and flags the ones missing your latest changes. The old switch queued changes that were never sent (#888).
 
 ### Fixed
+- Most failed Qobuz downloads: a signed-out second account hid that the song was no longer available under its saved id. Syncify now looks it up again and then tries another service, if you allow it.
+- Tidal songs that are "not ready for playback" no longer blame your account, and another service is tried.
+- Correct downloads were rejected over a typographic apostrophe, an edition suffix, or trimmed silence. The other candidates are now tried before sending a song to Reviews, and a very different length is no longer accepted.
+- Silence trimming cut the end or fade-out of many songs.
+- "No animated cover" was remembered after any temporary error. Those covers are now retried and added later.
+- Tidal downloads were missing label, barcode, track total and genre. FLAC files now also carry their audio checksum and seek table.
+- Albums that only share a title, such as "Greatest Hits" by different artists, are no longer merged.
+- Lyrics no longer start with "Title - Artist", show credits or symbols like `&apos;`, or carry times beyond the end of the song.
+- Line-synced lyrics were shown smaller than word-synced ones in the full-screen player.
+- The Added column of playlists was always empty. The date now comes from Spotify, Tidal, Deezer or Apple Music, and existing playlists fill in on their next sync.
+- Looking up MusicBrainz no longer keeps the processor busy while the service asks to wait, and downloads get their MusicBrainz IDs once it answers again.
+- The account's email address is no longer written to the log by Tidal downloads.
+- Pausing, stopping or changing the volume while a song was loading could be ignored.
 - A locked or unreachable system keyring no longer makes Syncify create a new encryption key over the old one. If saved accounts depend on it, Syncify now stops and asks you to unlock it. The key file is never overwritten or deleted while it could be the only copy.
 - Session tokens are removed from logs and error messages by the name of the field, including ones that were missed before.
 - A sign-in that doesn't say which user it is can no longer replace another account, and signing in again no longer erases a saved email or user id.

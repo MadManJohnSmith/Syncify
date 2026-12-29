@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import ToastNotifications from '@/components/ToastNotifications.vue'
-import { useToast, alert, confirm, prompt, useDialog } from '@/composables/useToast'
+import { useToast, confirm, confirmDestructive, useDialog } from '@/composables/useToast'
 
 async function renderHost() {
     const wrapper = mount(ToastNotifications, { attachTo: document.body })
@@ -72,6 +72,34 @@ describe('R13 — sistema unificado de avisos sin diálogos nativos', () => {
         expect(dialog.confirm).not.toHaveBeenCalled()
         expect(dialog.message).not.toHaveBeenCalled()
         wrapper.unmount()
+    })
+
+    it('confirmDestructive opens a danger dialog with an explicit confirmLabel and Cancel focused', async () => {
+        const wrapper = await renderHost()
+        const { confirmDestructive: dialogConfirmDestructive, activeDialog } = useDialog()
+        const pending = dialogConfirmDestructive('Delete everything?', {
+            title: 'Reset Database',
+            confirmLabel: 'Reset database',
+        })
+        await flushPromises()
+
+        expect(activeDialog.value?.variant).toBe('danger')
+        expect(activeDialog.value?.confirmLabel).toBe('Reset database')
+        const confirmBtn = document.querySelector<HTMLButtonElement>('.dialog-confirm')!
+        const cancelBtn = document.querySelector<HTMLButtonElement>('.dialog-cancel')!
+        expect(confirmBtn.classList.contains('is-danger')).toBe(true)
+        expect(confirmBtn.textContent?.trim()).toBe('Reset database')
+        expect(document.activeElement).toBe(cancelBtn)
+
+        cancelBtn.click()
+        await expect(pending).resolves.toBe(false)
+        wrapper.unmount()
+    })
+
+    it('confirmDestructive rejects an empty confirmLabel', () => {
+        expect(() => confirmDestructive('Wipe?', { title: 'Wipe', confirmLabel: '   ' })).toThrow(
+            /non-empty confirmLabel/,
+        )
     })
 })
 

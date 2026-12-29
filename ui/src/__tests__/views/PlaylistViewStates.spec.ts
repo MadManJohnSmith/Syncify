@@ -234,7 +234,7 @@ describe('PlaylistView — acción rápida /playlists?create=1 (auditoría 46)',
         const replace = vi.fn().mockResolvedValue(undefined);
         routerState.replace = replace;
 
-        const wrapper = await mountView((cmd) => {
+        await mountView((cmd) => {
             if (cmd === 'get_playlists') return mockPlaylists;
             if (cmd === 'get_local_playlist_tracks') return page(mockTracks);
             return null;

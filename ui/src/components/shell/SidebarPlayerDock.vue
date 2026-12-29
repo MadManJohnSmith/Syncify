@@ -21,7 +21,7 @@
       :prefetch="pointerHere"
     />
     <div
-      class="rounded-xl border border-line bg-surface"
+      class="rounded-xl border border-line bg-surface min-w-0"
       :class="[track && !collapsed ? 'p-2' : 'p-1', collapsed ? 'self-center' : '']"
       data-testid="sidebar-player-card"
       @contextmenu.prevent="openTrackMenu"
@@ -55,104 +55,75 @@
         <span
           v-else
           class="material-symbols-outlined text-[16px] material-symbols-filled"
-          :class="{ 'text-warn': playbackStatus === 'error' || playbackStatus === 'unavailable' }"
+          :class="{ 'text-warn': hasPlaybackError }"
         >{{ statusView.icon }}</span>
       </button>
       <div
         v-if="track && !collapsed"
-        class="flex items-center justify-between gap-2 px-1 pt-2"
-        data-testid="sidebar-player-controls"
+        class="flex items-center justify-between gap-2 px-0.5 pt-1 text-[10px] font-medium text-ink-2 tabular-nums"
+        data-testid="sidebar-player-time"
       >
-        <span class="text-[10px] font-medium text-ink-2 tabular-nums" data-testid="sidebar-player-time">
-          {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
-        </span>
-        <div class="flex items-center gap-0.5">
-          <FavoriteButton :id="track.id" :name="track.title" :initial="track.isFavorite" size="sm" />
-          <AudioOutputDeviceSwitcher variant="sidebar" test-id-prefix="sidebar-output-device" />
-          <button
-            type="button"
-            class="w-8 h-8 rounded-md flex items-center justify-center transition-colors"
-            :class="peekOpen ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:bg-elevated hover:text-ink'"
-            :title="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
-            :aria-label="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
-            :aria-pressed="peekOpen"
-            data-testid="sidebar-player-lyrics"
-            @click="togglePeek"
-          >
-            <span class="material-symbols-outlined text-[16px]">lyrics</span>
-          </button>
-          <button
-            type="button"
-            class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
-            title="Previous track"
-            aria-label="Previous track"
-            data-testid="sidebar-player-prev"
-            @click="previous"
-          >
-            <span class="material-symbols-outlined text-[16px]">skip_previous</span>
-          </button>
-          <button
-            type="button"
-            class="w-8 h-8 rounded-full flex items-center justify-center bg-accent-soft text-ink hover:bg-elevated transition-colors"
-            :title="statusView.label"
-            :aria-label="statusView.label"
-            :data-status="playbackStatus"
-            data-testid="sidebar-player-toggle"
-            @click="toggle"
-          >
-            <span
-              v-if="statusView.spinner"
-              class="block h-3.5 w-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"
-              aria-hidden="true"
-            ></span>
-            <span
-              v-else
-              class="material-symbols-outlined text-[16px] material-symbols-filled"
-              :class="{ 'text-warn': playbackStatus === 'error' || playbackStatus === 'unavailable' }"
-            >{{ statusView.icon }}</span>
-          </button>
-          <button
-            type="button"
-            class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
-            title="Next track"
-            aria-label="Next track"
-            data-testid="sidebar-player-next"
-            @click="next"
-          >
-            <span class="material-symbols-outlined text-[16px]">skip_next</span>
-          </button>
-        </div>
+        <span data-testid="sidebar-player-elapsed">{{ formatTime(positionSec) }}</span>
+        <span data-testid="sidebar-player-duration">{{ formatTime(durationSec) }}</span>
       </div>
       <div
-        v-if="!collapsed && hasPlaybackError"
-        class="mt-2 rounded-lg border border-error/30 bg-error/10 px-2 py-2 flex flex-col gap-2"
-        role="alert"
-        data-testid="sidebar-player-error"
+        v-if="track && !collapsed"
+        class="flex flex-wrap items-center justify-center gap-1 pt-2"
+        data-testid="sidebar-player-controls"
       >
-        <div class="flex items-start gap-2 min-w-0">
+        <FavoriteButton :id="track.id" :name="track.title" :initial="track.isFavorite" size="sm" />
+        <button
+          type="button"
+          class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
+          title="Previous track"
+          aria-label="Previous track"
+          data-testid="sidebar-player-prev"
+          @click="previous"
+        >
+          <span class="material-symbols-outlined text-[16px]">skip_previous</span>
+        </button>
+        <button
+          type="button"
+          class="target-min w-8 h-8 rounded-full flex items-center justify-center bg-accent-soft text-ink hover:bg-elevated transition-colors"
+          :title="statusView.label"
+          :aria-label="statusView.label"
+          :data-status="playbackStatus"
+          data-testid="sidebar-player-toggle"
+          @click="toggle"
+        >
           <span
-            class="material-symbols-outlined text-[16px] text-error shrink-0"
+            v-if="statusView.spinner"
+            class="block h-3.5 w-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"
             aria-hidden="true"
+          ></span>
+          <span
+            v-else
+            class="material-symbols-outlined text-[16px] material-symbols-filled"
+            :class="{ 'text-warn': hasPlaybackError }"
           >{{ statusView.icon }}</span>
-          <p
-            class="text-xs text-ink leading-snug break-words min-w-0"
-            data-testid="sidebar-player-error-detail"
-          >{{ playbackStatusDetail || statusView.label }}</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            class="btn btn--secondary btn--compact text-xs flex-1"
-            data-testid="sidebar-player-retry"
-            @click="retryCurrent"
-          >Retry</button>
-          <button
-            type="button"
-            class="btn btn--ghost btn--compact text-xs flex-1"
-            data-testid="sidebar-player-skip"
-            @click="next"
-          >Skip</button>
-        </div>
+        </button>
+        <button
+          type="button"
+          class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
+          title="Next track"
+          aria-label="Next track"
+          data-testid="sidebar-player-next"
+          @click="next"
+        >
+          <span class="material-symbols-outlined text-[16px]">skip_next</span>
+        </button>
+        <button
+          type="button"
+          class="target-min w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+          :class="peekOpen ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:bg-elevated hover:text-ink'"
+          :title="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
+          :aria-label="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
+          :aria-pressed="peekOpen"
+          data-testid="sidebar-player-lyrics"
+          @click="togglePeek"
+        >
+          <span class="material-symbols-outlined text-[16px]">lyrics</span>
+        </button>
       </div>
     </div>
     <!-- #49: el menú contextual central también en el mini reproductor -->
@@ -174,7 +145,6 @@ import SeekBar from '../ui/SeekBar.vue'
 import SidebarLyricsPeek from './SidebarLyricsPeek.vue'
 import ContextMenu from '../ui/ContextMenu.vue'
 import FavoriteButton from '../FavoriteButton.vue'
-import AudioOutputDeviceSwitcher from '../player/AudioOutputDeviceSwitcher.vue'
 import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
@@ -209,7 +179,6 @@ const fullscreenOpen = computed(() => player.isFullscreenOpen?.value === true)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
 const toggle = () => player.toggle?.()
-const retryCurrent = () => (player.retryCurrent ? player.retryCurrent() : player.toggle?.())
 const next = () => player.next?.()
 const previous = () => player.previous?.()
 const seek = (sec: number) => player.seek?.(sec)

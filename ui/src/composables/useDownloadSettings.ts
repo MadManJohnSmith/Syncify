@@ -8,7 +8,6 @@ import {
     type PathValidationResult,
     type PathStatus,
     type DownloadSettingsDto,
-    type EffectiveDownloadPreferences,
     clampCrossfadeSeconds,
     deriveStagingRoot,
     determinePathStatus,

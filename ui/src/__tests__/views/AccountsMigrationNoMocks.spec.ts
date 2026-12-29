@@ -278,8 +278,7 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
   async function goToPreviewStep(wrapper: VueWrapper, destinationIndexes: number[] = [1]): Promise<void> {
     await wrapper.findAll('.service-card')[0].trigger('click')
     await flushPromises()
-    await clickNext(wrapper) // -> content
-    await clickNext(wrapper) // -> destination (favorites preselected)
+    await clickNext(wrapper) // -> destination & inline content
     const cards = wrapper.findAll('.service-card')
     for (const idx of destinationIndexes) {
       await cards[idx].trigger('click')
@@ -331,9 +330,9 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     expect(wrapper.text()).not.toContain('1,234')
   })
 
-  it('names the destination the preview really covers instead of the whole selection (FE-2/FE-4)', async () => {
-    // preview_migration takes one destination: with two selected the review
-    // step must not claim it previewed both.
+  it('enforces single-destination selection so preview always covers the active destination (FE-2/FE-4)', async () => {
+    // Selecting a second destination in Step 2 replaces the first, so preview_migration
+    // always covers the single active destination.
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
     backend(
       {
@@ -344,11 +343,10 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     const wrapper = mount(MigrationView, { global: { stubs } })
     await flushPromises()
 
-    // Source spotify (0) → destinations qobuz (1) and tidal (2)
+    // Source spotify (0) → clicking qobuz (1) then tidal (2) replaces qobuz with tidal
     await wrapper.findAll('.service-card')[0].trigger('click')
     await flushPromises()
-    await clickNext(wrapper) // -> content
-    await clickNext(wrapper) // -> destination
+    await clickNext(wrapper) // -> destination & content
     const cards = wrapper.findAll('.service-card')
     await cards[1].trigger('click')
     await flushPromises()
@@ -357,15 +355,14 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     await clickNext(wrapper) // -> preview
     await flushPromises()
 
-    // Only the first destination is previewed, once.
+    // Only the active destination (tidal) is previewed, once.
     const previewCalls = calls.filter(c => c.cmd === 'preview_migration')
     expect(previewCalls.length).toBe(1)
-    expect(previewCalls[0].args?.destinationService).toBe('qobuz')
+    expect(previewCalls[0].args?.destinationService).toBe('tidal')
 
     const description = wrapper.find('[data-testid="preview-description"]').text()
-    expect(description).toContain('against Qobuz')
-    expect(description).not.toContain('against Qobuz, Tidal')
-    expect(description).toContain('other selected destinations have no verified preview and cannot be started as a batch')
+    expect(description).toMatch(/against Tidal/)
+    expect(description).not.toMatch(/Qobuz/)
   })
 
   it('Search Manually opens a real modal wired to search_destination_track and manual_match_item (FE-2)', async () => {
@@ -437,7 +434,7 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     expect(wrapper.find('[data-testid="manual-match-modal"]').exists()).toBe(false)
   })
 
-  it('blocks batch writes when only the first selected destination has been previewed (FE-4)', async () => {
+  it('removes the batch-blocked dead-end by enforcing one destination while requiring confirmation (FE-4)', async () => {
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
     backend(
       {
@@ -452,12 +449,8 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     // Source
     await wrapper.findAll('.service-card')[0].trigger('click')
     await flushPromises()
-    await clickNext(wrapper)
-    // Content: favorites (preselected) + playlists
-    await wrapper.findAll('.content-card')[1].trigger('click')
-    await flushPromises()
-    await clickNext(wrapper)
-    // Destinations: qobuz (1) + tidal (2)
+    await clickNext(wrapper) // -> destination & content
+    // Destinations: clicking qobuz (1) then tidal (2) keeps only tidal
     const cards = wrapper.findAll('.service-card')
     await cards[1].trigger('click')
     await flushPromises()
@@ -470,12 +463,13 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     await clickNext(wrapper) // -> transfer
     await flushPromises()
 
+    // No batch-blocked dead-end; start is still gated on explicit confirmation
+    expect(wrapper.find('[data-testid="batch-blocked"]').exists()).toBe(false)
     await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
     await flushPromises()
 
     const startCalls = calls.filter(c => c.cmd === 'start_migration')
     expect(startCalls).toHaveLength(0)
-    expect(wrapper.find('[data-testid="batch-blocked"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="transfer-complete"]').exists()).toBe(false)
   })
 

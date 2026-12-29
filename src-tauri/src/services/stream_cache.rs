@@ -345,10 +345,12 @@ impl StreamSession {
 /// Estado gestionado (`app.manage`) con la sesión de streaming actual.
 #[derive(Default)]
 pub struct StreamCacheState {
-    current: Mutex<Option<Arc<StreamSession>>>,
+    current: Arc<Mutex<Option<Arc<StreamSession>>>>,
     /// Raíz alternativa de la caché (sólo pruebas: el runtime simulado no
     /// tiene directorio de caché propio y no debe escribir en `~/.cache`).
     dir_override: Mutex<Option<PathBuf>>,
+    /// Bandera single-flight para evitar escaneos simultáneos de `cleanup_cache`.
+    cleanup_in_flight: Arc<AtomicBool>,
 }
 
 impl StreamCacheState {
@@ -367,10 +369,37 @@ impl StreamCacheState {
             .and_then(|guard| guard.clone())
     }
 
-    pub fn install(&self, session: Arc<StreamSession>) {
-        if let Ok(mut guard) = self.current.lock() {
+    pub(crate) fn session_slot(&self) -> Arc<Mutex<Option<Arc<StreamSession>>>> {
+        Arc::clone(&self.current)
+    }
+
+    pub(crate) fn cleanup_in_flight_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cleanup_in_flight)
+    }
+
+    pub(crate) fn install_in_slot(
+        slot: &Mutex<Option<Arc<StreamSession>>>,
+        session: Arc<StreamSession>,
+    ) {
+        if let Ok(mut guard) = slot.lock() {
             *guard = Some(session);
         }
+    }
+
+    pub(crate) fn cancel_in_slot(
+        slot: &Mutex<Option<Arc<StreamSession>>>,
+    ) -> Option<Arc<StreamSession>> {
+        if let Ok(mut guard) = slot.lock() {
+            if let Some(session) = guard.take() {
+                session.canceled.store(true, Ordering::SeqCst);
+                return Some(session);
+            }
+        }
+        None
+    }
+
+    pub fn install(&self, session: Arc<StreamSession>) {
+        Self::install_in_slot(&self.current, session);
     }
 
     pub fn current(&self) -> Option<Arc<StreamSession>> {
@@ -385,13 +414,7 @@ impl StreamCacheState {
     /// Cancela y olvida la sesión actual (la descarga en curso lo detecta y
     /// limpia su parcial). Devuelve la sesión si existía.
     pub fn cancel_current(&self) -> Option<Arc<StreamSession>> {
-        if let Ok(mut guard) = self.current.lock() {
-            if let Some(session) = guard.take() {
-                session.canceled.store(true, Ordering::SeqCst);
-                return Some(session);
-            }
-        }
-        None
+        Self::cancel_in_slot(&self.current)
     }
 }
 
@@ -433,24 +456,52 @@ pub fn emit_state<R: tauri::Runtime>(
 // Caché en disco
 // ---------------------------------------------------------------------------
 
+/// Resuelve la ruta del directorio de caché de streaming sin tocar el disco.
+pub(crate) fn cache_dir_path<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    match app
+        .try_state::<StreamCacheState>()
+        .and_then(|state| state.cache_root())
+    {
+        Some(root) => Ok(root),
+        None => Ok(app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| format!("No se pudo obtener la caché de la app: {}", e))?
+            .join("stream")),
+    }
+}
+
 /// Directorio de caché de streaming (`app_cache_dir/stream`). Las pruebas
 /// pueden fijar una raíz alternativa en `StreamCacheState` (el runtime
 /// simulado no tiene directorio de caché propio).
 pub fn cache_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    let dir = match app
-        .try_state::<StreamCacheState>()
-        .and_then(|state| state.cache_root())
-    {
-        Some(root) => root,
-        None => app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| format!("No se pudo obtener la caché de la app: {}", e))?
-            .join("stream"),
-    };
+    let dir = cache_dir_path(app)?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("No se pudo crear la caché de streaming: {}", e))?;
     Ok(dir)
+}
+
+/// Calcula la ruta de caché dentro de `dir` sin tocar el disco.
+pub(crate) fn cache_file_path_in_dir(
+    dir: &Path,
+    target: &StreamTarget,
+    info: &StreamSourceInfo,
+) -> PathBuf {
+    let identity = match target {
+        StreamTarget::Library(track_id) => format!("track-{track_id}"),
+        StreamTarget::Provider(item) => {
+            let digest = sha2::Sha256::digest(item.service_track_id.as_bytes());
+            format!("provider-{}-{:x}", item.service_id, digest)
+        }
+    };
+    let name = format!(
+        "{identity}-{}-{}bit-{}hz.{}",
+        info.service_name,
+        info.bit_depth.unwrap_or(0),
+        info.sample_rate.unwrap_or(0),
+        info.extension
+    );
+    dir.join(name)
 }
 
 /// Nombre estable por pista+calidad: permite reutilizar una descarga completa
@@ -468,21 +519,7 @@ pub fn cache_file_path_for_target<R: tauri::Runtime>(
     target: &StreamTarget,
     info: &StreamSourceInfo,
 ) -> Result<PathBuf, String> {
-    let identity = match target {
-        StreamTarget::Library(track_id) => format!("track-{track_id}"),
-        StreamTarget::Provider(item) => {
-            let digest = sha2::Sha256::digest(item.service_track_id.as_bytes());
-            format!("provider-{}-{:x}", item.service_id, digest)
-        }
-    };
-    let name = format!(
-        "{identity}-{}-{}bit-{}hz.{}",
-        info.service_name,
-        info.bit_depth.unwrap_or(0),
-        info.sample_rate.unwrap_or(0),
-        info.extension
-    );
-    Ok(cache_dir(app)?.join(name))
+    Ok(cache_file_path_in_dir(&cache_dir(app)?, target, info))
 }
 
 fn marker_path(path: &Path) -> PathBuf {
@@ -1001,13 +1038,10 @@ async fn get_bytes_with_retries(http: &reqwest::Client, url: &str) -> Result<Vec
     })
 }
 
-/// Limpia parciales abandonados y recorta la caché al presupuesto (borra los
-/// más antiguos). Nunca toca el fichero de la sesión recién creada.
-pub fn cleanup_cache<R: tauri::Runtime>(app: &AppHandle<R>, keep: Option<&Path>) {
-    let Ok(dir) = cache_dir(app) else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+/// Limpia parciales abandonados y recorta la caché en `dir` al presupuesto
+/// (borra los más antiguos). Nunca toca `keep`.
+pub(crate) fn cleanup_cache_in_dir(dir: &Path, keep: Option<&Path>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
 
@@ -1054,6 +1088,55 @@ pub fn cleanup_cache<R: tauri::Runtime>(app: &AppHandle<R>, keep: Option<&Path>)
             total = total.saturating_sub(len);
         }
     }
+}
+
+/// Limpia parciales abandonados y recorta la caché al presupuesto (borra los
+/// más antiguos). Nunca toca el fichero de la sesión recién creada.
+pub fn cleanup_cache<R: tauri::Runtime>(app: &AppHandle<R>, keep: Option<&Path>) {
+    let Ok(dir) = cache_dir(app) else {
+        return;
+    };
+    cleanup_cache_in_dir(&dir, keep);
+}
+
+/// Lanza `cleanup_cache_in_dir` en `spawn_blocking` en modo fire-and-forget,
+/// protegido por una bandera single-flight para evitar escaneos simultáneos.
+/// Devuelve `true` si se lanzó la tarea o `false` si ya había una en curso.
+pub(crate) fn spawn_cleanup_cache_in_dir(
+    dir: PathBuf,
+    keep: Option<PathBuf>,
+    in_flight: Arc<AtomicBool>,
+) -> bool {
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        struct ResetGuard(Arc<AtomicBool>);
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard(in_flight);
+        cleanup_cache_in_dir(&dir, keep.as_deref());
+    }));
+    true
+}
+
+/// Lanza la limpieza de caché en segundo plano (`spawn_blocking`) sin bloquear
+/// el hilo del runtime Tokio ni solapar escaneos concurrentes.
+pub(crate) fn spawn_cleanup_cache<R: tauri::Runtime>(app: &AppHandle<R>, keep: Option<PathBuf>) {
+    let Ok(dir) = cache_dir_path(app) else {
+        return;
+    };
+    let in_flight = app
+        .try_state::<StreamCacheState>()
+        .map(|state| state.cleanup_in_flight_flag())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let _ = spawn_cleanup_cache_in_dir(dir, keep, in_flight);
 }
 
 #[cfg(test)]
@@ -1184,5 +1267,37 @@ mod tests {
         assert!(state.cancel_current().is_some());
         assert!(session.is_canceled());
         assert!(state.current().is_none());
+    }
+
+    #[tokio::test]
+    async fn spawn_cleanup_cache_single_flight_prevents_overlapping_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = Arc::new(AtomicBool::new(true));
+
+        // Mientras la bandera está activa, no se lanza un segundo escaneo.
+        assert!(!spawn_cleanup_cache_in_dir(
+            dir.path().to_path_buf(),
+            None,
+            Arc::clone(&flag)
+        ));
+
+        // Al liberarla, se lanza una sola tarea y al terminar restablece la bandera.
+        flag.store(false, Ordering::Release);
+        assert!(spawn_cleanup_cache_in_dir(
+            dir.path().to_path_buf(),
+            None,
+            Arc::clone(&flag)
+        ));
+
+        for _ in 0..50 {
+            if !flag.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "single-flight flag must reset after cleanup finishes"
+        );
     }
 }

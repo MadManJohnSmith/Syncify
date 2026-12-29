@@ -25,7 +25,7 @@ vi.mock('vue-router', () => ({
 const confirmMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<boolean>>())
 vi.mock('@/composables/useToast', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/composables/useToast')>()
-    return { ...actual, confirm: confirmMock }
+    return { ...actual, confirm: confirmMock, confirmDestructive: confirmMock }
 })
 
 function historyRow(id: number): Record<string, unknown> {
@@ -265,7 +265,7 @@ describe('DownloadsView — historial paginado (#609)', () => {
     it('A3: una respuesta de «Show More» que llega tras Clear All no se añade', async () => {
         let cleared = false
         let releasePage2: ((rows: unknown[]) => void) | null = null
-        const calls = installBackend({
+        installBackend({
             completePage: (call) => {
                 if (call.beforeId === undefined) {
                     return cleared ? [] : newestRows(600, 250)

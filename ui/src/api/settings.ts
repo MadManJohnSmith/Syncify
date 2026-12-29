@@ -571,6 +571,7 @@ export async function getLoudnessStats(): Promise<LoudnessStats> {
 export interface DownloadSettings {
 
     download_path: string;
+    download_path_configured?: boolean;
     temporary_root?: string;
     concurrent_downloads: number;
     fallback_action: string;
@@ -603,6 +604,7 @@ export interface RawDownloadSettingsResponse {
     // Canonical library root / download path spellings
     library_root?: string | null;
     download_path?: string;
+    download_path_configured?: boolean;
     base_folder?: string;
     dl_download_path?: string;
     // Canonical staging root / temp path spellings
@@ -771,6 +773,7 @@ export async function getDownloadSettings(): Promise<DownloadSettings> {
             const temp = res.staging_root ?? res.temporary_root ?? res.temp_dir ?? res.dl_temp_dir ?? deriveStagingRoot(path);
             return {
                 download_path: path,
+                download_path_configured: res.download_path_configured === true,
                 temporary_root: temp,
                 concurrent_downloads: res.max_concurrent_downloads ?? res.concurrent_downloads ?? 3,
                 fallback_action: res.fallback_action ?? 'try_next',
@@ -808,12 +811,15 @@ export async function getDownloadSettings(): Promise<DownloadSettings> {
     ]);
     const kv = (kvRaw || {}) as Record<string, string>;
     const configuredPath = (kv.dl_download_path ?? kv.download_dir ?? '').trim();
-    const resolvedPath = configuredPath || folder?.base_folder || defaultPath || '';
+    const folderBase = (folder?.base_folder ?? '').trim();
+    const downloadPathConfigured = configuredPath.length > 0 || folderBase.length > 0;
+    const resolvedPath = configuredPath || folderBase || defaultPath || '';
     const configuredTemp = (kv.dl_temp_dir ?? kv.temp_dir ?? '').trim();
     const resolvedTemp = configuredTemp || deriveStagingRoot(resolvedPath);
 
     return {
         download_path: resolvedPath,
+        download_path_configured: downloadPathConfigured,
         temporary_root: resolvedTemp,
         concurrent_downloads: parseInt(kv.dl_concurrent_downloads || '3', 10),
         fallback_action: folder?.fallback_action || 'try_next',

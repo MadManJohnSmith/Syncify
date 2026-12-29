@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import fs from 'node:fs'
 import path from 'node:path'
-import { escapeHtml, escapeRegex, escapeRegExp, highlightMatch } from '@/utils/sanitize'
+import { escapeHtml, highlightMatch } from '@/utils/sanitize'
 import CommandPalette from '@/components/CommandPalette.vue'
 import * as libraryApi from '@/api/library'
 

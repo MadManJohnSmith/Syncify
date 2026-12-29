@@ -159,12 +159,12 @@ npm run build   # build de producción para tu SO
 - **Favoritos locales y alcance de migración:** Marcar una pista como favorita en Syncify es un marcador local. Tus cuentas conectadas solo se escriben desde la herramienta de migración, no desde la vista de biblioteca. La migración entre servicios transfiere las coincidencias como favoritos en la cuenta de destino y no reconstruye tus playlists allí todavía.
 - **Descargas vía Qobuz o Tidal:** Las pistas de Spotify, Deezer o Apple Music solo se descargan si hay coincidencia en Qobuz, Tidal o respaldo de SongLink; SoundCloud además descarga directo, con pérdida (ver [Servicios soportados](#servicios-soportados)).
 - **Solo Windows y Linux:** Windows (x64) y Linux (x86_64). No hay compilación para macOS.
-- **Sin teclas multimedia en Windows:** las teclas multimedia del teclado y los controles multimedia de Windows (SMTC) no manejan Syncify. Esa integración solo existe en Linux, por MPRIS. En Windows, la reproducción se maneja desde la ventana de la app.
+- **Teclas multimedia en Windows, sin probar:** las teclas multimedia del teclado y los controles multimedia de Windows (SMTC) están conectados desde la v0.6.7, pero nadie los ha confirmado en un escritorio Windows real. En Linux, la misma integración va por MPRIS.
 
 ### Verificación y limitaciones
 
 <!-- BETA-TAG:START -->
-Última versión etiquetada: [v0.6.6](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.6) (2026-12-21); notas en [`docs/historico/RELEASE_NOTES_v0.6.6.md`](docs/historico/RELEASE_NOTES_v0.6.6.md).
+Última versión etiquetada: [v0.6.7](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.7) (2026-12-29); notas en [`docs/historico/RELEASE_NOTES_v0.6.7.md`](docs/historico/RELEASE_NOTES_v0.6.7.md).
 <!-- BETA-TAG:END -->
 
 La puerta de release solo etiqueta commits con CI en verde. Lo que ni una release ni la CI demuestran:

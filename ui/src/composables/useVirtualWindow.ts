@@ -38,6 +38,12 @@ export interface VirtualWindowOptions {
      * reactivo porque depende del estado de paginación.
      */
     footerHeight?: MaybeRefOrGetter<number>
+    /**
+     * Distancia entre el inicio del contenido del contenedor y la lista, para
+     * las vistas con otras secciones encima en el mismo scroll (SearchView).
+     * El estado `scrollTop` queda relativo a la lista. Por defecto 0.
+     */
+    listOffset?: () => number
     /** Altura del viewport antes de la primera medición (por defecto 800). */
     initialViewportHeight?: number
     /**
@@ -69,6 +75,7 @@ export function useVirtualWindow<T>(
         rowHeightFor,
         overscan,
         footerHeight = 0,
+        listOffset = () => 0,
         initialViewportHeight = 800,
         emptyViewportHeight,
         scrollThrottleMs = 0,
@@ -148,8 +155,12 @@ export function useVirtualWindow<T>(
     // Scroll: la posición reactiva se actualiza en cada evento sin leer
     // layout pesado (PR-01/PR-02); la lectura de scrollHeight vive solo
     // dentro del corte de throttle.
+    function scrollTopWithinList(el: HTMLElement) {
+        return Math.max(0, el.scrollTop - listOffset())
+    }
+
     function applyMeasurements(target: HTMLElement) {
-        scrollTop.value = target.scrollTop
+        scrollTop.value = scrollTopWithinList(target)
         const measured = target.clientHeight
         if (measured) {
             viewportHeight.value = measured
@@ -213,9 +224,9 @@ export function useVirtualWindow<T>(
             // Oculto (KeepAlive desactivado): no hay nada que medir.
             if (!el || !el.clientHeight) return
             const maxTop = Math.max(0, totalHeight.value - el.clientHeight)
-            if (scrollTop.value <= maxTop && el.scrollTop === scrollTop.value) return
+            if (scrollTop.value <= maxTop && scrollTopWithinList(el) === scrollTop.value) return
             applyMeasurements(el)
-            if (scrollTop.value > maxTop) scrollTop.value = Math.min(el.scrollTop, maxTop)
+            if (scrollTop.value > maxTop) scrollTop.value = Math.min(scrollTopWithinList(el), maxTop)
             if (onScrollMeasured) measure(el)
         })
     })
@@ -229,14 +240,14 @@ export function useVirtualWindow<T>(
     }
 
     /**
-     * Coloca el contenedor en un offset absoluto. Sin recorte: el navegador
+     * Coloca el contenedor en un offset absoluto de la lista. Sin recorte: el navegador
      * recorta el elemento y el estado recibe el valor bruto, igual que en
      * los clones (jumpToPosition y scrollToTrack no leen de vuelta).
      */
     function scrollToOffset(top: number) {
         const el = containerRef.value
         if (!el) return
-        el.scrollTop = top
+        el.scrollTop = top + listOffset()
         scrollTop.value = top
     }
 

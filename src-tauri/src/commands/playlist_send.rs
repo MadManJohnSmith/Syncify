@@ -413,7 +413,8 @@ impl PlaylistSendProvider for AccountPlaylistProvider {
         let (_, method, id, error) = self
             .clients
             .search_match(track.isrc.as_deref(), &track.title, &track.artist)
-            .await;
+            .await
+            .into_tuple();
         if let Some(error) = error {
             return Err(error);
         }

@@ -60,6 +60,7 @@ async fn setup_test_app_state(initial_concurrency: usize) -> (AppState, SqlitePo
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     };
 
     (state, pool, temp_dir)
@@ -82,6 +83,10 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
     assert!(
         !initial_settings.embed_animated_cover,
         "#623: embedding the animated FLAC cover is off by default"
+    );
+    assert!(
+        initial_settings.download_path_configured,
+        "setup_test_app_state seeds folder_settings.base_folder so download_path_configured is true"
     );
 
     // Update settings with custom configuration
@@ -109,11 +114,16 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
         staging_root: None,
         path_status: None,
         free_space_bytes: None,
+        download_path_configured: false,
     };
 
     let saved_settings = perform_save_download_settings(&state, modified_settings.clone())
         .await
         .expect("save_download_settings should succeed");
+    assert!(
+        saved_settings.download_path_configured,
+        "Saved custom download path must mark download_path_configured = true"
+    );
 
     // 1. Assert worker state was updated live to 5
     assert_eq!(state.worker_state.max_concurrent(), 5);
@@ -384,6 +394,7 @@ async fn test_configured_download_path_respected_in_library_layout() {
         staging_root: None,
         path_status: None,
         free_space_bytes: None,
+        download_path_configured: false,
     };
 
     let active_settings = perform_save_download_settings(&state, settings_to_save)
@@ -444,8 +455,24 @@ async fn test_effective_paths_deterministic_priority_and_compatibility() {
         .await
         .expect("Default resolution must succeed");
     assert!(!eff_default.library_root.is_empty());
+    assert!(!eff_default.download_path_configured);
     assert!(eff_default.staging_root.ends_with(".staging"));
     assert_eq!(eff_default.path_status, "valid");
+
+    // Fresh DB DTO also exposes download_path_configured = false while preserving the fallback path
+    let fresh_state = AppState {
+        db: pool.clone(),
+        worker_state: DownloadWorkerState::new(3),
+        enrichment_state: EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
+    };
+    let fresh_dto = perform_get_download_settings(&fresh_state)
+        .await
+        .expect("get_download_settings must succeed on fresh DB");
+    assert_eq!(fresh_dto.download_path, eff_default.library_root);
+    assert!(!fresh_dto.download_path_configured);
 
     // 2. Compatibility Layer: Legacy `download_path` key in settings table
     sqlx::query("INSERT INTO settings (key, value) VALUES ('download_path', 'C:/LegacyMusicPath')")
@@ -454,6 +481,7 @@ async fn test_effective_paths_deterministic_priority_and_compatibility() {
         .unwrap();
     let eff_legacy_1 = resolve_effective_download_paths(&pool).await.unwrap();
     assert_eq!(eff_legacy_1.library_root, "C:/LegacyMusicPath");
+    assert!(eff_legacy_1.download_path_configured);
     let exp_stg_1 = std::path::Path::new("C:/LegacyMusicPath")
         .join(".staging")
         .to_string_lossy()
@@ -475,6 +503,7 @@ async fn test_effective_paths_deterministic_priority_and_compatibility() {
         .unwrap();
     let eff_canonical = resolve_effective_download_paths(&pool).await.unwrap();
     assert_eq!(eff_canonical.library_root, "D:/CanonicalLibrary");
+    assert!(eff_canonical.download_path_configured);
     let exp_stg_canon = std::path::Path::new("D:/CanonicalLibrary")
         .join(".staging")
         .to_string_lossy()
@@ -521,6 +550,7 @@ async fn test_save_download_settings_leaves_a_single_trace() {
         staging_root: None,
         path_status: None,
         free_space_bytes: None,
+        download_path_configured: false,
     };
 
     let _ = perform_save_download_settings(&state, settings)

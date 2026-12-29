@@ -1088,7 +1088,10 @@ pub async fn get_recovery_audit_summary(
 pub async fn trigger_startup_reconciliation(
     state: State<'_, AppState>,
 ) -> Result<syncify_core_domain::RecoveryAuditSummary, String> {
-    crate::services::operation_recovery::reconcile_startup_operations(&state.db, None).await
+    let summary =
+        crate::services::operation_recovery::reconcile_startup_operations(&state.db, None).await;
+    state.storage_stats_cache.invalidate_all();
+    summary
 }
 
 /// S168: Get concurrency statistics summary (contention, timeouts, active count)

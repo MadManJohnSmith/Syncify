@@ -42,7 +42,7 @@ import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/
 import { ICONS } from '@/design/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getFavoritesAlbums, getFavoritesArtists, getFavoritesTracks, getAlbum, syncFavorites } from '@/api/library'
+import { getFavoritesAlbums, getFavoritesArtists, getFavoritesTracks, getAlbum, syncFavorites, unsavedFavoritesNote } from '@/api/library'
 import { getFavoriteQueueTracks, getFavoritesCounts, type FavoriteKind, type FavoritesCounts } from '@/api/favorites'
 import { favoriteMark, favoriteState, seedFavorites } from '@/composables/favoriteState'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
@@ -617,6 +617,8 @@ async function syncAllFavorites(): Promise<void> {
       try {
         const res = await syncFavorites(account.service_name, 'all', account.id)
         imported += res.imported ?? 0
+        const unsaved = unsavedFavoritesNote(res)
+        if (unsaved) failed.push(`${account.service_name}: ${unsaved}`)
       } catch (err) {
         const message = formatActionError(err)
         // L-70: una cuenta sin credenciales válidas se arregla reconectándola.

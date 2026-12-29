@@ -4,16 +4,7 @@
  * (the Rust MetadataStats serializes camelCase; both spellings are accepted).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-    getMetadataStats,
-    getTracksNeedingMetadata,
-    batchEnrichMetadata,
-    enrichAllNeeding,
-    autoMatchMusicBrainz,
-    enrichGenreLastfm,
-    findAudioDuplicates,
-    identifyAudio,
-} from '@/api/metadata';
+import { identifyAudio } from '@/api/metadata';
 import { mockInvoke, resetMocks } from '../setup';
 
 
@@ -28,27 +19,6 @@ describe('identifyAudio reads the fingerprint bridge matches contract', () => {
         resetMocks();
         vi.clearAllMocks();
     });
-
-    const bridgePayload = {
-        success: true,
-        data: {
-            file: '/music/track.flac',
-            duration: 180,
-            matches: [
-                {
-                    acoustid: 'acoustid-id-1',
-                    acoustid_id: 'acoustid-id-1',
-                    score: 0.98,
-                    recording_id: 'recording-mbid-1',
-                    title: 'Test Track',
-                    artist: 'Test Artist',
-                    album: null,
-                    duration: 180,
-                    musicbrainz_artistid: 'artist-mbid-1',
-                },
-            ],
-        },
-    };
 
     it('returns [] for failures and malformed payloads instead of throwing', async () => {
         mockInvoke((cmd) => (cmd === 'identify_audio'

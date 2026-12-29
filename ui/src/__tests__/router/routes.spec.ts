@@ -11,7 +11,6 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { routes } from '@/main'
-import App from '@/App.vue'
 import KeyboardShortcuts from '@/components/KeyboardShortcuts.vue'
 import { resetMocks, mockInvoke } from '../setup'
 

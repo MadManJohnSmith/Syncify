@@ -6,7 +6,7 @@
  * R11: la cola se guarda como datos planos con un aviso de cambio explícito, y
  *      las listas largas solo materializan la porción que se pinta.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import DownloadsView from '@/views/DownloadsView.vue';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';

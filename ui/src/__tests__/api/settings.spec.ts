@@ -3,7 +3,7 @@
  * Regression tests: get_download_settings tolerates every legacy payload shape.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getEffectiveDownloadPreferences, saveEffectiveDownloadPreferences, getSettingsByKeys, saveSetting, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS, downloadQualityLabelForCaps } from '@/api/settings';
+import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getEffectiveDownloadPreferences, saveEffectiveDownloadPreferences, getSettingsByKeys, saveSetting, clampCrossfadeSeconds, downloadQualityLabelForCaps } from '@/api/settings';
 import type { EffectiveDownloadPreferences } from '@/api/types';
 import { invoke } from '@tauri-apps/api/core';
 import { mockInvoke, resetMocks } from '../setup';
@@ -24,8 +24,49 @@ describe('settings_handles_missing_fields_test', () => {
         const settings = await getDownloadSettings();
 
         expect(settings.download_path).toBe('E:\\Lib');
+        expect(settings.download_path_configured).toBe(true);
         expect(settings.temporary_root).toBe(deriveStagingRoot('E:\\Lib'));
         expect(settings.concurrent_downloads).toBe(5);
+    });
+
+    it('reports download_path_configured as false when falling back to default download path', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_kv_settings') return {};
+            if (cmd === 'get_folder_settings') return { id: 1, base_folder: '' };
+            if (cmd === 'get_default_download_path') return '/home/user/Music/Syncify';
+            return null;
+        });
+
+        const settings = await getDownloadSettings();
+
+        expect(settings.download_path).toBe('/home/user/Music/Syncify');
+        expect(settings.download_path_configured).toBe(false);
+    });
+
+    it('preserves explicit download_path_configured from get_download_settings and defaults missing flag to false', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_download_settings') {
+                return { download_path: '/music/Syncify', download_path_configured: true };
+            }
+            return null;
+        });
+        expect((await getDownloadSettings()).download_path_configured).toBe(true);
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_download_settings') {
+                return { download_path: '/music/Syncify', download_path_configured: false };
+            }
+            return null;
+        });
+        expect((await getDownloadSettings()).download_path_configured).toBe(false);
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_download_settings') {
+                return { download_path: '/music/Syncify' };
+            }
+            return null;
+        });
+        expect((await getDownloadSettings()).download_path_configured).toBe(false);
     });
 
     it('determinePathStatus maps validation results to renderable statuses', () => {

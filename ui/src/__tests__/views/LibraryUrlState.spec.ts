@@ -11,7 +11,7 @@
  *
  * Atrás restaura el filtro: el estado se re-aplica desde la URL al volver.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryView from '@/views/LibraryView.vue'
@@ -19,7 +19,6 @@ import { mockInvoke, resetMocks } from '../setup'
 import type { LibraryTrack } from '@/api/types'
 
 import {
-    LIBRARY_URL_DEFAULTS,
     buildLibraryUrlQuery,
     libraryTabQuery,
     parseLibraryUrlQuery,

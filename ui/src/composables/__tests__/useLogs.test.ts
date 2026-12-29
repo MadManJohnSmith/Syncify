@@ -9,11 +9,10 @@ import {
   flushPendingLogs,
   redactSecretString,
   redactSensitiveData,
-  redactLogEntry,
   persistToSessionStorage,
   SESSION_STORAGE_KEY,
   PERSIST_DEBOUNCE_MS,
-  type LogEntry
+  type LogEntry,
 } from '../useLogs'
 
 describe('useLogs Secret Redaction & SessionStorage Hardening (SEC-017)', () => {

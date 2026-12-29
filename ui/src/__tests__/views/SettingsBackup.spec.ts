@@ -11,7 +11,7 @@
  *    invoca comandos desde el componente.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { mount, type VueWrapper } from '@vue/test-utils'
 import { mockInvoke, resetMocks } from '../setup'
 import SettingsBackup from '@/views/settings/SettingsBackup.vue'
 
@@ -28,23 +28,6 @@ function mountBackup(): VueWrapper {
       },
     },
   })
-}
-
-async function restoreBackup(wrapper: VueWrapper): Promise<void> {
-  await wrapper.get('input[type="text"]').setValue('/tmp/syncify-backup.json')
-  const restore = wrapper
-    .findAll('button')
-    .find(button => button.text().includes('Restore Backup'))
-  expect(restore).toBeDefined()
-  await restore!.trigger('click')
-  await flushPromises()
-
-  const confirm = wrapper
-    .findAll('button')
-    .find(button => button.text().includes('Yes, Restore Now'))
-  expect(confirm).toBeDefined()
-  await confirm!.trigger('click')
-  await flushPromises()
 }
 
 beforeEach(() => {

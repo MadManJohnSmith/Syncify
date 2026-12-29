@@ -93,16 +93,6 @@ async function settle(wrapper: ReturnType<typeof mount>) {
     await flushPromises()
 }
 
-function findPill(wrapper: ReturnType<typeof mount>, label: string) {
-    return wrapper.findAll('.filter-pill').find((pill) => pill.text().includes(label))
-}
-
-function lastQuery(calls: InvokeCall[]): Record<string, unknown> {
-    const queries = calls.filter((call) => call.command === 'query_library')
-    expect(queries.length).toBeGreaterThan(0)
-    return (queries[queries.length - 1].args?.query ?? {}) as Record<string, unknown>
-}
-
 async function openContextMenu(wrapper: ReturnType<typeof mount>, trackId: number) {
     const row = wrapper.find(`[data-track-id="${trackId}"]`)
     expect(row.exists()).toBe(true)

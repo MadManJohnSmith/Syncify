@@ -17,9 +17,19 @@ que la deuda no vuelva por la puerta de atras: si reaparece el allow del caso
 conocido o aparece otro, la primera prueba falla con el detalle.
 """
 
-import re
 import unittest
 from pathlib import Path
+
+try:
+    from scripts.tests.test_allow_and_copy_ratchets import (
+        iter_allow_attributes,
+        mask_rust,
+    )
+except ImportError:
+    from test_allow_and_copy_ratchets import (
+        iter_allow_attributes,
+        mask_rust,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRODUCTION_ROOTS = (REPO_ROOT / "src-tauri" / "src",)
@@ -27,7 +37,16 @@ CRATE_SOURCE_GLOB = "crates/*/src"
 BASELINE = 0
 ADOPTION_ISSUE = "#342"
 KNOWN_SITE = "src-tauri/src/commands/account_refresh.rs"
-PATTERN = re.compile(r"#!\s*\[\s*allow\s*\(\s*dead_code\s*\)\s*\]")
+
+
+def count_module_dead_code_allows(text: str) -> int:
+    """Cuenta `dead_code` como token individual dentro de `#![allow(...)]`."""
+    masked = mask_rust(text)
+    return sum(
+        sum(1 for lint in lints if lint == "dead_code")
+        for is_inner, lints in iter_allow_attributes(masked)
+        if is_inner
+    )
 
 
 def _production_files():
@@ -43,7 +62,7 @@ def _allow_sites():
     """(ruta relativa, numero de allows) por fichero de produccion."""
     sites = []
     for path in _production_files():
-        count = len(PATTERN.findall(path.read_text(encoding="utf-8", errors="ignore")))
+        count = count_module_dead_code_allows(path.read_text(encoding="utf-8", errors="ignore"))
         if count:
             sites.append((path.relative_to(REPO_ROOT).as_posix(), count))
     return sites
@@ -76,6 +95,37 @@ class DeadCodeAllowRatchetTests(unittest.TestCase):
             f"{KNOWN_SITE}: si es un modulo nuevo, abre su issue de adopcion "
             f"(como {ADOPTION_ISSUE}) y actualiza esta prueba; no amplies el baseline.",
         )
+
+
+class DeadCodeAllowParserTests(unittest.TestCase):
+    """El detector debe ver `dead_code` en bloques multi-lint e ignorar texto no ejecutable."""
+
+    def test_detects_dead_code_inside_multi_lint_inner_allow(self) -> None:
+        sample = "#![allow(clippy::too_many_arguments, dead_code, clippy::unwrap_used)]\n"
+        self.assertEqual(count_module_dead_code_allows(sample), 1)
+
+    def test_handles_multiline_trailing_comma_and_inline_comments(self) -> None:
+        source = '''
+#![allow(
+    clippy::too_many_arguments, // comment with ) and dead_code
+    /* block comment with dead_code) */
+    dead_code,
+)]
+'''
+        self.assertEqual(count_module_dead_code_allows(source), 1)
+
+    def test_ignores_comments_strings_outer_allows_and_partial_names(self) -> None:
+        source = '''
+// #![allow(dead_code)]
+/// #![allow(clippy::too_many_arguments, dead_code)]
+/* #![allow(dead_code)] */
+const S: &str = "#![allow(dead_code)]";
+const R: &str = r#"#![allow(clippy::too_many_arguments, dead_code)]"#;
+#[allow(dead_code)]
+fn item_level() {}
+#![allow(clippy::too_many_arguments, custom_dead_code)]
+'''
+        self.assertEqual(count_module_dead_code_allows(source), 0)
 
 
 if __name__ == "__main__":

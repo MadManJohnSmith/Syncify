@@ -1216,4 +1216,84 @@ describe('Lyrics Quality Report (Rust backend)', () => {
 
         wrapper.unmount();
     });
+
+    it('does not re-render LyricsView across 20 consecutive player:tick updates in synced view and sync editor', async () => {
+        const { nextTick } = await import('vue');
+        const { usePlayer } = await import('@/composables/usePlayer');
+        const player = usePlayer();
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 42, lyrics_type: 'synced', duration_ms: 180000 })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics') return lrcLyrics(42);
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        player.current.value = { id: 42, title: 'Test Track', artist: 'Test Artist' };
+        player.durationSec.value = 180;
+        player.positionSec.value = 1;
+        player.isPlaying.value = true;
+
+        let lyricsViewUpdates = 0;
+        const wrapper = mount(LyricsView, {
+            attachTo: document.body,
+            global: {
+                mixins: [{
+                    updated() {
+                        const type = this.$?.type as { name?: string; __name?: string } | undefined;
+                        if (type === LyricsView || type?.__name === 'LyricsView') {
+                            lyricsViewUpdates += 1;
+                        }
+                    },
+                }],
+            },
+        });
+        await flushPromises();
+        await wrapper.findAll('.lyrics-track-list .cursor-pointer')[0].trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        lyricsViewUpdates = 0;
+        for (let i = 1; i <= 20; i += 1) {
+            player.positionSec.value = 1 + i * 0.25;
+            await nextTick();
+        }
+
+        expect(lyricsViewUpdates).toBe(0);
+        // Active line advances to second line ([00:05.50]Second line) at 6.0s
+        const activeLine = wrapper.find('[data-line-index="1"]');
+        expect(activeLine.classes('bg-accent-soft')).toBe(true);
+        expect(wrapper.find('.w-28.text-right').text()).toBe('0:06 / 3:00');
+
+        // Enter Edit mode, open Sync Editor, and verify waveform slider + sync-editor scrubber update with 0 parent re-renders
+        const editBtn = wrapper.find('button[title="Edit"]');
+        expect(editBtn.exists()).toBe(true);
+        await editBtn.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        const syncBtn = wrapper.findAll('button').find(b => b.text().includes('Sync Timestamps'));
+        expect(syncBtn).toBeTruthy();
+        await syncBtn!.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        lyricsViewUpdates = 0;
+        for (let i = 1; i <= 20; i += 1) {
+            player.positionSec.value = 6 + i * 0.25;
+            await nextTick();
+        }
+
+        expect(lyricsViewUpdates).toBe(0);
+        const waveform = document.body.querySelector('.waveform-display');
+        expect(waveform).not.toBeNull();
+        expect(waveform!.getAttribute('aria-valuenow')).toBe('11');
+        expect(waveform!.getAttribute('aria-valuetext')).toBe('00:11.00 of 03:00.00');
+        const syncClock = document.body.querySelector('.w-24.text-right');
+        expect(syncClock?.textContent?.trim()).toBe('0:11 / 3:00');
+
+        wrapper.unmount();
+    });
 });

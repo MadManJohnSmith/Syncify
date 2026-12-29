@@ -1,18 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
-import { mount } from '@vue/test-utils'
 import {
   useTheme,
-  STANDARD_THEMES,
-  SERVICE_THEMES,
-  THEMES,
   STORAGE_KEY,
   DYNAMIC_COVER_KEY,
-  isServiceTheme,
 } from '@/composables/useTheme'
-import SettingsAppearance from '@/views/settings/SettingsAppearance.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
 describe('useTheme composable and appearance settings (G-02, AJ-05, AJ-06)', () => {

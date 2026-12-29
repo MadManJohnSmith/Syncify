@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  formatClockValuetext,
   formatCrossfadeValuetext,
   formatDecibelsValuetext,
   formatLufsValuetext,
@@ -87,15 +86,6 @@ describe('sliderValuetext formatters', () => {
       expect(formatScaleValuetext(8, 10)).toBe('8 of 10')
       expect(formatScaleValuetext(0, 10)).toBe('0 of 10')
       expect(formatScaleValuetext(Number.NaN, 10)).toBe('0 of 10')
-    })
-  })
-
-  describe('formatClockValuetext', () => {
-    it('formats elapsed and total clock time using formatClock', () => {
-      expect(formatClockValuetext(83, 245)).toBe('1:23 of 4:05')
-      expect(formatClockValuetext(0, 180)).toBe('0:00 of 3:00')
-      expect(formatClockValuetext(3661, 7200)).toBe('1:01:01 of 2:00:00')
-      expect(formatClockValuetext(-5, Number.NaN)).toBe('0:00 of 0:00')
     })
   })
 })

@@ -139,12 +139,30 @@ describe('Filters popover near a window edge', () => {
 describe('destructive dialogs', () => {
     it.each([
         ['danger', 'dialog-cancel'],
+        ['warning', 'dialog-cancel'],
         ['default', 'dialog-confirm'],
     ] as const)('a %s ConfirmDialog opens with focus on %s', async (tone, focused) => {
         mounted = mount(ConfirmDialog, { attachTo: document.body, props: { title: 'Remove?', tone, open: true } })
         await nextTick()
         await nextTick()
         expect(document.activeElement?.classList.contains(focused)).toBe(true)
+    })
+
+    it('a danger ConfirmDialog ignores backdrop clicks while Escape still cancels unless busy', async () => {
+        mounted = mount(ConfirmDialog, { attachTo: document.body, props: { title: 'Reset Database', tone: 'danger', open: true } })
+        await nextTick()
+        const backdrop = document.querySelector<HTMLElement>('.modal-backdrop')!
+        backdrop.click()
+        expect(mounted.emitted('cancel')).toBeUndefined()
+        backdrop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        expect(mounted.emitted('cancel')).toHaveLength(1)
+        mounted.unmount()
+
+        mounted = mount(ConfirmDialog, { attachTo: document.body, props: { title: 'Reset Database', tone: 'danger', open: true, busy: true } })
+        await nextTick()
+        const busyBackdrop = document.querySelector<HTMLElement>('.modal-backdrop')!
+        busyBackdrop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        expect(mounted.emitted('cancel')).toBeUndefined()
     })
 
     it('a static backdrop ignores clicks while Escape still closes (C-59)', async () => {

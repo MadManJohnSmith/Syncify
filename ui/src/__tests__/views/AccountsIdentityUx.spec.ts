@@ -21,14 +21,10 @@ import { mockInvoke, resetMocks, defaultInvokeHandler } from '../setup'
 import type { Service, Account, ServiceStatus, StoredCredentialKind } from '@/api/types'
 import {
   resolveAccountIdentity,
-  formatAccountLabel,
   isOpaqueIdentityString,
-  pickPrimaryAccount,
   orderedAccounts,
   NO_IDENTITY_LABEL,
   describeCredentialState,
-  credentialStateIcon,
-  storedCredentialState,
   resetIdentityRefreshRunFlag,
 } from '@/composables/useAccountsStatus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
@@ -52,8 +48,6 @@ const SECRET_LIKE = [
   'Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature',
   'arl_0f1e2d3c4b5a69788796',
 ]
-
-const LONG_ID = '30834759201736548291038475610293847'
 
 function buildService(): Service[] {
   return [
@@ -298,11 +292,6 @@ describe('SettingsServices — same identity function, no divergence', () => {
     wrapper.unmount()
   })
 })
-
-function displayNameSecondary(): Partial<Account> {
-  return { display_name: 'Luis' }
-}
-
 
 describe('per-account re-sync inside the service settings modal', () => {
   it('resets only the chosen account and syncs that account id', async () => {

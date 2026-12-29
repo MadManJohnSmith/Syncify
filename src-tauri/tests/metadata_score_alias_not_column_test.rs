@@ -66,6 +66,7 @@ async fn metadata_score_is_a_live_alias_not_a_column_to_backfill() {
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
     let page = get_library(app.state::<AppState>(), None, None)
         .await

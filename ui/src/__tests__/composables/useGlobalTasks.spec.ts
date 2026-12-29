@@ -4,8 +4,6 @@ import {
     useGlobalTasks,
     resetGlobalTasks,
     MAX_FAILED_DOWNLOAD_TASKS,
-    parseServiceAndPhase,
-    generateTaskId
 } from '@/composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 

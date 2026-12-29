@@ -60,7 +60,7 @@
       class="flex items-center gap-2 rounded-xl border border-line bg-elevated p-3 mb-4 text-xs text-ink-2"
     >
       <span class="material-symbols-outlined animate-spin text-accent text-[18px]">progress_activity</span>
-      Checking schema, accounts and destination capabilities...
+      Checking accounts and destination capabilities...
     </div>
 
     <div
@@ -69,7 +69,7 @@
       class="flex items-center gap-2 rounded-xl border border-ok/30 bg-ok/5 p-3 mb-4 text-xs text-ok"
     >
       <span class="material-symbols-outlined text-[18px]">check_circle</span>
-      Preflight passed (schema v{{ preflight.schema_version }}): the job may start.
+      Preflight checks passed. Ready to review and start.
     </div>
 
     <!-- Counts by collection and by destination (first page only). -->
@@ -95,8 +95,8 @@
       >
         <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-elevated">
           <span class="text-sm font-semibold text-ink">
-            {{ destination.destination_service }}
-            <span class="text-xs font-normal text-ink-2">· account {{ destination.destination_account_id ?? 'default' }}</span>
+            {{ serviceDisplayName(destination.destination_service) }}
+            <span class="text-xs font-normal text-ink-2">· {{ resolveAccountLabel(destination.destination_account_id) }}</span>
           </span>
           <span class="text-sm font-bold text-accent" :data-testid="`preview-destination-total-${destination.destination_service}`">
             {{ destination.total.toLocaleString() }} items
@@ -198,7 +198,10 @@ import {
   preflightMigration,
   previewMigrationPage
 } from '@/api/migration'
+import { formatAccountLabel } from '@/composables/useAccountsStatus'
+import { getServiceMetadata } from '@/utils/serviceMetadata'
 import type {
+  Account,
   MigrationCollection,
   MigrationCollectionCount,
   MigrationDestinationCount,
@@ -217,6 +220,7 @@ const props = defineProps<{
   collections?: string[]
   playlistIds?: string[]
   options: MigrationOptions
+  accounts?: Account[]
 }>()
 
 const emit = defineEmits<{
@@ -254,10 +258,21 @@ const destinationPayload = computed<MigrationPreviewDestination[]>(() =>
   }))
 )
 
+function serviceDisplayName(serviceId: string): string {
+  if (!serviceId) return ''
+  return getServiceMetadata(serviceId)?.displayName ?? serviceId
+}
+
+function resolveAccountLabel(accountId: number | null | undefined): string {
+  if (accountId === null || accountId === undefined) return 'default account'
+  const account = props.accounts?.find(a => a.id === accountId)
+  return account ? formatAccountLabel(account) : 'selected account'
+}
+
 const destinationLabel = computed(() =>
-  destinationPayload.value.map(destination => destination.service).join(', ') || 'no destination'
+  destinationPayload.value.map(destination => serviceDisplayName(destination.service)).join(', ') || 'no destination'
 )
-const sourceLabel = computed(() => props.sourceService || 'no source')
+const sourceLabel = computed(() => serviceDisplayName(props.sourceService) || 'no source')
 
 /** Reload when the request actually changes; timers and identity do not count. */
 const requestSignature = computed(() =>

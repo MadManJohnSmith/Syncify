@@ -9,7 +9,6 @@ import SplashScreen from '@/components/SplashScreen.vue'
 import PathSelector from '@/components/settings/PathSelector.vue'
 import App from '@/App.vue'
 import { resetMocks, mockInvoke } from '../setup'
-import { open } from '@tauri-apps/plugin-dialog'
 import { getVersion } from '@tauri-apps/api/app'
 
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: vi.fn().mockResolvedValue('0.0.0') }))

@@ -838,6 +838,26 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         expect(toast?.description?.includes('local')).toBe(false)
     })
 
+    it('«Sync favorites» no da por buena una sincronización con favoritos sin guardar', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_accounts') {
+                return [{ id: 1, service_id: 1, service_name: 'deezer', display_name: null, email: null, is_active: true, last_synced: null, created_at: null }]
+            }
+            if (cmd === 'sync_favorites') {
+                return {
+                    service: 'deezer', item_type: 'all', total_found: 9, imported: 8, cached: 9, message: '',
+                    failed: [{ item_type: 'track', service_item_id: '42', title: 'Paper Boats', error: 'constraint' }],
+                }
+            }
+            return []
+        })
+        const { wrapper } = await mountFavorites()
+        await wrapper.find('[data-testid="favorites-sync"]').trigger('click')
+        await flushPromises()
+        const descriptions = useToast().toasts.value.map((t) => String(t.description))
+        expect(descriptions).toContainEqual(expect.stringMatching(/deezer: 1 favorite could not be saved \(Paper Boats\)\. Imported 8 items/))
+    })
+
     it.each([
         {
             tab: 'tracks',

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { onLibraryPagesInvalidated } from "@/composables/libraryCacheInvalidation";
 import { asArray, asNumber, asRecord, asString } from "./normalize";
 
 export interface StorageFormatCount {
@@ -15,11 +16,20 @@ export interface StorageStats {
 }
 
 /**
- * Get storage statistics with defensive defaults so a partial backend payload
- * can never crash dashboard rendering.
+ * Short-lived frontend TTL (5 s) so simultaneous or back-to-back reads from
+ * StatusBar, DashboardView, and diagnosticReport share a single IPC call
+ * while still observing backend cache invalidations promptly.
  */
-export async function getStorageStats(): Promise<StorageStats> {
-    const raw = await invoke<unknown>("get_storage_stats");
+export const STORAGE_STATS_CACHE_TTL_MS = 5_000;
+
+let cachedStats: { value: StorageStats; expiresAt: number } | null = null;
+let inFlightRequest: Promise<StorageStats> | null = null;
+let cacheGeneration = 0;
+
+// Downloads and deletions change what the disk holds.
+onLibraryPagesInvalidated(() => invalidateStorageStatsCache());
+
+function normalizeStorageStats(raw: unknown): StorageStats {
     const rec = asRecord(raw);
     return {
         used_bytes: asNumber(rec?.used_bytes),
@@ -33,4 +43,50 @@ export async function getStorageStats(): Promise<StorageStats> {
                 size_bytes: asNumber(asRecord(item)?.size_bytes),
             })),
     };
+}
+
+/**
+ * Clear the short-lived frontend storage stats cache and prevent any stale
+ * in-flight response from repopulating it.
+ */
+export function invalidateStorageStatsCache(): void {
+    cachedStats = null;
+    inFlightRequest = null;
+    cacheGeneration += 1;
+}
+
+/**
+ * Get storage statistics with defensive defaults so a partial backend payload
+ * can never crash dashboard rendering. Simultaneous callers share a single
+ * in-flight IPC request, and recent results are served from a short-lived cache.
+ */
+export async function getStorageStats(): Promise<StorageStats> {
+    if (cachedStats && Date.now() < cachedStats.expiresAt) {
+        return cachedStats.value;
+    }
+
+    if (inFlightRequest) {
+        return inFlightRequest;
+    }
+
+    const requestGeneration = cacheGeneration;
+    const request = invoke<unknown>("get_storage_stats")
+        .then((raw) => {
+            const normalized = normalizeStorageStats(raw);
+            if (requestGeneration === cacheGeneration) {
+                cachedStats = {
+                    value: normalized,
+                    expiresAt: Date.now() + STORAGE_STATS_CACHE_TTL_MS,
+                };
+            }
+            return normalized;
+        })
+        .finally(() => {
+            if (inFlightRequest === request) {
+                inFlightRequest = null;
+            }
+        });
+
+    inFlightRequest = request;
+    return request;
 }

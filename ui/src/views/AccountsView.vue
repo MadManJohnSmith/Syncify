@@ -1619,7 +1619,6 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useTablist } from '@/composables/useTablist'
-import { useRouter } from 'vue-router'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useWebviewLoginSession, safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
@@ -1639,7 +1638,7 @@ import type { EnrichmentJobSummary } from '@/api/types'
 import { playlistsApi } from '@/api/playlists'
 import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
-import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
+import type { AccountLifecycleState, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { formatServiceName, getServiceMaterialIcon } from '@/utils/serviceMetadata'
@@ -2074,10 +2073,8 @@ const {
   findAccountForService,
   // Identity helpers are owned by useAccountsStatus (single source of truth) so
   // AccountsView and SettingsServices always label an account the same way.
-  resolveAccountIdentity,
   formatAccountLabel,
   pickPrimaryAccount,
-  isOpaqueIdentityString,
   NO_IDENTITY_LABEL,
   orderedAccounts,
   accountRowEmail,
@@ -2969,29 +2966,6 @@ async function handleImportUrl() {
   }
 }
 
-// Sync favorites only for a service
-async function syncFavoritesOnly(serviceName: string) {
-  const serviceKey = serviceName.toLowerCase()
-  if (syncingServices[serviceKey]) {
-    showToast(`${serviceName} sync already in progress`, 'info')
-    return
-  }
-  
-  syncingServices[serviceKey] = true
-  showToast(`Syncing ${serviceName} favorites...`, 'info')
-  try {
-    const res = await libraryApi.syncFavorites(serviceKey, 'all', findAccountForService(serviceKey)?.id)
-    const count = (res as any)?.imported ?? (res as any)?.imported_count ?? 'all'
-    showToast(`Favorites synced from ${serviceName} (${count} items)`, 'success')
-    await fetchData()
-  } catch (e: any) {
-    console.error('Failed to sync favorites:', e)
-    showToast(`Failed to sync favorites: ${e?.message || e}`, 'error')
-  } finally {
-    syncingServices[serviceKey] = false
-  }
-}
-
 // TASK-108: import Qobuz purchases into the library with is_purchased = 1 (IN-5)
 async function importQobuzPurchases() {
   if (syncingServices['qobuz']) {
@@ -3643,6 +3617,20 @@ async function loadEnrichmentStatus(): Promise<void> {
 let initialFetchPromise: Promise<void> | null = null
 let accountsViewMounted = false
 
+const VALID_ACCOUNT_SECTIONS: ReadonlySet<AccountsSection> = new Set([
+  'services',
+  'import',
+  'local',
+  'activity',
+])
+
+function consumeSectionQuery(rawSection: string): boolean {
+  const normalized = rawSection.trim().toLowerCase() as AccountsSection
+  if (!VALID_ACCOUNT_SECTIONS.has(normalized)) return false
+  activeSection.value = normalized
+  return true
+}
+
 async function consumeServiceQuery(rawService: string): Promise<boolean> {
   const normalized = rawService.trim().toLowerCase()
   if (!normalized) return false
@@ -3857,6 +3845,7 @@ onMounted(async () => {
   await eventBus.on(TauriEvents.SYNC_RUN_ERROR, onSyncRunTerminal)
 })
 
+useRouteQuery('section', consumeSectionQuery, { consume: true })
 useRouteQuery('service', consumeServiceQuery, { consume: true })
 </script>
 
@@ -3902,32 +3891,5 @@ useRouteQuery('service', consumeServiceQuery, { consume: true })
 /* Library path hover */
 .library-path:hover .material-symbols-outlined {
   opacity: 1;
-}
-
-/* Fade transition */
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
-/* Expand transition */
-.expand-enter-active,
-.expand-leave-active {
-  transition: all 0.3s ease;
-  overflow: hidden;
-}
-.expand-enter-from,
-.expand-leave-to {
-  opacity: 0;
-  max-height: 0;
-}
-.expand-enter-to,
-.expand-leave-from {
-  opacity: 1;
-  max-height: 600px;
 }
 </style>

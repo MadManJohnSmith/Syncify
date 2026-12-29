@@ -9,12 +9,9 @@
  * NT-04: classification is asserted directly on the exported plans.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
-import ToastNotifications from '@/components/ToastNotifications.vue';
-import { useNotificationListener, planDownloadNotification, planServiceNotification, planCredentialNotification, planWorkerNotification, planSyncNotification, planBackgroundNotification, NAVIGATE_EVENT } from '@/composables/useNotificationListener';
+import { useNotificationListener, planDownloadNotification, planServiceNotification, planCredentialNotification, planWorkerNotification, planSyncNotification, NAVIGATE_EVENT } from '@/composables/useNotificationListener';
 import { useToast } from '@/composables/useToast';
 import { TauriEvents } from '@/api/tauri';
-import { retryFailed } from '@/api/library';
 import { resetMocks, emitMockEvent, mockInvoke, defaultInvokeHandler } from '../setup';
 
 vi.mock('@/api/library', () => ({

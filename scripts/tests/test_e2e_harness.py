@@ -259,6 +259,78 @@ class FixturesTest(unittest.TestCase):
         self.assertEqual(rows[0][1], hashlib.sha384(first.read_bytes()).digest())
         self.assertEqual(rows[-1][0], fixtures.latest_version())
 
+    def test_build_db_caches_isolated_templates_respects_max_version_and_matches_direct_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_a = root / "a.db"
+            db_b = root / "b.db"
+            db_old = root / "old.db"
+
+            applied_a = fixtures.build_db(db_a)
+            applied_b = fixtures.build_db(db_b)
+            applied_old = fixtures.build_db(db_old, max_version=158)
+
+            self.assertEqual(applied_a, applied_b)
+            self.assertLess(len(applied_old), len(applied_a))
+            self.assertEqual(applied_old[-1].version, 158)
+            self.assertFalse(Path(f"{db_a}-wal").exists())
+            self.assertFalse(Path(f"{db_a}-shm").exists())
+
+            with closing(sqlite3.connect(db_a)) as conn_a:
+                self.assertEqual(conn_a.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+                schema_a = conn_a.execute(
+                    "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+                ).fetchall()
+                migrations_a = conn_a.execute(
+                    "SELECT version, description, success, checksum, execution_time"
+                    " FROM _sqlx_migrations ORDER BY version"
+                ).fetchall()
+                conn_a.execute("INSERT INTO tracks (id, title) VALUES (1, 'Isolated')")
+                conn_a.commit()
+
+            with closing(sqlite3.connect(db_b)) as conn_b:
+                self.assertEqual(conn_b.execute("SELECT COUNT(*) FROM tracks").fetchone()[0], 0)
+
+            with closing(sqlite3.connect(db_old)) as conn_old:
+                old_versions = [
+                    r[0] for r in conn_old.execute("SELECT version FROM _sqlx_migrations ORDER BY version")
+                ]
+                old_tables = {
+                    r[0] for r in conn_old.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+                }
+            self.assertEqual(old_versions, [m.version for m in applied_old])
+            self.assertNotIn("decision_log", old_tables)
+
+            with closing(sqlite3.connect(":memory:")) as direct:
+                direct.executescript(
+                    """CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                        version BIGINT PRIMARY KEY,
+                        description TEXT NOT NULL,
+                        installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        success BOOLEAN NOT NULL,
+                        checksum BLOB NOT NULL,
+                        execution_time BIGINT NOT NULL
+                    );"""
+                )
+                for m in applied_a:
+                    direct.executescript(m.sql.decode("utf-8"))
+                    direct.execute(
+                        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)"
+                        " VALUES (?, ?, 1, ?, 0)",
+                        (m.version, m.description, hashlib.sha384(m.sql).digest()),
+                    )
+                direct.commit()
+                direct_schema = direct.execute(
+                    "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+                ).fetchall()
+                direct_migrations = direct.execute(
+                    "SELECT version, description, success, checksum, execution_time"
+                    " FROM _sqlx_migrations ORDER BY version"
+                ).fetchall()
+
+            self.assertEqual(schema_a, direct_schema)
+            self.assertEqual(migrations_a, direct_migrations)
+
 class RunnerTest(unittest.TestCase):
     def test_a_skipped_scenario_is_not_judged_against_its_perf_budget(self):
         """library_real_data se salta en CI (sin copia de BD) y el runner lo daba por fallido: «falta la medida»."""

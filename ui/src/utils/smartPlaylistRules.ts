@@ -16,7 +16,6 @@ import type {
     SmartPlaylistRuleNode,
     SmartPlaylistRulesDocument,
     SmartPlaylistSort,
-    SmartPlaylistSortDirection,
     SmartPlaylistSortField,
 } from '@/api/types';
 import { formatServiceName } from '@/utils/serviceMetadata';

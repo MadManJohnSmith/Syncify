@@ -79,35 +79,21 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
   await flushPromises()
 }
 
-/** Walk the service → service flow up to the review step (one destination). */
-async function openServiceReview(wrapper: VueWrapper): Promise<void> {
-  await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
-  await flushPromises()
+/** Walk the unified Single-source wizard to its preview step (one destination). */
+async function openPreview(wrapper: VueWrapper): Promise<void> {
   await wrapper.find('[data-service-id="spotify"]').trigger('click')
   await flushPromises()
-  await clickNext(wrapper) // source -> destination
+  await clickNext(wrapper) // source -> destination & inline content
   await wrapper.find('[data-service-id="qobuz"]').trigger('click')
   await flushPromises()
-  await clickNext(wrapper) // destination -> review
-  expect(wrapper.find('[data-testid="svc-review-step"]').exists()).toBe(true)
+  await clickNext(wrapper) // destination -> preview
+  expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)
 }
 
 async function mountView(): Promise<VueWrapper> {
   const wrapper = mount(MigrationView, { global: { stubs } })
   await flushPromises()
   return wrapper
-}
-
-/** Walk the transfer wizard to its preview step (one destination). */
-async function openWizardPreview(wrapper: VueWrapper): Promise<void> {
-  await wrapper.find('[data-service-id="spotify"]').trigger('click')
-  await flushPromises()
-  await clickNext(wrapper) // source -> content (favorites selected by default)
-  await clickNext(wrapper) // content -> destination
-  await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-  await flushPromises()
-  await clickNext(wrapper) // destination -> preview
-  expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)
 }
 
 describe('paginated, cancellable migration preview (M03b #424)', () => {
@@ -134,7 +120,7 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
       },
     }, calls)
     const wrapper = await mountView()
-    await openServiceReview(wrapper)
+    await openPreview(wrapper)
 
     // First page carries the counts by collection...
     expect(wrapper.find('[data-testid="preview-collection-count-tracks"]').text()).toContain('5')
@@ -175,7 +161,7 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
       preview_migration_page: () => pending,
     }, calls)
     const wrapper = await mountView()
-    await openServiceReview(wrapper)
+    await openPreview(wrapper)
 
     // The page is still loading: the cancel control is available.
     const cancel = wrapper.find('[data-testid="preview-cancel"]')
@@ -201,7 +187,7 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
 
   it.each([
     {
-      label: 'review de servicio',
+      label: 'preflight de destino',
       overrides: {
         preflight_migration: {
           schema_version: 113,
@@ -217,16 +203,16 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
         },
         preview_migration_page: firstPage,
       },
-      open: openServiceReview,
+      open: openPreview,
       reason: "qobuz capability: does not support the 'albums' collection",
       expectCounts: true,
       expectPreflightArgs: undefined,
-      staysOn: 'svc-review-step',
-      absentTestId: undefined,
+      staysOn: 'preview-description',
+      absentTestId: 'start-transfer-btn',
       noStartCommand: 'start_migration',
     },
     {
-      label: 'preview del wizard',
+      label: 'preflight de origen',
       overrides: {
         get_migration_capabilities: [
           { service: 'qobuz', collections: [
@@ -245,7 +231,7 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
         },
         preview_migration_page: firstPage,
       },
-      open: openWizardPreview,
+      open: openPreview,
       reason: 'credentials: spotify has no stored credentials',
       expectCounts: false,
       expectPreflightArgs: {

@@ -6,6 +6,7 @@ import './styles/selection.css'
 import { applyRenderLite } from './utils/renderLite'
 import { routeTitleFor } from './components/shell/navigation'
 import { installRouteTitleSync } from './router/routeTitles'
+import { installGlobalErrorHandlers } from './utils/runtimeErrorCapture'
 
 // #489: antes del primer pintado, para que ningún efecto caro llegue a pintarse.
 applyRenderLite(document.documentElement, navigator.userAgent)
@@ -63,6 +64,7 @@ if (typeof document !== 'undefined') {
     const mountEl = document.getElementById('app')
     if (mountEl) {
         const app = createApp(App).use(router)
+        installGlobalErrorHandlers(app, router)
         // FE-PERF-01: sonda de navegación. Chunk separado que SOLO se descarga
         // en la ventana real de desarrollo con la medición pedida
         // (VITE_NAVPERF=1 o ?__navperf=1): cero coste en producción y en tests.

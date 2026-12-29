@@ -21,9 +21,12 @@ pub async fn resolve_download_review(
     action: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    match action.as_str() {
+    let result = match action.as_str() {
         "keep" => delivery_review::keep(&state.db, &state.worker_state, review_id).await,
         "reject" => delivery_review::reject(&state.db, review_id).await,
         other => Err(format!("Unknown review action '{other}'")),
-    }
+    };
+    // También tras un fallo: el fichero pudo moverse antes de él.
+    state.storage_stats_cache.invalidate_all();
+    result
 }

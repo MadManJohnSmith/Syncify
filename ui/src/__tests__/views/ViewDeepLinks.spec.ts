@@ -159,6 +159,61 @@ describe('Standardized view deep links (useRouteQuery)', () => {
 
       wrapper.unmount()
     })
+
+    it('activates the requested section from ?section= and clears the query parameter', async () => {
+      setupAccountsMocks()
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/accounts', component: AccountsView },
+          { path: '/other', component: DummyView },
+        ],
+      })
+      await router.push('/accounts?section=local')
+      await router.isReady()
+
+      const wrapper = mount(createKeepAliveHost(), {
+        attachTo: document.body,
+        global: { plugins: [router] },
+      })
+      await flushPromises()
+
+      expect(wrapper.find('#accounts-tab-local').attributes('aria-selected')).toBe('true')
+      expect(router.currentRoute.value.query.section).toBeUndefined()
+
+      for (const section of ['import', 'activity', 'services'] as const) {
+        await router.push(`/accounts?section=${section}`)
+        await flushPromises()
+        expect(wrapper.find(`#accounts-tab-${section}`).attributes('aria-selected')).toBe('true')
+        expect(router.currentRoute.value.query.section).toBeUndefined()
+      }
+
+      wrapper.unmount()
+    })
+
+    it('ignores unknown ?section= values and falls back cleanly to services', async () => {
+      setupAccountsMocks()
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/accounts', component: AccountsView },
+        ],
+      })
+      await router.push('/accounts?section=unknown-tab')
+      await router.isReady()
+
+      const wrapper = mount(createKeepAliveHost(), {
+        attachTo: document.body,
+        global: { plugins: [router] },
+      })
+      await flushPromises()
+
+      expect(wrapper.find('#accounts-tab-services').attributes('aria-selected')).toBe('true')
+
+      wrapper.unmount()
+    })
   })
 
   describe('PlaylistView (?create=1)', () => {

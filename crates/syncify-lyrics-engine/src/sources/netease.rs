@@ -44,6 +44,25 @@ fn word_stamp(ms: i64) -> String {
     format!("<{}>", &line_stamp[1..line_stamp.len() - 1])
 }
 
+fn parse_netease_lrc(raw_lyrics: &str) -> (Vec<LyricsLine>, String) {
+    let mut parsed_lines: Vec<(&str, syncify_lyrics_domain::LyricsLineDomain)> = raw_lyrics
+        .lines()
+        .filter_map(|line| parse_lrc_line(line).map(|parsed| (line, parsed)))
+        .collect();
+
+    // Sort lines chronologically by timestamp [mm:ss.xx]
+    parsed_lines.sort_by_key(|(_, parsed)| parsed.start_time_ms);
+
+    let mut lines = Vec::with_capacity(parsed_lines.len());
+    let mut sorted_buf = String::new();
+    for (raw_line, parsed) in parsed_lines {
+        lines.push(parsed.into());
+        sorted_buf.push_str(raw_line);
+        sorted_buf.push('\n');
+    }
+    (lines, sorted_buf)
+}
+
 /// Parsea el formato `yrc` de NetEase (`[line_ms,dur_ms](word_ms,dur_ms,0)texto...`).
 /// Busca marcadores `(\d+,\d+,\d+)` para no romper paréntesis literales en la letra.
 pub(crate) fn parse_netease_yrc(yrc: &str) -> (Vec<LyricsLine>, String, bool) {
@@ -319,20 +338,7 @@ impl LyricsClient {
         };
 
         let is_karaoke = raw_lyrics.contains('<') && raw_lyrics.contains('>');
-        let mut raw_lines: Vec<String> = raw_lyrics.lines().map(|s| s.to_string()).collect();
-
-        // Sort lines chronologically by timestamp [mm:ss.xx]
-        raw_lines.sort_by_key(|line| parse_lrc_line(line).map_or(0, |l| l.start_time_ms));
-
-        let mut lines = Vec::new();
-        let mut sorted_buf = String::new();
-        for line in &raw_lines {
-            if let Some(parsed) = parse_lrc_line(line) {
-                lines.push(parsed.into());
-                sorted_buf.push_str(line);
-                sorted_buf.push('\n');
-            }
-        }
+        let (lines, sorted_buf) = parse_netease_lrc(raw_lyrics);
 
         if lines.is_empty() {
             return Err(anyhow!(
@@ -368,5 +374,79 @@ impl LyricsClient {
             matched: Some(netease_matched(song)),
             vocals: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_netease_lrc;
+
+    #[test]
+    fn parse_netease_lrc_sorts_stably_and_preserves_raw_sorted_buf() {
+        let raw = concat!(
+            "[by:Uploader]\n",
+            "invalid line without timestamp\n",
+            "[00:05.00]Third\n",
+            "[00:02.00]Second A\n",
+            "[00:02.00]Second B\n",
+            "[00:01.00]<00:01.00>First <00:01.50>karaoke\n",
+        );
+
+        let (lines, sorted_buf) = parse_netease_lrc(raw);
+        let summary: Vec<(i64, &str)> = lines
+            .iter()
+            .map(|line| (line.start_time_ms, line.words.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1_000, "First karaoke"),
+                (2_000, "Second A"),
+                (2_000, "Second B"),
+                (5_000, "Third"),
+            ]
+        );
+        assert_eq!(
+            sorted_buf,
+            concat!(
+                "[00:01.00]<00:01.00>First <00:01.50>karaoke\n",
+                "[00:02.00]Second A\n",
+                "[00:02.00]Second B\n",
+                "[00:05.00]Third\n",
+            )
+        );
+    }
+
+    #[test]
+    fn parse_netease_lrc_returns_empty_for_non_timestamped_input() {
+        let (lines, sorted_buf) = parse_netease_lrc("[ar:Artist]\n[ti:Title]\nplain text\n");
+        assert!(lines.is_empty());
+        assert!(sorted_buf.is_empty());
+    }
+
+    #[test]
+    fn parse_netease_lrc_handles_500_lines_100_iterations() {
+        let mut payload = String::new();
+        for i in (0..500).rev() {
+            let mins = i / 60;
+            let secs = i % 60;
+            let hundredths = (i * 17) % 100;
+            payload.push_str(&format!(
+                "[{mins:02}:{secs:02}.{hundredths:02}]<{mins:02}:{secs:02}.{hundredths:02}>Line {i} karaoke words here\n"
+            ));
+        }
+
+        let start = std::time::Instant::now();
+        let mut checksum = 0usize;
+        for _ in 0..100 {
+            let (lines, sorted_buf) = parse_netease_lrc(&payload);
+            assert_eq!(lines.len(), 500);
+            assert_eq!(lines[0].words, "Line 0 karaoke words here");
+            assert_eq!(lines[499].words, "Line 499 karaoke words here");
+            checksum += lines.len() + sorted_buf.len();
+        }
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert!(checksum > 0);
+        println!("netease_lrc_500x100={elapsed_ms:.2}ms checksum={checksum}");
     }
 }

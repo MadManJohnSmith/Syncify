@@ -311,7 +311,7 @@
 
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
-import { ref, watch, onMounted, computed } from 'vue'
+import { ref, onMounted, computed } from 'vue'
 import { debugDeezerCookieProbe } from '@/api/accounts'
 import { deleteDecisionHistory } from '@/api/librarySignals'
 import { resetLibraryDatabase } from '@/api/library'
@@ -324,7 +324,7 @@ async function runDeezerCookieProbe() {
   deezerProbeReport.value = await debugDeezerCookieProbe()
 }
 // R13: unified confirm/alert (previously native plugin-dialog, outside the window).
-import { confirm, alert } from '@/composables/useToast'
+import { confirm, confirmDestructive, alert } from '@/composables/useToast'
 import { useAdvancedSettings } from '@/composables/useAdvancedSettings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -411,9 +411,9 @@ async function confirmVacuum() {
 }
 
 async function confirmResetAdvanced() {
-  const confirmed = await confirm('Reset all Advanced tab settings to their default values? Other settings tabs will not be affected.', {
+  const confirmed = await confirmDestructive('Reset all Advanced tab settings to their default values? Other settings tabs will not be affected.', {
     title: 'Reset current tab',
-    variant: 'warning'
+    confirmLabel: 'Reset tab settings'
   })
   if (confirmed !== true) return
   await advancedSettings.resetToDefaults('advanced')
@@ -423,9 +423,9 @@ const resettingDatabase = ref(false)
 
 // Reset database with confirmation (R13: unified guard in the app)
 async function confirmResetDatabase() {
-  const confirmed = await confirm('Are you sure you want to reset your library? This will delete all tracks, albums, artists, and playlists. Your accounts and settings will be PRESERVED.', {
+  const confirmed = await confirmDestructive('Are you sure you want to reset your library? This will delete all tracks, albums, artists, and playlists. Your accounts and settings will be preserved. This cannot be undone.', {
     title: 'Reset Database',
-    variant: 'warning'
+    confirmLabel: 'Reset database'
   })
 
   if (confirmed !== true) return
@@ -450,9 +450,9 @@ onMounted(async () => {
 })
 
 async function deleteDecisions() {
-  const confirmed = await confirm('Delete the saved history of your review choices? Your library does not change.', {
+  const confirmed = await confirmDestructive('Delete the saved history of your review choices? Your library does not change.', {
     title: 'Delete history',
-    variant: 'warning'
+    confirmLabel: 'Delete history'
   })
   if (confirmed !== true) return
   try {

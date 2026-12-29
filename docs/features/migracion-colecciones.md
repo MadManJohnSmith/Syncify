@@ -7,11 +7,13 @@ destino; esta página dice qué hace el motor con ellas y qué no hace todavía.
 
 ## Qué hace hoy
 
-- **Por defecto** el asistente y el modo servicio → servicio transfieren pistas,
-  álbumes, artistas y playlists, con «crear playlists» activado. El asistente
-  recorta la selección a lo que declara el destino mientras el usuario no la
-  haya tocado a mano; el modo servicio envía las colecciones que el destino
-  declara.
+- **Un solo asistente.** El modo Single-source (Source → Destination → Preview →
+  Transfer) reúne los antiguos «Service → Service» y «Transfer Wizard»: un
+  origen, un destino por transferencia. Multi-source sigue aparte. Un preset
+  antiguo con varios destinos se abre con el primero.
+- **Por defecto** transfiere pistas, álbumes, artistas y playlists, con «crear
+  playlists» activado. Al elegir destino, la selección pasa a ser todo lo que
+  ese destino declara; lo demás sale desactivado.
 - **Registro por colección.** Cada elemento queda en `migration_items` con su
   `kind` (`track`, `album`, `artist`, `playlist`), su estado y su error. Las
   playlists se registran al terminar su fase (una fila por playlist: id de la

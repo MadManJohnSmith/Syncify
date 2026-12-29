@@ -462,6 +462,7 @@ fn main() {
                 concurrency_manager: concurrency_manager.clone(),
                 identity_duplicates_cache:
                     services::identity_duplicates::IdentityDuplicatesCache::default(),
+                storage_stats_cache: commands::storage::StorageStatsCache::default(),
             });
             app.manage(import_lock);
             // Fase 1 del player: motor nativo (rodio + symphonia). El motor de
@@ -1074,6 +1075,7 @@ fn main() {
                     tracing::warn!("Startup staging cleanup and queue recovery encountered an error: {}", e);
                 }
                 crate::services::operation_recovery::cleanup_orphan_silencetrim_tmp(&db_for_recovery).await;
+                recovery_handle.state::<AppState>().storage_stats_cache.invalidate_all();
                 // #891: lo que versiones anteriores dejaron en el temporal del sistema.
                 let _ = tokio::task::spawn_blocking(|| {
                     let removed = crate::download::staging::sweep_legacy_staging(&std::env::temp_dir());
@@ -1101,10 +1103,17 @@ fn main() {
             // #891: límites de la cuarentena de rechazos. Sin límite elegido por
             // el usuario no borra nada.
             let db_for_retention = db_pool_clone.clone();
+            let retention_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    if let Err(error) = crate::download::rejection_retention::enforce(&db_for_retention).await {
-                        tracing::warn!(%error, "Rejected downloads limits could not be applied");
+                    match crate::download::rejection_retention::enforce(&db_for_retention).await {
+                        Ok(removal) if removal.removed_files > 0 => {
+                            retention_handle.state::<AppState>().storage_stats_cache.invalidate_all();
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "Rejected downloads limits could not be applied");
+                        }
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
                 }

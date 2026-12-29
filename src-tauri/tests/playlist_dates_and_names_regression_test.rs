@@ -1364,6 +1364,7 @@ async fn backup_roundtrip_preserves_playlist_added_at_and_reads_legacy_manifests
             enrichment_state: EnrichmentWorkerState::new(),
             concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
             identity_duplicates_cache: Default::default(),
+            storage_stats_cache: Default::default(),
         });
         app
     };

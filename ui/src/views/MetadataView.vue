@@ -2405,11 +2405,8 @@ const filteredTracks = computed(() => {
 // ==============================================
 const {
   containerRef: trackContainerRef,
-  scrollTop: trackScrollTop,
   viewportHeight: trackViewportHeight,
   totalHeight: totalVirtualHeight,
-  startIndex: virtualStartIndex,
-  endIndex: virtualEndIndex,
   offsetY: virtualOffsetY,
   visibleItems: visibleTracks,
   handleScroll: onTrackScroll,
@@ -3758,45 +3755,6 @@ function formatSampleRate(sampleRate: number | null | undefined): string {
   return `${sampleRate.toLocaleString()} Hz`
 }
 
-// Background enrichment status helpers
-function getEnrichmentIcon(status: BackgroundEnrichmentStatus): string {
-  switch (status.type) {
-    case 'musicbrainz': return 'database'
-    case 'spotify': return 'equalizer'
-    case 'lastfm': return 'music_note'
-    case 'idle': return 'schedule'
-    default: return 'sync'
-  }
-}
-
-function getEnrichmentTitle(status: BackgroundEnrichmentStatus): string {
-  switch (status.type) {
-    case 'musicbrainz': return 'MusicBrainz Enrichment'
-    case 'spotify': return 'Spotify Audio Features'
-    case 'lastfm': return 'Last.fm Genre Tags'
-    case 'idle': return 'Background Enrichment'
-    default: return 'Enrichment'
-  }
-}
-
-function getEnrichmentStatusColor(status: BackgroundEnrichmentStatus): string {
-  switch (status.status) {
-    case 'running': return 'text-info animate-pulse'
-    case 'completed': return 'text-ok'
-    case 'error': return 'text-error'
-    default: return 'text-ink-3'
-  }
-}
-
-function getEnrichmentStatusBg(status: BackgroundEnrichmentStatus): string {
-  switch (status.status) {
-    case 'running': return 'bg-info/5'
-    case 'completed': return 'bg-ok/5'
-    case 'error': return 'bg-error/5'
-    default: return 'bg-elevated'
-  }
-}
-
 // Quality report computed values
 const qualityReportData = computed(() => {
   const complete = tracks.value.filter(t => t.score >= 90).length
@@ -3982,34 +3940,6 @@ function notifyComparisonHint() {
 </script>
 
 <style scoped>
-.custom-scrollbar::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.3);
-  border-radius: 4px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.5);
-}
-
-/* Fade transition */
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
 /* Slide down transition */
 .slide-down-enter-active,
 .slide-down-leave-active {

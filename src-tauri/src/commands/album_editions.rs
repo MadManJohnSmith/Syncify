@@ -112,7 +112,10 @@ pub async fn apply_album_export(
 ) -> Result<ExportResult, String> {
     let (root, list) = export_inputs(&state, album_id).await?;
     let remote = list.tracks.as_deref();
-    album_export::apply_export(&state.db, album_id, &layout, &root, remote, &token).await
+    let result =
+        album_export::apply_export(&state.db, album_id, &layout, &root, remote, &token).await;
+    state.storage_stats_cache.invalidate_all();
+    result
 }
 
 #[tauri::command]
@@ -120,5 +123,7 @@ pub async fn undo_album_export(
     state: State<'_, AppState>,
     operation_id: i64,
 ) -> Result<ExportResult, String> {
-    album_export::undo_export(&state.db, operation_id).await
+    let result = album_export::undo_export(&state.db, operation_id).await;
+    state.storage_stats_cache.invalidate_all();
+    result
 }

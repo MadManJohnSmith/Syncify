@@ -133,13 +133,9 @@ const designScale = {
   create(context) {
     const services = context.sourceCode.parserServices
     if (!services || !services.defineTemplateBodyVisitor) return {}
-    let interactiveDepth = 0
-    const stack = []
     return services.defineTemplateBodyVisitor({
       VElement(node) {
         const interactive = isInteractive(node)
-        stack.push(interactive)
-        if (interactive) interactiveDepth++
         const tokens = classTokens(node)
         const tokenSet = new Set(tokens.map((t) => splitVariants(t.token).base))
         const isIcon = [...tokenSet].some((t) => t.startsWith('material-symbols'))
@@ -188,9 +184,6 @@ const designScale = {
             if (op && Number(op[1]) > 0 && Number(op[1]) < 100 && hasOwnText(node)) report('fadedText')
           }
         }
-      },
-      'VElement:exit'() {
-        if (stack.pop()) interactiveDepth--
       },
     })
   },

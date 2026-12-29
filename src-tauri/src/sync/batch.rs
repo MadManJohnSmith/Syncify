@@ -38,6 +38,16 @@ pub const MEMBERSHIP_CHUNK_ROWS: usize = 500;
 /// de la UI y la cancelación respondan entre lotes.
 pub const ENRICHMENT_CHUNK_SIZE: usize = 100;
 
+/// Filas por transacción para lotes de filas `favorites` sin upsert canónico
+/// inline (p. ej. pistas favoritas, cuya canonicalización corre en
+/// [`SyncTrackBatch`]). Alineado con [`MEMBERSHIP_CHUNK_ROWS`].
+pub const FAVORITES_ROW_CHUNK_SIZE: usize = MEMBERSHIP_CHUNK_ROWS;
+
+/// Filas por transacción para lotes de favoritos que incluyen upsert canónico
+/// de álbum o artista dentro de la misma transacción `BEGIN IMMEDIATE`.
+/// Alineado con [`ENRICHMENT_CHUNK_SIZE`].
+pub const FAVORITES_CANONICAL_CHUNK_SIZE: usize = ENRICHMENT_CHUNK_SIZE;
+
 /// Máximo de reintentos por lote cuando SQLite devuelve `SQLITE_BUSY_SNAPSHOT`
 /// (backoff exponencial 200..=3200 ms, igual que `enrich_persist_with_locked_retry`).
 const MAX_LOCKED_RETRIES: u32 = 5;
@@ -685,6 +695,593 @@ impl<T> SyncTrackBatch<T> {
         }
 
         (out, report)
+    }
+}
+
+/// Política de resolución de conflicto para `favorites.favorited_at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FavoritedAtConflictPolicy {
+    /// `favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)`
+    /// (Tidal, Qobuz, Deezer, álbumes de Apple Music).
+    Coalesce,
+    /// `favorited_at = excluded.favorited_at`
+    /// (pistas y álbumes de Spotify, pistas de SoundCloud, pistas de Apple Music).
+    Overwrite,
+}
+
+/// Upsert canónico opcional que se ejecuta dentro de la misma transacción
+/// `BEGIN IMMEDIATE` que el `INSERT INTO favorites` por lote.
+#[derive(Debug, Clone)]
+pub enum FavoriteCanonicalOp {
+    None,
+    Album {
+        service_album_id: String,
+        title: String,
+        artist_name: String,
+        upc: Option<String>,
+        image_url: Option<String>,
+    },
+    Artist {
+        service_artist_id: String,
+        name: String,
+    },
+}
+
+/// Ítem pendiente de persistencia en [`FavoritesBatch`].
+#[derive(Debug, Clone)]
+pub struct FavoriteBatchItem {
+    pub item_type: &'static str,
+    pub service_item_id: String,
+    pub title: String,
+    pub artist_name: Option<String>,
+    pub album_name: Option<String>,
+    pub isrc: Option<String>,
+    pub upc: Option<String>,
+    pub image_url: Option<String>,
+    pub favorited_at: Option<String>,
+    pub canonical: FavoriteCanonicalOp,
+}
+
+#[derive(Serialize)]
+struct FavoriteRowJson<'a> {
+    it: &'a str,
+    sid: &'a str,
+    t: &'a str,
+    an: Option<&'a str>,
+    al: Option<&'a str>,
+    is: Option<&'a str>,
+    u: Option<&'a str>,
+    img: Option<&'a str>,
+    fa: Option<&'a str>,
+}
+
+/// Favorito que no se pudo guardar ni reintentándolo solo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct FavoriteSaveFailure {
+    pub item_type: String,
+    pub service_item_id: String,
+    pub title: String,
+    pub error: String,
+}
+
+impl FavoriteSaveFailure {
+    fn new(item: &FavoriteBatchItem, error: &sqlx::Error) -> Self {
+        Self {
+            item_type: item.item_type.to_string(),
+            service_item_id: item.service_item_id.clone(),
+            title: item.title.clone(),
+            error: error.to_string(),
+        }
+    }
+}
+
+/// Resultado agregado de [`FavoritesBatch::flush`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FavoritesBatchFlushReport {
+    pub rows: usize,
+    pub imported: i64,
+    pub commits: usize,
+    pub favorites_statements: usize,
+    pub canonical_succeeded: usize,
+    pub canonical_failed: usize,
+    /// Filas sin guardar; el resto del lote sí lo está.
+    pub failed: Vec<FavoriteSaveFailure>,
+}
+
+impl FavoritesBatchFlushReport {
+    pub fn add(&mut self, other: FavoritesBatchFlushReport) {
+        self.rows += other.rows;
+        self.imported += other.imported;
+        self.commits += other.commits;
+        self.favorites_statements += other.favorites_statements;
+        self.canonical_succeeded += other.canonical_succeeded;
+        self.canonical_failed += other.canonical_failed;
+        self.failed.extend(other.failed);
+    }
+}
+
+const FAVORITES_BATCH_UPSERT_COALESCE_SQL: &str = "INSERT INTO favorites (
+    account_id, service_id, item_type, service_item_id,
+    title, artist_name, album_name, isrc, upc, image_url, favorited_at
+)
+SELECT
+    ?1, ?2,
+    json_extract(j.value, '$.it'),
+    json_extract(j.value, '$.sid'),
+    json_extract(j.value, '$.t'),
+    json_extract(j.value, '$.an'),
+    json_extract(j.value, '$.al'),
+    json_extract(j.value, '$.is'),
+    json_extract(j.value, '$.u'),
+    json_extract(j.value, '$.img'),
+    json_extract(j.value, '$.fa')
+FROM json_each(?3) j
+WHERE true
+ORDER BY CAST(j.key AS INTEGER)
+ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
+    title = excluded.title,
+    artist_name = excluded.artist_name,
+    album_name = CASE
+        WHEN excluded.item_type = 'track' THEN excluded.album_name
+        ELSE favorites.album_name
+    END,
+    isrc = COALESCE(excluded.isrc, favorites.isrc),
+    upc = COALESCE(excluded.upc, favorites.upc),
+    image_url = COALESCE(excluded.image_url, favorites.image_url),
+    favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)";
+
+const FAVORITES_BATCH_UPSERT_OVERWRITE_SQL: &str = "INSERT INTO favorites (
+    account_id, service_id, item_type, service_item_id,
+    title, artist_name, album_name, isrc, upc, image_url, favorited_at
+)
+SELECT
+    ?1, ?2,
+    json_extract(j.value, '$.it'),
+    json_extract(j.value, '$.sid'),
+    json_extract(j.value, '$.t'),
+    json_extract(j.value, '$.an'),
+    json_extract(j.value, '$.al'),
+    json_extract(j.value, '$.is'),
+    json_extract(j.value, '$.u'),
+    json_extract(j.value, '$.img'),
+    json_extract(j.value, '$.fa')
+FROM json_each(?3) j
+WHERE true
+ORDER BY CAST(j.key AS INTEGER)
+ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
+    title = excluded.title,
+    artist_name = excluded.artist_name,
+    album_name = CASE
+        WHEN excluded.item_type = 'track' THEN excluded.album_name
+        ELSE favorites.album_name
+    END,
+    isrc = COALESCE(excluded.isrc, favorites.isrc),
+    upc = COALESCE(excluded.upc, favorites.upc),
+    image_url = COALESCE(excluded.image_url, favorites.image_url),
+    favorited_at = excluded.favorited_at";
+
+/// Búfer acotado de favoritos (pistas, álbumes y artistas) compartido por
+/// todos los proveedores de `perform_sync_favorites`.
+///
+/// Agrupa hasta `chunk_size` ítems por transacción `BEGIN IMMEDIATE`:
+/// 1. Ejecuta un único `INSERT INTO favorites ... SELECT ... FROM json_each(...)`
+///    por lote en lugar de una sentencia por ítem.
+/// 2. Ejecuta los upserts canónicos de álbumes y artistas del lote dentro de
+///    la misma transacción pasando el nombre de servicio ya resuelto (cero
+///    consultas por ítem a `services`), aislando errores no transitorios por
+///    ítem con `SAVEPOINT`.
+/// 3. Reintenta el lote completo ante conflictos de cerrojo SQLite con backoff
+///    exponencial 200..=3200 ms.
+/// 4. Libera el cerrojo de escritura y cede el turno (`tokio::task::yield_now`)
+///    entre lotes para mantener responsiva la UI.
+pub struct FavoritesBatch {
+    account_id: i64,
+    service_id: i64,
+    service_name: String,
+    favorited_at_policy: FavoritedAtConflictPolicy,
+    chunk_size: usize,
+    pending: Vec<FavoriteBatchItem>,
+}
+
+impl FavoritesBatch {
+    pub fn for_tracks(
+        account_id: i64,
+        service_id: i64,
+        service_name: impl Into<String>,
+        favorited_at_policy: FavoritedAtConflictPolicy,
+    ) -> Self {
+        Self::with_chunk_size(
+            account_id,
+            service_id,
+            service_name,
+            favorited_at_policy,
+            FAVORITES_ROW_CHUNK_SIZE,
+        )
+    }
+
+    pub fn for_canonical(
+        account_id: i64,
+        service_id: i64,
+        service_name: impl Into<String>,
+        favorited_at_policy: FavoritedAtConflictPolicy,
+    ) -> Self {
+        Self::with_chunk_size(
+            account_id,
+            service_id,
+            service_name,
+            favorited_at_policy,
+            FAVORITES_CANONICAL_CHUNK_SIZE,
+        )
+    }
+
+    pub fn with_chunk_size(
+        account_id: i64,
+        service_id: i64,
+        service_name: impl Into<String>,
+        favorited_at_policy: FavoritedAtConflictPolicy,
+        chunk_size: usize,
+    ) -> Self {
+        Self {
+            account_id,
+            service_id,
+            service_name: service_name.into(),
+            favorited_at_policy,
+            chunk_size: chunk_size.max(1),
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn chunk_size(&self) -> usize {
+        self.chunk_size
+    }
+
+    pub fn push(&mut self, item: FavoriteBatchItem) {
+        self.pending.push(item);
+    }
+
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.pending.len() >= self.chunk_size
+    }
+
+    /// Escribe lo pendiente. Un lote que falla se reintenta fila a fila: solo se
+    /// quedan fuera, y constan en `failed`, las que tampoco entran solas.
+    pub async fn flush(&mut self, db: &SqlitePool) -> FavoritesBatchFlushReport {
+        let pending = std::mem::take(&mut self.pending);
+        let mut report = FavoritesBatchFlushReport {
+            rows: pending.len(),
+            ..FavoritesBatchFlushReport::default()
+        };
+        for (chunk_idx, chunk) in pending.chunks(self.chunk_size).enumerate() {
+            if chunk_idx > 0 {
+                tokio::task::yield_now().await;
+            }
+            let Err(error) = self.write_chunk(db, chunk, &mut report).await else {
+                continue;
+            };
+            tracing::warn!(
+                rows = chunk.len(),
+                %error,
+                "[FavoritesBatch] Chunk write failed; retrying row by row"
+            );
+            let mut rows = chunk.iter();
+            for item in rows.by_ref() {
+                let Err(error) = self
+                    .write_chunk(db, std::slice::from_ref(item), &mut report)
+                    .await
+                else {
+                    continue;
+                };
+                report.failed.push(FavoriteSaveFailure::new(item, &error));
+                // Con la base de datos aún bloqueada tras todos los reintentos,
+                // repetir la espera por cada fila restante no la libera.
+                if crate::db::is_sqlite_locked_error(&error.to_string()) {
+                    report
+                        .failed
+                        .extend(rows.map(|item| FavoriteSaveFailure::new(item, &error)));
+                    break;
+                }
+            }
+        }
+
+        report
+    }
+
+    /// Un lote en una transacción: o entra entero o no deja nada.
+    async fn write_chunk(
+        &self,
+        db: &SqlitePool,
+        chunk: &[FavoriteBatchItem],
+        report: &mut FavoritesBatchFlushReport,
+    ) -> Result<(), sqlx::Error> {
+        let upsert_sql = match self.favorited_at_policy {
+            FavoritedAtConflictPolicy::Coalesce => FAVORITES_BATCH_UPSERT_COALESCE_SQL,
+            FavoritedAtConflictPolicy::Overwrite => FAVORITES_BATCH_UPSERT_OVERWRITE_SQL,
+        };
+
+        let json_rows: Vec<FavoriteRowJson<'_>> = chunk
+            .iter()
+            .map(|item| FavoriteRowJson {
+                it: item.item_type,
+                sid: &item.service_item_id,
+                t: &item.title,
+                an: item.artist_name.as_deref(),
+                al: item.album_name.as_deref(),
+                is: item.isrc.as_deref(),
+                u: item.upc.as_deref(),
+                img: item.image_url.as_deref(),
+                fa: item.favorited_at.as_deref(),
+            })
+            .collect();
+        let payload =
+            serde_json::to_string(&json_rows).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+
+        let mut attempt: u32 = 0;
+        loop {
+            let mut tx = match db.begin_with("BEGIN IMMEDIATE").await {
+                Ok(tx) => tx,
+                Err(e) => {
+                    let msg = e.to_string();
+                    if crate::db::is_sqlite_locked_error(&msg) && attempt < MAX_LOCKED_RETRIES {
+                        attempt += 1;
+                        let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                        tracing::warn!(
+                            attempt,
+                            backoff_ms,
+                            error = %msg,
+                            "[FavoritesBatch] SQLite locked on BEGIN IMMEDIATE; retrying chunk"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
+
+            let fav_res = sqlx::query(upsert_sql)
+                .bind(self.account_id)
+                .bind(self.service_id)
+                .bind(&payload)
+                .execute(&mut *tx)
+                .await;
+
+            let chunk_imported = match fav_res {
+                Ok(done) => done.rows_affected() as i64,
+                Err(e) => {
+                    let msg = e.to_string();
+                    drop(tx);
+                    if crate::db::is_sqlite_locked_error(&msg) && attempt < MAX_LOCKED_RETRIES {
+                        attempt += 1;
+                        let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                        tracing::warn!(
+                            attempt,
+                            backoff_ms,
+                            error = %msg,
+                            "[FavoritesBatch] SQLite locked during favorites upsert; retrying chunk"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
+
+            let mut artist_cache: HashMap<String, i64> = HashMap::new();
+            let mut chunk_canonical_ok = 0usize;
+            let mut chunk_canonical_err = 0usize;
+            let mut locked_err: Option<sqlx::Error> = None;
+
+            for item in chunk {
+                match &item.canonical {
+                    FavoriteCanonicalOp::None => {}
+                    FavoriteCanonicalOp::Album {
+                        service_album_id,
+                        title,
+                        artist_name,
+                        upc,
+                        image_url,
+                    } => {
+                        let mut sp = match tx.begin().await {
+                            Ok(sp) => sp,
+                            Err(e) => {
+                                if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                                    locked_err = Some(e);
+                                    break;
+                                }
+                                tracing::warn!(
+                                    context = "upsert_canonical_favorite_album",
+                                    error = %e,
+                                    "SQLite savepoint failed (non-fatal)"
+                                );
+                                chunk_canonical_err += 1;
+                                continue;
+                            }
+                        };
+
+                        let cache_key =
+                            crate::commands::favorites::canonical_artist_lookup_name(artist_name)
+                                .to_lowercase();
+                        let cached_artist_id = artist_cache.get(&cache_key).copied();
+
+                        let res =
+                            crate::commands::favorites::upsert_canonical_favorite_album_in_tx(
+                                &mut sp,
+                                crate::commands::favorites::CanonicalFavoriteAlbumInput {
+                                    service_name: Some(self.service_name.as_str()),
+                                    service_album_id,
+                                    title,
+                                    artist_name,
+                                    upc: upc.as_deref(),
+                                    image_url: image_url.as_deref(),
+                                },
+                                cached_artist_id,
+                            )
+                            .await;
+
+                        match res {
+                            Ok((_, artist_id)) => match sp.commit().await {
+                                Ok(()) => {
+                                    artist_cache.insert(cache_key, artist_id);
+                                    chunk_canonical_ok += 1;
+                                }
+                                Err(e) => {
+                                    if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                                        locked_err = Some(e);
+                                        break;
+                                    }
+                                    tracing::warn!(
+                                        context = "upsert_canonical_favorite_album",
+                                        error = %e,
+                                        "SQLite savepoint release failed (non-fatal)"
+                                    );
+                                    chunk_canonical_err += 1;
+                                }
+                            },
+                            Err(e) => {
+                                if let Err(rb_err) = sp.rollback().await {
+                                    tracing::warn!(
+                                        context = "upsert_canonical_favorite_album",
+                                        error = %rb_err,
+                                        "SQLite savepoint rollback failed"
+                                    );
+                                }
+                                if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                                    locked_err = Some(e);
+                                    break;
+                                }
+                                tracing::warn!(
+                                    context = "upsert_canonical_favorite_album",
+                                    error = %e,
+                                    "SQLite write failed (non-fatal)"
+                                );
+                                chunk_canonical_err += 1;
+                            }
+                        }
+                    }
+                    FavoriteCanonicalOp::Artist {
+                        service_artist_id,
+                        name,
+                    } => {
+                        let mut sp = match tx.begin().await {
+                            Ok(sp) => sp,
+                            Err(e) => {
+                                if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                                    locked_err = Some(e);
+                                    break;
+                                }
+                                tracing::warn!(
+                                    context = "upsert_canonical_favorite_artist",
+                                    error = %e,
+                                    "SQLite savepoint failed (non-fatal)"
+                                );
+                                chunk_canonical_err += 1;
+                                continue;
+                            }
+                        };
+
+                        let res =
+                            crate::commands::favorites::upsert_canonical_favorite_artist_in_tx(
+                                &mut sp,
+                                Some(self.service_name.as_str()),
+                                service_artist_id,
+                                name,
+                            )
+                            .await;
+
+                        match res {
+                            Ok(_) => match sp.commit().await {
+                                Ok(()) => {
+                                    chunk_canonical_ok += 1;
+                                }
+                                Err(e) => {
+                                    if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                                        locked_err = Some(e);
+                                        break;
+                                    }
+                                    tracing::warn!(
+                                        context = "upsert_canonical_favorite_artist",
+                                        error = %e,
+                                        "SQLite savepoint release failed (non-fatal)"
+                                    );
+                                    chunk_canonical_err += 1;
+                                }
+                            },
+                            Err(e) => {
+                                if let Err(rb_err) = sp.rollback().await {
+                                    tracing::warn!(
+                                        context = "upsert_canonical_favorite_artist",
+                                        error = %rb_err,
+                                        "SQLite savepoint rollback failed"
+                                    );
+                                }
+                                if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                                    locked_err = Some(e);
+                                    break;
+                                }
+                                tracing::warn!(
+                                    context = "upsert_canonical_favorite_artist",
+                                    error = %e,
+                                    "SQLite write failed (non-fatal)"
+                                );
+                                chunk_canonical_err += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(e) = locked_err {
+                drop(tx);
+                if attempt < MAX_LOCKED_RETRIES {
+                    attempt += 1;
+                    let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                    tracing::warn!(
+                        attempt,
+                        backoff_ms,
+                        error = %e,
+                        "[FavoritesBatch] SQLite locked during canonical upsert; retrying chunk"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                return Err(e);
+            }
+
+            match tx.commit().await {
+                Ok(()) => {
+                    report.imported += chunk_imported;
+                    report.commits += 1;
+                    report.favorites_statements += 1;
+                    report.canonical_succeeded += chunk_canonical_ok;
+                    report.canonical_failed += chunk_canonical_err;
+                    break;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if crate::db::is_sqlite_locked_error(&msg) && attempt < MAX_LOCKED_RETRIES {
+                        attempt += 1;
+                        let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                        tracing::warn!(
+                            attempt,
+                            backoff_ms,
+                            error = %msg,
+                            "[FavoritesBatch] SQLite locked on chunk commit; retrying chunk"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

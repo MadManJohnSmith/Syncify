@@ -22,7 +22,6 @@ import LibraryView from '@/views/LibraryView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 import { resetLibraryPageInvalidationForTests } from '@/composables/libraryCacheInvalidation'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { libraryApi } from '@/api/library'
 import type { LibraryTrack } from '@/api/types'
 
 function createTestTrack(id: number, overrides: Partial<LibraryTrack> = {}): LibraryTrack {
@@ -145,7 +144,7 @@ describe('L13 — scroll acotado (caso 319 llamadas en 4 minutos)', () => {
         const base = Date.UTC(2026, 10, 19, 10, 0, 0)
         vi.setSystemTime(base)
         const { wrapper } = await mountLibrary()
-        const { scroller, el } = listScroller(wrapper)
+        const { scroller } = listScroller(wrapper)
 
         for (let index = 0; index < 320; index++) {
             vi.setSystemTime(base + index * 750)

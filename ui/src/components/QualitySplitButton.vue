@@ -1,71 +1,30 @@
 <template>
-  <span ref="root" class="relative inline-flex items-stretch">
-    <button
-      type="button"
-      :data-testid="testid"
-      :disabled="disabled"
-      :title="title"
-      :aria-busy="busy || undefined"
-      :class="[buttonClass, 'rounded-r-none']"
-      @click="choose(undefined)"
-    >
-      <slot />
-    </button>
-    <button
-      ref="triggerRef"
-      type="button"
-      :data-testid="testid ? `${testid}-quality` : 'quality-menu-toggle'"
-      :disabled="disabled"
-      v-bind="triggerAttrs"
-      aria-label="Choose the quality for this download"
-      title="Choose the quality for this download"
-      :class="[buttonClass, 'rounded-l-none px-1 ml-px']"
-      @click="toggle"
-      @keydown="onTriggerKeydown"
-    >
-      <AppIcon :name="ICONS.nav.expand" size="sm" />
-    </button>
-
-    <div
-      v-if="open"
-      ref="menuRef"
-      v-bind="menuAttrs"
-      data-testid="quality-menu"
-      :class="[
-        'absolute right-0 z-40 w-64 rounded-xl border border-line bg-elevated p-2 text-left font-normal whitespace-normal shadow-xl',
-        opensUp ? 'bottom-full mb-1' : 'top-full mt-1',
-      ]"
-      @keydown="onMenuKeydown"
-    >
+  <SplitActionButton
+    :options="options"
+    :testid="testid"
+    :title="title"
+    menu-label="Choose the quality for this download"
+    :disabled="disabled"
+    :busy="busy"
+    :button-class="buttonClass"
+    :placement="placement"
+    menu-class="w-64"
+    menu-testid="quality-menu"
+    :trigger-testid="testid ? `${testid}-quality` : 'quality-menu-toggle'"
+    @primary="emit('choose', undefined)"
+    @choose="onChoose"
+    @open="refreshCeiling"
+  >
+    <slot />
+    <template #menu-header>
       <p class="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-2">Quality for this download</p>
-      <button
-        type="button"
-        role="menuitem"
-        data-testid="quality-option-default"
-        class="w-full rounded-lg px-2 py-2 text-left target-min hover:bg-surface"
-        @click="choose(undefined)"
-      >
-        <span class="block text-xs font-semibold text-ink">Default</span>
-        <span class="block text-[11px] text-ink-2">Follow Settings</span>
-      </button>
-      <button
-        v-for="option in options"
-        :key="option.value"
-        type="button"
-        role="menuitem"
-        :data-testid="`quality-option-${option.value}`"
-        :disabled="option.disabled"
-        class="w-full rounded-lg px-2 py-2 text-left target-min hover:bg-surface disabled:opacity-40 disabled:cursor-not-allowed"
-        @click="choose(option.value)"
-      >
-        <span class="block text-xs font-semibold text-ink">{{ option.label }}</span>
-        <span class="block text-[11px] text-ink-2">{{ option.description }}</span>
-      </button>
+    </template>
+    <template #menu-footer>
       <p class="border-t border-line mt-1 px-2 pt-2 text-[11px] text-ink-2">
         Per-service limits in Settings still apply. Tracks already queued keep their quality.
       </p>
-    </div>
-  </span>
+    </template>
+  </SplitActionButton>
 </template>
 
 <script setup lang="ts">
@@ -74,13 +33,13 @@
  * (`choose` sin valor); la flecha deja pedir otra para ese trabajo.
  */
 import { computed, ref } from 'vue'
-import { AppIcon } from '@/components/ui'
-import { ICONS } from '@/design/icons'
+import { SplitActionButton, type SplitActionOption } from '@/components/ui'
 import { getGlobalMaxQuality } from '@/api/settings'
-import { useMenuButton } from '@/composables/useMenuButton'
 import { JOB_QUALITY_OPTIONS, isAboveCeiling, qualityName, type JobQuality } from '@/utils/downloadQuality'
 
-const props = withDefaults(
+const DEFAULT_OPTION_ID = 'default'
+
+withDefaults(
   defineProps<{
     testid?: string
     title?: string
@@ -98,47 +57,35 @@ const emit = defineEmits<{
   (e: 'choose', quality: JobQuality | undefined): void
 }>()
 
-const root = ref<HTMLElement | null>(null)
 const ceiling = ref<string>('any')
-const opensUp = ref(props.placement === 'up')
-/** Alto aproximado del menú: con menos sitio encima, se abre hacia abajo. */
-const MENU_HEIGHT = 360
 
-const {
-  isOpen: open,
-  triggerRef,
-  menuRef,
-  triggerAttrs,
-  menuAttrs,
-  close,
-  toggle,
-  onTriggerKeydown,
-  onMenuKeydown,
-} = useMenuButton({
-  rootRef: root,
-  onOpen: () => {
-    opensUp.value = props.placement === 'up'
-      || (props.placement === 'auto' && (root.value?.getBoundingClientRect().top ?? 0) > MENU_HEIGHT)
-    // Se lee al abrir: el tope puede haber cambiado en Ajustes.
-    void getGlobalMaxQuality().then((value) => {
-      ceiling.value = value || 'any'
-    })
+const options = computed<SplitActionOption[]>(() => [
+  {
+    id: DEFAULT_OPTION_ID,
+    label: 'Default',
+    description: 'Follow Settings',
+    testid: 'quality-option-default',
   },
-})
-
-const options = computed(() =>
-  JOB_QUALITY_OPTIONS.map((option) => {
+  ...JOB_QUALITY_OPTIONS.map((option) => {
     const disabled = isAboveCeiling(option.value, ceiling.value)
     return {
-      ...option,
-      disabled,
+      id: option.value,
+      label: option.label,
       description: disabled ? `Above your Settings limit (${qualityName(ceiling.value)})` : option.description,
+      disabled,
+      testid: `quality-option-${option.value}`,
     }
   }),
-)
+])
 
-function choose(quality: JobQuality | undefined) {
-  close({ restoreFocus: true })
-  emit('choose', quality)
+function refreshCeiling() {
+  // Se lee al abrir: el tope puede haber cambiado en Ajustes.
+  void getGlobalMaxQuality().then((value) => {
+    ceiling.value = value || 'any'
+  })
+}
+
+function onChoose(id: string) {
+  emit('choose', id === DEFAULT_OPTION_ID ? undefined : (id as JobQuality))
 }
 </script>

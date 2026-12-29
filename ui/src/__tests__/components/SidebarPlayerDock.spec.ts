@@ -185,34 +185,47 @@ describe('SidebarPlayerDock', () => {
     expect(heart.attributes('aria-pressed')).toBe('false')
   })
 
-  it('renders an inline playback error strip with Retry and Skip when playbackStatus is error or unavailable', async () => {
+  it('reflows into a dedicated timestamp row and centered wrapping five-control row without output switcher', () => {
+    const wrapper = mountDock()
+    const timeRow = wrapper.get('[data-testid="sidebar-player-time"]')
+    expect(timeRow.get('[data-testid="sidebar-player-elapsed"]').text()).toBe('0:30')
+    expect(timeRow.get('[data-testid="sidebar-player-duration"]').text()).toBe('2:00')
+
+    const controls = wrapper.get('[data-testid="sidebar-player-controls"]')
+    expect(controls.classes()).toContain('flex-wrap')
+    expect(controls.classes()).toContain('justify-center')
+
+    const buttons = controls.findAll('button')
+    expect(buttons.map((b) => b.attributes('data-testid'))).toEqual([
+      'favorite-button',
+      'sidebar-player-prev',
+      'sidebar-player-toggle',
+      'sidebar-player-next',
+      'sidebar-player-lyrics',
+    ])
+    for (const button of buttons) {
+      expect(button.classes()).toContain('target-min')
+    }
+    expect(wrapper.find('[data-testid="sidebar-output-device-trigger"]').exists()).toBe(false)
+  })
+
+  it('suppresses duplicate inline playback error alert in expanded and collapsed states while keeping status icon cue', async () => {
     playbackStatus.value = 'error'
     playbackStatusDetail.value = 'Audio output device busy'
-    const wrapper = mountDock()
+    const expanded = mountDock({ collapsed: false })
 
-    const strip = wrapper.find('[data-testid="sidebar-player-error"]')
-    expect(strip.exists()).toBe(true)
-    expect(wrapper.find('[data-testid="sidebar-player-error-detail"]').text()).toBe('Audio output device busy')
-
-    await wrapper.find('[data-testid="sidebar-player-retry"]').trigger('click')
-    expect(retryCurrent).toHaveBeenCalledTimes(1)
-
-    await wrapper.find('[data-testid="sidebar-player-skip"]').trigger('click')
-    expect(next).toHaveBeenCalledTimes(1)
+    expect(expanded.find('[data-testid="sidebar-player-error"]').exists()).toBe(false)
+    expect(expanded.get('[data-testid="sidebar-player-toggle"]').attributes('data-status')).toBe('error')
 
     playbackStatus.value = 'unavailable'
     playbackStatusDetail.value = 'No playable source'
     await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-player-error-detail"]').text()).toBe('No playable source')
-  })
+    expect(expanded.find('[data-testid="sidebar-player-error"]').exists()).toBe(false)
+    expect(expanded.get('[data-testid="sidebar-player-toggle"]').attributes('data-status')).toBe('unavailable')
 
-  it('keeps collapsed sidebar compact without rendering the expanded error strip', () => {
-    playbackStatus.value = 'error'
-    playbackStatusDetail.value = 'Audio output device busy'
-    const wrapper = mountDock({ collapsed: true })
-
-    expect(wrapper.find('[data-testid="sidebar-player-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="sidebar-player-toggle-collapsed"]').exists()).toBe(true)
+    const collapsed = mountDock({ collapsed: true })
+    expect(collapsed.find('[data-testid="sidebar-player-error"]').exists()).toBe(false)
+    expect(collapsed.get('[data-testid="sidebar-player-toggle-collapsed"]').attributes('data-status')).toBe('unavailable')
   })
 
   it('shows a lyrics lookup error with a working Retry button in SidebarLyricsPeek, distinct from empty lyrics', async () => {
@@ -250,104 +263,5 @@ describe('SidebarPlayerDock', () => {
 
     expect(wrapper.find('[data-testid="peek-lyrics-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="peek-lyrics-empty"]').text()).toBe('No lyrics for this track')
-  })
-
-  it('opens output device switcher popover, refreshes on open, switches output, and supports Escape with focus return', async () => {
-    const initialState = {
-      devices: [
-        { id: 'alsa:default', name: 'Built-in Speakers', is_default: true },
-        { id: 'alsa:usb-dac', name: 'Schiit Modi USB DAC', is_default: false },
-      ],
-      selected_device_id: null,
-      selected_device_name: null,
-      active_device_id: 'alsa:default',
-      active_device_name: 'Built-in Speakers',
-      using_default: true,
-      fallback_reason: null,
-    }
-    const switchedState = {
-      devices: initialState.devices,
-      selected_device_id: 'alsa:usb-dac',
-      selected_device_name: 'Schiit Modi USB DAC',
-      active_device_id: 'alsa:usb-dac',
-      active_device_name: 'Schiit Modi USB DAC',
-      using_default: false,
-      fallback_reason: null,
-    }
-    let listCalls = 0
-    const setCalls: Array<string | null> = []
-    mockInvoke((cmd, args) => {
-      if (cmd === 'get_favorite_ids') return []
-      if (cmd === 'player_list_output_devices') {
-        listCalls += 1
-        return initialState
-      }
-      if (cmd === 'player_set_output_device') {
-        setCalls.push((args as { deviceId: string | null }).deviceId)
-        return switchedState
-      }
-      return null
-    })
-
-    const wrapper = mountDock()
-    await flushPromises()
-    const trigger = wrapper.get('[data-testid="sidebar-output-device-trigger"]')
-    expect(trigger.attributes('aria-expanded')).toBe('false')
-
-    await trigger.trigger('click')
-    await flushPromises()
-
-    expect(listCalls).toBe(1)
-    expect(trigger.attributes('aria-expanded')).toBe('true')
-    const popover = wrapper.get('[data-testid="sidebar-output-device-popover"]')
-    expect(popover.attributes('role')).toBe('menu')
-    expect(popover.get('[data-testid="output-option-alsa:usb-dac"]').text()).toContain('Schiit Modi USB DAC')
-
-    // Escape closes popover and returns focus to trigger
-    await popover.trigger('keydown', { key: 'Escape' })
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-output-device-popover"]').exists()).toBe(false)
-    expect(document.activeElement).toBe(trigger.element)
-
-    // Reopen and switch to USB DAC in two clicks
-    await trigger.trigger('click')
-    await flushPromises()
-    expect(listCalls).toBe(2)
-
-    await wrapper.get('[data-testid="output-option-alsa:usb-dac"]').trigger('click')
-    await flushPromises()
-
-    expect(setCalls).toEqual(['alsa:usb-dac'])
-    expect(wrapper.find('[data-testid="sidebar-output-device-popover"]').exists()).toBe(false)
-    expect(trigger.attributes('aria-label')).toBe('Audio output: Schiit Modi USB DAC')
-  })
-
-  it('shows friendly disconnected device name and fallback banner in sidebar popover without raw hardware ID', async () => {
-    mockInvoke((cmd) => {
-      if (cmd === 'get_favorite_ids') return []
-      if (cmd === 'player_list_output_devices') {
-        return {
-          devices: [{ id: 'alsa:default', name: 'Built-in Speakers', is_default: true }],
-          selected_device_id: 'alsa:raw-hw-id-001',
-          selected_device_name: 'Schiit Modi USB DAC',
-          active_device_id: 'alsa:default',
-          active_device_name: 'Built-in Speakers',
-          using_default: true,
-          fallback_reason: 'Saved output device is unavailable; fell back to system default.',
-        }
-      }
-      return null
-    })
-
-    const wrapper = mountDock()
-    await wrapper.get('[data-testid="sidebar-output-device-trigger"]').trigger('click')
-    await flushPromises()
-
-    const disconnected = wrapper.get('[data-testid="output-option-disconnected"]')
-    expect(disconnected.text()).toContain('Schiit Modi USB DAC (disconnected)')
-    expect(disconnected.text()).not.toContain('alsa:raw-hw-id-001')
-    expect(wrapper.get('[data-testid="sidebar-output-device-fallback"]').text()).toBe(
-      'Saved output device is unavailable; fell back to system default.',
-    )
   })
 })

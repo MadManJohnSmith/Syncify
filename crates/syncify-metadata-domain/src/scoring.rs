@@ -48,40 +48,6 @@ pub struct TrackMetadataScoreInput {
     pub is_local: bool,
 }
 
-impl TrackMetadataScoreInput {
-    /// Helper to construct a local track input.
-    pub fn new_local(
-        title: Option<String>,
-        artist: Option<String>,
-        album: Option<String>,
-        file_path: Option<String>,
-    ) -> Self {
-        Self {
-            title,
-            artist,
-            album,
-            file_path,
-            is_local: true,
-            ..Default::default()
-        }
-    }
-
-    /// Helper to construct a streaming track input.
-    pub fn new_streaming(
-        title: Option<String>,
-        artist: Option<String>,
-        album: Option<String>,
-    ) -> Self {
-        Self {
-            title,
-            artist,
-            album,
-            is_local: false,
-            ..Default::default()
-        }
-    }
-}
-
 /// Calculate a deterministic 0-100 metadata quality score.
 ///
 /// Guaranteed invariants:

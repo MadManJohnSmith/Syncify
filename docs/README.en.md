@@ -236,9 +236,11 @@ open only in that file:
   pending in a real graphical session.
 - `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
   `RELEASE_NOTES_v0.6.2.md`, `RELEASE_NOTES_v0.6.3.md`,
-  `RELEASE_NOTES_v0.6.4.md`, `RELEASE_NOTES_v0.6.5.md` and
-  `RELEASE_NOTES_v0.6.6.md`: notes for the tagged releases `v0.6.0`, `v0.6.1`,
-  `v0.6.2`, `v0.6.3`, `v0.6.4`, `v0.6.5` and `v0.6.6`.
+  `RELEASE_NOTES_v0.6.4.md`, `RELEASE_NOTES_v0.6.5.md`,
+  `RELEASE_NOTES_v0.6.6.md` and
+  `RELEASE_NOTES_v0.6.7.md`: notes for the tagged releases `v0.6.0`, `v0.6.1`,
+  `v0.6.2`, `v0.6.3`, `v0.6.4`, `v0.6.5`,
+  `v0.6.6` and `v0.6.7`.
 
 ## Identifier namespaces
 

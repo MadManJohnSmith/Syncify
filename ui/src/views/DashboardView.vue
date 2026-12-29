@@ -54,7 +54,7 @@
         {{ loading ? 'Loading dashboard data...' : '' }}
       </div>
       <div class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-testid="dashboard-error-live">
-        {{ error ? `Failed to load dashboard. ${error}` : '' }}
+        {{ liveErrorAnnouncement }}
       </div>
 
       <!-- Loading -->
@@ -137,7 +137,30 @@
         <!-- KPI strip -->
         <section aria-label="Library statistics" class="tp-kpi-grid gap-(--tp-gutter)">
           <!-- Tracks -->
-          <div class="stat-card tp-card" data-testid="kpi-tracks">
+          <div v-if="snapshotError" class="stat-card tp-card" data-testid="kpi-tracks">
+            <div class="tp-kpi-head">
+              <span class="tp-label">Tracks</span>
+              <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">library_music</span>
+            </div>
+            <div class="flex items-center justify-between gap-1 min-w-0">
+              <p class="tp-kpi-unavailable" data-testid="kpi-tracks-unavailable">Unavailable</p>
+              <button
+                type="button"
+                class="tp-kpi-retry shrink-0"
+                :disabled="retryingSnapshot"
+                data-testid="kpi-tracks-retry"
+                @click="retrySnapshot"
+              >{{ retryingSnapshot ? 'Retrying…' : 'Retry' }}</button>
+            </div>
+            <p class="tp-kpi-foot" :title="snapshotError">Could not load library stats</p>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="stat-card tp-card tp-kpi-btn"
+            data-testid="kpi-tracks"
+            @click="goToLibrary"
+          >
             <div class="tp-kpi-head">
               <span class="tp-label">Tracks</span>
               <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">library_music</span>
@@ -153,10 +176,33 @@
               >{{ trackDelta > 0 ? '+' : '' }}{{ trackDelta.toLocaleString() }}</span>
             </div>
             <p class="tp-kpi-foot" data-testid="kpi-tracks-foot">{{ stats.downloadedTracks.toLocaleString() }} downloaded · {{ stats.downloadedPercent }}%</p>
-          </div>
+          </button>
 
           <!-- Identified -->
-          <div class="stat-card tp-card" data-testid="kpi-identified">
+          <div v-if="snapshotError" class="stat-card tp-card" data-testid="kpi-identified">
+            <div class="tp-kpi-head">
+              <span class="tp-label">Identified</span>
+              <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">verified</span>
+            </div>
+            <div class="flex items-center justify-between gap-1 min-w-0">
+              <p class="tp-kpi-unavailable" data-testid="kpi-identified-unavailable">Unavailable</p>
+              <button
+                type="button"
+                class="tp-kpi-retry shrink-0"
+                :disabled="retryingSnapshot"
+                data-testid="kpi-identified-retry"
+                @click="retrySnapshot"
+              >{{ retryingSnapshot ? 'Retrying…' : 'Retry' }}</button>
+            </div>
+            <p class="tp-kpi-foot" :title="snapshotError">Could not load library stats</p>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="stat-card tp-card tp-kpi-btn"
+            data-testid="kpi-identified"
+            @click="goToMetadata"
+          >
             <div class="tp-kpi-head">
               <span class="tp-label">Identified</span>
               <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">verified</span>
@@ -166,12 +212,12 @@
               <span class="text-xs font-medium tabular-nums text-accent-ink truncate" data-testid="kpi-identified-percent">{{ identifiedPercent }}%</span>
             </div>
             <p class="tp-kpi-foot">MusicBrainz IDs · {{ stats.totalAlbums.toLocaleString() }} albums</p>
-          </div>
+          </button>
 
           <!-- Pending reviews -->
           <button
             type="button"
-            class="stat-card tp-card text-left hover:border-line-strong transition-colors"
+            class="stat-card tp-card tp-kpi-btn"
             data-testid="kpi-reviews"
             @click="goToReviews"
           >
@@ -191,7 +237,30 @@
           </button>
 
           <!-- Storage -->
-          <div class="stat-card storage-usage tp-card" data-testid="kpi-storage">
+          <div v-if="storageError" class="stat-card storage-usage tp-card" data-testid="kpi-storage">
+            <div class="tp-kpi-head">
+              <span class="tp-label">Storage</span>
+              <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">hard_drive</span>
+            </div>
+            <div class="flex items-center justify-between gap-1 min-w-0">
+              <p class="tp-kpi-unavailable" data-testid="kpi-storage-unavailable">Unavailable</p>
+              <button
+                type="button"
+                class="tp-kpi-retry shrink-0"
+                :disabled="retryingStorage"
+                data-testid="kpi-storage-retry"
+                @click="retryStorage"
+              >{{ retryingStorage ? 'Retrying…' : 'Retry' }}</button>
+            </div>
+            <p class="tp-kpi-foot" :title="storageError">Could not read disk stats</p>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="stat-card storage-usage tp-card tp-kpi-btn"
+            data-testid="kpi-storage"
+            @click="goToSettings"
+          >
             <div class="tp-kpi-head">
               <span class="tp-label">Storage</span>
               <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">hard_drive</span>
@@ -214,10 +283,33 @@
               </div>
               <p class="tp-kpi-foot">{{ freeSpaceLabel }}</p>
             </div>
-          </div>
+          </button>
 
           <!-- Providers -->
-          <div class="stat-card tp-card" data-testid="kpi-providers">
+          <div v-if="serviceStatusError" class="stat-card tp-card" data-testid="kpi-providers">
+            <div class="tp-kpi-head">
+              <span class="tp-label">Providers</span>
+              <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">sync</span>
+            </div>
+            <div class="flex items-center justify-between gap-1 min-w-0">
+              <p class="tp-kpi-unavailable" data-testid="kpi-providers-unavailable">Unavailable</p>
+              <button
+                type="button"
+                class="tp-kpi-retry shrink-0"
+                :disabled="retryingServiceStatus"
+                data-testid="kpi-providers-retry"
+                @click="retryServiceStatuses"
+              >{{ retryingServiceStatus ? 'Retrying…' : 'Retry' }}</button>
+            </div>
+            <p class="tp-kpi-foot" :title="serviceStatusError">Could not load provider status</p>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="stat-card tp-card tp-kpi-btn"
+            data-testid="kpi-providers"
+            @click="goToAccounts"
+          >
             <div class="tp-kpi-head">
               <span class="tp-label">Providers</span>
               <span
@@ -231,12 +323,30 @@
               <span v-if="providerHealth.invalid > 0" class="text-xs font-medium text-warn truncate">{{ providerHealth.invalid }} need sign-in</span>
             </div>
             <p class="tp-kpi-foot" data-testid="kpi-providers-foot">{{ lastSyncLabel }}</p>
-          </div>
+          </button>
 
           <!-- Queue -->
+          <div v-if="queueError" class="stat-card tp-card" data-testid="kpi-queue">
+            <div class="tp-kpi-head">
+              <span class="tp-label">Download queue</span>
+              <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">cloud_download</span>
+            </div>
+            <div class="flex items-center justify-between gap-1 min-w-0">
+              <p class="tp-kpi-unavailable" data-testid="kpi-queue-unavailable">Unavailable</p>
+              <button
+                type="button"
+                class="tp-kpi-retry shrink-0"
+                :disabled="retryingQueue"
+                data-testid="kpi-queue-retry"
+                @click="retryQueue"
+              >{{ retryingQueue ? 'Retrying…' : 'Retry' }}</button>
+            </div>
+            <p class="tp-kpi-foot" :title="queueError">Could not load queue stats</p>
+          </div>
           <button
+            v-else
             type="button"
-            class="stat-card tp-card text-left hover:border-line-strong transition-colors"
+            class="stat-card tp-card tp-kpi-btn"
             data-testid="kpi-queue"
             @click="goToDownloads"
           >
@@ -326,10 +436,12 @@
                         <p class="text-sm font-medium text-ink truncate">{{ item.track.title }}</p>
                         <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">{{ item.isCurrent && isPlaying ? 'pause' : 'play_arrow' }}</span>
                       </div>
-                      <p class="text-xs text-ink-2 truncate">{{ item.track.artist || 'Unknown artist' }} · {{ item.detail }}</p>
-                      <div v-if="item.progress !== null" class="mt-1 h-1 rounded-full bg-elevated overflow-hidden">
-                        <div class="h-full rounded-full bg-accent" :style="{ width: `${item.progress}%` }"></div>
-                      </div>
+                      <ContinueListeningProgress
+                        v-if="item.isCurrent"
+                        :artist="item.track.artist || 'Unknown artist'"
+                        :clock-source="playbackClockSource"
+                      />
+                      <p v-else class="text-xs text-ink-2 truncate">{{ item.track.artist || 'Unknown artist' }} · {{ item.detail }}</p>
                     </div>
                   </button>
                 </template>
@@ -730,9 +842,9 @@
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
 import { listPlaylistConflictReviews } from '@/api/playlists'
-import { formatClock } from '@/utils/clock'
 import { formatBytes } from '@/utils/downloadRow'
 import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
+import ContinueListeningProgress from '@/components/ContinueListeningProgress.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import { ICONS } from '@/design/icons'
@@ -841,7 +953,8 @@ const isAutoResolving = ref(false)
 /** Días de historial de snapshots para el delta de pistas. */
 const SNAPSHOT_DAYS = 30
 
-// Datos base: si fallan, la página entera muestra el error.
+// Datos base: cada fuente primaria se aisla con su propio estado de error;
+// la pagina entera solo muestra error si fallan las cuatro en la carga inicial.
 const libraryStats = ref<LibraryStats | null>(null)
 const metadataStats = ref<MetadataStats | null>(null)
 const snapshots = ref<LibrarySnapshot[]>([])
@@ -849,6 +962,24 @@ const queueStats = ref<QueueStats | null>(null)
 const serviceStatuses = ref<ServiceStatus[]>([])
 const storageData = ref<StorageStats | null>(null)
 const duplicateStats = ref<number | null>(null)
+
+const snapshotError = ref<string | null>(null)
+const queueError = ref<string | null>(null)
+const serviceStatusError = ref<string | null>(null)
+const storageError = ref<string | null>(null)
+
+const liveErrorAnnouncement = computed(() => {
+  if (error.value) return `Failed to load dashboard. ${error.value}`
+  const partial = [snapshotError.value, queueError.value, serviceStatusError.value, storageError.value]
+    .filter((msg): msg is string => Boolean(msg))
+  if (partial.length > 0) return `Some dashboard metrics failed to load. ${partial[0]}`
+  return ''
+})
+
+const retryingSnapshot = ref(false)
+const retryingQueue = ref(false)
+const retryingServiceStatus = ref(false)
+const retryingStorage = ref(false)
 
 // Paneles: cada uno muestra su propio vacío o error.
 const identityReviewCount = ref(0)
@@ -931,7 +1062,7 @@ function readChecklistDismissed(): boolean {
 }
 
 const setupChecklistDismissed = ref(readChecklistDismissed())
-const configuredDownloadPath = ref('')
+const downloadPathConfigured = ref(false)
 
 function dismissSetupChecklist() {
   setupChecklistDismissed.value = true
@@ -947,14 +1078,14 @@ const setupSteps = computed(() => [
     id: 'service',
     title: 'Connect a service',
     hint: 'Bring in your favorites and playlists.',
-    to: '/accounts',
+    to: '/accounts?section=services',
     done: accounts.value.length > 0,
   },
   {
     id: 'folder',
     title: 'Add a music folder',
     hint: 'Scan files you already have, under Accounts → Local Library.',
-    to: '/accounts',
+    to: '/accounts?section=local',
     done: stats.value.totalTracks > 0,
   },
   {
@@ -962,7 +1093,7 @@ const setupSteps = computed(() => [
     title: 'Choose a download location',
     hint: 'Decide where new downloads are saved.',
     to: '/settings?tab=general',
-    done: configuredDownloadPath.value.length > 0,
+    done: downloadPathConfigured.value,
   },
 ])
 
@@ -970,7 +1101,9 @@ const setupCompletedCount = computed(() => setupSteps.value.filter(step => step.
 
 // Solo con lecturas buenas: un fallo al leer las cuentas no es «no hay cuentas».
 const showSetupChecklist = computed(() =>
-  !setupChecklistDismissed.value && accountsLoaded.value && accounts.value.length === 0 && stats.value.totalTracks === 0)
+  !setupChecklistDismissed.value
+  && accountsLoaded.value
+  && setupCompletedCount.value < setupSteps.value.length)
 
 const identifiedCount = computed(() => metadataStats.value?.with_musicbrainz_id ?? 0)
 const identifiedPercent = computed(() => {
@@ -1250,7 +1383,11 @@ interface ContinueItem {
   track: PlayerTrack
   isCurrent: boolean
   detail: string
-  progress: number | null
+}
+
+const playbackClockSource = {
+  positionSec: player.positionSec ?? ref(0),
+  durationSec: player.durationSec ?? ref(0),
 }
 
 const continueItems = computed<ContinueItem[]>(() => {
@@ -1258,14 +1395,11 @@ const continueItems = computed<ContinueItem[]>(() => {
   const seen = new Set<number>()
   const current = player.current.value
   if (current && current.id > 0) {
-    const duration = player.durationSec.value
-    const position = player.positionSec.value
     items.push({
       key: `current-${current.id}`,
       track: current,
       isCurrent: true,
-      detail: duration > 0 ? `${formatClock(duration - position, { rounding: 'round', showHours: false })} left` : 'Now playing',
-      progress: duration > 0 ? Math.min(100, Math.round((position / duration) * 100)) : null,
+      detail: 'Now playing',
     })
     seen.add(current.id)
   }
@@ -1276,7 +1410,7 @@ const continueItems = computed<ContinueItem[]>(() => {
     const track = entry.track ?? resolvedHistory.value.get(entry.trackId)
     if (!track) continue
     seen.add(entry.trackId)
-    items.push({ key: `history-${entry.entryId}`, track, isCurrent: false, detail: 'Played recently', progress: null })
+    items.push({ key: `history-${entry.entryId}`, track, isCurrent: false, detail: 'Played recently' })
   }
   return items
 })
@@ -1542,11 +1676,9 @@ const hasLoadedOnce = ref(false)
 async function loadDownloadLocation() {
   try {
     const settings = await getDownloadSettings()
-    configuredDownloadPath.value = typeof settings?.download_path === 'string'
-      ? settings.download_path.trim()
-      : ''
+    downloadPathConfigured.value = settings?.download_path_configured === true
   } catch {
-    configuredDownloadPath.value = ''
+    downloadPathConfigured.value = false
   }
 }
 
@@ -1567,6 +1699,69 @@ watch(loading, (value) => {
   if (value) skeletonDelayTimer = setTimeout(() => { showSkeleton.value = true }, SKELETON_DELAY_MS)
 }, { immediate: true })
 
+async function retrySnapshot() {
+  if (retryingSnapshot.value) return
+  retryingSnapshot.value = true
+  try {
+    const snapRead = await dashboardApi.getDashboardSnapshot(SNAPSHOT_DAYS)
+    libraryStats.value = snapRead.stats
+    metadataStats.value = snapRead.metadata
+    snapshots.value = snapRead.snapshots
+    snapshotError.value = null
+    lastUpdated.value = 'just now'
+  } catch (e) {
+    console.error('Failed to retry dashboard snapshot:', e)
+    snapshotError.value = formatActionError(e, 'Could not load library stats')
+  } finally {
+    retryingSnapshot.value = false
+  }
+}
+
+async function retryStorage() {
+  if (retryingStorage.value) return
+  retryingStorage.value = true
+  try {
+    storageData.value = await getStorageStats()
+    storageError.value = null
+    lastUpdated.value = 'just now'
+  } catch (e) {
+    console.error('Failed to retry storage stats:', e)
+    storageError.value = formatActionError(e, 'Could not read disk stats')
+  } finally {
+    retryingStorage.value = false
+  }
+}
+
+async function retryServiceStatuses() {
+  if (retryingServiceStatus.value) return
+  retryingServiceStatus.value = true
+  try {
+    serviceStatuses.value = await accountsApi.getServiceStatuses()
+    serviceStatusError.value = null
+    lastUpdated.value = 'just now'
+  } catch (e) {
+    console.error('Failed to retry service statuses:', e)
+    serviceStatusError.value = formatActionError(e, 'Could not load provider status')
+  } finally {
+    retryingServiceStatus.value = false
+  }
+}
+
+async function retryQueue() {
+  if (retryingQueue.value) return
+  retryingQueue.value = true
+  try {
+    queueStats.value = await queueApi.getQueueStats()
+    queueError.value = null
+    lastUpdated.value = 'just now'
+  } catch (e) {
+    console.error('Failed to retry queue stats:', e)
+    queueError.value = formatActionError(e, 'Could not load queue stats')
+  } finally {
+    retryingQueue.value = false
+  }
+}
+
 async function fetchData({ keepPicks = false }: { keepPicks?: boolean } = {}) {
   const background = hasLoadedOnce.value && !error.value
   let skeletonTimer: ReturnType<typeof setTimeout> | null = null
@@ -1584,32 +1779,86 @@ async function fetchData({ keepPicks = false }: { keepPicks?: boolean } = {}) {
     // FE-PERF-04 (#51): los recuentos equivalentes del Dashboard van en UNA
     // lectura unificada (`get_dashboard_snapshot`). Lo que queda fuera son
     // agregados que el snapshot no cubre (cola, servicios, disco, duplicados).
-    const [snapRead, qStats, statuses, storage, dupeStats] = await Promise.all([
+    const [snapRes, queueRes, statusRes, storageRes, dupeRes] = await Promise.allSettled([
       dashboardApi.getDashboardSnapshot(SNAPSHOT_DAYS),
       queueApi.getQueueStats(),
       accountsApi.getServiceStatuses(),
       getStorageStats(),
-      dashboardApi.getDuplicateStats().catch(() => 0), // Fallback inline for partial failures
+      dashboardApi.getDuplicateStats(),
     ])
 
-    libraryStats.value = snapRead.stats
-    metadataStats.value = snapRead.metadata
-    snapshots.value = snapRead.snapshots
-    queueStats.value = qStats
-    serviceStatuses.value = statuses
-    storageData.value = storage
-    duplicateStats.value = dupeStats
-    hasLoadedOnce.value = true
+    const primaryResults = [snapRes, queueRes, statusRes, storageRes]
+    const allPrimaryFailed = primaryResults.every((r): r is PromiseRejectedResult => r.status === 'rejected')
 
-    lastUpdated.value = 'just now'
-  } catch (e) {
-    console.error('Failed to fetch dashboard data:', e)
-    // Con cifras ya en pantalla, un refresco fallido no las tapa: avisa y sigue.
-    if (background) {
-      toast.error('Could not refresh the dashboard', messageOf(e))
-    } else {
-      error.value = formatActionError(e, 'Failed to load data')
+    if (allPrimaryFailed && !background) {
+      const firstReason = primaryResults[0].reason
+      console.error('Failed to fetch dashboard data:', firstReason)
+      error.value = formatActionError(firstReason, 'Failed to load data')
       lastUpdated.value = 'error'
+    } else {
+      const rejectedReasons: unknown[] = []
+
+      if (snapRes.status === 'fulfilled') {
+        libraryStats.value = snapRes.value.stats
+        metadataStats.value = snapRes.value.metadata
+        snapshots.value = snapRes.value.snapshots
+        snapshotError.value = null
+      } else {
+        console.error('Failed to fetch dashboard snapshot:', snapRes.reason)
+        rejectedReasons.push(snapRes.reason)
+        if (!background || snapshotError.value !== null) {
+          snapshotError.value = formatActionError(snapRes.reason, 'Could not load library stats')
+        }
+      }
+
+      if (queueRes.status === 'fulfilled') {
+        queueStats.value = queueRes.value
+        queueError.value = null
+      } else {
+        console.error('Failed to fetch queue stats:', queueRes.reason)
+        rejectedReasons.push(queueRes.reason)
+        if (!background || queueError.value !== null) {
+          queueError.value = formatActionError(queueRes.reason, 'Could not load queue stats')
+        }
+      }
+
+      if (statusRes.status === 'fulfilled') {
+        serviceStatuses.value = statusRes.value
+        serviceStatusError.value = null
+      } else {
+        console.error('Failed to fetch service statuses:', statusRes.reason)
+        rejectedReasons.push(statusRes.reason)
+        if (!background || serviceStatusError.value !== null) {
+          serviceStatusError.value = formatActionError(statusRes.reason, 'Could not load provider status')
+        }
+      }
+
+      if (storageRes.status === 'fulfilled') {
+        storageData.value = storageRes.value
+        storageError.value = null
+      } else {
+        console.error('Failed to fetch storage stats:', storageRes.reason)
+        rejectedReasons.push(storageRes.reason)
+        if (!background || storageError.value !== null) {
+          storageError.value = formatActionError(storageRes.reason, 'Could not read disk stats')
+        }
+      }
+
+      if (dupeRes.status === 'fulfilled') {
+        duplicateStats.value = dupeRes.value
+      } else if (duplicateStats.value === null) {
+        duplicateStats.value = 0
+      }
+
+      hasLoadedOnce.value = true
+
+      if (background && rejectedReasons.length > 0) {
+        // Con cifras ya en pantalla, un refresco fallido no las tapa: avisa y sigue.
+        toast.error('Could not refresh the dashboard', messageOf(rejectedReasons[0]))
+      }
+      if (!allPrimaryFailed) {
+        lastUpdated.value = 'just now'
+      }
     }
   } finally {
     if (skeletonTimer) clearTimeout(skeletonTimer)
@@ -1626,6 +1875,18 @@ async function refresh() {
   } finally {
     isRefreshing.value = false
   }
+}
+
+function goToLibrary() {
+  router.push('/library')
+}
+
+function goToMetadata() {
+  router.push('/metadata')
+}
+
+function goToSettings() {
+  router.push('/settings')
 }
 
 function goToReviews() {
@@ -1721,28 +1982,39 @@ function throttled(gap: number, run: () => Promise<void>) {
 const queueRefresh = throttled(QUEUE_REFRESH_GAP_MS, async () => {
   try {
     queueStats.value = await queueApi.getQueueStats()
+    queueError.value = null
   } catch (e) {
     console.warn('[Dashboard] Could not refresh the queue:', e)
   }
 })
 
 const figuresRefresh = throttled(FIGURES_REFRESH_GAP_MS, async () => {
-  try {
-    const [snapRead, storage, counts] = await Promise.all([
-      dashboardApi.getDashboardSnapshot(SNAPSHOT_DAYS),
-      getStorageStats(),
-      libraryApi.queryLibraryCounts({
-        ...unfilteredLibraryQuery(),
-        includeDuplicates: false,
-      }),
-    ])
-    libraryStats.value = snapRead.stats
-    metadataStats.value = snapRead.metadata
-    snapshots.value = snapRead.snapshots
-    storageData.value = storage
-    libraryCounts.value = counts
-  } catch (e) {
-    console.warn('[Dashboard] Could not refresh the figures:', e)
+  const [snapRes, storageRes, countsRes] = await Promise.allSettled([
+    dashboardApi.getDashboardSnapshot(SNAPSHOT_DAYS),
+    getStorageStats(),
+    libraryApi.queryLibraryCounts({
+      ...unfilteredLibraryQuery(),
+      includeDuplicates: false,
+    }),
+  ])
+  if (snapRes.status === 'fulfilled') {
+    libraryStats.value = snapRes.value.stats
+    metadataStats.value = snapRes.value.metadata
+    snapshots.value = snapRes.value.snapshots
+    snapshotError.value = null
+  } else {
+    console.warn('[Dashboard] Could not refresh snapshot figures:', snapRes.reason)
+  }
+  if (storageRes.status === 'fulfilled') {
+    storageData.value = storageRes.value
+    storageError.value = null
+  } else {
+    console.warn('[Dashboard] Could not refresh storage figures:', storageRes.reason)
+  }
+  if (countsRes.status === 'fulfilled') {
+    libraryCounts.value = countsRes.value
+  } else {
+    console.warn('[Dashboard] Could not refresh library counts:', countsRes.reason)
   }
 })
 
@@ -1855,10 +2127,59 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 4px;
   min-width: 0;
+  min-height: 104px;
   padding: var(--tp-card);
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-1);
+}
+
+.tp-kpi-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms, background-color 150ms;
+}
+
+.tp-kpi-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.tp-kpi-unavailable {
+  font-size: clamp(13px, 1vw, 15px);
+  line-height: 1.25;
+  font-weight: 600;
+  color: var(--text-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tp-kpi-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 150ms, background-color 150ms;
+}
+
+.tp-kpi-retry:hover:not(:disabled) {
+  border-color: var(--text-3);
+}
+
+.tp-kpi-retry:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .tp-kpi-head {
@@ -1964,7 +2285,8 @@ onMounted(async () => {
 .tp-icon-btn:focus-visible,
 .tp-media-row:focus-visible,
 .tp-tile:focus-visible,
-.tp-card:focus-visible {
+.tp-card:focus-visible,
+.tp-kpi-retry:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

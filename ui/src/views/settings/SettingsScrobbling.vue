@@ -458,7 +458,7 @@ import {
   type ScrobbleStatus,
 } from '@/api/settings'
 import { formatActionError } from '@/composables/useActionError'
-import { confirm, useToast } from '@/composables/useToast'
+import { confirmDestructive, useToast } from '@/composables/useToast'
 import { nextFormId } from '@/utils/formId'
 import { openExternal } from '@/utils/openExternal'
 
@@ -734,11 +734,11 @@ async function handleClearQueue(provider: ScrobbleProviderId) {
   const count = provider === 'lastfm'
     ? (status.value?.lastfm.pendingCount ?? 0)
     : (status.value?.listenbrainz.pendingCount ?? 0)
-  const confirmed = await confirm(
+  const confirmed = await confirmDestructive(
     `Clear ${formatPendingCount(count)} queued for ${providerName}? Removed offline listens cannot be recovered.`,
     {
       title: `Clear ${providerName} Queue`,
-      variant: 'warning',
+      confirmLabel: 'Clear queue',
     },
   )
   if (confirmed !== true) return

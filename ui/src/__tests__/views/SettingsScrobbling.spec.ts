@@ -21,6 +21,7 @@ const toastSuccessMock = vi.fn()
 const toastErrorMock = vi.fn()
 vi.mock('@/composables/useToast', () => ({
   confirm: (...args: unknown[]) => confirmMock(...args),
+  confirmDestructive: (...args: unknown[]) => confirmMock(...args),
   useToast: () => ({
     success: toastSuccessMock,
     error: toastErrorMock,

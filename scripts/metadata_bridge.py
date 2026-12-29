@@ -27,22 +27,16 @@ REPO_ROOT = SCRIPTS_DIR.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-# If running outside venv, check for project .venv site-packages
-for site in REPO_ROOT.glob(".venv/lib/python*/site-packages"):
-    if site.is_dir() and str(site) not in sys.path:
-        sys.path.insert(0, str(site))
+from services.bridge_protocol import (  # noqa: E402
+    BridgeFailure,
+    inject_venv_site_packages,
+    load_dev_env,
+    run,
+    write_ndjson_line,
+)
 
-# .env is loaded only in development runs (SYNCIFY_ENV=development);
-# release builds rely on the OS environment / keyring for credentials.
-if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(REPO_ROOT / ".env")
-    except ImportError:
-        pass
-
-
-from services.bridge_protocol import BridgeFailure, run  # noqa: E402
+inject_venv_site_packages(REPO_ROOT)
+load_dev_env(REPO_ROOT)
 
 
 def extract_enriched_metadata(result: Any) -> dict[str, Any]:
@@ -144,12 +138,6 @@ def enrich_track(track: str, artist: str, isrc: str | None = None, album: str | 
         raise BridgeFailure(str(e)) from e
 
 
-def _write_ndjson_line(output_stream: TextIO, payload: dict[str, Any]) -> None:
-    """Write a single flushed UTF-8 NDJSON line to output_stream."""
-    output_stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
-    output_stream.flush()
-
-
 async def enrich_batch_stream(
     input_stream: TextIO,
     output_stream: TextIO,
@@ -190,7 +178,7 @@ async def enrich_batch_stream(
                 if not isinstance(item, dict):
                     raise ValueError("Batch item must be a JSON object")
             except Exception as exc:
-                _write_ndjson_line(
+                write_ndjson_line(
                     output_stream,
                     {"index": None, "success": False, "error": f"Invalid JSON input: {exc}"},
                 )
@@ -219,12 +207,12 @@ async def enrich_batch_stream(
                     lastfm_enricher=lastfm_enricher,
                 )
                 data = extract_enriched_metadata(result)
-                _write_ndjson_line(
+                write_ndjson_line(
                     output_stream,
                     {"index": index, "success": True, "data": data},
                 )
             except Exception as exc:
-                _write_ndjson_line(
+                write_ndjson_line(
                     output_stream,
                     {"index": index, "success": False, "error": str(exc)},
                 )

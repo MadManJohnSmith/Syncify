@@ -274,52 +274,61 @@ fn test_spotify_and_tidal_compilation_detection() {
 
     // 5. TidalAlbum: compilation via album_type
     let tidal_comp = TidalAlbum {
-        tidal_id: 100,
+        id: Some(100),
         title: "Top Hits".to_string(),
         cover: None,
         release_date: None,
-        total_tracks: Some(20),
+        number_of_tracks: Some(20),
+        number_of_volumes: None,
         artist: None,
         artists: None,
         album_type: Some("COMPILATION".to_string()),
+        copyright: None,
         upc: None,
         label: None,
+        tracks: None,
     };
     assert!(tidal_comp.is_compilation());
 
     // 6. TidalAlbum: compilation via Various Artists
     let tidal_va = TidalAlbum {
-        tidal_id: 101,
+        id: Some(101),
         title: "Summer 2025".to_string(),
         cover: None,
         release_date: None,
-        total_tracks: Some(15),
+        number_of_tracks: Some(15),
+        number_of_volumes: None,
         artist: Some(TidalArtist {
-            id: 999,
+            id: Some(999),
             name: "Various Artists".to_string(),
         }),
         artists: None,
         album_type: None,
+        copyright: None,
         upc: None,
         label: None,
+        tracks: None,
     };
     assert!(tidal_va.is_compilation());
 
     // 7. TidalAlbum: mono-artist
     let tidal_mono = TidalAlbum {
-        tidal_id: 102,
+        id: Some(102),
         title: "A Night at the Opera".to_string(),
         cover: None,
         release_date: None,
-        total_tracks: Some(12),
+        number_of_tracks: Some(12),
+        number_of_volumes: None,
         artist: Some(TidalArtist {
-            id: 42,
+            id: Some(42),
             name: "Queen".to_string(),
         }),
         artists: None,
         album_type: Some("ALBUM".to_string()),
+        copyright: None,
         upc: None,
         label: None,
+        tracks: None,
     };
     assert!(!tidal_mono.is_compilation());
 
@@ -335,19 +344,22 @@ fn test_spotify_and_tidal_compilation_detection() {
     assert!(!spotify_best_of.is_compilation());
 
     let tidal_best_of = TidalAlbum {
-        tidal_id: 103,
+        id: Some(103),
         title: "The Best Of".to_string(),
         cover: None,
         release_date: None,
-        total_tracks: Some(18),
+        number_of_tracks: Some(18),
+        number_of_volumes: None,
         artist: Some(TidalArtist {
-            id: 7,
+            id: Some(7),
             name: "Single Artist".to_string(),
         }),
         artists: None,
         album_type: Some("COMPILATION".to_string()),
+        copyright: None,
         upc: None,
         label: None,
+        tracks: None,
     };
     assert!(!tidal_best_of.is_compilation());
 }

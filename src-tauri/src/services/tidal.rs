@@ -49,174 +49,87 @@ impl TidalAlbumExpansionStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TidalArtist {
-    pub id: i64,
-    pub name: String,
+pub use syncify_core_domain::metadata::{
+    get_tidal_cover_url, TidalAlbum, TidalArtist, TidalMediaMetadata, TidalSearchResponse,
+    TidalSearchTracks, TidalTrack,
+};
+
+/// Los modelos compartidos admiten álbumes y artistas sin id porque el
+/// descargador los construye así. En la biblioteca ese id es la clave: una
+/// respuesta sin él falla al decodificar en vez de guardarse sin identificar.
+pub(crate) trait ProviderIds {
+    fn lacks_id(&self) -> bool;
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TidalAlbum {
-    #[serde(rename = "id")]
-    pub tidal_id: i64,
-    pub title: String,
-    pub cover: Option<String>,
-    #[serde(rename = "releaseDate")]
-    pub release_date: Option<String>,
-    #[serde(rename = "numberOfTracks")]
-    pub total_tracks: Option<i32>,
-    pub artist: Option<TidalArtist>,
-    #[serde(default)]
-    pub artists: Option<Vec<TidalArtist>>,
-    #[serde(rename = "type", default)]
-    pub album_type: Option<String>,
-    #[serde(default)]
-    pub upc: Option<String>,
-    #[serde(default)]
-    pub label: Option<String>,
-}
-
-impl TidalAlbum {
-    /// Lo que distingue esta edición de un homónimo.
-    fn release_identity(&self) -> crate::services::catalog_upsert::ReleaseIdentity<'_> {
-        crate::services::catalog_upsert::ReleaseIdentity {
-            tidal_id: Some(self.tidal_id),
-            upc: self.upc.as_deref(),
-            release_date: self.release_date.as_deref(),
-            total_tracks: self.total_tracks,
-            ..Default::default()
-        }
-    }
-
-    /// Returns true if this album represents a compilation or multi-artist release.
-    /// `album_type == "COMPILATION"` solo cuenta si el álbum no trae un único
-    /// artista propio: un «best of» de un solo artista no es Various Artists
-    /// (#488).
-    pub fn is_compilation(&self) -> bool {
-        let single_named_artist = match (&self.artist, &self.artists) {
-            (_, Some(list)) if !list.is_empty() => list.len() == 1,
-            (Some(_), _) => true,
-            _ => false,
-        };
-        (self
-            .album_type
-            .as_deref()
-            .map(|t| t.eq_ignore_ascii_case("compilation"))
-            .unwrap_or(false)
-            && !single_named_artist)
-            || self
-                .artist
-                .as_ref()
-                .map(|a| syncify_core_domain::metadata::is_various_artists_variant(&a.name))
-                .unwrap_or(false)
-            || self
-                .artists
-                .as_ref()
-                .map(|list| {
-                    list.len() > 1
-                        || list.iter().any(|a| {
-                            syncify_core_domain::metadata::is_various_artists_variant(&a.name)
-                        })
-                })
-                .unwrap_or(false)
-    }
-
-    /// Artista que firma el release; «Various Artists» si cualquiera lo es.
-    pub fn release_artist(&self) -> Option<String> {
-        let all = || {
-            self.artist
-                .iter()
-                .chain(self.artists.iter().flatten())
-                .map(|a| a.name.as_str())
-        };
-        all()
-            .find(|name| syncify_core_domain::metadata::is_various_artists_variant(name))
-            .or_else(|| all().next())
-            .map(str::to_string)
-    }
-
-    /// Return the high-resolution cover URL (standard 1280x1280 high-res)
-    pub fn cover_url(&self) -> Option<String> {
-        self.cover_url_with_dimensions(1280, 1280)
-    }
-
-    /// Return cover URL with custom dimensions (e.g. 1280x1280, 640x640)
-    pub fn cover_url_with_dimensions(&self, width: u32, height: u32) -> Option<String> {
-        self.cover.as_ref().map(|c| {
-            if c.starts_with("http") {
-                c.clone()
-            } else {
-                format!(
-                    "https://resources.tidal.com/images/{}/{}x{}.jpg",
-                    c.replace('-', "/"),
-                    width,
-                    height
-                )
-            }
-        })
+impl ProviderIds for TidalArtist {
+    fn lacks_id(&self) -> bool {
+        self.id.is_none()
     }
 }
 
-/// Helper to construct a high-resolution Tidal cover image URL from an image ID or direct URL.
-/// Defaults to standard 1280x1280 resolution.
-pub fn get_tidal_cover_url(cover_id_or_url: &str, width: u32, height: u32) -> String {
-    if cover_id_or_url.starts_with("http") {
-        cover_id_or_url.to_string()
-    } else {
-        format!(
-            "https://resources.tidal.com/images/{}/{}x{}.jpg",
-            cover_id_or_url.replace('-', "/"),
-            width,
-            height
-        )
+impl ProviderIds for TidalAlbum {
+    fn lacks_id(&self) -> bool {
+        self.id.is_none() || self.artist.lacks_id() || self.artists.lacks_id()
     }
 }
 
-/// Tidal track from API
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TidalTrack {
-    pub id: i64,
-    pub title: String,
-    /// "Live", "Acoustic", "Remastered"… when the title does not say it.
-    #[serde(default)]
-    pub version: Option<String>,
-    pub duration: i64,
-    pub isrc: Option<String>,
-    #[serde(rename = "audioQuality")]
-    pub audio_quality: Option<String>,
-    pub artist: Option<TidalArtist>,
-    pub album: Option<TidalAlbum>,
-    #[serde(rename = "trackNumber")]
-    pub track_number: Option<i32>,
-    #[serde(rename = "volumeNumber")]
-    pub disc_number: Option<i32>,
-    #[serde(default)]
-    pub explicit: Option<bool>,
-    /// Catalogue tags: `HIRES_LOSSLESS` marks the copies the device-code
-    /// client can stream as FLAC (CD-only copies come back as AAC).
-    #[serde(rename = "mediaMetadata", default)]
-    pub media_metadata: Option<TidalMediaMetadata>,
+impl ProviderIds for TidalTrack {
+    fn lacks_id(&self) -> bool {
+        self.artist.lacks_id() || self.album.lacks_id()
+    }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TidalMediaMetadata {
-    #[serde(default)]
-    pub tags: Vec<String>,
+impl<T: ProviderIds> ProviderIds for Option<T> {
+    fn lacks_id(&self) -> bool {
+        self.as_ref().is_some_and(T::lacks_id)
+    }
 }
 
-impl TidalTrack {
-    pub fn is_hires_lossless(&self) -> bool {
-        self.media_metadata
-            .as_ref()
-            .is_some_and(|m| m.tags.iter().any(|t| t == "HIRES_LOSSLESS"))
+impl<T: ProviderIds> ProviderIds for Vec<T> {
+    fn lacks_id(&self) -> bool {
+        self.iter().any(T::lacks_id)
+    }
+}
+
+impl ProviderIds for TidalSearchResponse {
+    fn lacks_id(&self) -> bool {
+        self.items.lacks_id() || self.tracks.as_ref().is_some_and(|t| t.items.lacks_id())
+    }
+}
+
+pub(crate) fn with_provider_ids<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + ProviderIds,
+{
+    let value = T::deserialize(deserializer)?;
+    if value.lacks_id() {
+        return Err(serde::de::Error::custom(
+            "missing field `id` in a Tidal album or artist",
+        ));
+    }
+    Ok(value)
+}
+
+/// Lo que distingue esta edición de un homónimo.
+fn release_identity(album: &TidalAlbum) -> crate::services::catalog_upsert::ReleaseIdentity<'_> {
+    crate::services::catalog_upsert::ReleaseIdentity {
+        tidal_id: album.id,
+        upc: album.upc.as_deref(),
+        release_date: album.release_date.as_deref(),
+        total_tracks: album.number_of_tracks.and_then(|n| i32::try_from(n).ok()),
+        ..Default::default()
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TidalAlbumTrackItem {
-    Wrapped { item: TidalTrack },
-    Direct(TidalTrack),
+    Wrapped {
+        #[serde(deserialize_with = "with_provider_ids")]
+        item: TidalTrack,
+    },
+    Direct(#[serde(deserialize_with = "with_provider_ids")] TidalTrack),
 }
 
 impl TidalAlbumTrackItem {
@@ -337,11 +250,13 @@ pub fn should_continue_tidal_pagination(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TidalFavoriteItem {
+    #[serde(deserialize_with = "with_provider_ids")]
     pub item: TidalTrack,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TidalFavoriteAlbumItem {
+    #[serde(deserialize_with = "with_provider_ids")]
     pub item: TidalAlbum,
 }
 
@@ -368,6 +283,7 @@ pub struct TidalAlbumPaginated {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TidalFavoriteArtistItem {
+    #[serde(deserialize_with = "with_provider_ids")]
     pub item: TidalArtist,
 }
 
@@ -462,7 +378,7 @@ impl<'de> Deserialize<'de> for TidalPlaylistTrackItem {
             .get("item")
             .ok_or_else(|| serde::de::Error::missing_field("item"))?;
         let item: TidalTrack =
-            serde_json::from_value(item_val.clone()).map_err(serde::de::Error::custom)?;
+            with_provider_ids(item_val.clone()).map_err(serde::de::Error::custom)?;
         let item_type = raw
             .get("type")
             .and_then(serde_json::Value::as_str)
@@ -477,39 +393,9 @@ impl<'de> Deserialize<'de> for TidalPlaylistTrackItem {
     }
 }
 
-/// Respuesta de búsqueda o de listado de pistas de Tidal.
-///
-/// `/v1/search?types=TRACKS` envuelve las pistas (`{"tracks":{"items":[…]}}`);
-/// `/v1/search/tracks` y `/v1/tracks?isrc=…` las devuelven en la raíz
-/// (`{"items":[…]}`). Leer solo `tracks` dejaba vacía cada búsqueda (#543).
-#[derive(Debug, Clone, Deserialize)]
-pub struct TidalSearchResponse {
-    #[serde(default)]
-    pub tracks: Option<TidalSearchTracks>,
-    #[serde(default)]
-    pub items: Option<Vec<TidalTrack>>,
-}
-
-impl TidalSearchResponse {
-    /// Pistas de la respuesta, venga en la forma que venga.
-    pub fn into_items(self) -> Vec<TidalTrack> {
-        match self.tracks {
-            Some(tracks) if !tracks.items.is_empty() => tracks.items,
-            _ => self.items.unwrap_or_default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct TidalSearchTracks {
-    pub items: Vec<TidalTrack>,
-    #[serde(rename = "totalNumberOfItems", default)]
-    pub total: i32,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 struct TidalAlbumSearchItems {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Vec<TidalAlbum>,
 }
 
@@ -517,7 +403,7 @@ struct TidalAlbumSearchItems {
 struct TidalAlbumSearchResponse {
     #[serde(default)]
     albums: Option<TidalAlbumSearchItems>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Option<Vec<TidalAlbum>>,
 }
 
@@ -532,7 +418,7 @@ impl TidalAlbumSearchResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 struct TidalArtistSearchItems {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Vec<TidalArtist>,
 }
 
@@ -540,7 +426,7 @@ struct TidalArtistSearchItems {
 struct TidalArtistSearchResponse {
     #[serde(default)]
     artists: Option<TidalArtistSearchItems>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Option<Vec<TidalArtist>>,
 }
 
@@ -1411,10 +1297,11 @@ impl TidalClient {
             let body = response.text().await.unwrap_or_default();
             return Err(Self::handle_api_error(status, &body, &url));
         }
-        response
-            .json::<TidalTrack>()
+        let body = response
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("Failed to parse track: {}", e))
+            .map_err(|e| format!("Failed to parse track: {}", e))?;
+        with_provider_ids(body).map_err(|e| format!("Failed to parse track: {}", e))
     }
 
     /// El release completo: la búsqueda de pistas no dice si es recopilación.
@@ -1433,10 +1320,11 @@ impl TidalClient {
             let body = response.text().await.unwrap_or_default();
             return Err(Self::handle_api_error(status, &body, &url));
         }
-        response
-            .json::<TidalAlbum>()
+        let body = response
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("Failed to parse album: {}", e))
+            .map_err(|e| format!("Failed to parse album: {}", e))?;
+        with_provider_ids(body).map_err(|e| format!("Failed to parse album: {}", e))
     }
 
     /// Get tracks in an album (paginated)
@@ -1658,7 +1546,7 @@ impl TidalClient {
                             &mut tx,
                             &clean_album_title,
                             effective_album_artist_id,
-                            &album.release_identity(),
+                            &release_identity(album),
                         )
                         .await
                         .map_err(|e| e.to_string())?
@@ -1670,7 +1558,7 @@ impl TidalClient {
                         let _ = crate::db::write_or_log("import_favorites", sqlx::query(
                             "UPDATE albums SET is_compilation = 1, tidal_id = COALESCE(tidal_id, ?) WHERE id = ?"
                         )
-                        .bind(album.tidal_id)
+                        .bind(album.id)
                         .bind(eid)
                         .execute(&mut *tx)).await;
                         eid
@@ -1687,9 +1575,9 @@ impl TidalClient {
                         )
                         .bind(&clean_album_title)
                         .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
-                        .bind(album.total_tracks)
+                        .bind(album.number_of_tracks.map(i64::from))
                         .bind(album.cover_url())
-                        .bind(album.tidal_id)
+                        .bind(album.id)
                         .bind(&album.label)
                         .bind(&album.upc)
                         .bind(is_comp_val)
@@ -1741,10 +1629,10 @@ impl TidalClient {
                 )
                 .bind(&clean_track_title)
                 .bind(album_id)
-                .bind(track.duration * 1000)
+                .bind(i64::from(track.duration) * 1000)
                 .bind(crate::services::library_values::canonical_isrc(track.isrc.as_deref()))
                 .bind(track.track_number)
-                .bind(track.disc_number)
+                .bind(track.volume_number)
                 .bind(canonical_q.as_deref())
                 .fetch_one(&mut *tx)
                 .await
@@ -1985,9 +1873,9 @@ impl TidalClient {
                 )
                 .bind(&clean_album_title)
                 .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
-                .bind(album.total_tracks)
+                .bind(album.number_of_tracks.map(i64::from))
                 .bind(album.cover_url())
-                .bind(album.tidal_id.to_string())
+                .bind(album.id.map(|id| id.to_string()))
                 .bind(&album.label)
                 .bind(&album.upc)
                 .fetch_one(&mut *tx)
@@ -2103,9 +1991,17 @@ impl TidalClient {
                 let artist = &fav_item.item;
 
                 // Fix 1: Robust deduplication by tidal_id (auth identifier)
-                let res = self
-                    .get_or_create_artist_by_tidal_id(db, &artist.name, &artist.id.to_string())
-                    .await;
+                let res = match artist.id {
+                    Some(artist_id) => {
+                        self.get_or_create_artist_by_tidal_id(
+                            db,
+                            &artist.name,
+                            &artist_id.to_string(),
+                        )
+                        .await
+                    }
+                    None => self.get_or_create_artist(db, &artist.name).await,
+                };
 
                 match res {
                     Ok(_) => imported += 1,
@@ -2340,9 +2236,9 @@ impl TidalClient {
                             )
                             .bind(&clean_album_title)
                             .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
-                            .bind(album.total_tracks)
+                            .bind(album.number_of_tracks.map(i64::from))
                             .bind(album.cover_url())
-                            .bind(album.tidal_id.to_string())
+                            .bind(album.id.map(|id| id.to_string()))
                             .bind(&album.label)
                             .bind(&album.upc)
                             .fetch_one(&mut *tx)
@@ -2399,10 +2295,10 @@ impl TidalClient {
                         )
                         .bind(&clean_track_title)
                         .bind(album_id)
-                        .bind(track.duration * 1000)
+                        .bind(i64::from(track.duration) * 1000)
                         .bind(crate::services::library_values::canonical_isrc(track.isrc.as_deref()))
                         .bind(track.track_number)
-                        .bind(track.disc_number)
+                        .bind(track.volume_number)
                         .bind(canonical_q.as_deref())
                         .fetch_one(&mut *tx)
                         .await
@@ -2684,7 +2580,7 @@ impl TidalClient {
                         &mut tx,
                         &clean_album_title,
                         effective_album_artist_id,
-                        &album.release_identity(),
+                        &release_identity(album),
                     )
                     .await
                     .map_err(|e| e.to_string())?
@@ -2696,7 +2592,7 @@ impl TidalClient {
                     let _ = crate::db::write_or_log("import_single_playlist_scoped", sqlx::query(
                         "UPDATE albums SET is_compilation = 1, tidal_id = COALESCE(tidal_id, ?) WHERE id = ?"
                     )
-                    .bind(album.tidal_id.to_string())
+                    .bind(album.id.map(|id| id.to_string()))
                     .bind(eid)
                     .execute(&mut *tx)).await;
                     eid
@@ -2714,9 +2610,9 @@ impl TidalClient {
                     )
                     .bind(&clean_album_title)
                     .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
-                    .bind(album.total_tracks)
+                    .bind(album.number_of_tracks.map(i64::from))
                     .bind(album.cover_url())
-                    .bind(album.tidal_id.to_string())
+                    .bind(album.id.map(|id| id.to_string()))
                     .bind(&album.label)
                     .bind(&album.upc)
                     .bind(is_comp_val)
@@ -2726,11 +2622,16 @@ impl TidalClient {
 
                     match aid {
                         Some(id) => id,
-                        None => sqlx::query_scalar("SELECT id FROM albums WHERE tidal_id = ?")
-                            .bind(album.tidal_id.to_string())
-                            .fetch_one(&mut *tx)
-                            .await
-                            .map_err(|e| e.to_string())?,
+                        None => {
+                            let tid = album
+                                .id
+                                .ok_or_else(|| "Tidal album missing id after upsert".to_string())?;
+                            sqlx::query_scalar("SELECT id FROM albums WHERE tidal_id = ?")
+                                .bind(tid.to_string())
+                                .fetch_one(&mut *tx)
+                                .await
+                                .map_err(|e| e.to_string())?
+                        }
                     }
                 };
 
@@ -2820,9 +2721,9 @@ impl TidalClient {
                        WHERE id = ?"#
                 )
                 .bind(album_id)
-                .bind(track.duration * 1000)
+                .bind(i64::from(track.duration) * 1000)
                 .bind(track.track_number)
-                .bind(track.disc_number)
+                .bind(track.volume_number)
                 .bind(canonical_q.as_deref())
                 .bind(canonical_q.as_deref())
                 .bind(canonical_q.as_deref())
@@ -2860,10 +2761,10 @@ impl TidalClient {
                 )
                 .bind(&clean_track_title)
                 .bind(album_id)
-                .bind(track.duration * 1000)
+                .bind(i64::from(track.duration) * 1000)
                 .bind(isrc_clean.as_deref())
                 .bind(track.track_number)
-                .bind(track.disc_number)
+                .bind(track.volume_number)
                 .bind(canonical_q.as_deref())
                 .fetch_one(&mut *tx)
                 .await
@@ -3042,11 +2943,11 @@ impl TidalClient {
                     .map(|u| u.trim().to_string())
                     .filter(|u| !u.is_empty());
                 TidalAlbumSearchResult {
-                    id: album.tidal_id.to_string(),
+                    id: album.id.map(|id| id.to_string()).unwrap_or_default(),
                     title: album.title,
                     artist,
                     upc,
-                    total_tracks: album.total_tracks,
+                    total_tracks: album.number_of_tracks.and_then(|n| i32::try_from(n).ok()),
                 }
             })
             .collect())
@@ -3081,7 +2982,7 @@ impl TidalClient {
             .into_items()
             .into_iter()
             .map(|artist| TidalArtistSearchResult {
-                id: artist.id.to_string(),
+                id: artist.id.map(|id| id.to_string()).unwrap_or_default(),
                 name: artist.name,
             })
             .collect())
@@ -3193,7 +3094,8 @@ impl TidalClient {
         }
 
         let search_resp: TidalSearchResponse =
-            serde_json::from_str(&text).map_err(|e| format!("Parse {what} response: {e}"))?;
+            with_provider_ids(&mut serde_json::Deserializer::from_str(&text))
+                .map_err(|e| format!("Parse {what} response: {e}"))?;
 
         Ok(search_resp
             .into_items()
@@ -3202,7 +3104,7 @@ impl TidalClient {
                 let hires = track.is_hires_lossless();
                 let release_type = track.album.as_ref().and_then(|a| a.album_type.clone());
                 let release_artist = track.album.as_ref().and_then(TidalAlbum::release_artist);
-                let album_id = track.album.as_ref().map(|a| a.tidal_id);
+                let album_id = track.album.as_ref().and_then(|a| a.id);
                 TidalSearchResult {
                     album_id,
                     release_type,
@@ -3213,7 +3115,7 @@ impl TidalClient {
                     artist: track.artist.map(|a| a.name).unwrap_or_default(),
                     album: track.album.map(|a| a.title),
                     isrc: track.isrc,
-                    duration_ms: track.duration * 1000,
+                    duration_ms: i64::from(track.duration) * 1000,
                     hires,
                     track_number: track.track_number,
                     quality: track.audio_quality,
@@ -3956,6 +3858,38 @@ mod search_response_shape_tests {
   }
  ]
 }"##;
+
+    /// Sin id, un álbum o un artista no se puede reconocer en la siguiente
+    /// sincronización: la página falla, no se guarda a medias.
+    #[test]
+    fn a_library_answer_without_album_or_artist_id_is_a_decode_error() {
+        use super::{
+            TidalAlbumSearchResponse, TidalAlbumTrackItem, TidalFavoriteAlbumItem,
+            TidalFavoriteArtistItem, TidalFavoriteItem, TidalPlaylistTrackItem,
+        };
+        use serde_json::{from_value, json};
+        let track = json!({ "id": 1, "title": "T", "duration": 1,
+            "artist": { "id": 2, "name": "A" }, "album": { "id": 3, "title": "B" } });
+        let mut orphan = track.clone();
+        orphan["album"]["id"] = serde_json::Value::Null;
+
+        assert!(from_value::<TidalFavoriteItem>(json!({ "item": track })).is_ok());
+        assert!(from_value::<TidalAlbumTrackItem>(track.clone()).is_ok());
+        let entry = json!({ "item": track, "type": "track" });
+        assert!(from_value::<TidalPlaylistTrackItem>(entry).is_ok());
+
+        assert!(from_value::<TidalFavoriteItem>(json!({ "item": orphan })).is_err());
+        assert!(from_value::<TidalAlbumTrackItem>(orphan.clone()).is_err());
+        assert!(from_value::<TidalAlbumTrackItem>(json!({ "item": orphan })).is_err());
+        let entry = json!({ "item": orphan, "type": "track" });
+        assert!(from_value::<TidalPlaylistTrackItem>(entry).is_err());
+        let album = json!({ "item": { "title": "B" } });
+        assert!(from_value::<TidalFavoriteAlbumItem>(album).is_err());
+        let artist = json!({ "item": { "name": "A" } });
+        assert!(from_value::<TidalFavoriteArtistItem>(artist).is_err());
+        let search = json!({ "items": [{ "title": "B" }] });
+        assert!(from_value::<TidalAlbumSearchResponse>(search).is_err());
+    }
 
     #[test]
     fn real_isrc_lookup_body_parses() {

@@ -44,38 +44,3 @@ export function highlightMatch(text: string, query: string): string {
   const regex = new RegExp(`(${safeQuery})`, 'gi')
   return escapedText.replace(regex, (_match, p1) => `<mark class="rounded bg-accent-soft px-0.5 text-accent-ink">${p1}</mark>`)
 }
-
-const DANGEROUS_TAGS = ['script', 'iframe', 'object', 'embed', 'style', 'svg']
-
-/**
- * Strips executable / high-risk tags, inline event attributes (e.g. onload, onerror),
- * and unsafe protocols (e.g. javascript:) while preserving harmless markup.
- */
-export function sanitizeHtml(html: string): string {
-  if (!html) return ''
-
-  let result = html
-  let previous: string
-
-  // Iteratively strip dangerous tags and their content until fixed point is reached
-  do {
-    previous = result
-    for (const tag of DANGEROUS_TAGS) {
-      // Remove paired blocks e.g. <script>...</script>
-      const blockRegex = new RegExp(`<\\s*${tag}\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*${tag}\\s*>`, 'gi')
-      result = result.replace(blockRegex, '')
-      // Remove unclosed or self-closing tags e.g. <script ...> or </script>
-      const tagRegex = new RegExp(`<\\s*\\/?\\s*${tag}\\b[^>]*>`, 'gi')
-      result = result.replace(tagRegex, '')
-    }
-  } while (result !== previous)
-
-  // Remove inline event handlers (on* attributes: onerror, onclick, onload, etc.)
-  result = result.replace(/\s+on[a-zA-Z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-
-  // Neutralize javascript: URLs in attributes (href="javascript:...", src="javascript:...", etc.)
-  result = result.replace(/(href|src|action|formaction)\s*=\s*(["'])\s*(?:javascript|data\s*:\s*text\/html):[\s\S]*?\2/gi, '$1="#"')
-  result = result.replace(/(href|src|action|formaction)\s*=\s*(?:javascript|data\s*:\s*text\/html):[^\s>]*/gi, '$1="#"')
-
-  return result
-}

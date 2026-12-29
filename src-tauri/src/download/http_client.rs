@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(any(test, feature = "test-helpers"))]
 use crate::download::progress::{ByteStreamTracker, DownloadProgress, PROGRESS_TRACKER};
+#[cfg(any(test, feature = "test-helpers"))]
 use crate::services::rate_limiter::GLOBAL_RATE_LIMITER;
 
 /// Default timeout for HTTP requests (60 seconds)
@@ -330,7 +331,7 @@ where
     let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
     let mut downloaded: u64 = 0;
     let mut stream = response.bytes_stream();
-    use futures_util::StreamExt;
+    use futures::StreamExt;
 
     loop {
         if let Some(token) = cancel_token {
@@ -385,30 +386,6 @@ where
     progress_cb(downloaded, total_size_for_cb);
     Ok(downloaded)
 }
-
-/// Rate limiter for API calls (Backward compatible wrapper delegating to GLOBAL_RATE_LIMITER)
-pub struct RateLimiter;
-
-impl RateLimiter {
-    /// El nombre decoraba un campo que nunca se leía: el limitador efectivo es
-    /// `GLOBAL_RATE_LIMITER`, que se consulta por servicio en `wait`.
-    pub fn with_service_name(_name: &str) -> Self {
-        RateLimiter
-    }
-
-    /// Wait if needed to respect rate limits
-    pub async fn wait(&self, service: &str) {
-        GLOBAL_RATE_LIMITER.acquire(service).await;
-    }
-}
-
-// Default rate limiters for each service
-pub static QOBUZ_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::with_service_name("qobuz"));
-pub static AMAZON_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::with_service_name("amazon"));
-pub static SONGLINK_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::with_service_name("songlink"));
 
 #[cfg(test)]
 mod tests {

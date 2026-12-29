@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import LogsView from '../../views/LogsView.vue'
 import { useLogs, resetLogs, flushPendingLogs, MAX_LOG_ENTRIES } from '@/composables/useLogs'
-import { useToast } from '@/composables/useToast'
+import { useToast, useDialog } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 import * as clipboard from '@/utils/clipboard'
 
@@ -104,9 +104,9 @@ describe('LogsView.vue', () => {
     const wrapper = mount(LogsView)
     await flushPromises()
 
-    const pauseBtn = wrapper.findAll('button').find(b => b.text().includes('Pause Worker'))
-    expect(pauseBtn).toBeDefined()
-    await pauseBtn!.trigger('click')
+    await wrapper.get('[data-testid="logs-more-actions"]').trigger('click')
+    const pauseBtn = wrapper.get('[data-testid="toggle-worker-pause"]')
+    await pauseBtn.trigger('click')
     await flushPromises()
 
     expect(pauseAttempts).toBe(1)
@@ -152,6 +152,7 @@ describe('LogsView.vue', () => {
     // Badge and Copy Logs reflect all 2,000 filtered entries
     expect(wrapper.text().includes(`${MAX_LOG_ENTRIES} / ${MAX_LOG_ENTRIES} logs`)).toBe(true)
 
+    await wrapper.get('[data-testid="logs-more-actions"]').trigger('click')
     const copyBtn = wrapper.get('button[aria-label="Copy displayed logs"]')
     await copyBtn.trigger('click')
     await flushPromises()
@@ -237,6 +238,270 @@ describe('LogsView.vue', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-testid="log-details"]')).toHaveLength(0)
     expect(parseHeight()).toBeLessThan(expandedHeight + 52)
+
+    wrapper.unmount()
+  })
+
+  it('requires destructive confirmation before clearing logs, sessionStorage, and backend buffer', async () => {
+    let clearSystemCalls = 0
+    mockInvoke((command) => {
+      if (command === 'get_enrichment_status') {
+        return { is_paused: false, pending_count: 0, completed_count: 0, failed_count: 0 }
+      }
+      if (command === 'get_system_logs') return []
+      if (command === 'clear_system_logs') {
+        clearSystemCalls++
+        return null
+      }
+      return null
+    })
+
+    const { addLog, logs } = useLogs()
+    addLog({
+      id: 'clear-guard-1',
+      time: '12:00:00',
+      level: 'info',
+      provider: 'System',
+      category: 'Core',
+      message: 'Keep me until confirmed',
+      rawCategory: 'system',
+    })
+    flushPendingLogs()
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    const { activeDialog, resolveDialog } = useDialog()
+    const clickClearLogs = async () => {
+      await wrapper.get('[data-testid="logs-more-actions"]').trigger('click')
+      await wrapper.get('[data-testid="clear-logs"]').trigger('click')
+    }
+
+    // Cancelling leaves UI logs and backend buffer untouched.
+    await clickClearLogs()
+    await flushPromises()
+    expect(activeDialog.value?.variant).toBe('danger')
+    expect(activeDialog.value?.confirmLabel).toBe('Clear logs')
+    resolveDialog(null)
+    await flushPromises()
+
+    expect(clearSystemCalls).toBe(0)
+    expect(logs.value).toHaveLength(1)
+
+    // Confirming clears both UI logs and backend buffer.
+    await clickClearLogs()
+    await flushPromises()
+    expect(activeDialog.value?.variant).toBe('danger')
+    resolveDialog('confirm')
+    await flushPromises()
+
+    expect(clearSystemCalls).toBe(1)
+    expect(logs.value).toHaveLength(0)
+
+    wrapper.unmount()
+  })
+
+  it('renders ErrorMessage with alert role on initial get_system_logs failure and retries logs + status', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let logAttempts = 0
+    let enrichmentAttempts = 0
+    let loggingStatusAttempts = 0
+
+    mockInvoke((command) => {
+      if (command === 'get_enrichment_status') {
+        enrichmentAttempts++
+        return { is_paused: false, pending_count: 0, completed_count: 1, failed_count: 0 }
+      }
+      if (command === 'get_logging_status') {
+        loggingStatusAttempts++
+        return { file_logging_active: true, is_development: false, active_log_file_path: null }
+      }
+      if (command === 'get_system_logs') {
+        logAttempts++
+        if (logAttempts === 1) throw new Error('ERR_IPC_DISCONNECTED')
+        return [
+          {
+            id: 'retry-log-1',
+            timestamp: '2026-08-23T15:00:00Z',
+            level: 'info',
+            target: 'syncify_tauri::core',
+            module: 'System',
+            message: 'Loaded after retry',
+            fields: null,
+          },
+        ]
+      }
+      return null
+    })
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    const errorBlock = wrapper.get('[data-testid="logs-load-error"]')
+    expect(errorBlock.find('[role="alert"]').exists()).toBe(true)
+    expect(logAttempts).toBe(1)
+    expect(enrichmentAttempts).toBe(1)
+    expect(loggingStatusAttempts).toBe(1)
+
+    await wrapper.get('[data-testid="logs-load-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(logAttempts).toBe(2)
+    expect(enrichmentAttempts).toBe(2)
+    expect(loggingStatusAttempts).toBe(2)
+    expect(wrapper.find('[data-testid="logs-load-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="log-row"]')).toHaveLength(1)
+
+    warnSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('renders a compact ErrorMessage card above existing logs when a status or refresh fetch fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { addLog } = useLogs()
+    addLog({
+      id: 'existing-1',
+      time: '12:00:00',
+      level: 'info',
+      provider: 'System',
+      category: 'Core',
+      message: 'Already buffered log',
+      rawCategory: 'system',
+    })
+    flushPendingLogs()
+
+    mockInvoke((command) => {
+      if (command === 'get_enrichment_status') {
+        throw new Error('Enrichment IPC timeout')
+      }
+      if (command === 'get_logging_status') {
+        return { file_logging_active: true, is_development: false, active_log_file_path: null }
+      }
+      if (command === 'get_system_logs') {
+        return []
+      }
+      return null
+    })
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    const banner = wrapper.get('[data-testid="logs-refresh-error"]')
+    expect(banner.attributes('role')).toBe('alert')
+    expect(wrapper.find('[data-testid="logs-load-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="log-row"]')).toHaveLength(1)
+
+    errorSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('resets level, module, search, and date filters from the filtered EmptyState action', async () => {
+    const { addLog } = useLogs()
+    addLog({
+      id: 'filter-entry-1',
+      time: '12:00:00',
+      level: 'info',
+      provider: 'Qobuz',
+      category: 'Downloads',
+      message: 'Completed album download',
+      rawCategory: 'downloads',
+    })
+    flushPendingLogs()
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    // Activate level, search, module, and date filters so zero entries match
+    await wrapper.get('[data-testid="log-level-error"]').trigger('click')
+    const searchInput = wrapper.get('input[type="search"]')
+    await searchInput.setValue('nonexistent-needle')
+    await wrapper.get('[data-testid="filter-more"]').trigger('click')
+    await wrapper.get('[data-testid="log-module-filter"]').setValue('spotify')
+    await wrapper.get('input[aria-label="History from date"]').setValue('2026-01-01')
+    await wrapper.get('input[aria-label="History to date"]').setValue('2026-01-31')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-testid="log-row"]')).toHaveLength(0)
+    const clearBtn = wrapper.get('.empty-state button')
+    await clearBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="log-level-all"]').attributes('aria-selected')).toBe('true')
+    expect((searchInput.element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('[data-testid="log-module-filter"]').element as HTMLSelectElement).value).toBe('all')
+    expect((wrapper.get('input[aria-label="History from date"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('input[aria-label="History to date"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.findAll('[data-testid="log-row"]')).toHaveLength(1)
+
+    wrapper.unmount()
+  })
+
+  it('consolidates PageHeader actions to 4 controls with split export menu and bottom Load Older bar', async () => {
+    const historyCalls: Array<Record<string, unknown> | undefined> = []
+    mockInvoke((command, args) => {
+      if (command === 'get_enrichment_status') {
+        return { is_paused: false, pending_count: 1, completed_count: 2, failed_count: 0 }
+      }
+      if (command === 'get_logging_status') {
+        return { file_logging_active: true, is_development: true, active_log_file_path: '/tmp/syncify-dev.log' }
+      }
+      if (command === 'get_system_logs') {
+        return []
+      }
+      if (command === 'read_log_history') {
+        historyCalls.push(args)
+        const offset = Number(args?.offset ?? 0)
+        return {
+          entries: [
+            {
+              id: `hist-${offset}`,
+              timestamp: '2026-10-04T09:00:00Z',
+              level: 'info',
+              target: 'syncify_tauri::worker',
+              module: 'Worker',
+              message: `History entry at offset ${offset}`,
+              fields: null,
+            },
+          ],
+          total: 2,
+          offset,
+          limit: 1,
+        }
+      }
+      return null
+    })
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    // PageHeader #actions renders at most 4 top-level controls
+    const actionsEl = wrapper.get('.page-header__actions').element
+    expect(actionsEl.children.length).toBeLessThanOrEqual(4)
+    expect(actionsEl.children.length).toBe(4)
+
+    // Split export menu exposes both .txt log export and JSON diagnostic report
+    await wrapper.get('[data-testid="export-logs-menu"]').trigger('click')
+    expect(wrapper.find('[data-testid="export-logs-option-txt"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="export-diagnostic-report"]').exists()).toBe(true)
+
+    // More menu holds dev copy-log-path and clear-logs
+    await wrapper.get('[data-testid="logs-more-actions"]').trigger('click')
+    expect(wrapper.find('[data-testid="copy-log-path"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="clear-logs"]').exists()).toBe(true)
+
+    // Load History shows Load Older at the bottom of the log list with loaded count
+    await wrapper.get('button[title*="Load the log history"]').trigger('click')
+    await flushPromises()
+
+    const loadOlderBar = wrapper.get('[data-testid="logs-load-older-bar"]')
+    expect(loadOlderBar.text().includes('1')).toBe(true)
+    expect(loadOlderBar.text().includes('2')).toBe(true)
+    await wrapper.get('[data-testid="load-older-logs"]').trigger('click')
+    await flushPromises()
+
+    expect(historyCalls).toHaveLength(2)
+    expect(historyCalls[1]?.offset).toBe(1)
+    expect(wrapper.find('[data-testid="logs-load-older-bar"]').exists()).toBe(false)
 
     wrapper.unmount()
   })

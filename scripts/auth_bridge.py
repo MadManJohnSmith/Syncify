@@ -27,14 +27,10 @@ if str(SCRIPTS_DIR) not in sys.path:
 # Project root for credential cache files
 PROJECT_ROOT = SCRIPTS_DIR.parent
 
-# .env is loaded only in development runs (SYNCIFY_ENV=development);
-# release builds rely on the OS environment / keyring for credentials.
-if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(Path(__file__).parent.parent / ".env")
-    except ImportError:
-        pass
+from services.bridge_protocol import BridgeFailure, FailureEnvelope, load_dev_env, run  # noqa: E402
+
+load_dev_env(PROJECT_ROOT)
+
 
 @contextmanager
 def suppress_stdout():
@@ -45,9 +41,6 @@ def suppress_stdout():
         yield
     finally:
         sys.stdout = old_stdout
-
-
-from services.bridge_protocol import BridgeFailure, FailureEnvelope, run  # noqa: E402
 
 
 def is_viable_qobuz_token(token) -> bool:

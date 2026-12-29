@@ -15,7 +15,11 @@ from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-MIGRATIONS = REPO_ROOT / "src-tauri" / "migrations"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from e2e import fixtures  # noqa: E402
 
 
 def _load():
@@ -31,40 +35,38 @@ EXPORT = _load()
 
 def build_db(path: Path, through: int = 10_000) -> None:
     """Aplica las migraciones reales hasta `through` y siembra decisiones."""
-    conn = sqlite3.connect(path, isolation_level=None)
-    for migration in sorted(MIGRATIONS.glob("*.sql")):
-        if int(migration.name.split("_", 1)[0]) <= through:
-            conn.executescript(migration.read_text(encoding="utf-8"))
-    conn.execute("PRAGMA foreign_keys = OFF")
-    conn.execute("INSERT INTO tracks (id, title) VALUES (1, 'One'), (2, 'Two')")
-    conn.executemany(
-        "INSERT INTO metadata_reviews (track_id, field, service_id, service_track_id, local_value,"
-        " provider_value) VALUES (1, ?, 1, 'x', 'a', 'b')",
-        [("year",), ("album",), ("artist",)],
-    )
-    conn.execute(
-        "UPDATE metadata_reviews SET status = 'resolved_provider', resolved_value = provider_value,"
-        " resolved_at = CURRENT_TIMESTAMP WHERE field = 'year'"
-    )
-    conn.execute(
-        "UPDATE metadata_reviews SET status = 'resolved_local', resolved_value = local_value,"
-        " resolved_at = CURRENT_TIMESTAMP WHERE field = 'album'"
-    )
-    conn.execute(
-        "INSERT INTO library_signal_decisions (track_id, code, evidence, decision)"
-        " VALUES (1, 'filler', 'e', 'dismissed')"
-    )
-    if through >= 165:
-        conn.execute(
-            "INSERT INTO track_duplicate_dismissals (track_id, linked_track_id, reason, key_value)"
-            " VALUES (1, 2, 'isrc', 'K')"
+    fixtures.build_db(path, max_version=through)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("INSERT INTO tracks (id, title) VALUES (1, 'One'), (2, 'Two')")
+        conn.executemany(
+            "INSERT INTO metadata_reviews (track_id, field, service_id, service_track_id, local_value,"
+            " provider_value) VALUES (1, ?, 1, 'x', 'a', 'b')",
+            [("year",), ("album",), ("artist",)],
         )
-    if through >= 166:
         conn.execute(
-            "INSERT INTO empty_upc_album_decisions (album_id, upc_key, decision, reason)"
-            " VALUES (1, '1', 'kept', 'no_twin')"
+            "UPDATE metadata_reviews SET status = 'resolved_provider', resolved_value = provider_value,"
+            " resolved_at = CURRENT_TIMESTAMP WHERE field = 'year'"
         )
-    conn.close()
+        conn.execute(
+            "UPDATE metadata_reviews SET status = 'resolved_local', resolved_value = local_value,"
+            " resolved_at = CURRENT_TIMESTAMP WHERE field = 'album'"
+        )
+        conn.execute(
+            "INSERT INTO library_signal_decisions (track_id, code, evidence, decision)"
+            " VALUES (1, 'filler', 'e', 'dismissed')"
+        )
+        if through >= 165:
+            conn.execute(
+                "INSERT INTO track_duplicate_dismissals (track_id, linked_track_id, reason, key_value)"
+                " VALUES (1, 2, 'isrc', 'K')"
+            )
+        if through >= 166:
+            conn.execute(
+                "INSERT INTO empty_upc_album_decisions (album_id, upc_key, decision, reason)"
+                " VALUES (1, '1', 'kept', 'no_twin')"
+            )
+        conn.commit()
 
 
 def digest(path: Path) -> str:

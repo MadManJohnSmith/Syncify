@@ -56,17 +56,6 @@ const runningState: SyncSchedulerState = {
     ],
 };
 
-const pausedState: SyncSchedulerState = {
-    ...runningState,
-    paused: true,
-    pause_cause: 'user_paused',
-    accounts: runningState.accounts.map(account => ({
-        ...account,
-        paused: true,
-        pause_cause: 'user_paused',
-    })),
-};
-
 const syncSettings = {
     id: 1,
     auto_sync_enabled: true,

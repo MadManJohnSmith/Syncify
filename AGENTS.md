@@ -34,16 +34,16 @@ con `sccache` (opcional) y guarda las medidas del perfil de release.
 
 ```bash
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
-cargo check --workspace --all-targets --locked
+cargo check --workspace --all-targets --locked   # solo local; CI valida con cargo clippy estricto
 cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
 cargo fmt --all -- --check
 cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers   # 26 objetivos de test: recuento real
-cargo test --workspace --locked --doc   # nextest no corre doctests
+python3 scripts/ci/run_doctests_if_present.py   # nextest no corre doctests; solo ejecuta cargo test --doc si hay doctests ejecutables
 cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 332 ficheros de test UI
-npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelo bidireccional 670
+npm --prefix ui run build && npm --prefix ui run test:run                  # 336 ficheros de test UI
+npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelos bidireccionales por regla (no-explicit-any: 375)
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 487 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 530 tests (2 skipped)
 
 ```
 
@@ -97,8 +97,8 @@ la matriz completa sobre el árbol fusionado.
 `tools/prepush-check.sh` adelanta a la máquina local el veredicto de CI:
 fmt + clippy con las mismas banderas de arriba (~2 min en caliente);
 `--with-tests` añade la suite completa. Si el diff contra el upstream solo
-toca docs, salta cargo y corre las tres puertas de docs; `--force` anula el
-salto. Las exportaciones específicas de la máquina (p. ej. `PKG_CONFIG_PATH`
+toca docs, salta cargo y corre las puertas de docs (consistencia, claims,
+ratchets y freeze de audio); `--force` anula el salto. Las exportaciones específicas de la máquina (p. ej. `PKG_CONFIG_PATH`
 para OpenSSL) van en el entorno, no en el script. Los hooks versionados del
 repo (`.githooks/pre-commit` y `.githooks/pre-push`) se activan por clon con
 `git config core.hooksPath .githooks`.

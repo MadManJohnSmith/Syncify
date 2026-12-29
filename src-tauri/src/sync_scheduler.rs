@@ -967,15 +967,6 @@ pub fn scheduler_snapshot() -> SchedulerSnapshot {
     )
 }
 
-/// Next turn of one account, if the scheduler already knows it.
-pub fn next_run_for_account(account_id: i64) -> Option<SystemTime> {
-    scheduler_snapshot()
-        .accounts
-        .into_iter()
-        .find(|account| account.account_id == account_id)
-        .and_then(|account| account.next_run)
-}
-
 /// Reflect a successful on-demand template run immediately in the published
 /// snapshot so `get_sync_scheduler_state` clears prior failures right away.
 pub fn record_template_manual_run_success(template_id: i64, next_run: Option<SystemTime>) {

@@ -3439,10 +3439,6 @@ async function playTrackNow(track: any) {
   }
 }
 
-async function playTrack(track: any) {
-  await playFromTrack(track)
-}
-
 function toPlayerTrack(track: any) {
   return buildPlayerTrack(track)
 }
@@ -4421,16 +4417,6 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
 </script>
 
 <style scoped>
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
 .accordion-enter-active,
 .accordion-leave-active {
   transition: all 0.2s ease;
@@ -4441,23 +4427,6 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
 .accordion-leave-to {
   opacity: 0;
   max-height: 0;
-}
-
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background-color: rgba(155, 155, 155, 0.3);
-  border-radius: 3px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(155, 155, 155, 0.5);
 }
 
 /* X-44: narrow-width master/detail flow and progressive column hiding. */

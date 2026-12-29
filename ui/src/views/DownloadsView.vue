@@ -407,13 +407,12 @@ import { ref, shallowRef, computed, watch, nextTick, onMounted, onUnmounted, onA
 import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
-import { confirm } from '@/composables/useToast'
+import { confirm, confirmDestructive } from '@/composables/useToast'
 import { queueApi } from '@/api/queue'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { settingsApi } from '@/api/settings'
 import { useDownloadSettings, DOWNLOAD_CONCURRENCY } from '@/composables/useDownloadSettings'
 import { openSearch } from '@/utils/searchEvents'
-import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
 import {
@@ -424,7 +423,7 @@ import {
   type ReorderDirection,
 } from '@/composables/useListReorder'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
-import type { Account, QueueItem, QueueStats, WorkerStatus, ProgressEvent } from '@/api/types'
+import type { Account, QueueStats, WorkerStatus, ProgressEvent } from '@/api/types'
 import MissingDownloadsNotice from '@/components/MissingDownloadsNotice.vue'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
 import BulkDownloadDialog from '@/components/BulkDownloadDialog.vue'
@@ -790,9 +789,9 @@ async function handleClearFinishedJobs() {
   const finished = downloadJobs.value.filter(isTerminalJob)
   if (finished.length === 0) return
 
-  const confirmed = await confirm(
+  const confirmed = await confirmDestructive(
     `Clear ${finished.length.toLocaleString()} finished job${finished.length === 1 ? '' : 's'}? The downloads ledger is kept.`,
-    { title: 'Clear Finished Jobs', variant: 'warning' },
+    { title: 'Clear Finished Jobs', confirmLabel: 'Clear finished jobs' },
   )
   if (confirmed !== true) return
 
@@ -2229,9 +2228,9 @@ async function clearCompleted() {
   if (isProcessing.value) return
   const count = totalCompletedCount.value
   if (count === 0) return
-  const confirmed = await confirm(`Clear ${count.toLocaleString()} completed downloads from the queue? Downloaded files will remain on disk.`, {
+  const confirmed = await confirmDestructive(`Clear ${count.toLocaleString()} completed downloads from the queue? Downloaded files will remain on disk.`, {
     title: 'Clear Completed Downloads',
-    variant: 'warning'
+    confirmLabel: 'Clear completed'
   })
   if (confirmed !== true) return
 
@@ -2277,9 +2276,9 @@ async function clearPendingQueue() {
 }
 
 async function removeQueueItem(id: number) {
-  const confirmed = await confirm('Remove this track from the queue?', {
+  const confirmed = await confirmDestructive('Remove this track from the queue?', {
     title: 'Remove Track',
-    variant: 'warning'
+    confirmLabel: 'Remove track'
   })
   if (confirmed !== true) return
   
@@ -2368,9 +2367,9 @@ async function cleanMissingDownloadRows() {
     }
 
     missingRowsNotice.value = `${count.toLocaleString()} row${count === 1 ? '' : 's'} without file`
-    const confirmed = await confirm(
+    const confirmed = await confirmDestructive(
       `Remove ${count.toLocaleString()} completed row${count === 1 ? '' : 's'} whose file no longer exists? Files on disk and the downloads ledger are not touched.`,
-      { title: 'Clean rows without file', variant: 'warning' }
+      { title: 'Clean rows without file', confirmLabel: 'Remove rows' }
     )
     if (confirmed !== true) return
 
@@ -2406,9 +2405,9 @@ async function clearFailed() {
   const scheduledNote = scheduled > 0
     ? ` ${scheduled.toLocaleString()} of them have an automatic retry scheduled; clearing them cancels it.`
     : ''
-  const confirmed = await confirm(`Clear all ${count.toLocaleString()} failed downloads?${scheduledNote}`, {
+  const confirmed = await confirmDestructive(`Clear all ${count.toLocaleString()} failed downloads?${scheduledNote}`, {
     title: 'Clear Failed Downloads',
-    variant: 'warning'
+    confirmLabel: 'Clear failed downloads'
   })
   if (confirmed !== true) return
 

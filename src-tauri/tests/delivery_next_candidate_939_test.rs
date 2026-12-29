@@ -18,6 +18,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use sqlx::sqlite::SqlitePool;
+use syncify_tauri_lib::commands::resolve_download_review;
+use syncify_tauri_lib::commands::storage::StorageStatsCache;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::delivery_review;
 use syncify_tauri_lib::services::animated_cover::set_cached_animated_cover_bytes;
@@ -26,7 +28,9 @@ use syncify_tauri_lib::services::musicbrainz::{
 };
 use syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
+use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
 use synthetic_media::{build_flac, build_flac_with_silent_tail, build_jpeg, SAMPLE_RATE};
+use tauri::Manager;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -739,10 +743,18 @@ async fn run_edition_variant_row() -> (SqlitePool, TempDir, MockServer, i64, i64
     let mock = spawn_mock(build_flac(total_samples), build_jpeg(), false).await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
     let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
+    let root = output_dir.path().to_string_lossy().into_owned();
+    let cache = StorageStatsCache::default();
+    let before = cache.get_or_scan(&root).await.expect("scan").used_bytes;
     DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+        .with_storage_stats_cache(cache.clone())
         .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
         .await;
     BAD_ON_CATALOG_ALBUM.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        cache.get_or_scan(&root).await.expect("scan").used_bytes > before,
+        "the quarantined delivery takes space in the library"
+    );
     (pool, output_dir, mock, track_id, queue_id)
 }
 
@@ -814,16 +826,30 @@ async fn reject_deletes_the_quarantined_file_and_leaves_the_row_failed() {
     let _ = crypto::init_crypto([42u8; 32]);
     reset_qobuz_env();
 
-    let (pool, _output_dir, _mock, track_id, queue_id) = run_edition_variant_row().await;
+    let (pool, output_dir, _mock, track_id, queue_id) = run_edition_variant_row().await;
     let review = delivery_review::list_pending(&pool)
         .await
         .expect("reviews")
         .pop()
         .expect("one review");
 
-    delivery_review::reject(&pool, review.id)
+    let root = output_dir.path().to_string_lossy().into_owned();
+    let app = tauri::test::mock_app();
+    app.manage(AppState {
+        db: pool.clone(),
+        worker_state: DownloadWorkerState::new(1),
+        enrichment_state: EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
+    });
+    let state = app.state::<AppState>();
+    let before = state.storage_stats_cache.get_or_scan(&root).await.unwrap();
+    resolve_download_review(review.id, "reject".to_string(), app.state())
         .await
         .expect("reject");
+    let after = state.storage_stats_cache.get_or_scan(&root).await.unwrap();
+    assert!(after.used_bytes < before.used_bytes);
 
     assert!(!std::path::Path::new(&review.quarantined_path).exists());
     assert!(!std::path::Path::new(&review.destination_path).exists());

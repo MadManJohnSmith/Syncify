@@ -123,7 +123,10 @@ else
   warn "falta .venv: la suite Python pierde modulos con el python3 del sistema (405 de 428, 4 import errors)"
 fi
 
-expected_ruff="0.17.7"
+expected_ruff=""
+if [ -f "$repo/scripts/ci/ruff-version" ]; then
+  expected_ruff="$(sed -n 's/#.*//; /^[[:space:]]*$/d; s/^[[:space:]]*//; s/[[:space:]]*$//; p' "$repo/scripts/ci/ruff-version" | head -n 1)"
+fi
 ruff_source=""
 ruff_version=""
 if [ -x "$repo/.venv/bin/ruff" ]; then
@@ -141,11 +144,19 @@ elif command -v python3 >/dev/null 2>&1 && python3 -m ruff --version >/dev/null 
 fi
 
 if [ -z "$ruff_source" ]; then
-  warn "falta ruff (CI fija ruff==$expected_ruff): instala con '.venv/bin/python -m pip install ruff==$expected_ruff'"
-elif [ "$ruff_version" = "$expected_ruff" ]; then
-  ok "ruff $ruff_version ($ruff_source)"
+  if [ -n "$expected_ruff" ]; then
+    warn "falta ruff (CI fija ruff==$expected_ruff): instala con '.venv/bin/python -m pip install ruff==$expected_ruff'"
+  else
+    warn "falta ruff: instala ruff en .venv"
+  fi
+elif [ -n "$expected_ruff" ]; then
+  if [ "$ruff_version" = "$expected_ruff" ]; then
+    ok "ruff $ruff_version ($ruff_source)"
+  else
+    warn "ruff ${ruff_version:-desconocido} ($ruff_source), pero CI fija ruff==$expected_ruff: instala con '.venv/bin/python -m pip install ruff==$expected_ruff'"
+  fi
 else
-  warn "ruff ${ruff_version:-desconocido} ($ruff_source), pero CI fija ruff==$expected_ruff: instala con '.venv/bin/python -m pip install ruff==$expected_ruff'"
+  ok "ruff ${ruff_version:-desconocido} ($ruff_source)"
 fi
 
 # --- UI y shell Tauri -------------------------------------------------------

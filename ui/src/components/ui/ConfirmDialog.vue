@@ -39,6 +39,8 @@ const iconName = computed<IconName>(() => {
   return ICONS.status.info
 })
 
+const focusCancel = computed(() => (props.tone === 'danger' || props.tone === 'warning') && !props.hideCancel)
+
 function cancel() {
   open.value = false
   emit('cancel')
@@ -53,7 +55,8 @@ function cancel() {
     size="sm"
     role="alertdialog"
     :layer="layer"
-    :persistent="tone === 'danger' || busy"
+    :persistent="busy"
+    :static-backdrop="tone === 'danger'"
     hide-close
     @close="emit('cancel')"
   >
@@ -67,14 +70,14 @@ function cancel() {
       <span>{{ checkboxLabel }}</span>
     </label>
     <template #footer>
-      <!-- X-69: a destructive dialog opens on Cancel, so a stray Enter is safe. -->
-      <button v-if="!hideCancel" type="button" class="confirm-button dialog-cancel" :disabled="busy" :data-autofocus="tone === 'danger' ? '' : undefined" @click="cancel">{{ cancelLabel }}</button>
+      <!-- X-69: danger and warning dialogs open on Cancel, so a stray Enter is safe. -->
+      <button v-if="!hideCancel" type="button" class="confirm-button dialog-cancel" :disabled="busy" :data-autofocus="focusCancel ? '' : undefined" @click="cancel">{{ cancelLabel }}</button>
       <button
         type="button"
         class="confirm-button dialog-confirm"
         :class="tone === 'danger' ? 'is-danger' : 'is-primary'"
         :disabled="busy"
-        :data-autofocus="tone === 'danger' && !hideCancel ? undefined : ''"
+        :data-autofocus="focusCancel ? undefined : ''"
         @click="emit('confirm')"
       >{{ confirmLabel }}</button>
     </template>

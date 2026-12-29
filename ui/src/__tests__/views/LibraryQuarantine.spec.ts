@@ -22,8 +22,7 @@ vi.mock('@/composables/useToast', async (importOriginal) => ({
     confirm: askConfirm,
 }))
 beforeEach(() => askConfirm.mockReset())
-import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
-import { TauriEvents } from '@/composables/useEventBus'
+import { mockInvoke, resetMocks } from '../setup'
 import type { LibraryTrack } from '@/api/types'
 
 function createTrack(id: number, title: string, quarantined = false): LibraryTrack {

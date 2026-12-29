@@ -1833,6 +1833,12 @@ struct TidalSearchContainer<T> {
     total: Option<i64>,
 }
 
+impl<T: super::tidal::ProviderIds> super::tidal::ProviderIds for TidalSearchContainer<T> {
+    fn lacks_id(&self) -> bool {
+        self.items.lacks_id()
+    }
+}
+
 impl<T> TidalSearchContainer<T> {
     fn empty() -> Self {
         Self {
@@ -1844,7 +1850,7 @@ impl<T> TidalSearchContainer<T> {
 
 #[derive(Debug, Deserialize)]
 struct TidalTrackSearchEnvelope {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::tidal::with_provider_ids")]
     tracks: Option<TidalSearchContainer<TidalTrack>>,
 }
 
@@ -1856,7 +1862,7 @@ struct TidalAlbumSearchEnvelope {
 
 #[derive(Debug, Deserialize)]
 struct TidalAlbumSearchItem {
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "super::tidal::with_provider_ids")]
     album: TidalAlbum,
     #[serde(default)]
     explicit: Option<bool>,
@@ -1918,10 +1924,12 @@ fn names_version(title: &str, version: &str) -> bool {
 type AlbumTrackPage = (Vec<CatalogAlbumTrack>, Option<usize>);
 
 fn parse_tidal_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchError> {
-    let container: TidalSearchContainer<TidalTrack> =
-        serde_json::from_str(body).map_err(|error| {
-            CatalogSearchError::permanent(format!("Tidal album tracks payload is invalid: {error}"))
-        })?;
+    let container: TidalSearchContainer<TidalTrack> = super::tidal::with_provider_ids(
+        &mut serde_json::Deserializer::from_str(body),
+    )
+    .map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal album tracks payload is invalid: {error}"))
+    })?;
     let total = container
         .total
         .and_then(|total| usize::try_from(total).ok());
@@ -1936,9 +1944,9 @@ fn parse_tidal_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchE
                 .isrc
                 .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                 .filter(|isrc| !isrc.is_empty()),
-            duration_ms: track.duration.saturating_mul(1000),
+            duration_ms: i64::from(track.duration).saturating_mul(1000),
             track_number: track.track_number,
-            disc_number: track.disc_number,
+            disc_number: track.volume_number,
             explicit: track.explicit,
         })
         .collect();
@@ -1981,7 +1989,7 @@ fn parse_tidal_track_page(
                     .isrc
                     .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                     .filter(|isrc| !isrc.is_empty()),
-                duration_ms: track.duration.saturating_mul(1000),
+                duration_ms: i64::from(track.duration).saturating_mul(1000),
                 bit_depth,
                 sample_rate,
             }
@@ -2026,10 +2034,10 @@ fn parse_tidal_album_page(
                 .and_then(release_date_timestamp);
             let cover_url = album.cover_url_with_dimensions(640, 640);
             CatalogAlbum {
-                id: album.tidal_id.to_string(),
+                id: album.id.map(|id| id.to_string()).unwrap_or_default(),
                 title: album.title,
                 artist,
-                track_count: album.total_tracks.map(i64::from),
+                track_count: album.number_of_tracks.map(i64::from),
                 released_at,
                 cover_url,
                 upc: album.upc.filter(|upc| !upc.trim().is_empty()),

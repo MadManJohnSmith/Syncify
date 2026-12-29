@@ -7,7 +7,7 @@
  */
 
 import { formatActionError } from './useActionError'
-import { ref, computed, readonly, toRaw, triggerRef } from 'vue'
+import { ref, readonly, toRaw, triggerRef } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getSystemLogs, clearSystemLogs as apiClearSystemLogs, exportSystemLogs as apiExportSystemLogs, type SystemLogEntry } from '@/api/logs'
 import { toolsApi, type DialogPathSelection } from '@/api/tools'
@@ -35,6 +35,7 @@ export interface LogEntry {
 const logs = ref<LogEntry[]>([])
 const initialized = ref(false)
 const isListening = ref(false)
+const loadError = ref<string | null>(null)
 let unlistenFns: UnlistenFn[] = []
 let logIdCounter = 1000
 
@@ -500,6 +501,7 @@ export function resetLogs(initialEntries: LogEntry[] = []) {
     unlistenFns = []
     initialized.value = false
     isListening.value = false
+    loadError.value = null
     try {
         if (typeof window !== 'undefined' && window.sessionStorage) {
             window.sessionStorage.removeItem(SESSION_STORAGE_KEY)
@@ -548,6 +550,7 @@ export function useLogs() {
     async function fetchLogs(params?: { limit?: number; level_filter?: string; module_filter?: string; search?: string }) {
         try {
             const fetchedLogs = await getSystemLogs(params)
+            loadError.value = null
             if (fetchedLogs && Array.isArray(fetchedLogs) && fetchedLogs.length > 0) {
                 flushPendingLogs()
                 const mapped = fetchedLogs.map(mapSystemLogToLogEntry)
@@ -567,6 +570,7 @@ export function useLogs() {
             }
         } catch (err) {
             console.warn('[useLogs] Could not fetch native backend logs:', err)
+            loadError.value = formatActionError(err, 'Could not load system logs from the desktop backend.')
         }
     }
 
@@ -574,10 +578,12 @@ export function useLogs() {
      * Clear displayed logs and backend ring buffer
      */
     async function clearLogs() {
+        let backendError: unknown = null
         try {
             await apiClearSystemLogs()
-        } catch {
-            // Ignore if backend not reachable
+        } catch (err) {
+            backendError = err
+            console.warn('[useLogs] Could not clear native backend logs:', err)
         }
         cancelScheduledFlush()
         cancelPendingPersist()
@@ -592,6 +598,13 @@ export function useLogs() {
             }
         } catch {
             // Ignore storage errors when clearing session logs
+        }
+        if (backendError !== null) {
+            toast.error(
+                'Could not clear backend logs',
+                `Cleared local view, but the backend log buffer could not be cleared: ${formatActionError(backendError)}`,
+            )
+            return
         }
         toast.success('Logs Cleared', 'System and console logs buffer cleared')
     }
@@ -900,6 +913,7 @@ export function useLogs() {
         rawLogs: logs,
         initialized: readonly(initialized),
         isListening: readonly(isListening),
+        loadError: readonly(loadError),
 
         // Actions
         addLog,

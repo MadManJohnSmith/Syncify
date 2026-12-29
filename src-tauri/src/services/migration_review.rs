@@ -27,6 +27,7 @@ use crate::commands::migration::{
     fetch_migration_source_tracks_page, prefetch_isrc_map, prefetch_local_destination_matches,
     MigrationSourceTrack,
 };
+use crate::models::DestinationTrackMatch;
 use crate::services::migration_preview::count_migration_source_tracks;
 
 /// Filas de origen que escanea una página de revisión si no se pide otra cosa.
@@ -96,20 +97,94 @@ pub struct NewMigrationReviewDecision {
     pub destination_track_id: Option<String>,
 }
 
-/// Un ítem dudoso de la página. `suggested_destination_track_id` es el mejor
-/// match automático (aunque esté por debajo del umbral) para aceptarlo de un
-/// clic; `decision` refleja lo que la persona ya eligió, si eligió algo.
+/// Resultado completo de una búsqueda de match de pista, conservando los
+/// metadatos del candidato de destino cuando el proveedor los devuelve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackMatchOutcome {
+    pub confidence: f64,
+    pub method: &'static str,
+    pub destination_track_id: Option<String>,
+    pub error: Option<String>,
+    pub suggested_destination: Option<DestinationTrackMatch>,
+}
+
+impl TrackMatchOutcome {
+    pub fn matched(
+        confidence: f64,
+        method: &'static str,
+        suggested: DestinationTrackMatch,
+    ) -> Self {
+        Self {
+            confidence,
+            method,
+            destination_track_id: Some(suggested.track_id.clone()),
+            error: None,
+            suggested_destination: Some(suggested),
+        }
+    }
+
+    pub fn unmatched() -> Self {
+        Self {
+            confidence: 0.0,
+            method: "none",
+            destination_track_id: None,
+            error: None,
+            suggested_destination: None,
+        }
+    }
+
+    pub fn with_error(confidence: f64, method: &'static str, error: String) -> Self {
+        Self {
+            confidence,
+            method,
+            destination_track_id: None,
+            error: Some(error),
+            suggested_destination: None,
+        }
+    }
+
+    pub fn without_metadata(
+        confidence: f64,
+        method: &'static str,
+        destination_track_id: Option<String>,
+        error: Option<String>,
+    ) -> Self {
+        Self {
+            confidence,
+            method,
+            destination_track_id,
+            error,
+            suggested_destination: None,
+        }
+    }
+
+    pub fn into_tuple(self) -> (f64, &'static str, Option<String>, Option<String>) {
+        (
+            self.confidence,
+            self.method,
+            self.destination_track_id,
+            self.error,
+        )
+    }
+}
+
+/// Un ítem dudoso de la página. `suggested_destination_track_id` y
+/// `suggested_destination` exponen el mejor match automático (aunque esté por
+/// debajo del umbral) para compararlo y aceptarlo de un clic; `decision`
+/// refleja lo que la persona ya eligió, si eligió algo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MigrationReviewItem {
     pub source_external_id: String,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
+    pub duration_ms: Option<i64>,
     pub playlist_id: Option<String>,
     pub playlist_name: Option<String>,
     pub match_confidence: f64,
     pub match_method: String,
     pub suggested_destination_track_id: Option<String>,
+    pub suggested_destination: Option<DestinationTrackMatch>,
     pub decision_action: Option<String>,
     pub decision_destination_track_id: Option<String>,
 }
@@ -132,7 +207,7 @@ pub trait TrackMatchGateway: Send + Sync {
         isrc: Option<&str>,
         title: &str,
         artist: &str,
-    ) -> impl std::future::Future<Output = (f64, &'static str, Option<String>, Option<String>)> + Send;
+    ) -> impl std::future::Future<Output = TrackMatchOutcome> + Send;
 }
 
 /// Recorta el tamaño de escaneo pedido a un rango que una respuesta IPC puede
@@ -390,22 +465,27 @@ pub async fn collect_review_page<G: TrackMatchGateway>(
 
     let mut items = Vec::new();
     for track in &page {
-        let (confidence, method, suggested) =
+        let (confidence, method, suggested_id, suggested_destination) =
             if let Some(destination) = local_matches.get(&track.external_id) {
-                (1.0, "isrc".to_string(), Some(destination.clone()))
+                (1.0, "isrc".to_string(), Some(destination.clone()), None)
             } else {
-                let (confidence, method, destination, _error) = gateway
+                let outcome = gateway
                     .match_track(
                         isrc_map.get(&track.external_id).map(String::as_str),
                         &track.title,
                         &track.artist,
                     )
                     .await;
-                (confidence, method.to_string(), destination)
+                (
+                    outcome.confidence,
+                    outcome.method.to_string(),
+                    outcome.destination_track_id,
+                    outcome.suggested_destination,
+                )
             };
         // Solo los unmatched o por debajo del umbral entran a revisión; el
         // resto sigue siendo automático.
-        if suggested.is_some() && confidence >= request.threshold {
+        if suggested_id.is_some() && confidence >= request.threshold {
             continue;
         }
         let decision = decisions.get(&track.external_id);
@@ -414,11 +494,13 @@ pub async fn collect_review_page<G: TrackMatchGateway>(
             title: track.title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
+            duration_ms: track.duration_ms.filter(|&d| d > 0),
             playlist_id: track.playlist_id.clone(),
             playlist_name: track.playlist_name.clone(),
             match_confidence: confidence,
             match_method: method,
-            suggested_destination_track_id: suggested,
+            suggested_destination_track_id: suggested_id,
+            suggested_destination,
             decision_action: decision.map(|decision| decision.action.clone()),
             decision_destination_track_id: decision
                 .and_then(|decision| decision.destination_track_id.clone()),
@@ -453,5 +535,80 @@ mod tests {
         .await
         .expect_err("a match without a destination must be rejected");
         assert!(error.contains("destination track id"), "{error}");
+    }
+
+    #[test]
+    fn review_item_serializes_suggested_destination_and_source_duration() {
+        let item = MigrationReviewItem {
+            source_external_id: "sp-1".to_string(),
+            title: "Breathe (In the Air)".to_string(),
+            artist: "Pink Floyd".to_string(),
+            album: Some("The Dark Side of the Moon".to_string()),
+            duration_ms: Some(169_000),
+            playlist_id: None,
+            playlist_name: None,
+            match_confidence: 0.78,
+            match_method: "metadata".to_string(),
+            suggested_destination_track_id: Some("qb-1".to_string()),
+            suggested_destination: Some(DestinationTrackMatch {
+                track_id: "qb-1".to_string(),
+                title: "Breathe (In the Air) - Live at Wembley 1974".to_string(),
+                artist: "Pink Floyd".to_string(),
+                album: Some("The Dark Side of the Moon (Live)".to_string()),
+                duration_ms: 182_000,
+                quality: Some("24-bit FLAC".to_string()),
+                confidence: 0.78,
+            }),
+            decision_action: None,
+            decision_destination_track_id: None,
+        };
+
+        let value = serde_json::to_value(&item).expect("serialize review item");
+        assert_eq!(value["duration_ms"], 169_000);
+        assert_eq!(value["suggested_destination_track_id"], "qb-1");
+        assert_eq!(value["suggested_destination"]["track_id"], "qb-1");
+        assert_eq!(
+            value["suggested_destination"]["title"],
+            "Breathe (In the Air) - Live at Wembley 1974"
+        );
+        assert_eq!(value["suggested_destination"]["artist"], "Pink Floyd");
+        assert_eq!(
+            value["suggested_destination"]["album"],
+            "The Dark Side of the Moon (Live)"
+        );
+        assert_eq!(value["suggested_destination"]["duration_ms"], 182_000);
+        assert_eq!(value["suggested_destination"]["quality"], "24-bit FLAC");
+
+        let roundtrip: MigrationReviewItem =
+            serde_json::from_value(value).expect("deserialize review item");
+        assert_eq!(roundtrip, item);
+    }
+
+    #[test]
+    fn review_item_serializes_null_suggested_destination_when_unmatched() {
+        let item = MigrationReviewItem {
+            source_external_id: "sp-2".to_string(),
+            title: "Nude (Early Demo)".to_string(),
+            artist: "Radiohead".to_string(),
+            album: None,
+            duration_ms: None,
+            playlist_id: None,
+            playlist_name: None,
+            match_confidence: 0.0,
+            match_method: "none".to_string(),
+            suggested_destination_track_id: None,
+            suggested_destination: None,
+            decision_action: None,
+            decision_destination_track_id: None,
+        };
+
+        let value = serde_json::to_value(&item).expect("serialize unmatched item");
+        assert!(value["duration_ms"].is_null());
+        assert!(value["suggested_destination_track_id"].is_null());
+        assert!(value["suggested_destination"].is_null());
+
+        let roundtrip: MigrationReviewItem =
+            serde_json::from_value(value).expect("deserialize unmatched item");
+        assert_eq!(roundtrip, item);
     }
 }

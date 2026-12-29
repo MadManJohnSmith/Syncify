@@ -4,7 +4,7 @@
  */
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { formatActionError } from './useActionError'
-import { ref, reactive, computed, getCurrentInstance, onUnmounted } from 'vue';
+import { ref, reactive, getCurrentInstance, onUnmounted } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriEvents } from '@/api/tauri';
 import {

@@ -29,8 +29,18 @@
 #   git config core.hooksPath .githooks
 set -euo pipefail
 
-repo="${PREPUSH_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+script_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo="${PREPUSH_REPO_ROOT:-$script_repo}"
 cd "$repo"
+
+resolve_repo_file() {
+    local rel="$1"
+    if [ -f "$repo/$rel" ]; then
+        printf '%s' "$repo/$rel"
+    else
+        printf '%s' "$script_repo/$rel"
+    fi
+}
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
 
@@ -57,6 +67,14 @@ run_cmd() {
     echo "==> $*"
     if [ "$dry_run" -eq 0 ]; then
         "$@"
+    fi
+}
+
+run_shell() {
+    local cmd="$1"
+    echo "==> $cmd"
+    if [ "$dry_run" -eq 0 ]; then
+        bash -c "$cmd"
     fi
 }
 
@@ -89,9 +107,16 @@ run_ruff() {
 run_docs_gates() {
     local python_bin
     python_bin="$(resolve_python)"
-    for gate in test_docs_consistency test_readme_claims test_agents_claims; do
+    for gate in \
+        test_docs_consistency \
+        test_readme_claims \
+        test_agents_claims \
+        test_allow_and_copy_ratchets \
+        test_dead_code_allow_ratchet \
+        test_silent_write_ratchet; do
         run_cmd "$python_bin" "scripts/tests/$gate.py"
     done
+    run_shell "PYTHONPATH=tools $python_bin -m identity_audio_bench freeze --check"
 }
 
 upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
@@ -107,47 +132,25 @@ has_frontend=0
 has_python=0
 has_docs=0
 
+classify_helper="$(resolve_repo_file "scripts/ci/classify_areas.py")"
+filters_file="$(resolve_repo_file ".github/filters.yml")"
+
 if [ -n "$base" ]; then
     changed="$(git diff --name-only "$base...HEAD" 2>/dev/null || true)"
-    if [ -n "$changed" ]; then
-        while IFS= read -r path; do
-            [ -z "$path" ] && continue
-            matched=0
-            case "$path" in
-                src-tauri/*|crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/*|scripts/install_native_deps.sh|.github/workflows/ci.yml)
-                    has_rust=1
-                    matched=1
-                    ;;
-            esac
-            case "$path" in
-                ui/*|.github/workflows/ci.yml)
-                    has_frontend=1
-                    matched=1
-                    ;;
-            esac
-            case "$path" in
-                scripts/*|tools/*|ruff.toml|.github/workflows/ci.yml)
-                    has_python=1
-                    matched=1
-                    ;;
-            esac
-            case "$path" in
-                docs/*|*.md|AGENTS.md|GLOSSARY.md|.github/workflows/ci.yml|.github/workflows/docs-check.yml)
-                    has_docs=1
-                    matched=1
-                    ;;
-            esac
-            if [ "$matched" -eq 0 ]; then
-                has_rust=1
-            fi
-        done <<< "$changed"
-    else
-        has_rust=1
-    fi
+    classified="$(python3 "$classify_helper" --filters "$filters_file" --stdin <<< "$changed")"
 else
-    echo "AVISO: no encuentro upstream ni origin/main; se ejecuta la puerta Rust completa." >&2
-    has_rust=1
+    echo "AVISO: no encuentro upstream ni origin/main; se ejecutan todas las áreas." >&2
+    classified="$(python3 "$classify_helper" --filters "$filters_file" --base-missing)"
 fi
+
+for area in $classified; do
+    case "$area" in
+        rust) has_rust=1 ;;
+        frontend) has_frontend=1 ;;
+        python) has_python=1 ;;
+        docs) has_docs=1 ;;
+    esac
+done
 
 if [ "$force" -eq 1 ]; then
     has_rust=1
@@ -189,15 +192,21 @@ if [ "$has_frontend" -eq 1 ]; then
     fi
 fi
 
-if [ "$has_docs" -eq 1 ] && [ "$has_python" -eq 0 ]; then
-    run_docs_gates
+if [ "$has_docs" -eq 1 ]; then
+    if [ "$has_python" -eq 0 ]; then
+        run_docs_gates
+    elif [ "$run_tests" -eq 0 ]; then
+        python_bin="$(resolve_python)"
+        run_shell "PYTHONPATH=tools $python_bin -m identity_audio_bench freeze --check"
+    fi
 fi
 
 if [ "$has_rust" -eq 1 ]; then
+    run_cmd cargo clippy --workspace --all-targets --locked -- -D warnings
     run_cmd cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
     if [ "$run_tests" -eq 1 ]; then
         run_cmd cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers
-        run_cmd cargo test --workspace --locked --doc
+        run_cmd python3 scripts/ci/run_doctests_if_present.py
     fi
 fi
 

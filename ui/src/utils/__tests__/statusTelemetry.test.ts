@@ -12,8 +12,6 @@ import {
   estimateRemainingMs,
   formatDownloadSpeed,
   formatRelativeTime,
-  formatRemainingDuration,
-  isTerminalDownloadStatus,
   parseSqliteUtc,
   type SyncTaskLike,
 } from '../statusTelemetry'

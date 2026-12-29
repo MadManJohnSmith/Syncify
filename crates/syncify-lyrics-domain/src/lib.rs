@@ -362,7 +362,11 @@ pub fn detect_sync_type(
 /// Clean timestamps from LRC string for UNSYNCEDLYRICS without altering text.
 /// A timed `…` line marks an instrumental pause: without its time it says nothing.
 pub fn strip_lrc_timestamps(lrc: &str) -> String {
-    let re = regex::Regex::new(r"\[\d{2}:\d{2}\.\d{2,3}\]|<\d{2}:\d{2}\.\d{2,3}>").unwrap();
+    static LRC_TIMESTAMP_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = LRC_TIMESTAMP_RE.get_or_init(|| {
+        regex::Regex::new(r"\[\d{2}:\d{2}\.\d{2,3}\]|<\d{2}:\d{2}\.\d{2,3}>")
+            .expect("LRC timestamp regex must compile")
+    });
     lrc.lines()
         .filter_map(|line| {
             let text = re.replace_all(line, "");
@@ -2059,6 +2063,34 @@ mod mutation_regressions {
             detect_language_heuristic("les amours"),
             Some("fr".to_string())
         );
+    }
+
+    #[test]
+    fn strip_lrc_timestamps_caches_regex_and_preserves_behavior() {
+        let input = concat!(
+            "[00:01.23]First line\n",
+            "[00:02.345]<00:02.345>Karaoke <00:02.900>words\n",
+            "[00:03.00]…\n",
+            "…\n",
+            "[00:04.00]   \n",
+            "Plain untimed line\n",
+        );
+        let expected = "First line\nKaraoke words\n…\nPlain untimed line";
+        for _ in 0..10 {
+            assert_eq!(strip_lrc_timestamps(input), expected);
+        }
+    }
+
+    #[test]
+    fn parse_lrc_line_handles_karaoke_and_invalid_lines() {
+        let line = parse_lrc_line("[01:02.345]<01:02.345>Hello <01:02.800>world").unwrap();
+        assert_eq!(line.start_time_ms, 62_345);
+        assert_eq!(line.words, "Hello world");
+        assert_eq!(line.end_time_ms, None);
+
+        assert!(parse_lrc_line("[ar:Artist]").is_none());
+        assert!(parse_lrc_line("not a timestamp").is_none());
+        assert!(parse_lrc_line("[01:02:03.00]bad").is_none());
     }
 }
 

@@ -53,7 +53,9 @@ pub async fn save_rejected_downloads_limits(
         max_size_gb,
     };
     retention::save_policy(&state.db, policy).await?;
-    retention::enforce(&state.db).await
+    let removal = retention::enforce(&state.db).await;
+    state.storage_stats_cache.invalidate_all();
+    removal
 }
 
 /// Borra todo lo rechazado que hay ahora en la cuarentena.
@@ -62,5 +64,7 @@ pub async fn delete_rejected_downloads(
     state: State<'_, AppState>,
 ) -> Result<RejectedFilesRemoval, String> {
     let root = retention::library_root(&state.db).await?;
-    retention::blocking(move || retention::remove(&root, None)).await
+    let removal = retention::blocking(move || retention::remove(&root, None)).await;
+    state.storage_stats_cache.invalidate_all();
+    removal
 }

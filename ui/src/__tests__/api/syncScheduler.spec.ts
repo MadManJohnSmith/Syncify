@@ -6,12 +6,7 @@
  * pausa) que consume `SettingsSync.vue`.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-    getSyncSchedulerState,
-    pauseAutoSync,
-    resumeAutoSync,
-    syncSchedulerApi,
-} from '@/api/syncScheduler';
+import { getSyncSchedulerState } from '@/api/syncScheduler';
 import { mockInvoke, resetMocks } from '../setup';
 
 const statePayload = {

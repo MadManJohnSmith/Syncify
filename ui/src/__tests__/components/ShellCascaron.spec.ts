@@ -3,12 +3,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import App from '@/App.vue'
-import StatusBar from '@/components/StatusBar.vue'
 import { useGlobalTasks, resetGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
 import { mockInvoke, resetMocks } from '../setup'
-
-const track = { id: 42, title: 'Nocturne', artist: 'Chopin', album: 'Piano Works', coverUrl: null }
 
 function stubBackend() {
   mockInvoke((cmd: string) => {

@@ -196,6 +196,54 @@ pub async fn load_track_evidence(
     Ok(evidence)
 }
 
+/// Chunked batch version of [`load_track_evidence`] that expires stale rows once
+/// and loads valid entitlements for all `track_ids` in `IN (...)` chunks.
+pub async fn load_tracks_evidence_batch(
+    db: &SqlitePool,
+    track_ids: &[i64],
+    chunk_size: usize,
+) -> Result<HashMap<i64, TrackEvidence>, sqlx::Error> {
+    let mut by_track: HashMap<i64, TrackEvidence> = HashMap::new();
+    if track_ids.is_empty() {
+        return Ok(by_track);
+    }
+
+    expire_stale(db).await?;
+
+    let chunk_size = chunk_size.max(1);
+    for chunk in track_ids.chunks(chunk_size) {
+        let mut qb = sqlx::QueryBuilder::new(
+            "SELECT track_id, account_id, service_name, state FROM download_entitlements WHERE track_id IN (",
+        );
+        let mut separated = qb.separated(", ");
+        for &tid in chunk {
+            separated.push_bind(tid);
+        }
+        qb.push(
+            ") AND state IN ('granted', 'denied') \
+             AND expires_at IS NOT NULL \
+             AND datetime(expires_at) > datetime('now')",
+        );
+
+        let rows: Vec<(i64, i64, String, String)> = qb.build_query_as().fetch_all(db).await?;
+        for (track_id, account_id, service_name, state) in rows {
+            let service = normalize_service(&service_name);
+            let entry = by_track.entry(track_id).or_default();
+            match EntitlementState::from_db(&state) {
+                Some(EntitlementState::Granted) => {
+                    entry.granted.entry(service).or_default().push(account_id);
+                }
+                Some(EntitlementState::Denied) => {
+                    entry.denied.entry(service).or_default().push(account_id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(by_track)
+}
+
 /// Marca como `stale` toda evidencia que ya caducó. No borra evidencia vigente
 /// ni la denegación que aún no ha expirado.
 pub async fn expire_stale(db: &SqlitePool) -> Result<u64, sqlx::Error> {

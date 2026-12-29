@@ -223,8 +223,8 @@ function handleGlobalKeydown(event: KeyboardEvent) {
     dispatchBinding(event, globalBindings.value)
 }
 
-// A single global listener for the whole registry: useShortcut() and
-// registerShortcut() work without each component adding its own.
+// A single global listener for the whole registry: registerShortcut() works
+// without each component adding its own.
 if (typeof document !== 'undefined') {
     document.addEventListener('keydown', handleGlobalKeydown)
 }
@@ -339,31 +339,6 @@ export function useKeyboardShortcuts() {
         handleKeydown,
         cleanup
     }
-}
-
-// Utility hook for single shortcut
-export function useShortcut(
-    keys: string,
-    handler: ShortcutHandler,
-    options?: ShortcutOptions
-): () => void {
-    // Register in the global map so a single document listener handles all
-    // shortcuts. It used to create its own instance of
-    // useKeyboardShortcuts() for each component that used it, and each one
-    // added its own keyboard listener to `document`.
-    const unregister = registerShortcut(keys, handler, {
-        description: options?.description,
-        category: options?.category,
-        when: options?.when,
-        ignoreWhenTyping: options?.ignoreWhenTyping,
-        ignoreOnControls: options?.ignoreOnControls
-    })
-
-    if (getCurrentInstance()) {
-        onUnmounted(unregister)
-    }
-
-    return unregister
 }
 
 // ---------------------------------------------------------------------------

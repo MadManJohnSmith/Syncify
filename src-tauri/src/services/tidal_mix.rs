@@ -16,8 +16,8 @@
 //!   con ISRC.
 
 use super::tidal::{
-    should_continue_tidal_pagination, TidalClient, TidalPlaylist, TidalPlaylistTrackItem,
-    TidalTrack,
+    should_continue_tidal_pagination, with_provider_ids, TidalClient, TidalPlaylist,
+    TidalPlaylistTrackItem, TidalTrack,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -91,7 +91,7 @@ impl MixItems {
         let kind = raw.get("type").and_then(Value::as_str).unwrap_or("track");
         let wrapped = raw.get("item");
         let is_video = wrapped.is_some() && !kind.eq_ignore_ascii_case("track");
-        match serde_json::from_value::<TidalTrack>(wrapped.unwrap_or(raw).clone()) {
+        match with_provider_ids::<_, TidalTrack>(wrapped.unwrap_or(raw).clone()) {
             Ok(item) if !is_video => self.tracks.push(TidalPlaylistTrackItem {
                 item,
                 item_type: "track".to_string(),

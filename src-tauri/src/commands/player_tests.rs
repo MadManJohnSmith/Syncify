@@ -191,6 +191,7 @@ fn mock_player_app_with_resolver(
         enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
     app
 }
@@ -2338,4 +2339,453 @@ async fn apply_output_device_hot_switches_and_clears_gapless_metadata() {
     let core = lock_core(&state).unwrap();
     assert!(core.gapless_next.is_none());
     assert_eq!(core.engine.as_ref().unwrap().state(), EngineState::Playing);
+}
+
+#[tokio::test]
+async fn controls_do_not_block_during_slow_device_open_in_open_target_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("slow-open.wav");
+    write_wav_file(&wav, WAV_SAMPLE_RATE, 1.0);
+
+    let db = test_db().await;
+    let track_id = insert_track(&db, "Slow Device Open").await;
+    insert_download(&db, track_id, &wav).await;
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    let clock = VirtualClock::new();
+    let clock_for_opener = clock.clone();
+
+    let opener: crate::services::playback_session::BackendOpener = Arc::new(move |_device_id| {
+        if let Some(tx) = entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = release_rx.lock().unwrap().take() {
+            let _ = rx.recv();
+        }
+        Ok((
+            Box::new(SimulatedBackend::new(clock_for_opener.clone())),
+            syncify_player::OutputDeviceStatus::system_default(),
+        ))
+    });
+
+    let app = tauri::test::mock_app();
+    // Motor aún no iniciado (`engine: None`): `open` deberá abrir el backend.
+    app.manage(PlayerState::default().with_backend_opener(opener));
+    app.manage(StreamCacheState::default());
+    app.manage(crate::AppState {
+        db: db.clone(),
+        worker_state: crate::worker::DownloadWorkerState::new(2),
+        enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
+    });
+
+    let handle = app.handle().clone();
+    let db_for_open = db.clone();
+    let open_task = tokio::spawn(async move {
+        let state = handle.state::<PlayerState>();
+        let cache = handle.state::<StreamCacheState>();
+        state
+            .open(&handle, &cache, &db_for_open, track_id, true, 0.8)
+            .await
+    });
+
+    // Esperar a que `open_target_once` entre en la apertura lenta del dispositivo.
+    tokio::task::spawn_blocking(move || {
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("slow backend opener must be entered");
+    })
+    .await
+    .unwrap();
+
+    // Mientras el dispositivo de audio sigue bloqueado abriéndose, los controles
+    // deben adquirir `PlayerCore` y responder de inmediato sin esperar.
+    let started = std::time::Instant::now();
+    {
+        let state = app.state::<PlayerState>();
+        let cache = app.state::<StreamCacheState>();
+        state.set_volume(0.45).expect("set_volume during slow open");
+        state.pause(&cache).expect("pause during slow open");
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "controls blocked for {elapsed:?} while audio device was opening"
+    );
+
+    // Soltar la apertura y comprobar que la carga termina limpiamente.
+    release_tx.send(()).unwrap();
+    let result = open_task.await.unwrap().expect("open should succeed");
+    assert_eq!(result.seq, 1);
+    let state = app.state::<PlayerState>();
+    let core = lock_core(&state).unwrap();
+    assert_eq!(
+        core.engine
+            .as_ref()
+            .and_then(|e| e.loaded())
+            .map(|t| t.path.clone()),
+        Some(wav)
+    );
+    // La pausa y el volumen pulsados durante la carga valen para la pista nueva.
+    let engine = core.engine.as_ref().unwrap();
+    assert_eq!(engine.state(), EngineState::Paused);
+    assert!((engine.volume() - 0.45).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn stop_during_track_preparation_leaves_the_player_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("stopped.wav");
+    write_wav_file(&wav, WAV_SAMPLE_RATE, 1.0);
+    let db = test_db().await;
+    let track_id = insert_track(&db, "Stopped While Loading").await;
+    insert_download(&db, track_id, &wav).await;
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let hook: crate::services::playback_session::PrepareHook = Arc::new(move |_| {
+        if let Some(tx) = entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+    });
+    let clock = VirtualClock::new();
+    let state = PlayerState::default().with_prepare_hook(hook);
+    lock_core(&state).unwrap().engine = Some(sim_engine(&clock));
+    let app = tauri::test::mock_app();
+    app.manage(state);
+    app.manage(StreamCacheState::default());
+
+    let handle = app.handle().clone();
+    let open_task = tokio::spawn(async move {
+        let state = handle.state::<PlayerState>();
+        let cache = handle.state::<StreamCacheState>();
+        state.open(&handle, &cache, &db, track_id, true, 0.8).await
+    });
+    entered_rx.await.unwrap();
+    let state = app.state::<PlayerState>();
+    state.stop(&app.state::<StreamCacheState>()).unwrap();
+    release_tx.send(()).unwrap();
+    open_task.await.unwrap().unwrap();
+
+    let core = lock_core(&state).unwrap();
+    assert!(core.engine.as_ref().unwrap().loaded().is_none());
+    assert_eq!(core.listen_target, None);
+}
+
+#[tokio::test]
+async fn superseded_open_target_discards_prepared_source_without_mutating_active_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav_a = dir.path().join("track-a.wav");
+    let wav_b = dir.path().join("track-b.wav");
+    write_wav_file(&wav_a, WAV_SAMPLE_RATE, 1.0);
+    write_wav_file(&wav_b, WAV_SAMPLE_RATE, 2.0);
+
+    let db = test_db().await;
+    let track_a = insert_track(&db, "Track A").await;
+    let track_b = insert_track(&db, "Track B").await;
+    insert_download(&db, track_a, &wav_a).await;
+    insert_download(&db, track_b, &wav_b).await;
+
+    let (a_entered_tx, a_entered_rx) = std::sync::mpsc::channel::<()>();
+    let (a_release_tx, a_release_rx) = std::sync::mpsc::channel::<()>();
+    let a_entered_tx = std::sync::Mutex::new(Some(a_entered_tx));
+    let a_release_rx = std::sync::Mutex::new(Some(a_release_rx));
+    let wav_a_match = wav_a.clone();
+
+    let hook: crate::services::playback_session::PrepareHook = Arc::new(move |path| {
+        if path == wav_a_match {
+            if let Some(tx) = a_entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = a_release_rx.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+        }
+    });
+
+    let clock = VirtualClock::new();
+    let app = tauri::test::mock_app();
+    let state = PlayerState::default().with_prepare_hook(hook);
+    {
+        let mut core = lock_core(&state).unwrap();
+        core.engine = Some(sim_engine(&clock));
+    }
+    app.manage(state);
+    app.manage(StreamCacheState::default());
+    app.manage(crate::AppState {
+        db: db.clone(),
+        worker_state: crate::worker::DownloadWorkerState::new(2),
+        enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
+    });
+
+    let handle_a = app.handle().clone();
+    let db_a = db.clone();
+    let task_a = tokio::spawn(async move {
+        let state = handle_a.state::<PlayerState>();
+        let cache = handle_a.state::<StreamCacheState>();
+        state
+            .open(&handle_a, &cache, &db_a, track_a, true, 0.8)
+            .await
+    });
+
+    tokio::task::spawn_blocking(move || {
+        a_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("track A must enter spawn_blocking prep");
+    })
+    .await
+    .unwrap();
+
+    // Mientras track A prepara fuera del lock, track B toma el relevo y se instala.
+    let res_b = {
+        let state = app.state::<PlayerState>();
+        let cache = app.state::<StreamCacheState>();
+        state
+            .open(app.handle(), &cache, &db, track_b, true, 0.9)
+            .await
+            .expect("track B should load")
+    };
+    assert_eq!(res_b.seq, 1);
+
+    // Soltar track A: debe ver que fue superada, descartar su fuente y devolver REPLACED_LOAD_ERROR.
+    a_release_tx.send(()).unwrap();
+    let err_a = task_a
+        .await
+        .unwrap()
+        .expect_err("superseded track A must not overwrite track B");
+    assert_eq!(
+        err_a,
+        crate::services::playback_session::REPLACED_LOAD_ERROR
+    );
+
+    let state = app.state::<PlayerState>();
+    let core = lock_core(&state).unwrap();
+    assert_eq!(core.seq, 1, "superseded load must not bump seq");
+    assert_eq!(
+        core.engine
+            .as_ref()
+            .and_then(|e| e.loaded())
+            .map(|t| t.path.clone()),
+        Some(wav_b),
+        "active track must remain track B"
+    );
+    assert_eq!(core.listen_target, Some(StreamTarget::Library(track_b)));
+}
+
+#[test]
+fn single_thread_tokio_heartbeat_not_stalled_during_track_load_and_500_file_cache_cleanup() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("single-thread tokio runtime");
+
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("stream-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        // Poblar 500 archivos en la caché de streaming.
+        for i in 0..500 {
+            let dummy = cache_dir.join(format!("track-{}-qobuz-16bit-44100hz.flac", 10_000 + i));
+            std::fs::write(&dummy, b"dummy-cache-entry").unwrap();
+        }
+
+        // Pista 42 con caché completa válida al final del escaneo.
+        let target_info = sample_info();
+        let cached_wav = cache_dir.join("track-42-qobuz-24bit-192000hz.flac");
+        write_wav_file(&cached_wav, WAV_SAMPLE_RATE, 1.0);
+        let cached_len = std::fs::metadata(&cached_wav).unwrap().len();
+        let session = StreamSession::new(1, 42, target_info, cached_wav.clone());
+        session.downloaded_bytes.store(cached_len, Ordering::SeqCst);
+        stream_cache::write_done_marker(&session).unwrap();
+
+        let db = test_db().await;
+        let track_id = insert_track(&db, "Cached Track").await;
+        assert_eq!(track_id, 1);
+        // Crear entrada de caché también para track_id = 1.
+        let cached_track1 = cache_dir.join("track-1-qobuz-24bit-192000hz.flac");
+        std::fs::copy(&cached_wav, &cached_track1).unwrap();
+        let s1 = StreamSession::new(1, 1, sample_info(), cached_track1.clone());
+        s1.downloaded_bytes.store(cached_len, Ordering::SeqCst);
+        stream_cache::write_done_marker(&s1).unwrap();
+
+        // Simular una decodificación lenta (150 ms) dentro de `spawn_blocking`.
+        let hook: crate::services::playback_session::PrepareHook = Arc::new(|_| {
+            std::thread::sleep(Duration::from_millis(150));
+        });
+
+        let clock = VirtualClock::new();
+        let app = tauri::test::mock_app();
+        let state = PlayerState::default().with_prepare_hook(hook);
+        {
+            let mut core = lock_core(&state).unwrap();
+            core.engine = Some(sim_engine(&clock));
+        }
+        let cache_state = StreamCacheState::default();
+        cache_state.set_cache_dir_override(cache_dir.clone());
+        app.manage(state);
+        app.manage(cache_state);
+        app.manage(crate::AppState {
+            db: db.clone(),
+            worker_state: crate::worker::DownloadWorkerState::new(2),
+            enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
+            concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
+            identity_duplicates_cache: Default::default(),
+            storage_stats_cache: Default::default(),
+        });
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_hb = Arc::clone(&stop);
+        let heartbeat = tokio::spawn(async move {
+            let mut max_gap = Duration::ZERO;
+            let mut ticks = 0usize;
+            let mut last = std::time::Instant::now();
+            while !stop_hb.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let now = std::time::Instant::now();
+                let gap = now.saturating_duration_since(last);
+                if gap > max_gap {
+                    max_gap = gap;
+                }
+                last = now;
+                ticks += 1;
+            }
+            (ticks, max_gap)
+        });
+
+        // Lanzar limpieza de los 500 archivos + apertura desde caché completa.
+        stream_cache::spawn_cleanup_cache(app.handle(), Some(cached_track1.clone()));
+        let loaded = {
+            let state = app.state::<PlayerState>();
+            let cache = app.state::<StreamCacheState>();
+            state
+                .open(app.handle(), &cache, &db, track_id, true, 0.8)
+                .await
+                .expect("cached open should succeed")
+        };
+        assert_eq!(loaded.seq, 1);
+
+        stop.store(true, Ordering::Relaxed);
+        let (ticks, max_gap) = heartbeat.await.unwrap();
+        assert!(
+            ticks >= 8,
+            "heartbeat should keep ticking during 150ms offloaded load, got only {ticks} ticks"
+        );
+        assert!(
+            max_gap < Duration::from_millis(90),
+            "single-thread Tokio worker stalled for {max_gap:?} (expected < 90ms during 150ms prep + 500-file cache scan/cleanup)"
+        );
+    });
+}
+
+#[test]
+fn benchmark_500_file_stream_cache_tokio_stall_before_vs_after() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("single-thread tokio runtime");
+
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("bench-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        for i in 0..500 {
+            let dummy = cache_dir.join(format!("track-{}-qobuz-16bit-44100hz.flac", 20_000 + i));
+            std::fs::write(&dummy, vec![0u8; 512]).unwrap();
+        }
+        let cached_track = cache_dir.join("track-1-qobuz-24bit-192000hz.flac");
+        write_wav_file(&cached_track, WAV_SAMPLE_RATE, 1.0);
+        let cached_len = std::fs::metadata(&cached_track).unwrap().len();
+        let s1 = StreamSession::new(1, 1, sample_info(), cached_track.clone());
+        s1.downloaded_bytes.store(cached_len, Ordering::SeqCst);
+        stream_cache::write_done_marker(&s1).unwrap();
+
+        // 1) Baseline ("before"): sync cleanup_cache_in_dir + sync read_dir on Tokio worker thread.
+        let stop_before = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_b = Arc::clone(&stop_before);
+        let hb_before = tokio::spawn(async move {
+            let mut max_gap = Duration::ZERO;
+            let mut last = std::time::Instant::now();
+            while !stop_b.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                let now = std::time::Instant::now();
+                let gap = now.saturating_duration_since(last);
+                if gap > max_gap {
+                    max_gap = gap;
+                }
+                last = now;
+            }
+            max_gap
+        });
+        tokio::time::sleep(Duration::from_millis(6)).await;
+        let t0 = std::time::Instant::now();
+        for _ in 0..5 {
+            stream_cache::cleanup_cache_in_dir(&cache_dir, Some(&cached_track));
+        }
+        let before_latency = t0.elapsed();
+        tokio::time::sleep(Duration::from_millis(6)).await;
+        stop_before.store(true, Ordering::Relaxed);
+        let before_max_stall = hb_before.await.unwrap();
+
+        // 2) Offloaded ("after"): async open_target_once + fire-and-forget spawn_cleanup_cache.
+        let db = test_db().await;
+        let track_id = insert_track(&db, "Bench Track").await;
+        let clock = VirtualClock::new();
+        let app = mock_player_app(db.clone(), &clock);
+        app.state::<StreamCacheState>()
+            .set_cache_dir_override(cache_dir.clone());
+
+        let stop_after = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_a = Arc::clone(&stop_after);
+        let hb_after = tokio::spawn(async move {
+            let mut max_gap = Duration::ZERO;
+            let mut last = std::time::Instant::now();
+            while !stop_a.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                let now = std::time::Instant::now();
+                let gap = now.saturating_duration_since(last);
+                if gap > max_gap {
+                    max_gap = gap;
+                }
+                last = now;
+            }
+            max_gap
+        });
+        tokio::time::sleep(Duration::from_millis(6)).await;
+        let t1 = std::time::Instant::now();
+        stream_cache::spawn_cleanup_cache(app.handle(), Some(cached_track.clone()));
+        let loaded = {
+            let state = app.state::<PlayerState>();
+            let cache = app.state::<StreamCacheState>();
+            state
+                .open(app.handle(), &cache, &db, track_id, true, 0.8)
+                .await
+                .expect("offloaded cached open")
+        };
+        let after_latency = t1.elapsed();
+        assert_eq!(loaded.seq, 1);
+        tokio::time::sleep(Duration::from_millis(6)).await;
+        stop_after.store(true, Ordering::Relaxed);
+        let after_max_stall = hb_after.await.unwrap();
+
+        eprintln!(
+            "[500-file stream cache bench] before(sync 5x cleanup): latency={before_latency:?}, max_tokio_stall={before_max_stall:?} | after(offloaded open + spawn_cleanup): latency={after_latency:?}, max_tokio_stall={after_max_stall:?}"
+        );
+        assert!(
+            after_max_stall < Duration::from_millis(50),
+            "offloaded open_target_once stalled Tokio worker for {after_max_stall:?}"
+        );
+    });
 }

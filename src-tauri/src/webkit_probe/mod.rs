@@ -367,6 +367,7 @@ async fn create_stderr(path: PathBuf) -> Result<File, String> {
             let result = OpenOptions::new()
                 .create(true)
                 .write(true)
+                .truncate(true)
                 .mode(0o600)
                 .open(path)
                 .map_err(|error| error.to_string());

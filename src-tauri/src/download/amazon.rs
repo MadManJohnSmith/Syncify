@@ -8,10 +8,11 @@
 //! adapter never assumes 24-bit/48 kHz.
 
 use crate::download::audio_inspector::PhysicalAudioMetadata;
-use crate::download::http_client::{create_http_client, get_user_agent, AMAZON_LIMITER};
+use crate::download::http_client::{create_http_client, get_user_agent};
 use crate::download::progress::{
     DownloadProgress, DownloadRequest, DownloadResult, PROGRESS_TRACKER,
 };
+use crate::services::rate_limiter::GLOBAL_RATE_LIMITER;
 use anyhow::{anyhow, bail, Result};
 use reqwest::Client;
 use serde::Deserialize;
@@ -266,7 +267,7 @@ impl AmazonDownloader {
 
     /// Submit a track for download
     async fn submit(&self, amazon_url: &str) -> Result<String> {
-        AMAZON_LIMITER.wait("amazon").await;
+        GLOBAL_RATE_LIMITER.acquire("amazon").await;
 
         let api_base = Self::get_api_base();
         let url = format!("{}/submit", api_base);
@@ -315,7 +316,7 @@ impl AmazonDownloader {
                     return Err(anyhow!("Download cancelled by user"));
                 }
             }
-            AMAZON_LIMITER.wait("amazon").await;
+            GLOBAL_RATE_LIMITER.acquire("amazon").await;
 
             debug!(
                 "[Amazon] Polling status (attempt {}/{})",
@@ -400,7 +401,7 @@ impl AmazonDownloader {
 
         let mut downloaded: u64 = 0;
         let mut stream = response.bytes_stream();
-        use futures_util::StreamExt;
+        use futures::StreamExt;
 
         while let Some(chunk) = stream.next().await {
             if let Some(token) = cancel_token {

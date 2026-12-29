@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures::StreamExt;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -723,7 +723,7 @@ async fn look_up_tracks<P: PlaylistSendProvider>(
     if total > 0 {
         on_progress(0, total);
     }
-    let mut results = futures_util::stream::iter(searches)
+    let mut results = futures::stream::iter(searches)
         .map(|track| async move {
             let track_id = track.track_id;
             let found = tokio::time::timeout(LOOKUP_DEADLINE, provider.find_track(track))

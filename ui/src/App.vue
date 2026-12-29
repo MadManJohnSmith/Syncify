@@ -103,27 +103,33 @@
         class="flex-1 min-h-0 overflow-hidden relative"
         style="padding-bottom: calc(var(--status-bar-h, 48px) + 8px)"
       >
-        <router-view v-slot="{ Component }">
-          <!-- FE-PERF-01 (#49): KeepAlive ACOTADO, nunca global.
-               El conjunto incluido es la lista fija KEEP_ALIVE_INCLUDE
-               (ui/src/keepAliveViews.ts, con la justificación de cada vista)
-               y `:max` fija el techo duro de instancias retenidas. Los
-               nombres del include son `name`s de componente declarados con
-               defineOptions en cada vista incluida (verificados por test).
-               DECISIÓN de transición: `mode="out-in"` se MANTIENE también en
-               las vistas cacheadas. Coste fijo (~2x150 ms de fade) a cambio
-               de no solapar dos vistas de altura completa en el mismo
-               contenedor flex durante el modo concurrente; el ahorro real lo
-               da el cacheo (sin remontaje ni repetición de llamadas IPC), y
-               la sonda de navegación mide ambos regímenes.
-               El detalle de param por vista (AlbumDetail/ArtistDetail) queda
-               excluido del include en keepAliveViews.ts. -->
-          <transition :name="viewTransitionName" mode="out-in">
-            <KeepAlive :include="KEEP_ALIVE_INCLUDE" :max="KEEP_ALIVE_MAX">
-              <component :is="Component" />
-            </KeepAlive>
-          </transition>
-        </router-view>
+        <ViewErrorBoundary keep-slot-mounted v-slot="{ hasError, getRouteKey }">
+          <router-view v-slot="{ Component, route: viewRoute }">
+            <!-- FE-PERF-01 (#49): KeepAlive ACOTADO, nunca global.
+                 El conjunto incluido es la lista fija KEEP_ALIVE_INCLUDE
+                 (ui/src/keepAliveViews.ts, con la justificación de cada vista)
+                 y `:max` fija el techo duro de instancias retenidas. Los
+                 nombres del include son `name`s de componente declarados con
+                 defineOptions en cada vista incluida (verificados por test).
+                 DECISIÓN de transición: `mode="out-in"` se MANTIENE también en
+                 las vistas cacheadas. Coste fijo (~2x150 ms de fade) a cambio
+                 de no solapar dos vistas de altura completa en el mismo
+                 contenedor flex durante el modo concurrente; el ahorro real lo
+                 da el cacheo (sin remontaje ni repetición de llamadas IPC), y
+                 la sonda de navegación mide ambos regímenes.
+                 El detalle de param por vista (AlbumDetail/ArtistDetail) queda
+                 excluido del include en keepAliveViews.ts. -->
+            <transition :name="viewTransitionName" mode="out-in">
+              <KeepAlive :include="KEEP_ALIVE_INCLUDE" :max="KEEP_ALIVE_MAX">
+                <component
+                  v-if="!hasError && Component"
+                  :is="Component"
+                  :key="getRouteKey(viewRoute)"
+                />
+              </KeepAlive>
+            </transition>
+          </router-view>
+        </ViewErrorBoundary>
       </div>
 
       <!-- Status Bar -->
@@ -154,6 +160,7 @@ import SplashScreen from './components/SplashScreen.vue'
 import StatusBar from './components/StatusBar.vue'
 import AppHeader from './components/shell/AppHeader.vue'
 import AppSidebar from './components/shell/AppSidebar.vue'
+import ViewErrorBoundary from './components/shell/ViewErrorBoundary.vue'
 import { OPEN_BACKGROUND_PROCESSES_EVENT } from './components/shell/navigation'
 import ToastNotifications from './components/ToastNotifications.vue'
 import LiveAnnouncer from './components/ui/LiveAnnouncer.vue'
@@ -644,16 +651,6 @@ defineExpose({
 </script>
 
 <style>
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity var(--motion-fast) var(--motion-ease);
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
 /* Cambio de vista: fundido rápido, y la que entra sube unos píxeles (con
    movimiento reducido el token deja solo el fundido). */
 .view-enter-active,

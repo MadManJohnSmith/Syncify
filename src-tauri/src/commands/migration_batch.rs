@@ -389,9 +389,9 @@ pub async fn collect_batch<T, F>(items: Vec<F>, concurrency: usize) -> Result<Ve
 where
     F: Future<Output = Result<T, String>>,
 {
-    use futures_util::StreamExt;
+    use futures::StreamExt;
 
-    let mut stream = futures_util::stream::iter(items).buffer_unordered(concurrency.max(1));
+    let mut stream = futures::stream::iter(items).buffer_unordered(concurrency.max(1));
     let mut outcomes = Vec::new();
     while let Some(result) = stream.next().await {
         outcomes.push(result?);

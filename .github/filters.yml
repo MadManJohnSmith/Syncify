@@ -48,6 +48,7 @@ app:
   - '.cargo/config.toml'
   - 'ui/**'
   - 'scripts/e2e/**'
+  - 'scripts/ci/_gh_helpers.py'
   - 'scripts/ci/e2e_scope.py'
   - 'scripts/requirements.txt'
   - 'scripts/services/**'

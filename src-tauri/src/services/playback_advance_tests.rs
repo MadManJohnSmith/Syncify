@@ -99,6 +99,7 @@ async fn mock_advance_app_with_handle(
         enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
     (app, handle)
 }
@@ -148,6 +149,7 @@ fn mock_advance_app_with_resolver(
         enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
     app
 }
