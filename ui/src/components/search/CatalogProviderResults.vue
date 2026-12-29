@@ -57,8 +57,12 @@
               {{ capabilityLabel(provider) }}
             </AppBadge>
           </div>
-          <span v-if="provider.account_id !== null" class="text-label-md text-ink-2 shrink-0">
-            account #{{ provider.account_id }}
+          <span
+            v-if="provider.account_id !== null"
+            class="text-label-md text-ink-2 shrink-0"
+            data-testid="catalog-provider-account"
+          >
+            {{ accountLabel(provider.account_id) }}
           </span>
         </header>
 
@@ -258,11 +262,12 @@ import type {
   CatalogTrack,
 } from '@/api/types/catalogSearch'
 
-defineProps<{
+const props = defineProps<{
   response: CatalogSearchResponse | null
   loading: boolean
   error: string | null
   query: string
+  accountLabels?: Record<number, string>
 }>()
 
 const emit = defineEmits<{
@@ -332,5 +337,10 @@ function capabilityLabel(provider: CatalogProviderSearch): string {
 
 function downloadTitle(provider: CatalogProviderSearch): string {
   return catalogDownloadTitle(provider)
+}
+
+function accountLabel(accountId: number): string {
+  const label = props.accountLabels?.[accountId]?.trim()
+  return label || 'Connected account'
 }
 </script>
