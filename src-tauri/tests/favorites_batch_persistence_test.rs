@@ -390,6 +390,60 @@ async fn favorites_batch_preserves_album_identity_stub_status_and_merges_provide
 }
 
 #[tokio::test]
+async fn favorite_album_matches_a_stored_title_with_stray_spaces() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let (account_id, service_id) = seed_account(&pool, "tidal").await;
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Spaced Artist') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let album_id: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES (' Spaced Album ') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)")
+        .bind(album_id)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut batch = FavoritesBatch::for_canonical(
+        account_id,
+        service_id,
+        "tidal",
+        FavoritedAtConflictPolicy::Coalesce,
+    );
+    batch.push(FavoriteBatchItem {
+        item_type: "album",
+        service_item_id: "td_spaced".into(),
+        title: "spaced album".into(),
+        artist_name: Some("Spaced Artist".into()),
+        album_name: Some("spaced album".into()),
+        isrc: None,
+        upc: None,
+        image_url: None,
+        favorited_at: None,
+        canonical: FavoriteCanonicalOp::Album {
+            service_album_id: "td_spaced".into(),
+            title: "spaced album".into(),
+            artist_name: "Spaced Artist".into(),
+            upc: None,
+            image_url: None,
+        },
+    });
+    assert_eq!(batch.flush(&pool).await.unwrap().canonical_succeeded, 1);
+
+    let albums: Vec<(i64, i64)> = sqlx::query_as("SELECT id, is_favorite FROM albums")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(albums, [(album_id, 1)]);
+}
+
+#[tokio::test]
 async fn explain_query_plan_for_album_title_and_artist_uses_index_not_table_scan() {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 

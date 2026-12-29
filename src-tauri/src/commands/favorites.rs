@@ -1624,13 +1624,13 @@ async fn flush_favorites_batch(
 /// Indexed SQL for matching an album by case-insensitive title scoped to an
 /// artist, breaking ties by track count (most tracks first, then lowest id).
 ///
-/// Uses `idx_albums_title_search ON albums(title COLLATE NOCASE)` and
-/// `album_artists(album_id, artist_id)` instead of scanning `albums` with
-/// `LOWER(TRIM(a.title))`.
+/// Starts from `idx_album_artists_artist`, so only the artist's albums are
+/// compared. The title is trimmed on both sides: rows stored with stray spaces
+/// must match instead of getting a duplicate album.
 pub const FIND_ALBUM_BY_TITLE_AND_ARTIST_SQL: &str = "SELECT a.id
  FROM albums a
  JOIN album_artists aa ON aa.album_id = a.id
- WHERE a.title = ?1 COLLATE NOCASE AND aa.artist_id = ?2
+ WHERE LOWER(TRIM(a.title)) = LOWER(TRIM(?1)) AND aa.artist_id = ?2
  GROUP BY a.id
  ORDER BY (SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id) DESC, a.id ASC
  LIMIT 1";
@@ -2356,6 +2356,8 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
+                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len as i32,
@@ -2366,8 +2368,6 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
-                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -2391,8 +2391,13 @@ pub async fn perform_sync_favorites(
                 );
                 for item in collected.items {
                     let item: crate::services::tidal::TidalFavoriteAlbumItem =
-                        serde_json::from_value(item)
-                            .map_err(|e| format!("Tidal album decode error: {}", e))?;
+                        match serde_json::from_value(item) {
+                            Ok(decoded) => decoded,
+                            Err(e) => {
+                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                return Err(format!("Tidal album decode error: {}", e));
+                            }
+                        };
                     let album = item.item;
                     let album_id_str = album.tidal_id.to_string();
                     let title = album.title.clone();
@@ -2448,8 +2453,13 @@ pub async fn perform_sync_favorites(
                 );
                 for item in collected.items {
                     let item: crate::services::tidal::TidalFavoriteArtistItem =
-                        serde_json::from_value(item)
-                            .map_err(|e| format!("Tidal artist decode error: {}", e))?;
+                        match serde_json::from_value(item) {
+                            Ok(decoded) => decoded,
+                            Err(e) => {
+                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                return Err(format!("Tidal artist decode error: {}", e));
+                            }
+                        };
                     let artist = item.item;
                     let artist_id_str = artist.id.to_string();
                     let name = artist.name.clone();
@@ -2575,6 +2585,8 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
+                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len_q as i32,
@@ -2585,8 +2597,6 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
-                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -2610,8 +2620,14 @@ pub async fn perform_sync_favorites(
                     crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
                 );
                 for item in collected.items {
-                    let album: crate::services::qobuz::QobuzAlbum = serde_json::from_value(item)
-                        .map_err(|e| format!("Qobuz album decode error: {}", e))?;
+                    let album: crate::services::qobuz::QobuzAlbum =
+                        match serde_json::from_value(item) {
+                            Ok(decoded) => decoded,
+                            Err(e) => {
+                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                return Err(format!("Qobuz album decode error: {}", e));
+                            }
+                        };
                     let album_id_str = album.id.clone();
                     let title = album.title.unwrap_or_else(|| "Unknown Album".to_string());
                     let artist_name = album
@@ -2667,8 +2683,14 @@ pub async fn perform_sync_favorites(
                     crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
                 );
                 for item in collected.items {
-                    let artist: crate::services::qobuz::QobuzArtist = serde_json::from_value(item)
-                        .map_err(|e| format!("Qobuz artist decode error: {}", e))?;
+                    let artist: crate::services::qobuz::QobuzArtist =
+                        match serde_json::from_value(item) {
+                            Ok(decoded) => decoded,
+                            Err(e) => {
+                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                return Err(format!("Qobuz artist decode error: {}", e));
+                            }
+                        };
                     let artist_id_str = artist.id.map(|n| n.to_string()).unwrap_or_default();
                     let name = artist.name.unwrap_or_else(|| "Unknown Artist".to_string());
 
@@ -2782,6 +2804,8 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
+                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len_s as i32,
@@ -2792,8 +2816,6 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
-                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -2817,8 +2839,13 @@ pub async fn perform_sync_favorites(
                 );
                 for item in collected.items {
                     let saved: crate::services::spotify::SpotifySavedAlbum =
-                        serde_json::from_value(item)
-                            .map_err(|e| format!("Spotify album decode error: {}", e))?;
+                        match serde_json::from_value(item) {
+                            Ok(decoded) => decoded,
+                            Err(e) => {
+                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                return Err(format!("Spotify album decode error: {}", e));
+                            }
+                        };
                     let album = saved.album;
                     let album_id_str = album.id.clone();
                     let title = album.name.clone();
@@ -2871,8 +2898,13 @@ pub async fn perform_sync_favorites(
                 );
                 for item in collected.items {
                     let artist: crate::services::spotify::SpotifyArtist =
-                        serde_json::from_value(item)
-                            .map_err(|e| format!("Spotify artist decode error: {}", e))?;
+                        match serde_json::from_value(item) {
+                            Ok(decoded) => decoded,
+                            Err(e) => {
+                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                return Err(format!("Spotify artist decode error: {}", e));
+                            }
+                        };
                     let artist_id_str = artist.id.clone();
                     let name = artist.name.clone();
 
@@ -2997,6 +3029,8 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
+                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len,
@@ -3007,8 +3041,6 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
-                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -3032,8 +3064,13 @@ pub async fn perform_sync_favorites(
                 );
                 for item in collected.items {
                     let album: crate::services::deezer::DeezerAlbumSummary =
-                        serde_json::from_value(item)
-                            .map_err(|e| format!("Deezer album decode error: {}", e))?;
+                        match serde_json::from_value(item) {
+                            Ok(decoded) => decoded,
+                            Err(e) => {
+                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                return Err(format!("Deezer album decode error: {}", e));
+                            }
+                        };
                     let album_id_str = album.id.clone();
                     let title = album.title.clone();
                     let artist_name = album
@@ -3086,8 +3123,14 @@ pub async fn perform_sync_favorites(
                     crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
                 );
                 for item in collected.items {
-                    let (artist_id_str, name): (String, String) = serde_json::from_value(item)
-                        .map_err(|e| format!("Deezer artist decode error: {}", e))?;
+                    let (artist_id_str, name): (String, String) = match serde_json::from_value(item)
+                    {
+                        Ok(decoded) => decoded,
+                        Err(e) => {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            return Err(format!("Deezer artist decode error: {}", e));
+                        }
+                    };
                     let image_url: Option<String> = None;
                     let favorited_at: Option<String> = None;
 
@@ -3212,13 +3255,13 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
+                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     if !has_next {
                         break;
                     }
                     next = page.next_href;
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
-                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
             } else {
                 tracing::warn!(
                     "SoundCloud only exposes liked tracks: ignoring fav_type '{}'",
@@ -3326,6 +3369,8 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
+                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     let total = page.meta.as_ref().and_then(|m| m.total);
                     match crate::services::import_pagination::next_apple_music_offset(
                         offset,
@@ -3338,8 +3383,6 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
-                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
             }
 
             if type_filter == "all" || type_filter == "albums" {
@@ -3394,6 +3437,7 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
+                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     match crate::services::import_pagination::next_apple_music_offset(
                         offset,
                         items_len,
@@ -3405,7 +3449,6 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
         }
         _ => {
