@@ -385,7 +385,10 @@ pub async fn list_playlist_duplicates_in_conn(
             review_id,
             playlist_id,
             other_playlist_id,
-            other_playlist_name,
+            other_playlist_name: syncify_core_domain::playlist_display_name(Some(
+                &other_playlist_name,
+            ))
+            .to_string(),
             other_service_name,
             other_account_name,
             status,
@@ -437,8 +440,13 @@ pub async fn list_pending_playlist_duplicates(
     .await
     .map_err(|e| format!("Failed to list pending playlist duplicates: {e}"))?;
     let mut current = Vec::with_capacity(rows.len());
-    for row in rows {
+    for mut row in rows {
         if pair_is_current(&mut tx, row.playlist_id, row.other_playlist_id).await? {
+            row.playlist_name =
+                syncify_core_domain::playlist_display_name(Some(&row.playlist_name)).to_string();
+            row.other_playlist_name =
+                syncify_core_domain::playlist_display_name(Some(&row.other_playlist_name))
+                    .to_string();
             current.push(row);
         }
     }

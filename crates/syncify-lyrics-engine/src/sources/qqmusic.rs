@@ -200,6 +200,7 @@ impl LyricsClient {
             source: "y.qq.com".to_string(),
             elrc_content: if is_karaoke { Some(raw_text) } else { None },
             matched: Some(qqmusic_matched(song)),
+            vocals: None,
         })
     }
 }

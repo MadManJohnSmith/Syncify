@@ -633,13 +633,12 @@ enum AttemptOutcome {
 
 /// #939: ¿un veredicto del gate de entrega justifica probar otro candidato?
 /// Sí para lo que dice que ESE fichero no es la pista pedida (duración, ISRC,
-/// tags): otra edición u otro servicio pueden traer la correcta. No para la
-/// revisión por identidad (ED-04: va a revisión sin reintentos), ni para el
-/// rechazo de calidad estricta (tiene su propia evidencia de cuenta), ni para
-/// una verificación que no llegó a correr.
+/// tags) o que no se puede confirmar (revisión por identidad): otra edición u
+/// otro servicio pueden traer la correcta, y si ninguno la trae la entrega
+/// dudosa va a Reviews. No para el rechazo de calidad estricta (tiene su propia
+/// evidencia de cuenta), ni para una verificación que no llegó a correr.
 fn gate_rejection_tries_next_candidate(reason: &str) -> bool {
-    !reason.contains("IdentityConflict")
-        && !reason.contains("RejectedQuality")
+    !reason.contains("RejectedQuality")
         && !reason.contains("delivery verification task was cancelled")
 }
 
@@ -1128,6 +1127,8 @@ pub struct DownloadWorker {
     breaker: crate::download::breaker::ProviderBreaker,
     /// #891: solo lo lleva el clon que procesa un intento de descarga.
     previous: Option<Arc<crate::download::previous_delivery::PreviousDelivery>>,
+    /// ADR-0030: las letras de la pista antes del intento; como `previous`.
+    previous_lyrics: Arc<crate::services::lyrics_timing::PreviousTiming>,
     manifests: crate::services::manifest_writer::ManifestTurns,
 }
 
@@ -1165,6 +1166,7 @@ impl DownloadWorker {
             app_handle: None,
             breaker,
             previous: None,
+            previous_lyrics: Default::default(),
             manifests: Default::default(),
         }
     }
@@ -1461,7 +1463,7 @@ impl DownloadWorker {
         expected: crate::download::verification::ExpectedDelivery,
         require_cover: bool,
         strict_quality: bool,
-        extra_tolerance_secs: f64,
+        trimmed_silence_secs: f64,
     ) -> Result<crate::download::verification::VerifiedDelivery, String> {
         let file_path = std::path::PathBuf::from(&res.file_path);
         // #627: el gate contrasta la grabación con lo que el adaptador recibió
@@ -1484,7 +1486,7 @@ impl DownloadWorker {
                     &expected,
                     Some(&delivered_item),
                     require_cover,
-                    extra_tolerance_secs,
+                    trimmed_silence_secs,
                     known_physical,
                 )
             })
@@ -1634,6 +1636,55 @@ impl DownloadWorker {
         }
     }
 
+    /// Un candidato posterior puede acabar la fila sin pasar por el gate (el
+    /// proveedor falla, la cuenta no autentica). La entrega dudosa que quedó en
+    /// cuarentena se ofrece igual en Reviews: la fila conserva su error, y si un
+    /// reintento la completa la revisión deja de mostrarse.
+    async fn keep_held_delivery_reviewable(
+        &self,
+        queue_id: i64,
+        track_id: i64,
+        title: &str,
+        artist: &str,
+        held: &crate::download::delivery_review::HeldReview,
+    ) {
+        let row: Result<Option<(String, Option<String>)>, sqlx::Error> =
+            sqlx::query_as("SELECT status, error_message FROM download_queue WHERE id = ?")
+                .bind(queue_id)
+                .fetch_optional(&self.db)
+                .await;
+        let failed_outside_reviews = match row {
+            Ok(Some((status, error))) => {
+                status == "failed"
+                    && !error.is_some_and(|error| {
+                        error.contains(crate::download::delivery_review::SENT_TO_REVIEWS)
+                    })
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(queue_id, %error, "[939] Cannot read the row of a held delivery");
+                false
+            }
+        };
+        if !failed_outside_reviews {
+            return;
+        }
+        match crate::download::delivery_review::open_review(
+            &self.db, queue_id, track_id, title, artist, held,
+        )
+        .await
+        {
+            Ok(review_id) => tracing::warn!(
+                queue_id,
+                review_id,
+                "[939] The next candidate failed; the held delivery waits in Reviews"
+            ),
+            Err(error) => {
+                tracing::error!(queue_id, %error, "[939] Cannot open the download review");
+            }
+        }
+    }
+
     /// #939: la fila probó todos los candidatos que pudo y no queda ninguno
     /// sin rechazar: falla con el último veredicto del gate y su ruta, no con
     /// «sin fuente» (que contaría la pista como no disponible).
@@ -1692,7 +1743,7 @@ impl DownloadWorker {
         expected: crate::download::verification::ExpectedDelivery,
         require_cover: bool,
         strict_quality: bool,
-        extra_tolerance_secs: f64,
+        trimmed_silence_secs: f64,
     ) -> Result<
         (
             crate::download::verification::VerifiedDelivery,
@@ -1706,7 +1757,7 @@ impl DownloadWorker {
             expected,
             require_cover,
             strict_quality,
-            extra_tolerance_secs,
+            trimmed_silence_secs,
         )
         .await
         .map_err(|failure| failure.reason)
@@ -1721,7 +1772,7 @@ impl DownloadWorker {
         expected: crate::download::verification::ExpectedDelivery,
         require_cover: bool,
         strict_quality: bool,
-        extra_tolerance_secs: f64,
+        trimmed_silence_secs: f64,
     ) -> Result<
         (
             crate::download::verification::VerifiedDelivery,
@@ -1736,7 +1787,7 @@ impl DownloadWorker {
                 expected,
                 require_cover,
                 strict_quality,
-                extra_tolerance_secs,
+                trimmed_silence_secs,
             )
             .await
         {
@@ -2302,12 +2353,12 @@ impl DownloadWorker {
                     track_id, source_service_id, file_path, file_format, bit_depth, sample_rate, file_size_bytes, downloaded_at,
                     origin_service, origin_service_track_id, effective_service, effective_service_track_id, fallback_reason, match_method, match_confidence,
                     requested_quality, effective_quality, requested_format, effective_format, quality_decision, provider_fallback_used, quality_fallback_used, decision_reason,
-                    account_id
+                    account_id, trimmed_start_ms, trimmed_end_ms
                 )
                 SELECT track_id, (SELECT id FROM services WHERE LOWER(name) = LOWER(?)), ?, ?, ?, ?, ?, CURRENT_TIMESTAMP,
                        ?, ?, ?, ?, ?, ?, ?,
                        ?, ?, ?, ?, ?, ?, ?, ?,
-                       ?
+                       ?, ?, ?
                 FROM download_queue WHERE id = ?
                 ON CONFLICT(track_id) DO UPDATE SET
                     source_service_id = excluded.source_service_id,
@@ -2332,6 +2383,8 @@ impl DownloadWorker {
                     quality_fallback_used = excluded.quality_fallback_used,
                     decision_reason = excluded.decision_reason,
                     account_id = excluded.account_id,
+                    trimmed_start_ms = excluded.trimmed_start_ms,
+                    trimmed_end_ms = excluded.trimmed_end_ms,
                     downloaded_at = CURRENT_TIMESTAMP
                 "#,
             )
@@ -2357,6 +2410,8 @@ impl DownloadWorker {
             .bind(qual_fallback)
             .bind(&dec_reason)
             .bind(delivering_account_id)
+            .bind(res.edge_trim.map(|trim| trim.start_ms))
+            .bind(res.edge_trim.map(|trim| trim.end_ms))
             .bind(queue_id)
             .execute(&mut *tx)
             .await?;
@@ -2512,6 +2567,21 @@ impl DownloadWorker {
             }
         }
 
+        // ADR-0030: las letras van a los tiempos del fichero que queda.
+        if let Some(tid) = track_id_opt {
+            if let Err(error) = crate::services::lyrics_timing::follow_delivered_file(
+                &self.db,
+                tid,
+                std::path::Path::new(&res.file_path),
+                &self.previous_lyrics,
+                res.edge_trim.unwrap_or_default().start_ms,
+            )
+            .await
+            {
+                tracing::warn!(track_id = tid, %error, "The lyrics may be out of step with the trimmed file");
+            }
+        }
+
         // F5.3: Ensure .lrc sidecar is registered in lyrics ledger upon download completion (mitiga A11)
         let lrc_path = std::path::Path::new(&res.file_path).with_extension("lrc");
         if lrc_path.is_file() {
@@ -2560,6 +2630,13 @@ impl DownloadWorker {
                     }
                 }
             }
+        }
+
+        // La descarga trae la letra del proveedor; la que el usuario editó o
+        // fijó sigue siendo la suya, también en el fichero.
+        if let Some(tid) = track_id_opt {
+            let embed = matches!(self.resolve_embed_preferences().await, Ok((true, _)));
+            crate::commands::lyrics::keep_user_lyrics_in_file(&self.db, tid, embed).await;
         }
 
         // TASK-84: Retro-propagate MusicBrainz ID from physical FLAC Vorbis comments to tracks table
@@ -2894,7 +2971,7 @@ impl DownloadWorker {
         let cites_file = error.starts_with("DeliveryVerificationFailed")
             || error.starts_with("FileVerificationFailed");
         let is_auth = error.contains("RequiresAuth")
-            || (!cites_file && (error.contains("401") || error.contains("403")))
+            || (!cites_file && crate::download::resolver::mentions_auth_status(error))
             || error.contains("desconectada")
             || error.contains("disconnected")
             || error.contains("not connected");
@@ -3212,7 +3289,7 @@ impl DownloadWorker {
     ) -> Result<crate::download::progress::ArtifactPolicy, String> {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%' \
-             OR key IN ('dl_embed_animated_cover', 'dl_skip_lrc_when_embedded', 'dl_skip_cover_when_embedded')",
+             OR key IN ('dl_embed_animated_cover', 'dl_animated_cover_coexistence', 'dl_skip_lrc_when_embedded', 'dl_skip_cover_when_embedded')",
         )
         .fetch_all(&self.db)
         .await
@@ -3225,6 +3302,10 @@ impl DownloadWorker {
                 "dl_generate_cover_art" => policy.cover_art = enabled,
                 "dl_generate_animated_cover" => policy.animated_cover = enabled,
                 "dl_embed_animated_cover" => policy.embed_animated_cover = enabled,
+                "dl_animated_cover_coexistence" => {
+                    policy.animated_cover_coexistence =
+                        crate::download::cover_embed::AnimatedCoverCoexistence::parse(&value);
+                }
                 "dl_generate_booklet" => policy.booklet = enabled,
                 "dl_generate_artist_sidecars" => policy.artist_sidecars = enabled,
                 "dl_skip_lrc_when_embedded" => policy.skip_lrc_when_lyrics_embedded = enabled,
@@ -3251,7 +3332,13 @@ impl DownloadWorker {
                 Box::pin(self.process_download_attempt(queue_id, track_id, title, artist, &retry))
                     .await;
             match outcome {
-                AttemptOutcome::Finished => return,
+                AttemptOutcome::Finished => {
+                    if let Some(held) = retry.held_review.as_deref() {
+                        self.keep_held_delivery_reviewable(queue_id, track_id, title, artist, held)
+                            .await;
+                    }
+                    return;
+                }
                 AttemptOutcome::NextCandidate { items, rejection } => {
                     let mut excluded = Vec::with_capacity(items.len());
                     for (service, item) in items {
@@ -3944,6 +4031,13 @@ impl DownloadWorker {
             j.checkpoint_transfer(Some("transfer started")).await;
         }
 
+        // La descarga escribe la letra del proveedor sobre la fila antigua.
+        if let Err(error) =
+            crate::services::lyrics_versions::archive_user_lyrics(&self.db, track_id).await
+        {
+            tracing::warn!(track_id, %error, "The user's lyrics could not be set aside before the download");
+        }
+
         // #891: volver a descargar una pista escribe encima de su fichero; si la
         // entrega nueva no vale, el anterior vuelve a su sitio.
         let this = Self {
@@ -3954,6 +4048,14 @@ impl DownloadWorker {
             )
             .await
             .map(Arc::new),
+            previous_lyrics: Arc::new(
+                crate::services::lyrics_timing::PreviousTiming::of_track(&self.db, track_id)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(track_id, %error, "The times of the current lyrics could not be read");
+                        Default::default()
+                    }),
+            ),
             ..self.clone()
         };
 
@@ -4108,41 +4210,33 @@ impl DownloadWorker {
                 let bit_depth = download_result.bit_depth;
                 let sample_rate = download_result.sample_rate;
 
-                // TASK-76: Dead-silence lead-in/lead-out hygiene. Runs at this exact point:
-                // AFTER the download pipeline has written all tags (they are restored onto
-                // the trimmed FLAC container), and BEFORE mark_complete so the downloads
-                // ledger records post-trim physical metrics (size/bitrate/duration).
-                // Fails soft: a trim error never fails the download.
-                //
-                // Gapless note: no `gapless` column exists in the schema (migrations
-                // 0001..0084), so there is no explicit continuous-album flag to honor
-                // here; the only exclusion path in the trimmer is an explicit flag
-                // (see services::silence_trimmer). A future schema column can be wired
-                // into `process_file_with_config(.., gapless_exempt)` in one line.
-                let trim_report =
-                    crate::download::DownloadOrchestrator::trim_downloaded_track_silence(
-                        &mut download_result,
-                    )
-                    .await;
-                if trim_report.as_ref().is_some_and(|report| report.trimmed) {
-                    // El trim cambia bytes y duración: la instantánea previa
-                    // ya no describe el fichero final. El gate hará una única
-                    // inspección nueva y worker/ledger la reutilizarán.
+                // La duración que mandó el proveedor, antes de que el recorte o
+                // las etiquetas de ReplayGain invaliden la instantánea.
+                if download_result.physical_audio.is_none() {
+                    download_result.physical_audio =
+                        crate::download::file_io::inspect_audio(std::path::Path::new(&file_path))
+                            .await;
+                }
+                let delivered_duration_secs = download_result
+                    .physical_audio
+                    .as_ref()
+                    .and_then(|physical| physical.duration_secs);
+                // ADR-0030: solo si el usuario lo pidió. Con las etiquetas ya
+                // escritas y antes del gate y del ledger, que miden el fichero
+                // que se queda.
+                let edge_trim = crate::services::silence_trimmer::trim_new_download(
+                    &self.db,
+                    std::path::Path::new(&file_path),
+                )
+                .await;
+                download_result.edge_trim = Some(edge_trim);
+                // D05: el silencio recortado es una diferencia legítima frente
+                // a la duración del catálogo; el gate lo descuenta en vez de
+                // fallar un fichero correcto.
+                let trimmed_silence_secs = (edge_trim.start_ms + edge_trim.end_ms) as f64 / 1000.0;
+                if trimmed_silence_secs > 0.0 {
                     download_result.physical_audio = None;
                 }
-                // D05: el silencio recortado es una diferencia legítima frente
-                // a la duración del catálogo; el gate lo absorbe en su
-                // tolerancia en vez de fallar un fichero correcto.
-                let trim_tolerance_secs = trim_report
-                    .as_ref()
-                    .filter(|report| report.trimmed)
-                    .and_then(|report| {
-                        report
-                            .duration_ms_before
-                            .zip(report.duration_ms_after)
-                            .map(|(before, after)| before.saturating_sub(after) as f64 / 1000.0)
-                    })
-                    .unwrap_or(0.0);
 
                 // ReplayGain de descargas: antes del gate, para que verifique
                 // el fichero definitivo. Nunca falla la descarga.
@@ -4241,10 +4335,7 @@ impl DownloadWorker {
                             track_number: Some(i64::from(download_result.track_number)),
                             isrc: download_result.item_isrc.clone(),
                             artist: Some(download_result.artist.clone()),
-                            duration_secs: download_result
-                                .physical_audio
-                                .as_ref()
-                                .and_then(|physical| physical.duration_secs),
+                            duration_secs: delivered_duration_secs,
                         },
                     )
                 } else {
@@ -4257,7 +4348,7 @@ impl DownloadWorker {
                         expected_delivery,
                         require_cover,
                         strict_quality,
-                        trim_tolerance_secs,
+                        trimmed_silence_secs,
                     )
                     .await;
                 let delivery_outcome = match delivery_gate {
@@ -4552,6 +4643,9 @@ impl DownloadWorker {
             Err(error) => {
                 if let Some(previous) = this.previous.clone() {
                     previous.restore(&self.db).await;
+                }
+                if let Err(error) = this.previous_lyrics.restore(&self.db, track_id).await {
+                    tracing::warn!(track_id, %error, "The lyrics may be out of step with the previous file");
                 }
                 // Ensure staging artifact is cleaned up upon error. The path comes from
                 // the journal helper so the reconciler and this cleanup always agree.
@@ -6319,8 +6413,8 @@ mod delivery_next_candidate_tests {
         }
     }
 
-    /// #939: los veredictos que dicen que ESE fichero no es la pista prueban
-    /// otro candidato; la revisión por identidad y la calidad estricta no.
+    /// #939: los veredictos que dicen que ESE fichero no es la pista, o que no se
+    /// puede confirmar, prueban otro candidato; la calidad estricta no.
     #[test]
     fn only_wrong_file_verdicts_try_the_next_candidate() {
         assert!(gate_rejection_tries_next_candidate(
@@ -6329,7 +6423,7 @@ mod delivery_next_candidate_tests {
         assert!(gate_rejection_tries_next_candidate(
             "isrc mismatch: delivered item 'USA560790989' vs catalog 'ES64E2403644'"
         ));
-        assert!(!gate_rejection_tries_next_candidate(
+        assert!(gate_rejection_tries_next_candidate(
             "IdentityConflict: delivery needs manual review: title differs"
         ));
         assert!(!gate_rejection_tries_next_candidate(
@@ -6427,6 +6521,7 @@ mod replaced_file_tests {
                 .expect("the track has a file");
         let worker = DownloadWorker {
             previous: Some(Arc::new(previous)),
+            previous_lyrics: Default::default(),
             ..DownloadWorker::new(db.clone(), DownloadWorkerState::new(1))
         };
         std::fs::write(&new, b"flac").unwrap();

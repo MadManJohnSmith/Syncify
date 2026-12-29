@@ -44,6 +44,9 @@ pub struct DeezerTrack {
     pub artist_name: Option<String>,
     #[serde(rename = "ALB_TITLE")]
     pub album_title: Option<String>,
+    /// Playlist-track addition date (`time_add` from `/playlist/{id}/tracks`), normalized to UTC RFC 3339.
+    #[serde(default)]
+    pub added_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -446,6 +449,7 @@ impl DeezerClient {
                 isrc: t.isrc,
                 artist_name: t.artist.map(|a| a.name),
                 album_title: t.album.map(|a| a.title),
+                added_at: None,
             })
             .collect();
 
@@ -593,6 +597,7 @@ impl DeezerClient {
                 isrc: t.isrc,
                 artist_name: t.artist.map(|a| a.name),
                 album_title: t.album.and_then(|a| a.title),
+                added_at: None,
             })
             .collect())
     }
@@ -704,6 +709,8 @@ impl DeezerClient {
             artist: Option<PublicArtist>,
             #[serde(default)]
             album: Option<PublicAlbumRef>,
+            #[serde(default)]
+            time_add: Option<i64>,
         }
         #[derive(Deserialize)]
         struct PublicArtist {
@@ -738,6 +745,9 @@ impl DeezerClient {
                 isrc: t.isrc,
                 artist_name: t.artist.map(|a| a.name),
                 album_title: t.album.and_then(|a| a.title),
+                added_at: crate::services::import_pagination::normalize_optional_unix_added_at(
+                    t.time_add,
+                ),
             })
             .collect();
         Ok((tracks, page.total.unwrap_or(0)))
