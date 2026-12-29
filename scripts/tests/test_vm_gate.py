@@ -91,8 +91,24 @@ class CiWorkflowFastDevTests(unittest.TestCase):
                     if str(step.get("uses", "")).startswith("actions/setup-python@")
                 )
                 with_cfg = setup_python.get("with") or {}
-                self.assertEqual(with_cfg.get("cache"), "pip")
-                self.assertEqual(with_cfg.get("cache-dependency-path"), "scripts/requirements.txt")
+                self.assertNotIn("cache", with_cfg)
+                restore = next(
+                    step for step in steps
+                    if str(step.get("uses", "")).startswith("actions/cache/restore@")
+                    and str((step.get("with") or {}).get("key", "")).startswith("pip-v2-")
+                )
+                save = next(
+                    step for step in steps
+                    if str(step.get("uses", "")).startswith("actions/cache/save@")
+                    and str((step.get("with") or {}).get("key", "")).startswith("pip-v2-")
+                )
+                self.assertIn("scripts/requirements.txt", str((restore.get("with") or {}).get("key", "")))
+                self.assertEqual(
+                    (restore.get("with") or {}).get("key"),
+                    (save.get("with") or {}).get("key"),
+                )
+                self.assertIn("github.ref == 'refs/heads/main'", str(save.get("if", "")))
+                self.assertIn("steps.pip-cache.outputs.cache-hit != 'true'", str(save.get("if", "")))
 
 
 @unittest.skipIf(sys.platform == "win32", "bash gate scripts require POSIX shell")
