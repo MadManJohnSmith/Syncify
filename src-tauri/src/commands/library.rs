@@ -7130,30 +7130,43 @@ pub async fn perform_enqueue_tracks(
 
     let norm_quality = normalize_quality_preference(quality_preference.as_deref());
 
-    for track_id in track_ids {
-        let pf = match evaluate_track_preflight(
-            db,
-            track_id,
-            service_name.as_deref(),
-            norm_quality.as_deref(),
-            strict,
-            fallback,
-        )
-        .await
-        {
-            Ok(pf) => pf,
-            Err(error) => {
-                if let Err(warn) = crate::download::jobs::mark_job_failed(db, job_id, &error).await
-                {
-                    tracing::warn!(
-                        "[enqueue_downloads] could not mark job {} failed: {}",
-                        job_id,
-                        warn
-                    );
-                }
-                return Err(error);
+    let preflight_results = match evaluate_tracks_preflight_batch(
+        db,
+        &track_ids,
+        service_name.as_deref(),
+        norm_quality.as_deref(),
+        strict,
+        fallback,
+    )
+    .await
+    {
+        Ok(results) => results,
+        Err(error) => {
+            if let Err(warn) = crate::download::jobs::mark_job_failed(db, job_id, &error).await {
+                tracing::warn!(
+                    "[enqueue_downloads] could not mark job {} failed: {}",
+                    job_id,
+                    warn
+                );
             }
-        };
+            return Err(error);
+        }
+    };
+
+    let mut seen_eligible_track_ids = std::collections::HashSet::<i64>::new();
+    let mut bulk_items: Vec<BulkQueueEnqueueItem> = Vec::new();
+    let mut bulk_item_track_indices: Vec<usize> = Vec::new();
+
+    for mut pf in preflight_results {
+        // Deduplicate repeated occurrences of the same track_id within one batch,
+        // matching the legacy serial loop where the second occurrence observes
+        // the first row as AlreadyQueued.
+        if pf.is_eligible && !seen_eligible_track_ids.insert(pf.track_id) {
+            pf.status = DownloadPreflightStatus::AlreadyQueued;
+            pf.is_eligible = false;
+            pf.reason =
+                "Track is already in download queue (deduplicated within batch)".to_string();
+        }
 
         match pf.status {
             DownloadPreflightStatus::ReadyExactSource => {
@@ -7186,51 +7199,55 @@ pub async fn perform_enqueue_tracks(
         }
 
         if pf.is_eligible {
-            let add_res = perform_add_to_queue(
-                db,
-                pf.track_id,
-                priority,
-                norm_quality
-                    .clone()
-                    .or_else(|| normalize_quality_preference(pf.resolved_quality.as_deref())),
-                None,
+            if let (
+                Some(resolved_service_id),
+                Some(resolved_service_name),
+                Some(resolved_service_track_id),
+            ) = (
                 pf.resolved_service_id,
                 pf.resolved_service_name.clone(),
-                None,
                 pf.resolved_service_track_id.clone(),
-                None,
-                Some(pf.title.clone()),
-                pf.artist.clone(),
-                pf.album.clone(),
-                None,
-                smart_studio_origin,
-                Some(fallback),
-                None,
-                Some(job_id),
-            )
-            .await;
-
-            match add_res {
-                Ok(_) => {
-                    enqueued_count += 1;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "Track {} ({}) failed to insert into queue: {}",
-                        pf.track_id,
-                        pf.title,
-                        e
-                    );
-                    skipped_count += 1;
-                    *breakdown.entry("queue_error").or_default() += 1;
-                    excluded_preflight.push(PreflightExclusion {
-                        track_id: pf.track_id,
-                        title: pf.title.clone(),
-                        artist: pf.artist.clone(),
-                        status: pf.status,
-                        skip_reason: format!("Failed to queue: {}", e),
-                    });
-                }
+            ) {
+                let track_idx = tracks_result.len();
+                bulk_items.push(BulkQueueEnqueueItem {
+                    track_id: pf.track_id,
+                    priority,
+                    quality_preference: norm_quality
+                        .clone()
+                        .or_else(|| normalize_quality_preference(pf.resolved_quality.as_deref())),
+                    service_id: resolved_service_id,
+                    service_name: resolved_service_name,
+                    service_track_id: resolved_service_track_id,
+                    service_album_id: None,
+                    target_title: Some(pf.title.clone()),
+                    target_artist: pf.artist.clone(),
+                    target_album: pf.album.clone(),
+                    target_isrc: None,
+                    smart_studio_origin,
+                    allow_fallback: Some(fallback),
+                    job_id: Some(job_id),
+                });
+                bulk_item_track_indices.push(track_idx);
+            } else {
+                let e = format!(
+                    "SourceIdentityMissing: Preflight resolved no service identity for track {}",
+                    pf.track_id
+                );
+                tracing::warn!(
+                    "Track {} ({}) failed to insert into queue: {}",
+                    pf.track_id,
+                    pf.title,
+                    e
+                );
+                skipped_count += 1;
+                *breakdown.entry("queue_error").or_default() += 1;
+                excluded_preflight.push(PreflightExclusion {
+                    track_id: pf.track_id,
+                    title: pf.title.clone(),
+                    artist: pf.artist.clone(),
+                    status: pf.status,
+                    skip_reason: format!("Failed to queue: {}", e),
+                });
             }
         } else {
             // Track excluded by preflight rules
@@ -7278,6 +7295,49 @@ pub async fn perform_enqueue_tracks(
         }
 
         tracks_result.push(pf);
+    }
+
+    if !bulk_items.is_empty() {
+        let outcomes = match perform_add_to_queue_batch(db, &bulk_items).await {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                if let Err(warn) = crate::download::jobs::mark_job_failed(db, job_id, &error).await
+                {
+                    tracing::warn!(
+                        "[enqueue_downloads] could not mark job {} failed: {}",
+                        job_id,
+                        warn
+                    );
+                }
+                return Err(error);
+            }
+        };
+
+        for (outcome, track_idx) in outcomes.into_iter().zip(bulk_item_track_indices) {
+            let pf = &tracks_result[track_idx];
+            match outcome {
+                Ok(_) => {
+                    enqueued_count += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Track {} ({}) failed to insert into queue: {}",
+                        pf.track_id,
+                        pf.title,
+                        e
+                    );
+                    skipped_count += 1;
+                    *breakdown.entry("queue_error").or_default() += 1;
+                    excluded_preflight.push(PreflightExclusion {
+                        track_id: pf.track_id,
+                        title: pf.title.clone(),
+                        artist: pf.artist.clone(),
+                        status: pf.status,
+                        skip_reason: format!("Failed to queue: {}", e),
+                    });
+                }
+            }
+        }
     }
 
     sqlx::query(
@@ -7330,8 +7390,9 @@ pub async fn perform_reconcile_queue(
             let mut breakdown: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
 
-            for &tid in ids {
-                let pf = evaluate_track_preflight(db, tid, None, None, false, true).await?;
+            let preflight_results =
+                evaluate_tracks_preflight_batch(db, ids, None, None, false, true).await?;
+            for pf in preflight_results {
                 if pf.is_eligible || pf.status == DownloadPreflightStatus::AlreadyQueued {
                     elig_count += 1;
                 } else {
