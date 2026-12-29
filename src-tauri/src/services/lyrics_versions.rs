@@ -18,7 +18,8 @@
 //!   (track_id, provider_id, language, format) + content_hash
 //!
 //! Versión activa (LY08b, issue #411):
-//!   pin → sync_level (más fino gana) → idioma preferido → prioridad de Fuente
+//!   pin → sync_level (más fino gana) → idioma preferido → voces y coros
+//!       → prioridad de Fuente
 //! ```
 //!
 //! `provider_id` es el identificador canónico del catálogo de Fuentes
@@ -78,6 +79,8 @@ const LEGACY_PROVIDER_ALIASES: &[(&str, &str)] = &[
     ("kugou", "kugou"),
     ("lyricsplus karaoke", "lyricsplus"),
     ("lyricsplus-api.vercel.app", "lyricsplus"),
+    ("unison.betterlyrics.org", "unison"),
+    ("unison", "unison"),
     ("qq music", "qqmusic"),
     ("y.qq.com", "qqmusic"),
     ("spotify color lyrics", "spotify_color"),
@@ -143,6 +146,10 @@ pub struct UnifiedLyricsVersion {
     pub embedded_in_file: i64,
     pub obtained_at: String,
     pub pinned_at: Option<String>,
+    /// TTML canónico de la versión (ADR-0030); solo lo trae el almacén nuevo.
+    pub vocal_ttml: Option<String>,
+    /// El TTML distingue cantantes o coros (no solo lleva un crédito).
+    pub vocal_roles: bool,
 }
 
 impl UnifiedLyricsVersion {
@@ -173,6 +180,9 @@ pub struct LyricsVersion {
     pub obtained_at: String,
     /// `None` salvo que esta versión sea el Pin de la pista.
     pub pinned_at: Option<String>,
+    /// TTML canónico (ADR-0030). Las lecturas de listado no lo piden.
+    #[sqlx(default)]
+    pub vocal_ttml: Option<String>,
 }
 
 /// Datos de una observación nueva. La huella se calcula aquí a partir de
@@ -248,6 +258,19 @@ pub async fn record_version_with<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
+    insert_version(executor, version, None).await
+}
+
+/// `vocal_ttml` acompaña al contenido; repetir la observación sin él no borra
+/// el que ya tenía.
+async fn insert_version<'e, E>(
+    executor: E,
+    version: &NewLyricsVersion,
+    vocal_ttml: Option<&str>,
+) -> Result<LyricsVersion, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
     let provider_id = canonical_identity(&version.provider_id, "provider_id")?;
     let language = canonical_language(version.language.as_deref())?;
     let format = canonical_identity(&version.format, "format")?;
@@ -261,18 +284,19 @@ where
         r#"
         INSERT INTO lyrics_versions
             (track_id, provider_id, language, format, sync_level, content,
-             content_hash, embedded_in_file, obtained_at)
+             content_hash, embedded_in_file, obtained_at, vocal_ttml)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?,
                 CASE WHEN ? THEN STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-                     ELSE CURRENT_TIMESTAMP END)
+                     ELSE CURRENT_TIMESTAMP END, ?)
         ON CONFLICT(track_id, provider_id, language, format, content_hash)
         DO UPDATE SET
             sync_level = excluded.sync_level,
             embedded_in_file = excluded.embedded_in_file,
             obtained_at = CASE WHEN ? THEN excluded.obtained_at
-                               ELSE lyrics_versions.obtained_at END
+                               ELSE lyrics_versions.obtained_at END,
+            vocal_ttml = COALESCE(excluded.vocal_ttml, lyrics_versions.vocal_ttml)
         RETURNING id, track_id, provider_id, language, format, sync_level, content,
-                  content_hash, embedded_in_file, obtained_at, pinned_at
+                  content_hash, embedded_in_file, obtained_at, pinned_at, vocal_ttml
         "#,
     )
     .bind(version.track_id)
@@ -284,6 +308,7 @@ where
     .bind(&hash)
     .bind(i64::from(version.embedded_in_file))
     .bind(user_save)
+    .bind(vocal_ttml)
     .bind(user_save)
     .fetch_one(executor)
     .await
@@ -307,6 +332,35 @@ pub async fn record_legacy_observation<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
+    record_legacy_observation_with_vocals(
+        executor,
+        track_id,
+        source_label,
+        language,
+        format,
+        sync_level,
+        content,
+        embedded_in_file,
+        None,
+    )
+    .await
+}
+
+/// [`record_legacy_observation`] con el TTML canónico de la letra, si lo hay.
+pub async fn record_legacy_observation_with_vocals<'e, E>(
+    executor: E,
+    track_id: i64,
+    source_label: &str,
+    language: Option<&str>,
+    format: &str,
+    sync_level: Option<&str>,
+    content: &str,
+    embedded_in_file: bool,
+    vocal_ttml: Option<&str>,
+) -> Result<LyricsVersion, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
     let version = NewLyricsVersion {
         track_id,
         provider_id: legacy_provider_id(source_label),
@@ -316,7 +370,7 @@ where
         content: content.to_string(),
         embedded_in_file,
     };
-    record_version_with(executor, &version).await
+    insert_version(executor, &version, vocal_ttml).await
 }
 
 /// Historial de una pista, de la observación más reciente a la más antigua.
@@ -413,7 +467,7 @@ async fn pin_version_with(
     sqlx::query_as::<_, LyricsVersion>(
         r#"
         SELECT id, track_id, provider_id, language, format, sync_level, content,
-               content_hash, embedded_in_file, obtained_at, pinned_at
+               content_hash, embedded_in_file, obtained_at, pinned_at, vocal_ttml
         FROM lyrics_versions
         WHERE id = ?
         "#,
@@ -566,10 +620,15 @@ fn legacy_to_unified(row: LegacyLyricsRow) -> UnifiedLyricsVersion {
         embedded_in_file: row.embedded_in_file.unwrap_or(0),
         obtained_at: row.created_at.unwrap_or_default(),
         pinned_at: None,
+        vocal_ttml: None,
+        vocal_roles: false,
     }
 }
 
 fn version_to_unified(track_id: i64, version: LyricsVersion) -> UnifiedLyricsVersion {
+    let vocal_roles = version.vocal_ttml.as_deref().is_some_and(|ttml| {
+        syncify_lyrics_domain::VocalLyrics::parse_ttml(ttml).is_ok_and(|vocals| vocals.has_roles())
+    });
     UnifiedLyricsVersion {
         origin: LyricsVersionOrigin::Version,
         id: version.id,
@@ -584,6 +643,8 @@ fn version_to_unified(track_id: i64, version: LyricsVersion) -> UnifiedLyricsVer
         embedded_in_file: version.embedded_in_file,
         obtained_at: version.obtained_at,
         pinned_at: version.pinned_at,
+        vocal_ttml: version.vocal_ttml,
+        vocal_roles,
     }
 }
 
@@ -597,7 +658,7 @@ pub async fn list_unified_versions(
     let versions: Vec<LyricsVersion> = sqlx::query_as(
         r#"
         SELECT id, track_id, provider_id, language, format, sync_level, content,
-               content_hash, embedded_in_file, obtained_at, pinned_at
+               content_hash, embedded_in_file, obtained_at, pinned_at, vocal_ttml
         FROM lyrics_versions
         WHERE track_id = ?
         ORDER BY obtained_at DESC, id DESC
@@ -874,6 +935,8 @@ fn compare_candidates(
             language_rank(&a.language, preferred_language)
                 .cmp(&language_rank(&b.language, preferred_language))
         })
+        // ADR-0030: a igual Nivel e idioma, la que distingue cantantes o coros.
+        .then_with(|| b.vocal_roles.cmp(&a.vocal_roles))
         .then_with(|| {
             source_priority(&a.provider_id, settings)
                 .cmp(&source_priority(&b.provider_id, settings))
@@ -892,7 +955,7 @@ fn compare_candidates(
 }
 
 /// Versión activa de una pista. El Pin gana siempre; sin Pin decide la regla:
-/// Nivel de sincronía más fino, idioma preferido y prioridad de Fuente.
+/// Nivel de sincronía más fino, idioma preferido, voces y prioridad de Fuente.
 pub async fn active_version(
     db: &SqlitePool,
     track_id: i64,
@@ -947,7 +1010,7 @@ pub async fn active_versions_bulk(
 
         let versions_sql = format!(
             "SELECT id, track_id, provider_id, language, format, sync_level, content, \
-                    content_hash, embedded_in_file, obtained_at, pinned_at \
+                    content_hash, embedded_in_file, obtained_at, pinned_at, vocal_ttml \
              FROM lyrics_versions \
              WHERE track_id IN ({placeholders}) \
              ORDER BY obtained_at DESC, id DESC"

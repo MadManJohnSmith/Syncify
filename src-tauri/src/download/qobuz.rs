@@ -2572,6 +2572,12 @@ impl QobuzDownloader {
         }
     }
 
+    /// El ISRC de la pista que se entrega; el de la petición si Qobuz no lo da.
+    fn lyrics_isrc(request: &DownloadRequest, track: &QobuzTrack) -> Option<String> {
+        let own = track.isrc.clone().filter(|isrc| !isrc.trim().is_empty());
+        own.or_else(|| request.isrc.clone())
+    }
+
     fn track_cover_candidates(request: &DownloadRequest, track: &QobuzTrack) -> Vec<String> {
         let image = track.album.as_ref().and_then(|a| a.image.as_ref());
         Self::qobuz_cover_candidates(&[
@@ -2623,6 +2629,7 @@ impl QobuzDownloader {
                 artist,
                 title: syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                 album,
+                isrc: Self::lyrics_isrc(request, track),
                 duration_secs: Self::lyrics_duration_secs(request, track),
             }),
             cancel_token,
@@ -3031,7 +3038,10 @@ impl QobuzDownloader {
                             &track.title,
                             track.version.as_deref(),
                         ),
-                        Some(&album_title),
+                        crate::download::lyrics::ReleaseHints::new(
+                            Some(&album_title),
+                            Self::lyrics_isrc(request, track).as_deref(),
+                        ),
                         duration_sec,
                     )
                     .await
@@ -3650,7 +3660,7 @@ impl QobuzDownloader {
                                 if let Err(ref le) = lyrics_insert {
                                     warn!(error = %le, track_id = tid, "[Qobuz] Non-fatal: failed to persist lyrics in DB");
                                 } else if let Err(ve) =
-                                    crate::services::lyrics_versions::record_legacy_observation(
+                                    crate::services::lyrics_versions::record_legacy_observation_with_vocals(
                                         pool,
                                         tid,
                                         &source,
@@ -3659,6 +3669,9 @@ impl QobuzDownloader {
                                         Some(&sync_level),
                                         &content,
                                         is_flac,
+                                        resolved_lyrics_res
+                                            .as_ref()
+                                            .and_then(|res| res.vocal_ttml.as_deref()),
                                     )
                                     .await
                                 {

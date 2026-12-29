@@ -1922,6 +1922,7 @@ where
             artist: artist_name.clone(),
             title: syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
             album: album_title.clone(),
+            isrc: Some(isrc_str.clone()),
             duration_secs: track.duration as f64,
         })
     };
@@ -2065,6 +2066,8 @@ where
     )]
     let mut tagging_result_str = "None".to_string();
     let mut staged_lrc_info: Option<(String, String, String, bool)> = None;
+    // ADR-0030: el TTML de esa misma letra, solo para la base de datos.
+    let mut staged_vocal_ttml: Option<String> = None;
     // #761: lyric to record when `storage_format` asks for no `.lrc`.
     let mut db_only_lyrics: Option<(LyricsResolution, bool)> = None;
     let mut unsaved = UnsavedSidecars::default();
@@ -2298,7 +2301,7 @@ where
                     &tidal_native_access,
                     &artist_name,
                     &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
-                    Some(&album_title),
+                    crate::download::lyrics::ReleaseHints::new(Some(&album_title), Some(&isrc_str)),
                     duration_sec,
                 )
                 .await
@@ -2340,6 +2343,7 @@ where
                                     info!(provider = %res.provider, sync_type = ?res.sync_type, "[Pipeline §6b] Synced lyrics acquired and sidecar staged");
                                 }
                                 let sync_level = res.stored_sync_level();
+                                staged_vocal_ttml = res.vocal_ttml.clone();
                                 staged_lrc_info = Some((
                                     lrc_content.clone(),
                                     sync_level.to_string(),
@@ -2813,7 +2817,7 @@ where
                     &tidal_native_access,
                     &artist_name,
                     &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
-                    Some(&album_title),
+                    crate::download::lyrics::ReleaseHints::new(Some(&album_title), Some(&isrc_str)),
                     duration_sec,
                 )
                 .await
@@ -2853,6 +2857,7 @@ where
                                 }
                                 info!(provider = %res.provider, "[Pipeline §6b] Synced lyrics acquired and sidecar staged for M4A");
                                 let sync_level = res.stored_sync_level();
+                                staged_vocal_ttml = res.vocal_ttml.clone();
                                 staged_lrc_info = Some((
                                     lrc_content.clone(),
                                     sync_level.to_string(),
@@ -3989,17 +3994,19 @@ where
 
             if let Err(ref le) = lyrics_insert {
                 warn!(error = %le, track_id = track_db_id, "[Pipeline §9] Non-fatal: failed to persist lyrics record in DB");
-            } else if let Err(ve) = crate::services::lyrics_versions::record_legacy_observation(
-                &mut *tx,
-                track_db_id,
-                &source,
-                None,
-                "lrc",
-                Some(&sync_level),
-                &content,
-                embedded,
-            )
-            .await
+            } else if let Err(ve) =
+                crate::services::lyrics_versions::record_legacy_observation_with_vocals(
+                    &mut *tx,
+                    track_db_id,
+                    &source,
+                    None,
+                    "lrc",
+                    Some(&sync_level),
+                    &content,
+                    embedded,
+                    staged_vocal_ttml.as_deref(),
+                )
+                .await
             {
                 warn!(error = %ve, track_id = track_db_id, "[Pipeline §9] Non-fatal: failed to record lyrics version");
             }
@@ -5083,7 +5090,12 @@ pub async fn reenrich_download_file_with_baseline(
     let lyrics_storage = lyrics_service.storage_policy();
     let lyrics_res = if repair_lyrics_allowed {
         lyrics_service
-            .resolve_lyrics_and_sidecar(&final_artist, &final_title, Some(&final_album), 180.0)
+            .resolve_lyrics_and_sidecar(
+                &final_artist,
+                &final_title,
+                Some(final_album.as_str()),
+                180.0,
+            )
             .await
             .ok()
     } else {

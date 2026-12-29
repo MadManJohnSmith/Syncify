@@ -11,8 +11,8 @@ pub use syncify_lyrics_engine::{
     clear_lyrics_cache, compete_with_native, generate_sidecar_lrc, is_valid_lyrics,
     parse_tidal_native_payload, set_cached_lyrics, validate_and_embed_flac_lyrics, LRCLibResponse,
     LyricsClient, LyricsEngineConfig, LyricsLine, LyricsPipelineService, LyricsResponse,
-    LyricsSourceCredentials, LyricsSourceSetting, LYRICS_SOURCE_IDS, TIDAL_NATIVE_PROVIDER,
-    TIDAL_NATIVE_SOURCE,
+    LyricsSourceCredentials, LyricsSourceSetting, ReleaseHints, LYRICS_SOURCE_IDS,
+    TIDAL_NATIVE_PROVIDER, TIDAL_NATIVE_SOURCE,
 };
 
 // El contrato de dominio sigue expuesto por la misma ruta que antes de la extracción.

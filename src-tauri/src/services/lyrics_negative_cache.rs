@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEGATIVE_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+use crate::download::lyrics::ReleaseHints;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use syncify_lyrics_domain::ResolutionStatus;
 use syncify_lyrics_engine::{
@@ -228,13 +229,13 @@ async fn failing_sources(
 /// Orquestación con caché negativa para la resolución on-demand y los barridos
 /// que producen una `LyricsResolution`.
 #[allow(clippy::too_many_arguments)]
-pub async fn resolve_with_negative_cache(
+pub async fn resolve_with_negative_cache<'a>(
     db: &SqlitePool,
     client: &LyricsClient,
     track_id: Option<i64>,
     artist: &str,
     title: &str,
-    album: Option<&str>,
+    release: impl Into<ReleaseHints<'a>>,
     duration_sec: f64,
     deletion_mark_standing: bool,
 ) -> Result<LyricsResolutionReport, String> {
@@ -251,7 +252,7 @@ pub async fn resolve_with_negative_cache(
     };
     let started_generation = NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire);
     let report = client
-        .orchestrate_resolution_reporting(artist, title, album, duration_sec, &skip)
+        .orchestrate_resolution_reporting(artist, title, release, duration_sec, &skip)
         .await;
     if let Some(track_id) = track_id {
         let outcome = record_outcome(
@@ -280,7 +281,7 @@ pub struct LyricsFetchTarget<'a> {
     pub track_id: Option<i64>,
     pub artist: &'a str,
     pub title: &'a str,
-    pub album: Option<&'a str>,
+    pub release: ReleaseHints<'a>,
     pub duration_sec: f64,
 }
 
@@ -302,7 +303,7 @@ pub async fn fetch_with_negative_cache(
             track_id,
             artist,
             title,
-            album: None,
+            release: ReleaseHints::default(),
             duration_sec,
         },
         deletion_mark_standing,
@@ -310,8 +311,8 @@ pub async fn fetch_with_negative_cache(
     .await
 }
 
-/// Variante de [`fetch_with_negative_cache`] con nombre de álbum para
-/// desambiguar grabaciones en las Fuentes que lo soportan (LyricsPlus V2).
+/// Variante de [`fetch_with_negative_cache`] con álbum e ISRC para
+/// desambiguar grabaciones en las Fuentes que lo soportan (LyricsPlus, Unison).
 pub async fn fetch_with_negative_cache_and_album(
     db: &SqlitePool,
     client: &LyricsClient,
@@ -322,7 +323,7 @@ pub async fn fetch_with_negative_cache_and_album(
         track_id,
         artist,
         title,
-        album,
+        release,
         duration_sec,
     } = *target;
     let skip = match failing_sources(db, track_id).await {
@@ -338,7 +339,7 @@ pub async fn fetch_with_negative_cache_and_album(
     };
     let started_generation = NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire);
     let report = client
-        .fetch_all_sources_skipping_with_album(artist, title, album, duration_sec, &skip)
+        .fetch_all_sources_skipping_with_album(artist, title, release, duration_sec, &skip)
         .await;
     if let Some(track_id) = track_id {
         let outcome = record_outcome(

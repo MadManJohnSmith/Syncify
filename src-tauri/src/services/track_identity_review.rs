@@ -1361,7 +1361,7 @@ async fn merge_lyrics_versions(
         target_track_id,
         "lyrics_versions",
         "track_id, provider_id, language, format, sync_level, content, content_hash,
-         embedded_in_file, obtained_at",
+         embedded_in_file, obtained_at, vocal_ttml",
     )
     .await?;
 

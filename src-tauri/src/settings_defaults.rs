@@ -136,6 +136,12 @@ pub const LYRICS_PROVIDER_SEEDS: &[LyricsProviderSeed] = &[
         sync_level: "syllable",
     },
     LyricsProviderSeed {
+        provider_id: "unison",
+        provider_name: "Unison",
+        priority: 4,
+        sync_level: "syllable",
+    },
+    LyricsProviderSeed {
         provider_id: "spotify_color",
         provider_name: "Spotify Color Lyrics",
         priority: 5,

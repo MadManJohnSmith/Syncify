@@ -26,6 +26,8 @@ mod lyrics_pin_persistence_test;
 mod lyrics_pipeline_test;
 #[path = "../lyrics_stats_single_pass_test.rs"]
 mod lyrics_stats_single_pass_test;
+#[path = "../lyrics_vocal_versions_test.rs"]
+mod lyrics_vocal_versions_test;
 #[path = "../playback_gain_settings_test.rs"]
 mod playback_gain_settings_test;
 #[path = "../player_eq_settings_test.rs"]
