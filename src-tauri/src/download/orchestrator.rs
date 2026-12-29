@@ -746,7 +746,7 @@ impl DownloadOrchestrator {
                                 track.id
                             );
                             let cand_q = track
-                                .max_bit_depth
+                                .maximum_bit_depth
                                 .map(|bd| {
                                     if bd > 16 {
                                         "HI_RES".to_string()
@@ -790,7 +790,7 @@ impl DownloadOrchestrator {
                                     track.id
                                 );
                                 let cand_q = track
-                                    .max_bit_depth
+                                    .maximum_bit_depth
                                     .map(|bd| {
                                         if bd > 16 {
                                             "HI_RES".to_string()
@@ -940,7 +940,7 @@ impl DownloadOrchestrator {
                                         sib_trimmed, track.id
                                     );
                                     let cand_q = track
-                                        .max_bit_depth
+                                        .maximum_bit_depth
                                         .map(|bd| {
                                             if bd > 16 {
                                                 "HI_RES".to_string()
@@ -1119,7 +1119,7 @@ impl DownloadOrchestrator {
             {
                 Ok(track) => {
                     let quality = track
-                        .max_bit_depth
+                        .maximum_bit_depth
                         .map(|bd| {
                             if bd > 16 {
                                 "HI_RES".to_string()
@@ -1172,7 +1172,7 @@ impl DownloadOrchestrator {
                     .await
                 {
                     let quality = track
-                        .max_bit_depth
+                        .maximum_bit_depth
                         .map(|bd| {
                             if bd > 16 {
                                 "HI_RES".to_string()
@@ -1445,7 +1445,7 @@ impl DownloadOrchestrator {
                             stale_id.unwrap_or("?"),
                             found
                         );
-                        return Some((track.id, quality_of(track.max_bit_depth)));
+                        return Some((track.id, quality_of(track.maximum_bit_depth)));
                     }
                 }
                 Err(e) => {
@@ -1480,7 +1480,7 @@ impl DownloadOrchestrator {
                                 stale_id.unwrap_or("?"),
                                 found
                             );
-                            return Some((track.id, quality_of(track.max_bit_depth)));
+                            return Some((track.id, quality_of(track.maximum_bit_depth)));
                         }
                     }
                 }
@@ -1507,7 +1507,7 @@ impl DownloadOrchestrator {
                             stale_id.unwrap_or("?"),
                             found
                         );
-                        return Some((track.id, quality_of(track.max_bit_depth)));
+                        return Some((track.id, quality_of(track.maximum_bit_depth)));
                     }
                 }
                 Err(e) => {
@@ -1584,7 +1584,7 @@ impl DownloadOrchestrator {
                                     stale_id.unwrap_or("?"),
                                     found
                                 );
-                                return Some((track.id, quality_of(track.max_bit_depth)));
+                                return Some((track.id, quality_of(track.maximum_bit_depth)));
                             }
                         }
                     }
@@ -1611,7 +1611,7 @@ impl DownloadOrchestrator {
                                 stale_id.unwrap_or("?"),
                                 found
                             );
-                            return Some((track.id, quality_of(track.max_bit_depth)));
+                            return Some((track.id, quality_of(track.maximum_bit_depth)));
                         }
                     }
                 }
