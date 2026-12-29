@@ -530,9 +530,10 @@ fn probe_last_timestamp(file: &mut std::fs::File, file_len: u64) -> Option<DateT
 fn list_candidate_files(log_dir: &Path, filters: &HistoryFilters) -> Vec<CandidateFile> {
     let mut candidates = Vec::new();
     for path in list_history_files(log_dir) {
-        let Some((span_start, span_end)) = probe_file_time_span(&path) else {
-            continue;
-        };
+        // A file whose first lines are not log entries (a long backtrace) has an
+        // unknown span: scan it instead of dropping its entries.
+        let (span_start, span_end) = probe_file_time_span(&path)
+            .unwrap_or((DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC));
         if filters.file_span_intersects(span_start, span_end) {
             candidates.push(CandidateFile {
                 path,
@@ -1777,6 +1778,20 @@ mod tests {
             .map(str::to_string)
             .collect();
         assert_eq!(actual_lines, expected_lines);
+    }
+
+    #[test]
+    fn a_file_that_starts_with_a_long_backtrace_keeps_its_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut content = "   at frame\n".repeat(MAX_HEAD_PROBE_LINES + 1);
+        content.push_str("[2026-10-01T10:00:00Z] [ERROR] [core] [app] after the backtrace\n");
+        std::fs::write(dir.path().join("syncify-dev.log"), content).unwrap();
+
+        let filters = HistoryFilters::build(Some("2026-10-01"), None, None, None).unwrap();
+        let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
+
+        assert_eq!(page.total, 1);
+        assert_eq!(page.entries[0].message, "after the backtrace");
     }
 
     #[test]
