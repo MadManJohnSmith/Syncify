@@ -196,6 +196,34 @@ describe('aplicar un preset de Migrate', () => {
     expect(savedCalls[0].args.playlistIds).toEqual(['sp-focus'])
   })
 
+  it('editar un preset en pausa conserva las playlists elegidas', async () => {
+    const saved: Array<Record<string, unknown>> = []
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_accounts') return accounts
+      if (cmd === 'get_migration_destinations') return ['qobuz']
+      if (cmd === 'get_migration_capabilities') return []
+      if (cmd === 'get_migration_templates') {
+        return [{ ...template(2), schedule_enabled: false, source_account_id: 1, destination_account_id: 2, playlist_ids: JSON.stringify(['pl-1']) }]
+      }
+      if (cmd === 'save_migration_template') {
+        saved.push((args ?? {}) as Record<string, unknown>)
+        return 7
+      }
+      return []
+    })
+
+    const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
+    await flushPromises()
+    await wrapper.findAll('.template-item button')[0].trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().trim() === 'Save Preset')!.trigger('click')
+    await flushPromises()
+
+    expect(saved).toHaveLength(1)
+    expect(saved[0].playlistIds).toEqual(['pl-1'])
+  })
+
   it('abre automáticamente el modal de edición al navegar con ?editTemplate=<id>', async () => {
     const { createRouter, createMemoryHistory } = await import('vue-router')
     const router = createRouter({

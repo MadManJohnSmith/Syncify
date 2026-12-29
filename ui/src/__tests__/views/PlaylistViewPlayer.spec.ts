@@ -10,11 +10,13 @@ import { mockInvoke, resetMocks } from '../setup';
 const mockPlayerPlay = vi.fn().mockResolvedValue(undefined);
 const mockPlayerPlayNext = vi.fn().mockResolvedValue('queued');
 const mockPlayerReplaceQueue = vi.fn().mockResolvedValue(undefined);
+const mockPlayerPlayFrom = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/composables/usePlayer', () => ({
     usePlayer: () => ({
         play: mockPlayerPlay,
         playNext: mockPlayerPlayNext,
         replaceQueueAndPlay: mockPlayerReplaceQueue,
+        playFrom: mockPlayerPlayFrom,
     }),
 }));
 
@@ -56,6 +58,33 @@ describe('PlaylistView Player Integration', () => {
 
         return wrapper;
     }
+
+    it('keeps the playback sort for later windows after the view sort changes', async () => {
+        const pageArgs: Record<string, unknown>[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') {
+                pageArgs.push(args as Record<string, unknown>);
+                return { ...makePage(mockTracks), total: 501, has_more: true };
+            }
+            return null;
+        });
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        await wrapper.findAll('.playlist-item').find(el => el.text().includes('Chill Vibes'))!.trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        await wrapper.find('button[aria-label="Play track"]').trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+
+        const [, options] = mockPlayerPlayFrom.mock.calls[0] as [unknown, { loadMore: () => Promise<unknown> }];
+        await options.loadMore();
+
+        expect(pageArgs.pop()).toMatchObject({ sortBy: 'title', direction: 'asc' });
+    });
 
     // P-06: Shuffle pone en cola la playlist entera, barajada.
     it('shuffle play queues every track in a shuffled order', async () => {
