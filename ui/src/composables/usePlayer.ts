@@ -1907,8 +1907,37 @@ async function previous(): Promise<void> {
     if (loadedPath !== null) seek(0);
 }
 
+async function retryCurrent(): Promise<void> {
+    const entry = currentEntry.value;
+    if (!entry) return;
+    const transition = beginTransition();
+    bindEngineEvents();
+    error.value = null;
+    streamError.value = null;
+    const proj = await ensureProjection(entry);
+    if (transition.aborted) return;
+    if (proj === 'dead' || proj === 'error') {
+        error.value = `Could not validate track ${entry.trackId}`;
+        return;
+    }
+    const resolvedEntry = currentEntry.value?.entryId === entry.entryId
+        ? { ...entry, track: proj }
+        : entry;
+    if (currentEntry.value?.entryId === entry.entryId) {
+        currentEntry.value = resolvedEntry;
+    }
+    await resolveAndPlay(resolvedEntry, transition);
+}
+
 function toggle(): void {
-    if (loadedPath === null) return;
+    if (loadedPath === null) {
+        if (currentEntry.value) void retryCurrent();
+        return;
+    }
+    if ((error.value || streamError.value) && currentEntry.value) {
+        void retryCurrent();
+        return;
+    }
     if (engineState === 'playing') {
         pausePlayback();
         return;
@@ -2170,7 +2199,7 @@ export function usePlayer() {
         // New state (phase 1)
         queue, history, shuffle, repeat, volume, muted,
         // Previous actions
-        play, playNext, toggle, stop, seek, setRate,
+        play, playNext, toggle, retryCurrent, stop, seek, setRate,
         // Proveedor P10b (#409): entradas efímeras sin materializar biblioteca.
         playProviderItem, enqueueProvider,
         // New actions (phase 1)
