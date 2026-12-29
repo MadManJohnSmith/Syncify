@@ -17,7 +17,9 @@ use syncify_tauri_lib::commands::trimmed_downloads::perform_find_trimmed_downloa
 use syncify_tauri_lib::download::DownloadResult;
 use syncify_tauri_lib::services::lyrics_versions::{self, active_version, content_hash};
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
-use synthetic_media::{build_flac, build_flac_missing_its_start, BLOCK_SIZE, SAMPLE_RATE};
+use synthetic_media::{
+    build_flac, build_flac_missing_its_start, build_flac_with_silent_tail, BLOCK_SIZE, SAMPLE_RATE,
+};
 
 struct Library {
     pool: SqlitePool,
@@ -321,4 +323,69 @@ async fn upgrading_leaves_old_downloads_unknown_and_the_trim_off() {
             .await
             .unwrap()
     );
+}
+
+/// Cierre entre el recorte y el registro: al arrancar, la recuperación anota el
+/// fichero sin volver a recortarlo, así que nunca apunta «0 ms quitados» sobre
+/// uno ya recortado: queda sin saberse.
+#[tokio::test]
+async fn recovery_never_trims_a_delivered_file_again() {
+    use syncify_core_domain::{
+        OperationJournalEntry, OperationPhase, OperationStatus, OperationType,
+    };
+    use syncify_tauri_lib::services::operation_recovery::{
+        create_operation_journal, reconcile_startup_operations,
+    };
+
+    let library = Library::new().await;
+    library
+        .run("INSERT INTO settings (key, value) VALUES ('dl_trim_digital_silence', 'true')")
+        .await;
+    let path = library.track(1, None).await;
+    let seconds = |n: u64| n * u64::from(SAMPLE_RATE);
+    std::fs::write(&path, build_flac_with_silent_tail(seconds(3), seconds(4))).unwrap();
+    let trim =
+        syncify_tauri_lib::services::silence_trimmer::trim_new_download(&library.pool, &path).await;
+    assert!(trim.end_ms > 0);
+    let trimmed = std::fs::read(&path).unwrap();
+
+    create_operation_journal(
+        &library.pool,
+        &OperationJournalEntry {
+            operation_id: "op-crash-after-trim".to_string(),
+            operation_type: OperationType::DownloadQobuz,
+            entity_id: None,
+            account_id: None,
+            track_id: Some(1),
+            download_id: None,
+            provider: Some("qobuz".to_string()),
+            phase: OperationPhase::Transfer,
+            attempt: 1,
+            started_at: String::new(),
+            checkpoint_at: String::new(),
+            status: OperationStatus::Checkpointed,
+            input_identity: None,
+            expected_output_path: Some(path.to_string_lossy().into_owned()),
+            staging_path: None,
+            file_baseline: None,
+            db_transaction_state: None,
+            rollback_state: None,
+            error_taxonomy: None,
+            retry_policy: None,
+            result_summary: None,
+        },
+    )
+    .await
+    .unwrap();
+    reconcile_startup_operations(&library.pool, Some(library.dir.path()))
+        .await
+        .unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), trimmed);
+    let recorded: (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT trimmed_start_ms, trimmed_end_ms FROM downloads WHERE track_id = 1")
+            .fetch_one(&library.pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, (None, None));
 }

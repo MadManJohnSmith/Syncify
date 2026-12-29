@@ -714,9 +714,22 @@ function isValidRepeat(v: string): v is RepeatMode {
  * `set-current`/`remove`/`enqueue` previo (causa directa de `QueueReorderMismatch`).
  */
 let queueWriteChain: Promise<unknown> = Promise.resolve();
+/** Sube al reemplazar la cola: lo pendiente de la anterior ya no sale. */
+let queueGeneration = 0;
 
-function enqueueSerializedQueueWrite<T>(op: () => Promise<T>): Promise<T> {
-    const next = queueWriteChain.then(() => Promise.resolve(op()));
+class SupersededQueueWrite extends Error {
+    constructor() {
+        super('superseded by a newer queue');
+    }
+}
+
+/** `keep`: ajustes (volumen, modos) que valen para cualquier cola. */
+function enqueueSerializedQueueWrite<T>(op: () => Promise<T>, keep = false): Promise<T> {
+    const generation = queueGeneration;
+    const next = queueWriteChain.then(() => {
+        if (!keep && generation !== queueGeneration) throw new SupersededQueueWrite();
+        return Promise.resolve(op());
+    });
     queueWriteChain = next.catch(() => {});
     return next;
 }
@@ -729,7 +742,9 @@ function enqueueSerializedQueueWrite<T>(op: () => Promise<T>): Promise<T> {
  * siguiente mutación que lo reconcilie.
  */
 function persistQueueWrite(what: string, op: () => Promise<unknown>): void {
-    enqueueSerializedQueueWrite(() => Promise.resolve(op())).catch((err: unknown) => {
+    const keep = what === 'volume' || what === 'modes';
+    enqueueSerializedQueueWrite(() => Promise.resolve(op()), keep).catch((err: unknown) => {
+        if (err instanceof SupersededQueueWrite) return;
         console.warn(`[player] persisting queue failed (${what}): ${messageOf(err)}`);
     });
 }
@@ -1803,25 +1818,34 @@ async function loadReplacementQueue(
     // SQLite de esta reconstrucción).
     const currentEntryId = firstEntry.entryId;
     let ids: string[] | null = null;
-    try {
+    // Lo que la cola anterior tenga sin enviar se descarta, y lo que se escriba
+    // a partir de ahora va detrás de este reemplazo. No se espera a lo anterior:
+    // una escritura lenta no puede detener el cambio de cola.
+    queueGeneration += 1;
+    const persisted = (async () => {
+        // Entre paso y paso: si otra reproducción tomó el relevo, no se sigue.
         await playbackQueueSetCurrent(currentEntryId, tracks[0].id);
+        if (transition.aborted) return;
         await playbackQueueClear();
+        if (transition.aborted) return;
         await playbackHistoryClear();
+        if (transition.aborted) return;
         ids = tracks.length > 1
             ? await playbackQueueEnqueue(
                 tracks.slice(1).map(t => t.id),
                 false,
             )
             : [];
+    })();
+    queueWriteChain = persisted.catch(() => {});
+    try {
+        await persisted;
     } catch (err) {
         console.warn(`[player] queue replacement not persisted: ${messageOf(err)}`);
     }
     // Mientras se persistía, otra reproducción pudo tomar el relevo (p. ej. un
     // Shuffle seguido de un clic en otra fila): esta ya no debe pisar su cola.
     if (transition.aborted) return;
-    // Start a fresh FIFO chain for this authoritative queue generation so any
-    // slow superseded replacement cannot stall follow-up reorders/enqueues.
-    queueWriteChain = Promise.resolve();
     skipFailedTracks = skipFailures;
     queueFeeder = options.loadMore ?? null;
     const rest: PlaybackQueueEntry[] = tracks.slice(1).map((t, i) => ({
