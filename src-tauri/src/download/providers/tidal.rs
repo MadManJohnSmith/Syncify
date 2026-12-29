@@ -73,6 +73,11 @@ impl DownloadProvider for TidalProvider {
     ) -> Pin<Box<dyn Future<Output = Result<ProviderDelivery, ProviderError>> + Send + 'a>> {
         Box::pin(async move {
             ensure_not_cancelled(cancel_token)?;
+            if let Some(stopped) =
+                crate::services::session_verdict::stopped_error(self.db.as_ref(), "tidal").await
+            {
+                return Err(ProviderError::classify("tidal", &stopped));
+            }
             let mut result = self
                 .engine
                 .download(&request.request, self.db.as_ref(), cancel_token)

@@ -136,7 +136,7 @@ describe('a provider-blocked account', () => {
     })
 
     it('stops the queued row and points to the provider, with no reconnect cause', () => {
-        const row = toDownloadRow(blockedRow, 'queued', { paused: false } as Parameters<typeof toDownloadRow>[2])
+        const row = toDownloadRow(blockedRow, 'queued', { paused: false, accountLabel: () => null } as unknown as Parameters<typeof toDownloadRow>[2])
 
         expect(row.blocked).toBe('account_blocked')
         expect(row.note).toMatch(/blocked your account/)

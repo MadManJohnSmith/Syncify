@@ -124,6 +124,17 @@ pub fn stopped_service(error: &str) -> Option<&'static str> {
     expired_service(error).or_else(|| blocked_service(error))
 }
 
+/// El freno de los adaptadores de descarga: sin ninguna sesión válida del
+/// servicio no se le lanza nada.
+pub async fn stopped_error(db: Option<&SqlitePool>, service: &str) -> Option<String> {
+    let db = db?;
+    if is_stopped(db, service).await {
+        Some(stop_error(db, service).await)
+    } else {
+        None
+    }
+}
+
 /// El error que corresponde a un servicio parado.
 pub async fn stop_error(db: &SqlitePool, service: &str) -> String {
     if is_provider_blocked(db, service).await {
