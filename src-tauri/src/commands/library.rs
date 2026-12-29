@@ -2806,21 +2806,6 @@ pub async fn create_playlist(
         .await
 }
 
-/// P-14: guarda si la playlist es pública (`playlists.is_public`).
-pub async fn set_playlist_public(
-    db: &sqlx::SqlitePool,
-    id: i64,
-    is_public: bool,
-) -> Result<(), String> {
-    sqlx::query("UPDATE playlists SET is_public = ? WHERE id = ? AND deleted_at IS NULL")
-        .bind(i64::from(is_public))
-        .bind(id)
-        .execute(db)
-        .await
-        .map(|_| ())
-        .map_err(|e| format!("Failed to save the public setting: {}", e))
-}
-
 /// Núcleo testeable de `create_playlist`: alta local con UUID y sin cuenta.
 pub async fn create_playlist_core(
     db: &sqlx::SqlitePool,

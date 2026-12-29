@@ -508,7 +508,6 @@ impl Metadata {
     }
 }
 
-pub type AlbumMetadata = Album;
 pub type TrackMetadata = Metadata;
 
 /// Candidate scoring for smart studio origin matching.

@@ -2236,14 +2236,6 @@ pub fn validate_safe_m3u_write_path_with_bases(
     )
 }
 
-/// Helper to validate an M3U export path against default allowed directories.
-pub fn validate_safe_m3u_write_path(
-    target_path: &std::path::Path,
-) -> Result<std::path::PathBuf, String> {
-    let allowed_bases = get_allowed_m3u_directories();
-    validate_safe_m3u_write_path_with_bases(target_path, &allowed_bases)
-}
-
 /// Writes an M3U file validated against the supplied allowed base directories.
 pub fn write_m3u_to_disk_with_bases(
     path: &str,

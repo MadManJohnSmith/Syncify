@@ -14,7 +14,6 @@
 //! (eso vive en la capa Tauri/UI). Aquí solo hay: cargar → reproducir → pausar →
 //! reanudar → buscar → parar, con estado y posición legibles en cualquier momento.
 
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -114,9 +113,6 @@ pub trait PlaybackBackend: Send {
     /// parada, `1` = la actual, `2` = actual + siguiente encadenada.
     fn queued_sources(&self) -> usize;
 }
-
-/// Fuente decodificada que el motor entrega al backend (symphonia vía rodio).
-pub type EngineDecoder = Decoder<BufReader<std::fs::File>>;
 
 /// Fuente que el motor entrega al backend: el decodificador, con o sin la
 /// cascada de EQ delante. Se borra el tipo para que el backend no dependa de la
@@ -420,16 +416,6 @@ impl PlayerEngine {
         }
 
         Ok(())
-    }
-
-    /// Cambia el dispositivo de salida nativo en caliente.
-    pub fn switch_output_device(
-        &mut self,
-        device_id: Option<&str>,
-    ) -> Result<OutputDeviceStatus, EngineError> {
-        let (backend, status) = open_output_backend(device_id)?;
-        self.switch_backend(backend, status.clone())?;
-        Ok(status)
     }
 
     /// Abre y decodifica un fichero con el EQ y la ganancia vigentes, sin

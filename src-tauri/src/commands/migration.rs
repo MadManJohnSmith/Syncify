@@ -1491,68 +1491,6 @@ pub async fn insert_migration_item(
     .map_err(|e| format!("Failed to insert migration item: {}", e))
 }
 
-/// Insert one pending album migration item and return its row id (M01): the
-/// album counterpart of `insert_migration_item`, carrying `kind = 'album'`.
-/// The item's ids live in the same track-shaped columns: `source_track_id`
-/// holds the album's source-service external id, and the destination id lands
-/// in the destination columns once matched.
-pub async fn insert_migration_album_item(
-    db: &sqlx::SqlitePool,
-    job_id: &str,
-    album: &MigrationSourceAlbum,
-) -> Result<Option<i64>, String> {
-    if let Some(item_id) =
-        find_migration_item_id(db, job_id, "album", &album.external_id, None).await?
-    {
-        return Ok(Some(item_id));
-    }
-    sqlx::query_scalar(
-        r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
-                                        source_track_artist, status)
-           VALUES (?, 'album', ?, ?, ?, 'pending')
-           RETURNING id"#,
-    )
-    .bind(job_id)
-    .bind(&album.external_id)
-    .bind(&album.title)
-    .bind(&album.artist)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| format!("Failed to insert migration album item: {}", e))
-}
-
-/// Insert one pending artist migration item and return its row id (M02): the
-/// followed-artist counterpart of `insert_migration_item`, carrying
-/// `kind = 'artist'`. The item's ids live in the same track-shaped columns:
-/// `source_track_id` holds the artist's source-service external id, and the
-/// destination id lands in the destination columns once matched. 0017 declares
-/// `source_track_title` and `source_track_artist` NOT NULL, so the artist's
-/// name fills both — it is the item's only human label.
-pub async fn insert_migration_artist_item(
-    db: &sqlx::SqlitePool,
-    job_id: &str,
-    artist: &MigrationSourceArtist,
-) -> Result<Option<i64>, String> {
-    if let Some(item_id) =
-        find_migration_item_id(db, job_id, "artist", &artist.external_id, None).await?
-    {
-        return Ok(Some(item_id));
-    }
-    sqlx::query_scalar(
-        r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
-                                        source_track_artist, status)
-           VALUES (?, 'artist', ?, ?, ?, 'pending')
-           RETURNING id"#,
-    )
-    .bind(job_id)
-    .bind(&artist.external_id)
-    .bind(&artist.name)
-    .bind(&artist.name)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| format!("Failed to insert migration artist item: {}", e))
-}
-
 /// Durable `migration_items.id` values collected during [`preinsert_migration_items`]
 /// in exact input order for each collection phase.
 struct PreinsertedMigrationItemIds {

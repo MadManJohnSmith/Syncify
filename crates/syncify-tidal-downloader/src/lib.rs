@@ -33,16 +33,6 @@ pub use syncify_core_domain::quality::{
 /// Alias for compatibility
 pub type TidalStreamResolution = StreamResolution;
 
-/// A `tokio::process::Command` with the shared console-subsystem policy applied.
-///
-/// No local copy of the Windows flag is needed: `std::process::Command` behind
-/// `as_std_mut()` applies the canonical policy from `syncify-core-domain`.
-pub fn hidden_tokio_command<S: AsRef<std::ffi::OsStr>>(program: S) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(program);
-    syncify_core_domain::process::configure_hidden(cmd.as_std_mut());
-    cmd
-}
-
 /// Tidal Authentication Status Hierarchy
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TidalAuthStatus {
