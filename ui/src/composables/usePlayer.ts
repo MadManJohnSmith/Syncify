@@ -1576,19 +1576,30 @@ async function play(track?: PlayerTrack): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * Encola un track y devuelve la identidad de la entrada: el backend la
- * genera al persistir (#131); si la persistencia falla, la entrada vive solo
- * en memoria con identidad local (degradación, nunca bloquea la cola).
+ * Encola uno o varios tracks en una sola llamada IPC y devuelve la identidad
+ * de cada entrada: el backend las genera al persistir (#131); si la
+ * persistencia falla o devuelve menos identidades que pistas, las faltantes
+ * viven en memoria con identidad local (degradación, nunca bloquea la cola).
  */
-async function enqueueEntry(track: PlayerTrack, atFront: boolean): Promise<PlaybackQueueEntry> {
-    let entryId = uuidV4();
+async function enqueueEntries(tracks: PlayerTrack[], atFront: boolean): Promise<PlaybackQueueEntry[]> {
+    if (tracks.length === 0) return [];
+    let ids: string[] | null = null;
     try {
-        const ids = await playbackQueueEnqueue([track.id], atFront);
-        if (ids.length > 0 && ids[0]) entryId = ids[0];
+        ids = await playbackQueueEnqueue(tracks.map(t => t.id), atFront);
+        const missing = ids.length < tracks.length || tracks.some((_, i) => !ids![i]);
+        if (missing) {
+            console.warn(
+                `[player] enqueue returned ${ids.length} ids for ${tracks.length} tracks; using local ids for remainder`,
+            );
+        }
     } catch (err) {
         console.warn(`[player] enqueue not persisted: ${messageOf(err)}`);
     }
-    return { entryId, trackId: track.id, track };
+    return tracks.map((track, i) => ({
+        entryId: ids && ids[i] ? ids[i] : uuidV4(),
+        trackId: track.id,
+        track,
+    }));
 }
 
 async function playNext(track: PlayerTrack): Promise<QueueOutcome> {
@@ -1596,22 +1607,34 @@ async function playNext(track: PlayerTrack): Promise<QueueOutcome> {
         await playTrack(track);
         return 'started';
     }
-    const entry = await enqueueEntry(track, true);
+    const [entry] = await enqueueEntries([track], true);
     queue.value = [entry, ...queue.value];
     baseOrder = [entry.entryId, ...baseOrder];
     return 'queued';
 }
 
-async function enqueue(track: PlayerTrack): Promise<QueueOutcome> {
+async function enqueueMany(tracks: PlayerTrack[]): Promise<QueueOutcome> {
+    if (tracks.length === 0) return 'queued';
     if (loadedPath === null) {
-        await playTrack(track);
+        await playTrack(tracks[0]);
+        const rest = tracks.slice(1);
+        if (rest.length > 0) {
+            const entries = await enqueueEntries(rest, false);
+            dropAutoplayEntries();
+            queue.value = [...queue.value, ...entries];
+            baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
+        }
         return 'started';
     }
-    const entry = await enqueueEntry(track, false);
+    const entries = await enqueueEntries(tracks, false);
     dropAutoplayEntries();
-    queue.value = [...queue.value, entry];
-    baseOrder = [...baseOrder, entry.entryId];
+    queue.value = [...queue.value, ...entries];
+    baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
     return 'queued';
+}
+
+async function enqueue(track: PlayerTrack): Promise<QueueOutcome> {
+    return enqueueMany([track]);
 }
 
 /**
@@ -1907,8 +1930,37 @@ async function previous(): Promise<void> {
     if (loadedPath !== null) seek(0);
 }
 
+async function retryCurrent(): Promise<void> {
+    const entry = currentEntry.value;
+    if (!entry) return;
+    const transition = beginTransition();
+    bindEngineEvents();
+    error.value = null;
+    streamError.value = null;
+    const proj = await ensureProjection(entry);
+    if (transition.aborted) return;
+    if (proj === 'dead' || proj === 'error') {
+        error.value = `Could not validate track ${entry.trackId}`;
+        return;
+    }
+    const resolvedEntry = currentEntry.value?.entryId === entry.entryId
+        ? { ...entry, track: proj }
+        : entry;
+    if (currentEntry.value?.entryId === entry.entryId) {
+        currentEntry.value = resolvedEntry;
+    }
+    await resolveAndPlay(resolvedEntry, transition);
+}
+
 function toggle(): void {
-    if (loadedPath === null) return;
+    if (loadedPath === null) {
+        if (currentEntry.value) void retryCurrent();
+        return;
+    }
+    if ((error.value || streamError.value) && currentEntry.value) {
+        void retryCurrent();
+        return;
+    }
     if (engineState === 'playing') {
         pausePlayback();
         return;
@@ -2170,11 +2222,11 @@ export function usePlayer() {
         // New state (phase 1)
         queue, history, shuffle, repeat, volume, muted,
         // Previous actions
-        play, playNext, toggle, stop, seek, setRate,
+        play, playNext, toggle, retryCurrent, stop, seek, setRate,
         // Proveedor P10b (#409): entradas efímeras sin materializar biblioteca.
         playProviderItem, enqueueProvider,
         // New actions (phase 1)
-        enqueue, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry, playEntryNow,
+        enqueue, enqueueMany, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry, playEntryNow,
         next, previous, setVolume, setMuted, toggleShuffle, cycleRepeat,
         autoplay, setAutoplay, startRadio,
         restoreFromPersistence,

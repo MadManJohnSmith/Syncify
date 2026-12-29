@@ -17,6 +17,10 @@ import { ICONS, type IconName } from '@/design/icons'
 import { MODAL_DEFAULTS, type ModalPlacement, type ModalSize } from '@/design/system'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useEscapeLayer } from '@/composables/useEscapeLayer'
+import { provideHeadingLevel } from '@/composables/useHeadingLevel'
+
+// Modal titles render as `<h2>`, so SectionHeading inside modal bodies starts at `<h3>`.
+provideHeadingLevel(2)
 
 // Attributes such as data-testid land on the backdrop, the element the old
 // hand-made modals carried them on.
@@ -194,7 +198,7 @@ useEscapeLayer(() => open.value, () => {
   background: var(--surface-1);
   color: var(--text-1);
   box-shadow: var(--shadow-pop);
-  outline: none;
+  outline: 2px solid transparent;
 }
 .modal-card.is-sm { max-width: var(--modal-w-sm); }
 .modal-card.is-md { max-width: var(--modal-w-md); }

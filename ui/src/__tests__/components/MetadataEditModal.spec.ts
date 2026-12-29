@@ -157,4 +157,57 @@ describe('MetadataEditModal dirty-state guard', () => {
     expect(document.body.querySelector('[data-testid="metadata-modal-unsaved-indicator"]')).toBeNull()
     wrapper.unmount()
   })
+
+  it('links required title and artist inputs to ErrorMessage via aria-invalid and aria-describedby', async () => {
+    const wrapper = mount(MetadataEditModal, {
+      props: { modelValue: true, track: baseTrack },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    const inputs = document.body.querySelectorAll('#metadata-edit-form input[type="text"]')
+    const titleInput = inputs[0] as HTMLInputElement
+    const artistInput = inputs[1] as HTMLInputElement
+    expect(titleInput.getAttribute('aria-required')).toBe('true')
+    expect(artistInput.getAttribute('aria-required')).toBe('true')
+    expect(titleInput.getAttribute('aria-invalid')).toBeNull()
+    expect(artistInput.getAttribute('aria-invalid')).toBeNull()
+
+    // Blank title triggers inline validation error linked to the title input
+    titleInput.value = '   '
+    titleInput.dispatchEvent(new Event('input'))
+    await flushPromises()
+
+    const form = document.body.querySelector('#metadata-edit-form') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    const errorId = titleInput.getAttribute('aria-describedby')
+    expect(titleInput.getAttribute('aria-invalid')).toBe('true')
+    expect(errorId).toBeTruthy()
+    const alertEl = document.getElementById(errorId!)
+    expect(alertEl).not.toBeNull()
+    expect(alertEl?.getAttribute('role')).toBe('alert')
+    expect(artistInput.getAttribute('aria-invalid')).toBeNull()
+
+    // Restore valid title and simulate backend save error -> links both required inputs
+    mockInvoke((cmd) => {
+      if (cmd === 'ediciones_de_pista') return []
+      if (cmd === 'update_track_metadata') throw new Error('Database busy')
+      return null
+    })
+    titleInput.value = 'Valid Title'
+    titleInput.dispatchEvent(new Event('input'))
+    await flushPromises()
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    expect(titleInput.getAttribute('aria-invalid')).toBe('true')
+    expect(artistInput.getAttribute('aria-invalid')).toBe('true')
+    expect(titleInput.getAttribute('aria-describedby')).toBe(errorId)
+    expect(artistInput.getAttribute('aria-describedby')).toBe(errorId)
+
+    wrapper.unmount()
+  })
 })

@@ -401,7 +401,7 @@ describe('DataTable primitive and migrated views — WCAG 2.2 SC 1.3.1 & axe-cor
 
     assertTableSemantics(table, {
       captionPattern: /Database and file tag comparison/i,
-      colHeaders: ['Field', 'Database (editable)', 'File Tags (FLAC)'],
+      colHeaders: ['Field', 'Database (editable)', 'File Tags (FLAC)', 'Differs'],
       expectedRowCount: table.querySelectorAll('tbody tr').length,
       stickyHeader: true,
     })

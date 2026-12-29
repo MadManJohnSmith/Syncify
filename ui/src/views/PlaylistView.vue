@@ -369,7 +369,7 @@
                 v-model="editingName"
                 aria-label="Playlist name"
                 data-testid="playlist-name-input"
-                class="text-xl font-bold bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
+                class="text-xl font-bold bg-transparent text-ink border border-line-control focus-visible:focus-ring rounded px-1 min-w-0 flex-1"
                 @blur="saveName"
                 @keyup.enter="saveName"
                 @keyup.escape="cancelEditName"
@@ -448,7 +448,7 @@
               v-model="editingDescription"
               aria-label="Playlist description"
               rows="2"
-              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
+              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus-visible:focus-ring rounded px-1 resize-none"
               @blur="saveDescription"
               @keyup.escape="cancelEditDescription"
             ></textarea>
@@ -782,6 +782,8 @@
                 class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors shrink-0"
                 :class="activeTrackSort?.by === 'title' ? 'text-ink' : ''"
                 :disabled="isSortingPlaylist"
+                :aria-pressed="activeTrackSort?.by === 'title'"
+                :aria-label="trackSortAriaLabel('title', 'Title')"
                 data-testid="playlist-sort-title"
                 @click="sortSelectedPlaylistTracks('title')"
               >
@@ -798,6 +800,8 @@
                 class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors truncate"
                 :class="activeTrackSort?.by === 'artist' ? 'text-ink' : 'text-ink-3'"
                 :disabled="isSortingPlaylist"
+                :aria-pressed="activeTrackSort?.by === 'artist'"
+                :aria-label="trackSortAriaLabel('artist', 'Artist')"
                 data-testid="playlist-sort-artist"
                 @click="sortSelectedPlaylistTracks('artist')"
               >
@@ -818,6 +822,8 @@
               class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'album' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'album'"
+              :aria-label="trackSortAriaLabel('album', 'Album')"
               data-testid="playlist-sort-album"
               @click="sortSelectedPlaylistTracks('album')"
             >
@@ -837,6 +843,8 @@
               class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'added_at' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'added_at'"
+              :aria-label="trackSortAriaLabel('added_at', 'Added')"
               data-testid="playlist-sort-added"
               @click="sortSelectedPlaylistTracks('added_at')"
             >
@@ -858,6 +866,8 @@
               class="inline-flex items-center justify-end gap-1 uppercase tracking-wider hover:text-ink transition-colors ml-auto"
               :class="activeTrackSort?.by === 'duration' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'duration'"
+              :aria-label="trackSortAriaLabel('duration', 'Duration')"
               data-testid="playlist-sort-duration"
               @click="sortSelectedPlaylistTracks('duration')"
             >
@@ -932,7 +942,7 @@
                   :data-track-id="track.id"
                   :data-row-key="track.rowKey"
                   :style="{ height: playlistRowHeight + 'px' }"
-                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                   :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60', { 'is-now-playing': player.current?.value?.id === track.id }]"
                   :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   :aria-keyshortcuts="canMutateSelectedPlaylist ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
@@ -1290,12 +1300,13 @@
       :persistent="isMergingPlaylists"
     >
       <div class="space-y-4" data-testid="merge-playlists-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Merge mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'append' ? 'btn--primary' : 'btn--secondary'"
             :disabled="!canAppendToMergeAnchor"
+            :aria-pressed="mergeMode === 'append'"
             data-testid="merge-mode-append"
             @click="setMergeMode('append')"
           >
@@ -1305,6 +1316,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'join' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="mergeMode === 'join'"
             data-testid="merge-mode-join"
             @click="setMergeMode('join')"
           >
@@ -1324,10 +1336,10 @@
           >
         </div>
 
-        <div>
-          <label class="form-label">
+        <fieldset class="border-0 p-0 m-0 min-w-0">
+          <legend class="form-label p-0">
             {{ mergeMode === 'append' ? 'Select playlists to append' : 'Select playlists to join (at least 2)' }}
-          </label>
+          </legend>
           <div class="max-h-56 overflow-y-auto custom-scrollbar border border-line rounded-lg divide-y divide-line">
             <label
               v-for="pl in mergeCandidatePlaylists"
@@ -1348,7 +1360,7 @@
               No other playlists available.
             </div>
           </div>
-        </div>
+        </fieldset>
 
         <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
           <input
@@ -1383,11 +1395,12 @@
       :persistent="isSplittingPlaylist"
     >
       <div class="space-y-4" data-testid="split-playlist-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Split mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_part_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_part_count'"
             data-testid="split-mode-parts"
             @click="splitMode = 'by_part_count'"
           >
@@ -1397,6 +1410,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_track_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_track_count'"
             data-testid="split-mode-tracks"
             @click="splitMode = 'by_track_count'"
           >
@@ -1414,10 +1428,23 @@
             type="number"
             :min="splitMode === 'by_part_count' ? 2 : 1"
             :max="Math.max(2, splitTargetTrackCount)"
-            class="form-field"
+            aria-required="true"
+            :aria-invalid="splitValueField.ariaInvalid.value"
+            :aria-describedby="splitValueField.describedBy.value"
+            :class="['form-field', { 'border-error': splitValueField.isInvalid.value }]"
             data-testid="split-value"
           >
-          <p class="form-hint">{{ splitPreviewText }}</p>
+          <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="split-value-error-live">
+            <p
+              v-if="!canSubmitSplit"
+              :id="splitValueField.errorId.value"
+              class="form-hint text-error"
+              data-testid="split-value-error"
+            >
+              {{ splitPreviewText }}
+            </p>
+          </div>
+          <p v-if="canSubmitSplit" id="split-value-hint" class="form-hint">{{ splitPreviewText }}</p>
         </div>
 
         <div>
@@ -1499,7 +1526,9 @@
 </template>
 
 <script setup lang="ts">
+import { getFavoriteQueueTracks } from '@/api/favorites'
 import { formatActionError } from '@/composables/useActionError'
+import { useFieldError } from '@/composables/useFieldError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -1602,7 +1631,7 @@ import {
 } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
     emptySmartPlaylistRules,
@@ -2147,7 +2176,7 @@ async function loadPlaylistTracks() {
 
 async function loadMorePlaylistTracks() {
   const playlist = selectedPlaylist.value
-  if (!playlist || isLoading.value || isLoadingMore.value || tracksError.value || !hasMoreTracks.value) return
+  if (!playlist || isLoading.value || isLoadingMore.value || isReorderingTracks.value || tracksError.value || !hasMoreTracks.value) return
 
   const seq = playlistLoadSeq
   isLoadingMore.value = true
@@ -2452,9 +2481,7 @@ async function queueSelectedTracks() {
   const rows = selectedRowObjects()
   if (rows.length === 0) return
   try {
-    for (const row of rows) {
-      await player.enqueue?.(toPlayerTrack(row))
-    }
+    await player.enqueueMany?.(rows.map(toPlayerTrack))
     toast.success('Added to play queue', `${rows.length} track${rows.length === 1 ? '' : 's'}`)
   } catch (err) {
     toast.error('Could not queue selected tracks', String(err))
@@ -3225,7 +3252,7 @@ const playlistTrackMenu = computed<MenuItem[]>(() => {
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playFromTrack(row),
+    playNow: () => playTrackNow(row),
     playFromHere: () => playFromTrack(row),
     // P-07: la descarga de la fila usa downloadTrack (elige Tidal si es la
     // única fuente), que antes no se llamaba desde ningún sitio.
@@ -3291,8 +3318,14 @@ async function selectedPlaylistRows(): Promise<any[]> {
   if (!hasMoreTracks.value) return playlistTracks.value
   const playlistId = selectedPlaylist.value?.id
   if (typeof playlistId !== 'number') return playlistTracks.value
-  const tracks = await fetchAllPlaylistTracks(playlistId)
-  return tracks.map((track, index) => mapToTrack(track, index))
+  const tracks = playlistId === FAVORITES_PLAYLIST_ID
+    ? await getFavoriteQueueTracks()
+    : await libraryApi.getPlaylistQueueTracks(playlistId)
+  return tracks.map((track, index) => ({
+    ...track,
+    position: index,
+    rowKey: `${track.id}:p${index}`,
+  }))
 }
 
 async function runWithAllPlaylistTracks(
@@ -3420,26 +3453,9 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
   }
 }
 
-/** Fetches every page in playlist order, preserving repeated occurrences. */
-async function fetchAllPlaylistTracks(playlistId: number): Promise<LibraryTrack[]> {
-  const all: LibraryTrack[] = []
-  let offset = 0
-  while (true) {
-    const page = await fetchPlaylistPage(playlistId, offset, PLAYLIST_PAGE_SIZE)
-    if (page.tracks.length === 0) {
-      if (page.has_more) throw new Error('Playlist returned an empty page before the end')
-      break
-    }
-    all.push(...page.tracks)
-    if (!page.has_more) break
-    offset += page.tracks.length
-  }
-  return all
-}
-
 /**
- * Mode B "Download missing tracks": locally filters tracks without a current
- * download and queues them through enqueueDownloads,
+ * Mode B "Download missing tracks": resolves missing track IDs in a single
+ * backend query and queues them through enqueueDownloads,
  * with the same priority/quality as manual queueing from Library.
  * The displayed counters come straight from the engine.
  */
@@ -3448,11 +3464,7 @@ async function downloadMissingTracks() {
   if (playlistId === null) return
   isQueueingMissing.value = true
   try {
-    const tracks = await fetchAllPlaylistTracks(playlistId)
-    const missingIds = tracks
-      .filter(t => t.download_status !== 'downloaded')
-      .map(t => t.id)
-      .filter(id => Number.isFinite(id))
+    const missingIds = await libraryApi.getPlaylistMissingDownloadTrackIds(playlistId)
 
     if (missingIds.length === 0) {
       // #874: no job will close for this playlist, so the .m3u8 is written
@@ -3769,14 +3781,24 @@ const canSubmitSplit = computed(() => {
   return val >= 1 && val < total
 })
 
+const splitValueField = useFieldError({
+  fieldId: 'split-value',
+  error: () => !canSubmitSplit.value,
+  describedBy: () => (canSubmitSplit.value ? 'split-value-hint' : undefined),
+})
+
 const splitPreviewText = computed(() => {
   const total = splitTargetTrackCount.value
   const val = Number(splitValue.value)
   if (total < 2) return 'This playlist needs at least 2 tracks to split.'
-  if (!Number.isInteger(val) || val < 1) return 'Enter a valid positive number.'
+  if (!Number.isInteger(val) || val < 1) {
+    return splitMode.value === 'by_part_count'
+      ? `Enter a whole number between 2 and ${total}.`
+      : `Enter a whole number between 1 and ${total - 1}.`
+  }
   if (splitMode.value === 'by_part_count') {
-    if (val < 2) return 'Choose at least 2 parts.'
-    if (val > total) return `Part count cannot exceed ${total} tracks.`
+    if (val < 2) return `Choose at least 2 parts (between 2 and ${total}).`
+    if (val > total) return `Part count cannot exceed ${total} tracks. Enter a number up to ${total}.`
     const perPart = Math.ceil(total / val)
     return `Creates ${val} playlists of up to ${perPart} tracks each.`
   }
@@ -3838,6 +3860,14 @@ async function cloneTargetPlaylist(playlist: Playlist | null) {
   }
 }
 
+function trackSortAriaLabel(by: Exclude<PlaylistTrackSortBy, 'shuffle'>, label: string): string {
+  if (activeTrackSort.value?.by !== by) {
+    return `Sort by ${label}`
+  }
+  const direction = activeTrackSort.value.direction === 'asc' ? 'ascending' : 'descending'
+  return `Sort by ${label}, ${direction}`
+}
+
 async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
   const playlist = selectedPlaylist.value
   if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
@@ -3852,8 +3882,10 @@ async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
       }
     }
     await playlistsApi.sortPlaylistTracks(playlist.id, sortBy, direction)
-    activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
     await selectPlaylist(playlist)
+    if (selectedPlaylist.value?.id === playlist.id) {
+      activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
+    }
     toast.success(sortBy === 'shuffle' ? 'Playlist tracks shuffled' : 'Playlist tracks sorted')
   } catch (error) {
     toast.error('Failed to sort playlist tracks', String(error))
@@ -4038,29 +4070,19 @@ async function reorderPlaylistTrack(
   focusMode?: 'row' | ReorderDirection,
 ) {
   if (!canMutateSelectedPlaylist.value || isReorderingTracks.value) return
+  // The last loaded row can move into a page that is not loaded yet.
+  if (newIndex === playlistTracks.value.length && hasMoreTracks.value) await loadMorePlaylistTracks()
+  if (isLoadingMore.value || isReorderingTracks.value) return
   if (oldIndex < 0 || oldIndex >= playlistTracks.value.length) return
-  // #367: el backend exige el orden completo (una entrada por ocurrencia);
-  // con páginas pendientes el payload sería parcial y se rechazaría. Mejor
-  // avisar que mandar un reorden que no representa la playlist entera.
-  // P-12: con páginas pendientes se cargan antes; el reorden las necesita todas.
-  if (hasMoreTracks.value || playlistTracks.value.length < playlistTotal.value) {
-    const seqBefore = playlistLoadSeq
-    while (hasMoreTracks.value && !tracksLoadMoreError.value && seqBefore === playlistLoadSeq) {
-      if (isLoadingMore.value) break
-      await loadMorePlaylistTracks()
-    }
-    if (seqBefore !== playlistLoadSeq) return
-    if (playlistTracks.value.length < playlistTotal.value) {
-      toast.error('Load the full playlist before reordering')
-      return
-    }
-  }
   if (newIndex < 0 || newIndex >= playlistTracks.value.length || oldIndex === newIndex) return
   if (!(await ensureConflictModeBeforeEdit())) return
 
   const previous = [...playlistTracks.value]
   const movedTrack = previous[oldIndex]
   if (!movedTrack) return
+  const fromPosition = typeof movedTrack.position === 'number' ? movedTrack.position : oldIndex
+  const targetTrack = previous[newIndex]
+  const toPosition = typeof targetTrack?.position === 'number' ? targetTrack.position : newIndex
   const tracks = moveItemInList(previous, oldIndex, newIndex)
   playlistTracks.value = tracks
   const seq = playlistLoadSeq
@@ -4069,13 +4091,7 @@ async function reorderPlaylistTrack(
 
   isReorderingTracks.value = true
   try {
-    // PL02 (#155): el payload es el orden completo y cada entrada mueve UNA
-    // ocurrencia; con repeticiones, el trackId se repite y el backend consume
-    // las ocurrencias en el orden del payload.
-    await playlistsApi.reorderPlaylistTracks(
-      playlistId,
-      tracks.map((item, index) => ({ trackId: item.id, newPosition: index })),
-    )
+    await playlistsApi.movePlaylistTrack(playlistId, fromPosition, toPosition)
     // P-11: el backend deja las posiciones en 0..n-1 en este orden; sin esto,
     // el siguiente Remove buscaba la posición vieja y fallaba (o quitaba otra
     // repetición). Si mientras tanto se abrió otra playlist, no se pisan sus filas.
@@ -4086,7 +4102,8 @@ async function reorderPlaylistTrack(
       rowKey: `${item.id}:p${index}`,
     }))
     updateLoadedPlaylistMosaic()
-    announcePlaylistTrackMove(movedTrack.title, newIndex, playlistTracks.value.length)
+    const totalCount = Math.max(playlistTotal.value, playlistTracks.value.length)
+    announcePlaylistTrackMove(movedTrack.title, newIndex, totalCount)
     isReorderingTracks.value = false
     if (focusMode) {
       const movedRowKey = `${movedTrack.id}:p${newIndex}`

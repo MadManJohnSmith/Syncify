@@ -41,7 +41,7 @@ export function defaultInvokeHandler(command: string, _args?: Record<string, unk
 
 // Default mock implementations
 let invokeHandler: MockInvokeHandler = defaultInvokeHandler;
-let listeners: Map<string, Set<(event: { payload: unknown }) => void>> = new Map();
+const listeners: Map<string, Set<(event: { payload: unknown }) => void>> = new Map();
 
 /**
  * Configure mock return values for invoke calls

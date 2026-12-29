@@ -564,7 +564,7 @@
                   type="text"
                   aria-label="Streaming track URL"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
-                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
+                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus-visible:focus-ring text-sm"
                   :disabled="importUrlLoading"
                   @keyup.enter="handleImportUrl"
                 >
@@ -818,7 +818,7 @@
               <!-- General Tab (C-09 / Q-01: Manage accounts & add accounts directly from service tab) -->
               <div v-if="activeSettingsTab === 'general'" v-bind="modalSettingsTabs.getPanelAttrs('general')" class="space-y-6">
                 <div>
-                  <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
+                  <SectionHeading class="text-sm font-semibold text-ink mb-3">Account</SectionHeading>
                   <div class="p-4 bg-elevated/60 rounded-lg space-y-3 min-w-0 overflow-x-hidden">
                     <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <span class="text-sm text-ink-2">Connected as:</span>
@@ -844,7 +844,7 @@
                             type="text"
                             aria-label="Account name"
                             maxlength="128"
-                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus:outline-none focus:border-accent"
+                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus-visible:focus-ring focus:border-accent"
                             placeholder="Account name"
                             :data-testid="`account-rename-input-${acct.id}`"
                             @keyup.enter="saveAccountRename(acct.id)"
@@ -1163,7 +1163,7 @@
                   >Retry</button>
                 </div>
                 <div v-else class="space-y-4">
-                  <h4 class="text-sm font-semibold text-ink">What will be imported:</h4>
+                  <SectionHeading class="text-sm font-semibold text-ink">What will be imported:</SectionHeading>
                   <p class="text-xs text-ink-2">An account's Sync profile can override favorites, playlists, albums and artists.</p>
                   <div class="space-y-2.5">
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1612,6 +1612,7 @@ import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -1640,9 +1641,10 @@ import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { useGlobalTasks, formatServiceName } from '@/composables/useGlobalTasks'
+import { useGlobalTasks } from '@/composables/useGlobalTasks'
+import { formatServiceName, getServiceMaterialIcon } from '@/utils/serviceMetadata'
 import { useSyncSettings } from '@/composables/useSyncSettings'
-import { useAccountsStatus, SERVICE_ICON_SYMBOLS, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
+import { useAccountsStatus, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
@@ -2339,11 +2341,6 @@ function formatAccountUser(service?: any): string {
  * for the template.
  */
 
-/** Canonical icon (Material Symbols) for a service by its display name. */
-function getServiceIconForName(serviceName: string): string {
-  return SERVICE_ICON_SYMBOLS[String(serviceName || '').toLowerCase()] || 'cloud'
-}
-
 /**
  * Reautentica UNA cuenta (87b, #449; S-29): todo «Reconnect» de una cuenta.
  *
@@ -2952,7 +2949,7 @@ async function handleImportUrl() {
       id: Date.now(),
       at: Date.now(),
       service: serviceName,
-      serviceIcon: getServiceIconForName(serviceName),
+      serviceIcon: getServiceMaterialIcon(serviceName, 'cloud'),
       action: 'Imported from URL',
       result: `Added ${contentType} (${result.id}) to download queue`,
       success: true,

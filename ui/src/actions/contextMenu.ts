@@ -70,6 +70,8 @@ export interface TrackMenuHandlers {
     reDownload?: () => unknown
     deleteAudio?: () => unknown
     removeFromLibrary?: () => unknown
+    /** Mostrar atajos de teclado (`Space`, `N`, `D`, `F`) solo en vistas que los vinculan. */
+    showShortcuts?: boolean
     /** Acciones propias de la superficie (la cola), al principio del menú. */
     leading?: MenuItem[]
     /** Acciones propias de la superficie, al final del menú. */
@@ -121,16 +123,16 @@ export function trackMenu(track: TrackMenuSubject, h: TrackMenuHandlers): MenuIt
     ])
     const items = compact([
         ...(h.leading ?? []),
-        item('play-now', 'Play now', h.playNow, { icon: 'play_arrow', shortcut: 'Space', separatorBefore: !!h.leading?.length }),
+        item('play-now', 'Play now', h.playNow, { icon: 'play_arrow', ...(h.showShortcuts ? { shortcut: 'Space' } : {}), separatorBefore: !!h.leading?.length }),
         item('play-from-here', 'Play from here', h.playFromHere, { icon: 'playlist_play' }),
-        item('play-next', 'Play next', h.playNext, { icon: 'queue_play_next', shortcut: 'N' }),
+        item('play-next', 'Play next', h.playNext, { icon: 'queue_play_next', ...(h.showShortcuts ? { shortcut: 'N' } : {}) }),
         item('add-to-queue', 'Add to play queue', h.addToPlayQueue, { icon: 'queue' }),
         item('start-radio', 'Start radio', h.startRadio, { icon: 'radio' }),
         downloadChildren.length > 0 && {
             id: 'download',
             label: 'Download',
             icon: 'download',
-            shortcut: 'D',
+            ...(h.showShortcuts ? { shortcut: 'D' } : {}),
             separatorBefore: true,
             run: h.download,
             children: downloadChildren.length > 1 ? downloadChildren : undefined,
@@ -139,7 +141,7 @@ export function trackMenu(track: TrackMenuSubject, h: TrackMenuHandlers): MenuIt
         item('favorite', favorite ? 'Remove from favorites' : 'Add to favorites', h.toggleFavorite, {
             icon: favorite ? 'favorite' : 'favorite_border',
             iconFilled: favorite,
-            shortcut: 'F',
+            ...(h.showShortcuts ? { shortcut: 'F' } : {}),
         }),
         item('go-to-album', 'Go to album', h.goToAlbum, { icon: 'album', separatorBefore: true }),
         item('go-to-artist', 'Go to artist', h.goToArtist, { icon: 'person' }),

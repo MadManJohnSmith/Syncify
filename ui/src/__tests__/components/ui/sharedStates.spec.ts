@@ -58,6 +58,16 @@ describe('ErrorMessage', () => {
     await wrapper.find('.error-button').trigger('click')
     expect(wrapper.emitted('retry')).toHaveLength(1)
   })
+
+  it('renders an optional id on the alert container while preserving role="alert"', () => {
+    const wrapper = mount(ErrorMessage, {
+      props: { id: 'form-inline-error', title: 'Track title is required', variant: 'inline' },
+    })
+    const alert = wrapper.find('#form-inline-error')
+    expect(alert.exists()).toBe(true)
+    expect(alert.attributes('role')).toBe('alert')
+    expect(alert.text()).toContain('Track title is required')
+  })
 })
 
 describe('SkeletonRows', () => {

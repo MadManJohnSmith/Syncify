@@ -206,7 +206,7 @@
                 v-for="artist in items(provider.artists)"
                 :key="artist.id"
                 type="button"
-                class="flex items-center gap-2 rounded-full border border-line bg-base pl-1 pr-3 py-1 hover:border-line-hover transition-colors target-min"
+                class="flex items-center gap-2 rounded-full border border-line-control bg-base pl-1 pr-3 py-1 hover:border-line-hover transition-colors target-min"
                 data-testid="catalog-artist"
                 @click="emit('openArtist', artist, provider)"
               >
@@ -233,7 +233,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 /**
  * P10b (#409): resultados de la pestaña de proveedores.
  *

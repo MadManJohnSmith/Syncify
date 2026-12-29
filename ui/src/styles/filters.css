@@ -102,7 +102,8 @@
   .filter-pill:focus-visible,
   .filter-chip:focus-visible,
   .filter-field:focus-visible {
-    outline: none;
+    outline: var(--focus-outline);
+    outline-offset: var(--focus-outline-offset);
     box-shadow: var(--focus-ring);
   }
   .filter-pill__count { font-variant-numeric: tabular-nums; }
@@ -163,7 +164,7 @@
     color: var(--text-2);
   }
   .filter-search__clear:hover { color: var(--text-1); }
-  .filter-search__clear:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .filter-search__clear:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); box-shadow: var(--focus-ring); }
 }
 
 /* ==========================================================================
@@ -219,6 +220,6 @@
     border-radius: 9999px;
     background: var(--accent);
   }
-  .view-tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .view-tab:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); box-shadow: var(--focus-ring); }
   .view-tab__count { font-variant-numeric: tabular-nums; color: var(--text-2); }
 }

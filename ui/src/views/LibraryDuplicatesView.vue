@@ -48,6 +48,7 @@ import type {
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -656,7 +657,7 @@ onUnmounted(() => {
                se despliega por separado para ver sus pistas. -->
           <button
             type="button"
-            class="flex items-center gap-2 text-left target-min rounded focus-visible:ring-2 focus-visible:ring-accent outline-none"
+            class="flex items-center gap-2 text-left target-min rounded focus-visible:focus-ring"
             data-testid="duplicate-group-toggle"
             :aria-expanded="isExpanded(cluster.clusterId)"
             :aria-controls="`duplicate-group-body-${cluster.clusterId}`"
@@ -692,7 +693,7 @@ onUnmounted(() => {
           </ul>
         </div>
 
-        <div class="overflow-x-auto">
+        <ScrollRegion label="Duplicate tracks comparison table" class="overflow-x-auto">
           <DataTable
             class="text-sm"
             :caption="`Duplicate tracks in cluster ${cluster.clusterId}`"
@@ -737,7 +738,7 @@ onUnmounted(() => {
               {{ downloadLabel(track.downloadStatus) }}
             </template>
           </DataTable>
-        </div>
+        </ScrollRegion>
 
         <div class="px-5 py-4 border-t border-line space-y-3">
           <div class="flex flex-wrap items-center gap-2">

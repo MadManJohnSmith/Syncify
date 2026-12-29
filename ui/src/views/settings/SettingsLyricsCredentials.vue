@@ -45,11 +45,17 @@
           v-model="drafts[source.providerId]"
           type="password"
           :aria-label="`${source.label} credential`"
+          :aria-required="source.requiresCredential || undefined"
+          :aria-invalid="Boolean(errors[source.providerId]) || undefined"
+          :aria-describedby="errors[source.providerId] ? `credential-error-${source.providerId}` : undefined"
           autocomplete="off"
           spellcheck="false"
           :placeholder="source.requiresCredential ? 'Paste credential' : 'Paste optional token'"
           :data-testid="`credential-input-${source.providerId}`"
-          class="flex-1 min-h-8 px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm placeholder:text-ink-3"
+          :class="[
+            'flex-1 min-h-8 px-3 py-2 bg-shell border rounded-lg text-ink text-sm placeholder:text-ink-3',
+            errors[source.providerId] ? 'border-error' : 'border-line',
+          ]"
           @change="save(source.providerId)"
         />
         <button
@@ -72,23 +78,30 @@
         </button>
       </div>
 
-      <p
-        v-if="errors[source.providerId]"
-        class="text-sm text-error"
-        role="alert"
-        :data-testid="`credential-error-${source.providerId}`"
-      >
-        {{ errors[source.providerId] }}
-      </p>
+      <div aria-live="assertive" aria-atomic="true">
+        <p
+          v-if="errors[source.providerId]"
+          :id="`credential-error-${source.providerId}`"
+          class="text-sm text-error"
+          role="alert"
+          :data-testid="`credential-error-${source.providerId}`"
+        >
+          {{ errors[source.providerId] }}
+        </p>
+      </div>
 
-      <p
-        v-if="probes[source.providerId]"
-        class="text-sm"
-        :class="probeClass(probes[source.providerId]!.status)"
-        :data-testid="`probe-status-${source.providerId}`"
-      >
-        {{ probeLabel(probes[source.providerId]!) }}
-      </p>
+      <div aria-live="polite" aria-atomic="true">
+        <p
+          v-if="probes[source.providerId]"
+          class="text-sm"
+          :class="probeClass(probes[source.providerId]!.status)"
+          role="status"
+          aria-live="polite"
+          :data-testid="`probe-status-${source.providerId}`"
+        >
+          {{ probeLabel(probes[source.providerId]!) }}
+        </p>
+      </div>
     </div>
   </section>
 </template>
@@ -183,7 +196,7 @@ async function persist(providerId: string) {
     return
   }
   if (/\s/.test(credential)) {
-    errors.value[providerId] = 'A credential cannot contain spaces or line breaks.'
+    errors.value[providerId] = 'A credential cannot contain spaces or line breaks. Paste the token without whitespace.'
     reportSaveError(errors.value[providerId]!)
     return
   }

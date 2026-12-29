@@ -223,9 +223,9 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       svcSource === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -271,10 +271,10 @@
                     :disabled="!isConnected(service.id) || (service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       svcDestination === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -544,9 +544,9 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       sourceService === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -587,8 +587,8 @@
                     :aria-pressed="selectedContent.includes(content.id)"
                     :class="[
                       'content-card relative fluid-panel-pad rounded-xl border-2 transition-all text-left',
-                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line' :
-                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent/50'
+                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line-control' :
+                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line-control hover:border-accent/50'
                     ]"
                   >
                     <div class="flex items-start gap-4">
@@ -628,10 +628,10 @@
                     :disabled="!isConnected(service.id) || (service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       destinationServices.includes(service.id) ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -950,7 +950,7 @@
 
       <!-- Info Panel (Collapsible) -->
       <div class="w-full min-w-0 mt-8">
-        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-surface border border-line rounded-xl hover:bg-elevated transition-colors">
+        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-surface border border-line-control rounded-xl hover:bg-elevated transition-colors">
           <div class="flex items-center gap-3">
             <span class="material-symbols-outlined text-accent">help_outline</span>
             <span class="font-medium text-ink">How migration works</span>
@@ -1009,9 +1009,9 @@
             <template #cell-date="{ row: mig }">{{ mig.date }}</template>
             <template #cell-migration="{ row: mig }">
               <div class="flex items-center gap-2">
-                <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceIcon(mig.source)" />
+                <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceMaterialIcon(mig.source, 'music_note')" />
                 <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-                <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceIcon(mig.dest)" />
+                <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceMaterialIcon(mig.dest, 'music_note')" />
                 <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
               </div>
             </template>
@@ -1117,9 +1117,9 @@
             </div>
 
             <div class="flex items-center gap-2 mb-3 rounded-lg bg-lowest border border-line px-3 py-2">
-              <ServiceLogo :service="template.source_service" size="md" :fallback-icon="getServiceIcon(template.source_service)" />
+              <ServiceLogo :service="template.source_service" size="md" :fallback-icon="getServiceMaterialIcon(template.source_service, 'music_note')" />
               <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-              <ServiceLogo :service="template.destination_service" size="md" :fallback-icon="getServiceIcon(template.destination_service)" />
+              <ServiceLogo :service="template.destination_service" size="md" :fallback-icon="getServiceMaterialIcon(template.destination_service, 'music_note')" />
               <span class="text-xs text-ink-2 ml-1 truncate">{{ template.description || 'Migration preset' }}</span>
             </div>
 
@@ -1142,9 +1142,9 @@
     >
       <template #icon>
         <span class="flex shrink-0 items-center gap-1 text-accent" aria-hidden="true">
-          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.source" size="lg" :fallback-icon="getServiceIcon(selectedMigration.source)" />
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.source" size="lg" :fallback-icon="getServiceMaterialIcon(selectedMigration.source, 'music_note')" />
           <AppIcon :name="ICONS.nav.next" size="sm" class="text-ink-3" />
-          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.dest" size="lg" :fallback-icon="getServiceIcon(selectedMigration.dest)" />
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.dest" size="lg" :fallback-icon="getServiceMaterialIcon(selectedMigration.dest, 'music_note')" />
         </span>
       </template>
       <div>
@@ -1201,7 +1201,7 @@
 
         <!-- Skipped Tracks (real items of the job) -->
         <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracksCount > 0">
-          <button @click="toggleSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
+          <button @click="toggleSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line-control bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
             <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracksCount }})</span>
             <span :class="['material-symbols-outlined text-ink-3 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
@@ -1256,7 +1256,7 @@
         <div v-if="migrationJournal.length > 0" class="mt-4" data-testid="migration-journal">
           <div class="flex items-start justify-between gap-3 mb-2">
             <div>
-              <h4 class="font-medium text-ink">Created on the destination</h4>
+              <SectionHeading class="font-medium text-ink">Created on the destination</SectionHeading>
               <p class="text-xs text-ink-2 mt-1">What this job wrote, with its destination account. Undo only removes objects this job created; anything that already existed stays.</p>
               <p v-if="journalLoading" class="text-xs text-ink-2 mt-1">Loading journal…</p>
             </div>
@@ -1484,8 +1484,13 @@
 
 <script setup lang="ts">
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
-import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
+import {
+  getServiceBgClass,
+  getServiceMaterialIcon,
+  getServiceMetadata,
+} from '@/utils/serviceMetadata'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
@@ -1774,11 +1779,6 @@ async function loadOlderMigrations(): Promise<void> {
 // Computed: Templates from backend (no mock fallback)
 const backendTemplates = computed(() => migration.templates.value)
 
-// Helper: Get service icon by name
-function getServiceIcon(serviceName: string): string {
-  return SERVICE_ICON_SYMBOLS[serviceName.toLowerCase()] || 'music_note'
-}
-
 // Handler: Open migration details modal (loads the real items of the job)
 interface MigrationDetailsCard {
   id: string | number
@@ -2039,19 +2039,39 @@ const DETAILS_PAGE = 100
 const detailsLimit = ref(DETAILS_PAGE)
 // Collapsed sections render no rows, so they have nothing to "show more" of.
 const detailsHidden = computed(() => [
-  showFailedTracks.value ? failedTracksCount.value : 0,
-  showSkippedTracks.value ? skippedTracksCount.value : 0,
-  pendingMatchesCount.value,
-  migrationJournal.value.length,
+  showFailedTracks.value
+    ? {
+        total: failedTracksCount.value,
+        loaded: migration.selectedJobFailedHasMore.value
+          ? Math.min(detailsLimit.value, failedTracks.value.length)
+          : detailsLimit.value,
+      }
+    : { total: 0, loaded: 0 },
+  showSkippedTracks.value
+    ? {
+        total: skippedTracksCount.value,
+        loaded: migration.selectedJobSkippedHasMore.value
+          ? Math.min(detailsLimit.value, skippedTracks.value.length)
+          : detailsLimit.value,
+      }
+    : { total: 0, loaded: 0 },
+  {
+    total: pendingMatchesCount.value,
+    loaded: migration.selectedJobManualMatchedHasMore.value
+      ? Math.min(detailsLimit.value, pendingMatches.value.length)
+      : detailsLimit.value,
+  },
+  { total: migrationJournal.value.length, loaded: detailsLimit.value },
 ]
-  .reduce((hidden, total) => hidden + Math.max(0, total - detailsLimit.value), 0)
+  .reduce((hidden, { total, loaded }) => hidden + Math.max(0, total - loaded), 0)
 )
 
 function toggleFailedTracks(): void {
   showFailedTracks.value = !showFailedTracks.value
   const jobId = selectedMigration.value?.id
   if (showFailedTracks.value && jobId && !migration.selectedJobFailedLoaded.value) {
-    void migration.loadJobDetailsSection(String(jobId), 'failed', DETAILS_PAGE, 0, false)
+    const pageLimit = Math.min(Math.max(detailsLimit.value, DETAILS_PAGE), 500)
+    void migration.loadJobDetailsSection(String(jobId), 'failed', pageLimit, 0, false)
   }
 }
 
@@ -2059,7 +2079,8 @@ function toggleSkippedTracks(): void {
   showSkippedTracks.value = !showSkippedTracks.value
   const jobId = selectedMigration.value?.id
   if (showSkippedTracks.value && jobId && !migration.selectedJobSkippedLoaded.value) {
-    void migration.loadJobDetailsSection(String(jobId), 'skipped', DETAILS_PAGE, 0, false)
+    const pageLimit = Math.min(Math.max(detailsLimit.value, DETAILS_PAGE), 500)
+    void migration.loadJobDetailsSection(String(jobId), 'skipped', pageLimit, 0, false)
   }
 }
 
@@ -2069,13 +2090,16 @@ async function showMoreDetails(): Promise<void> {
   if (!jobId) return
   const fetches: Promise<void>[] = []
   if (showFailedTracks.value && failedTracks.value.length < Math.min(failedTracksCount.value, detailsLimit.value) && migration.selectedJobFailedHasMore.value) {
-    fetches.push(migration.loadJobDetailsSection(String(jobId), 'failed', DETAILS_PAGE, failedTracks.value.length, true))
+    const fetchLimit = Math.min(Math.max(Math.min(failedTracksCount.value, detailsLimit.value) - failedTracks.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'failed', fetchLimit, failedTracks.value.length, true))
   }
   if (showSkippedTracks.value && skippedTracks.value.length < Math.min(skippedTracksCount.value, detailsLimit.value) && migration.selectedJobSkippedHasMore.value) {
-    fetches.push(migration.loadJobDetailsSection(String(jobId), 'skipped', DETAILS_PAGE, skippedTracks.value.length, true))
+    const fetchLimit = Math.min(Math.max(Math.min(skippedTracksCount.value, detailsLimit.value) - skippedTracks.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'skipped', fetchLimit, skippedTracks.value.length, true))
   }
   if (pendingMatches.value.length < Math.min(pendingMatchesCount.value, detailsLimit.value) && migration.selectedJobManualMatchedHasMore.value) {
-    fetches.push(migration.loadJobDetailsSection(String(jobId), 'manual_matched', DETAILS_PAGE, pendingMatches.value.length, true))
+    const fetchLimit = Math.min(Math.max(Math.min(pendingMatchesCount.value, detailsLimit.value) - pendingMatches.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'manual_matched', fetchLimit, pendingMatches.value.length, true))
   }
   if (fetches.length > 0) {
     await Promise.all(fetches)
@@ -2234,18 +2258,9 @@ const progressWidth = computed(() => {
   return `${(activeStepIndex.value / (activeSteps.value.length - 1)) * 100}%`
 })
 
-// Services: presentation metadata keyed by id; the grids themselves are
-// data-driven (sources come from the backend's service statuses, destinations
-// from the engine's supported-destination list intersected with connectivity).
-const SERVICE_META: Record<string, { name: string; icon: string; bgClass: string }> = {
-  spotify: { name: 'Spotify', icon: SERVICE_ICON_SYMBOLS.spotify, bgClass: 'bg-provider-spotify/10 text-provider-spotify' },
-  qobuz: { name: 'Qobuz', icon: SERVICE_ICON_SYMBOLS.qobuz, bgClass: 'bg-provider-qobuz/10 text-provider-qobuz' },
-  tidal: { name: 'Tidal', icon: SERVICE_ICON_SYMBOLS.tidal, bgClass: 'bg-provider-tidal/10 text-provider-tidal' },
-  deezer: { name: 'Deezer', icon: SERVICE_ICON_SYMBOLS.deezer, bgClass: 'bg-provider-deezer/10 text-provider-deezer' },
-  soundcloud: { name: 'SoundCloud', icon: SERVICE_ICON_SYMBOLS.soundcloud, bgClass: 'bg-provider-soundcloud/10 text-provider-soundcloud' },
-  apple_music: { name: 'Apple Music', icon: SERVICE_ICON_SYMBOLS.apple_music, bgClass: 'bg-provider-apple/10 text-provider-apple' },
-}
-
+// Services: presentation metadata comes from serviceMetadata.ts; the grids
+// themselves are data-driven (sources come from the backend's service statuses,
+// destinations from the engine's supported-destination list intersected with connectivity).
 interface ServiceCard {
   id: string
   name: string
@@ -2254,8 +2269,13 @@ interface ServiceCard {
 }
 
 function serviceCardMeta(serviceId: string): ServiceCard {
-  const meta = SERVICE_META[serviceId.toLowerCase()]
-  return meta ? { id: serviceId, ...meta } : { id: serviceId, name: serviceId, icon: 'music_note', bgClass: 'bg-elevated text-ink-2' }
+  const meta = getServiceMetadata(serviceId)
+  return {
+    id: serviceId,
+    name: meta ? meta.displayName : serviceId,
+    icon: getServiceMaterialIcon(serviceId, 'music_note'),
+    bgClass: getServiceBgClass(serviceId),
+  }
 }
 
 function getServiceName(serviceId: string): string {
@@ -2843,6 +2863,7 @@ async function selectReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfou
   try {
     const page = await getMigrationItemsPage(job.id, mapReviewFilter(filter), REVIEW_PAGE_SIZE, 0)
     if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = null
     reviewItems.value = page.items
     reviewTotal.value = page.total
     reviewHasMore.value = page.has_more
@@ -2858,9 +2879,11 @@ async function selectReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfou
 }
 
 async function showMoreReviewItems(): Promise<void> {
-  visibleReviewCount.value += REVIEW_PAGE_SIZE
+  const prevVisible = visibleReviewCount.value
+  const nextVisible = prevVisible + REVIEW_PAGE_SIZE
+  visibleReviewCount.value = nextVisible
   const job = reviewJob.value
-  if (!job || !reviewHasMore.value || reviewItems.value.length >= Math.min(reviewTotal.value, visibleReviewCount.value)) {
+  if (!job || !reviewHasMore.value || reviewItems.value.length >= Math.min(reviewTotal.value, nextVisible)) {
     return
   }
   const seq = reviewItemsLoadSeq
@@ -2872,12 +2895,14 @@ async function showMoreReviewItems(): Promise<void> {
       reviewItems.value.length,
     )
     if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = null
     const seen = new Set(reviewItems.value.map(item => item.id))
     reviewItems.value = [...reviewItems.value, ...page.items.filter(item => !seen.has(item.id))]
     reviewTotal.value = page.total
     reviewHasMore.value = page.has_more
   } catch (e) {
     if (seq !== reviewItemsLoadSeq) return
+    visibleReviewCount.value = prevVisible
     reviewItemsError.value = reportActionError({
       title: 'Could not load migration review items',
       error: e,

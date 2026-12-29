@@ -10,7 +10,7 @@
       data-testid="settings-density-card"
     >
       <div class="space-y-0.5 min-w-0">
-        <h2 class="text-sm font-semibold text-ink">Spacing density</h2>
+        <SectionHeading class="text-sm font-semibold text-ink">Spacing density</SectionHeading>
         <p class="text-xs text-ink-2">
           Switch between Cozy spacing and a Compact high-density layout across the app.
         </p>
@@ -54,7 +54,7 @@
       >
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
-            <h3 class="text-sm font-semibold">{{ theme.name }}</h3>
+            <SectionHeading class="text-sm font-semibold">{{ theme.name }}</SectionHeading>
             <p class="text-xs text-ink-2 mt-0.5">{{ theme.description }}</p>
           </div>
           <span
@@ -117,6 +117,7 @@
             max="100"
             step="1"
             :value="tintPercent"
+            :aria-valuetext="formatPercentValuetext(tintPercent)"
             class="w-full mt-1 h-1 accent-accent cursor-pointer"
             aria-label="Chameleon tint intensity"
             @input="onTintInput"
@@ -128,7 +129,7 @@
     <!-- Per-service music themes (AJ-05) - placed below and separated -->
     <div class="pt-6 border-t border-line space-y-6">
       <div class="flex flex-col gap-1">
-        <h2 class="text-base font-semibold text-ink">Service themes</h2>
+        <SectionHeading class="text-base font-semibold text-ink">Service themes</SectionHeading>
         <p class="text-xs text-ink-2">
           Color palettes based on the identity of each available music streaming service.
         </p>
@@ -151,7 +152,7 @@
           data-testid="toggle-dynamic-cover"
           aria-label="Dynamic cover color"
           :aria-checked="dynamicCoverEnabled"
-          class="target-min inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+          class="target-min inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full focus-visible:focus-ring"
           @click="setDynamicCover(!dynamicCoverEnabled)"
         >
           <span
@@ -185,7 +186,7 @@
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
-              <h3 class="text-sm font-semibold">{{ theme.name }}</h3>
+              <SectionHeading :offset="1" class="text-sm font-semibold">{{ theme.name }}</SectionHeading>
               <p class="text-xs text-ink-2 mt-0.5">{{ theme.description }}</p>
             </div>
             <span
@@ -241,9 +242,11 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { SectionHeading } from '@/components/ui'
 import { useTheme } from '@/composables/useTheme'
 import { useDensity } from '@/composables/useDensity'
 import { tintIntensity, setTintIntensity } from '@/composables/useTint'
+import { formatPercentValuetext } from '@/utils/sliderValuetext'
 
 const PALETTE_TOKENS = [
   '--bg-base',
