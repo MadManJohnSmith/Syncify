@@ -19,11 +19,12 @@ import { mockInvoke, resetMocks } from '../setup'
 import * as libraryApi from '@/api/library'
 
 const routerPush = vi.fn()
+const routerReplace = vi.fn().mockResolvedValue(undefined)
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-router')>()
   return {
     ...actual,
-    useRouter: () => ({ push: routerPush }),
+    useRouter: () => ({ push: routerPush, replace: routerReplace }),
   }
 })
 
@@ -242,12 +243,25 @@ describe('Accessibility: native buttons, list primitives, listbox, and slider', 
     await flushPromises()
     await flushPromises()
 
+    await wrapper.get('[data-testid="favorites-tab-albums"]').trigger('click')
+    await flushPromises()
+
     const albumCard = wrapper.get('[data-testid="favorites-album-card"]')
     expect(albumCard.attributes('role')).toBeUndefined()
     expect(albumCard.attributes('tabindex')).toBeUndefined()
     expect(albumCard.get('button[aria-label="Open album In Rainbows"]').attributes('type')).toBe('button')
 
     await expectNoAxeViolations(albumCard.element)
+
+    await wrapper.get('[data-testid="favorites-tab-artists"]').trigger('click')
+    await flushPromises()
+
+    const artistCard = wrapper.get('[data-testid="favorites-artist-card"]')
+    expect(artistCard.attributes('role')).toBeUndefined()
+    expect(artistCard.attributes('tabindex')).toBeUndefined()
+    expect(artistCard.get('button[aria-label="Open artist Radiohead"]').attributes('type')).toBe('button')
+
+    await expectNoAxeViolations(artistCard.element)
     wrapper.unmount()
   })
 

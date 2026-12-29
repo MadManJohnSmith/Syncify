@@ -23,10 +23,12 @@ import { clearScrollPositionsForTests } from '@/utils/scrollMemory'
 
 const mockPlayerReplaceQueue = vi.fn().mockResolvedValue(undefined)
 const mockPlayerEnqueue = vi.fn().mockResolvedValue('queued')
+const mockPlayerEnqueueMany = vi.fn().mockResolvedValue('queued')
 vi.mock('@/composables/usePlayer', () => ({
     usePlayer: () => ({
         replaceQueueAndPlay: mockPlayerReplaceQueue,
         enqueue: mockPlayerEnqueue,
+        enqueueMany: mockPlayerEnqueueMany,
     }),
 }))
 
@@ -137,7 +139,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             if (cmd === 'get_favorites_artists') return [];
             return null;
         });
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1);
         albumCalls.length = 0;
 
@@ -177,9 +179,9 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(3);
-        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(0);
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('3 albums');
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('1 artists');
 
@@ -194,6 +196,9 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(origins.attributes('title')).toBe('Favorite on Qobuz, Tidal');
         expect(origins.findAll('[data-service-logo]').map(l => l.attributes('data-service-logo'))).toEqual(['qobuz', 'tidal']);
         // L-65: un corazón que ningún servicio aceptó se marca como «Local favorite».
+        await wrapper.find('[data-testid="favorites-tab-artists"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
         const artistBadge = wrapper.find('[data-testid="favorites-artist-service"]');
         expect(artistBadge.attributes('data-local-favorite')).toBe('true');
 
@@ -246,7 +251,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
         await flushPromises();
 
@@ -259,7 +264,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             if (cmd === 'get_favorites_artists') return [favoriteArtist(7)];
             return null;
         });
-        const { wrapper, router } = await mountFavorites();
+        const { wrapper, router } = await mountFavorites('/favorites?tab=albums');
         const card = wrapper.find('[data-testid="favorites-album-card"]');
         const trigger = card.find('button[type="button"]');
         expect(trigger.exists()).toBe(true);
@@ -313,7 +318,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             }
             return null;
         });
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
         await flushPromises();
         const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ artist: string }>;
@@ -349,7 +354,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         // La píldora muestra el nombre del servicio; al backend viaja su clave («qobuz», abajo).
         const filterText = wrapper.find('[data-testid="favorites-filter-service"]').text();
         expect(filterText).toContain('Qobuz');
@@ -382,7 +387,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('100+ albums');
         expect(wrapper.find('[data-testid="favorites-albums-more"]').exists()).toBe(true);
 
@@ -445,7 +450,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
         await flushPromises();
 
@@ -489,7 +494,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper, router } = await mountFavorites();
+        const { wrapper, router } = await mountFavorites('/favorites?tab=albums');
         const before = router.currentRoute.value.fullPath;
         await wrapper.find('[data-testid="favorites-album-download-quality"]').trigger('click');
         await flushPromises();
@@ -512,7 +517,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
         await flushPromises();
 
@@ -539,7 +544,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         });
 
-        const { wrapper } = await mountFavorites();
+        const { wrapper } = await mountFavorites('/favorites?tab=albums');
         await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
         await flushPromises();
 
@@ -563,7 +568,7 @@ describe('FavoritesView — pestañas Álbumes / Artistas (#743)', () => {
     })
 
     const shown = (wrapper: Awaited<ReturnType<typeof mountFavorites>>['wrapper'], section: string) =>
-        (wrapper.find(`[data-testid="favorites-${section}-section"]`).element as HTMLElement).style.display !== 'none'
+        wrapper.find(`[data-testid="favorites-${section}-section"]`).exists()
 
     it('muestra una sección cada vez y la pestaña de artistas llega con un clic', async () => {
         const { wrapper, router } = await mountFavorites()
@@ -710,7 +715,12 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
             return []
         })
         const { wrapper } = await mountFavorites()
-        for (const card of ['favorites-album-card', 'favorites-artist-card']) {
+        for (const [tab, card] of [
+            ['albums', 'favorites-album-card'],
+            ['artists', 'favorites-artist-card'],
+        ] as const) {
+            await wrapper.find(`[data-testid="favorites-tab-${tab}"]`).trigger('click')
+            await flushPromises()
             await wrapper.find(`[data-testid="${card}"] [data-testid="favorite-button"]`).trigger('click')
             await flushPromises()
             expect(wrapper.find(`[data-testid="${card}"]`).exists()).toBe(false)
@@ -730,28 +740,54 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         expect(queued.map((t) => t.id)).toEqual([2, 3])
     })
 
-    it('L-86: Play all carga las páginas que faltan y reproduce todos los favoritos', async () => {
+    it('L-86: Play all usa get_favorite_queue_tracks en una sola consulta sin bucle de páginas', async () => {
         const offsets: unknown[] = []
+        const queueCalls: unknown[] = []
         mockInvoke((cmd, args) => {
             if (cmd === 'get_favorites_tracks') {
                 offsets.push(args?.offset)
-                if (args?.offset === 0) return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
-                if (args?.offset === 100) return [favoriteTrack(101), favoriteTrack(102)]
-                return []
+                return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
+            }
+            if (cmd === 'get_favorite_queue_tracks') {
+                queueCalls.push(args)
+                return Array.from({ length: 102 }, (_, i) => ({
+                    id: i + 1,
+                    title: `Track ${i + 1}`,
+                    artist_name: `Artist ${i + 1}`,
+                    album_name: `Album ${i + 1}`,
+                    cover_art_url: null,
+                    duration_ms: 180000,
+                    explicit: false,
+                }))
             }
             return []
         })
         const { wrapper } = await mountFavorites()
         await wrapper.find('[data-testid="favorites-tracks-play-all"]').trigger('click')
         await flushPromises()
-        expect(offsets).toEqual([0, 100])
+        expect(offsets).toEqual([0])
+        expect(queueCalls).toHaveLength(1)
         const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
         expect(queued).toHaveLength(102)
         expect(queued[0].id).toBe(1)
     })
 
-    it('L-86: Shuffle pone en cola todos los favoritos visibles', async () => {
-        mockInvoke((cmd) => (cmd === 'get_favorites_tracks' ? [favoriteTrack(1), favoriteTrack(2), favoriteTrack(3)] : []))
+    it('L-86: Shuffle pone en cola todos los favoritos en una sola consulta', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_tracks') return [favoriteTrack(1), favoriteTrack(2), favoriteTrack(3)]
+            if (cmd === 'get_favorite_queue_tracks') {
+                return [1, 2, 3].map((id) => ({
+                    id,
+                    title: `Track ${id}`,
+                    artist_name: `Artist ${id}`,
+                    album_name: `Album ${id}`,
+                    cover_art_url: null,
+                    duration_ms: 180000,
+                    explicit: false,
+                }))
+            }
+            return []
+        })
         const { wrapper } = await mountFavorites()
         await wrapper.find('[data-testid="favorites-tracks-shuffle"]').trigger('click')
         await flushPromises()
@@ -796,9 +832,48 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
     })
 
     it.each([
+        { outcome: 'started' as const, expectedTitle: 'Playing album', expectedDesc: 'Batch Album · 2 tracks queued' },
+        { outcome: 'queued' as const, expectedTitle: 'Queued for playback', expectedDesc: 'Batch Album · 2 tracks' },
+    ])('queueAlbum calls player.enqueueMany once and preserves toast for $outcome', async ({ outcome, expectedTitle, expectedDesc }) => {
+        mockPlayerEnqueueMany.mockResolvedValueOnce(outcome)
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') {
+                return [favoriteAlbum(77, { title: 'Batch Album', artist: 'Band', cover_art_url: 'https://cdn.test/b.jpg' })]
+            }
+            if (cmd === 'get_album') {
+                return {
+                    id: 77,
+                    title: 'Batch Album',
+                    artist_name: 'Band',
+                    cover_art_url: 'https://cdn.test/b.jpg',
+                    tracks: [
+                        { id: 301, title: 'First', artist_name: 'Band' },
+                        { id: 302, title: 'Second', artist_name: 'Band' },
+                    ],
+                }
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=albums')
+        await wrapper.find('[data-testid="favorites-album-queue"]').trigger('click')
+        await flushPromises()
+
+        expect(mockPlayerEnqueueMany).toHaveBeenCalledTimes(1)
+        expect(mockPlayerEnqueueMany).toHaveBeenCalledWith([
+            { id: 301, title: 'First', artist: 'Band', album: 'Batch Album', coverUrl: 'https://cdn.test/b.jpg' },
+            { id: 302, title: 'Second', artist: 'Band', album: 'Batch Album', coverUrl: 'https://cdn.test/b.jpg' },
+        ])
+        expect(mockPlayerEnqueue).not.toHaveBeenCalled()
+        const toast = useToast().toasts.value.find((t) => t.title === expectedTitle)
+        expect(toast?.description).toBe(expectedDesc)
+    })
+
+    it.each([
         {
             tab: 'tracks',
             cmd: 'get_favorites_tracks',
+            tabSelector: '[data-testid="favorites-tab-tracks"]',
             rowSelector: '[data-testid="favorites-track-row"]',
             moreSelector: '[data-testid="favorites-tracks-more"]',
             fullErrorSelector: '[data-testid="favorites-tracks-error"]',
@@ -809,6 +884,7 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         {
             tab: 'albums',
             cmd: 'get_favorites_albums',
+            tabSelector: '[data-testid="favorites-tab-albums"]',
             rowSelector: '[data-testid="favorites-album-card"]',
             moreSelector: '[data-testid="favorites-albums-more"]',
             fullErrorSelector: '[data-testid="favorites-albums-error"]',
@@ -819,6 +895,7 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         {
             tab: 'artists',
             cmd: 'get_favorites_artists',
+            tabSelector: '[data-testid="favorites-tab-artists"]',
             rowSelector: '[data-testid="favorites-artist-card"]',
             moreSelector: '[data-testid="favorites-artists-more"]',
             fullErrorSelector: '[data-testid="favorites-artists-error"]',
@@ -826,7 +903,7 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
             retrySelector: '[data-testid="favorites-artists-retry-more"]',
             makePage: (start: number, count: number) => Array.from({ length: count }, (_, i) => favoriteArtist(start + i)),
         },
-    ])('preserves loaded rows and shows inline retry when $tab load(more) fails', async ({ tab, cmd, rowSelector, moreSelector, fullErrorSelector, inlineErrorSelector, retrySelector, makePage }) => {
+    ])('preserves loaded rows and shows inline retry when $tab load(more) fails', async ({ tab, cmd, tabSelector, rowSelector, moreSelector, fullErrorSelector, inlineErrorSelector, retrySelector, makePage }) => {
         let shouldFailSecondPage = true
         mockInvoke((invokedCmd, args) => {
             if (invokedCmd === cmd) {
@@ -838,13 +915,15 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         })
 
         const { wrapper } = await mountFavorites(`/favorites?tab=${tab}`)
-        expect(wrapper.findAll(rowSelector)).toHaveLength(100)
+        const initialCount = wrapper.findAll(rowSelector).length
+        expect(initialCount).toBeGreaterThan(0)
+        expect(wrapper.find(tabSelector).text()).toMatch(/100\+/)
 
         await wrapper.find(moreSelector).trigger('click')
         await flushPromises()
 
         // Existing rows remain rendered and full-tab ErrorMessage does not wipe the tab.
-        expect(wrapper.findAll(rowSelector)).toHaveLength(100)
+        expect(wrapper.findAll(rowSelector)).toHaveLength(initialCount)
         expect(wrapper.find(fullErrorSelector).exists()).toBe(false)
         expect(wrapper.find(inlineErrorSelector).exists()).toBe(true)
         expect(wrapper.find(inlineErrorSelector).text()).toMatch(/page timeout/)
@@ -855,7 +934,9 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         await flushPromises()
 
         expect(wrapper.find(inlineErrorSelector).exists()).toBe(false)
-        expect(wrapper.findAll(rowSelector)).toHaveLength(102)
+        expect(wrapper.find(moreSelector).exists()).toBe(false)
+        expect(wrapper.find(tabSelector).text()).toMatch(/102/)
+        expect(wrapper.findAll(rowSelector).length).toBeGreaterThan(0)
     })
 
     it('keeps all three tabs populated and emits a warning toast when quiet refresh fails', async () => {
@@ -885,8 +966,6 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
 
         const { wrapper } = await mountFavorites()
         expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(2)
-        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1)
-        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1)
 
         vi.useFakeTimers()
         try {
@@ -899,29 +978,37 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         await flushPromises()
 
         expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(2)
-        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1)
-        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1)
         expect(wrapper.find('[data-testid="favorites-tracks-error"]').exists()).toBe(false)
-        expect(wrapper.find('[data-testid="favorites-albums-error"]').exists()).toBe(false)
-        expect(wrapper.find('[data-testid="favorites-artists-error"]').exists()).toBe(false)
         expect(useToast().toasts.value.some((t) => t.type === 'warning' && t.description?.includes('sync backend busy'))).toBe(true)
+
+        await wrapper.find('[data-testid="favorites-tab-albums"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1)
+        expect(wrapper.find('[data-testid="favorites-albums-error"]').exists()).toBe(false)
+
+        await wrapper.find('[data-testid="favorites-tab-artists"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1)
+        expect(wrapper.find('[data-testid="favorites-artists-error"]').exists()).toBe(false)
     })
 
-    it('shows spinner and loading label on the active Play all or Shuffle button while fetching pages and stops cleanly on error', async () => {
-        let rejectSecondPage: ((err: Error) => void) | null = null
-        let resolveShufflePage: ((rows: FavoriteTrackItem[]) => void) | null = null
-        let secondPageCalls = 0
-        mockInvoke((cmd, args) => {
+    it('shows spinner and loading label on the active Play all or Shuffle button while fetching queue tracks and recovers cleanly on error', async () => {
+        let rejectPlayAll: ((err: Error) => void) | null = null
+        let resolveShuffle: ((rows: Array<{ id: number; title: string; artist_name: string; album_name: string | null; cover_art_url: string | null; duration_ms: number | null; explicit: boolean }>) => void) | null = null
+        let queueCalls = 0
+        mockInvoke((cmd) => {
             if (cmd === 'get_favorites_tracks') {
-                if (args?.offset === 0) return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
-                secondPageCalls += 1
-                if (secondPageCalls === 1) {
+                return [favoriteTrack(1), favoriteTrack(2)]
+            }
+            if (cmd === 'get_favorite_queue_tracks') {
+                queueCalls += 1
+                if (queueCalls === 1) {
                     return new Promise((_resolve, reject) => {
-                        rejectSecondPage = reject
+                        rejectPlayAll = reject
                     })
                 }
                 return new Promise((resolve) => {
-                    resolveShufflePage = resolve
+                    resolveShuffle = resolve
                 })
             }
             return []
@@ -941,17 +1028,16 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         expect(shuffleBtn.text()).toMatch(/Shuffle/)
         expect(shuffleBtn.find('.animate-spin').exists()).toBe(false)
 
-        rejectSecondPage!(new Error('page 2 failed'))
+        rejectPlayAll!(new Error('queue fetch failed'))
         await flushPromises()
 
-        expect(secondPageCalls).toBe(1)
+        expect(queueCalls).toBe(1)
         expect(playAllBtn.attributes('disabled')).toBeUndefined()
         expect(playAllBtn.text()).toMatch(/Play all/)
-        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(100)
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(2)
         expect(wrapper.find('[data-testid="favorites-tracks-error"]').exists()).toBe(false)
-        expect(wrapper.find('[data-testid="favorites-tracks-load-more-error"]').exists()).toBe(true)
-        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1)
-        expect((mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>)).toHaveLength(100)
+        expect(mockPlayerReplaceQueue).not.toHaveBeenCalled()
+        expect(useToast().toasts.value.some((t) => t.type === 'error' && t.description?.includes('queue fetch failed'))).toBe(true)
 
         // Shuffle mode shows spinner and loading label on Shuffle button while Play all stays idle.
         await shuffleBtn.trigger('click')
@@ -963,13 +1049,176 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         expect(playAllBtn.text()).toMatch(/Play all/)
         expect(playAllBtn.find('.animate-spin').exists()).toBe(false)
 
-        resolveShufflePage!([favoriteTrack(101)])
+        resolveShuffle!([
+            { id: 1, title: 'Track 1', artist_name: 'Artist', album_name: null, cover_art_url: null, duration_ms: 180000, explicit: false },
+            { id: 2, title: 'Track 2', artist_name: 'Artist', album_name: null, cover_art_url: null, duration_ms: 180000, explicit: false },
+        ])
         await flushPromises()
 
         expect(shuffleBtn.attributes('disabled')).toBeUndefined()
         expect(shuffleBtn.text()).toMatch(/Shuffle/)
-        expect(wrapper.find('[data-testid="favorites-tracks-load-more-error"]').exists()).toBe(false)
-        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(2)
-        expect((mockPlayerReplaceQueue.mock.calls[1][0] as Array<{ id: number }>)).toHaveLength(101)
+        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1)
+        expect((mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>)).toHaveLength(2)
+    })
+})
+
+describe('FavoritesView — virtualización de pestañas y Play all desacoplado', () => {
+    beforeEach(() => {
+        resetMocks()
+        vi.clearAllMocks()
+        clearScrollPositionsForTests()
+        for (const t of [...useToast().toasts.value]) useToast().dismiss(t.id)
+        document.body.innerHTML = ''
+    })
+
+    it('virtualiza la lista de pistas con 1.000 filas cargadas y conserva el índice al desplazarse', async () => {
+        const allTracks = Array.from({ length: 1000 }, (_, i) => favoriteTrack(i + 1))
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') {
+                const offset = Number(args?.offset ?? 0)
+                const limit = Number(args?.limit ?? 100)
+                return allTracks.slice(offset, offset + limit)
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=tracks')
+        for (let page = 1; page < 10; page++) {
+            await wrapper.find('[data-testid="favorites-tracks-more"]').trigger('click')
+            await flushPromises()
+        }
+
+        // Con 1.000 pistas cargadas en un viewport de 800 px solo se monta la ventana virtual.
+        const initialRows = wrapper.findAll('[data-testid="favorites-track-row"]')
+        expect(initialRows.length).toBeGreaterThan(0)
+        expect(initialRows.length).toBeLessThanOrEqual(40)
+        expect(initialRows[0].attributes('data-track-id')).toBe('1')
+        expect(initialRows[0].find('span').text()).toBe('1')
+
+        // Desplazar el contenedor actualiza la ventana y el índice visible (startIndex + index + 1).
+        const mainEl = wrapper.find('main').element as HTMLElement
+        Object.defineProperty(mainEl, 'clientHeight', { configurable: true, get: () => 800 })
+        mainEl.scrollTop = 56 * 200
+        await wrapper.find('main').trigger('scroll')
+        await flushPromises()
+
+        const scrolledRows = wrapper.findAll('[data-testid="favorites-track-row"]')
+        expect(scrolledRows.length).toBeGreaterThan(0)
+        expect(scrolledRows.length).toBeLessThanOrEqual(40)
+        const firstVisibleIndex = Number(scrolledRows[0].find('span').text())
+        expect(firstVisibleIndex).toBeGreaterThan(180)
+        expect(scrolledRows[0].attributes('data-track-id')).toBe(String(firstVisibleIndex))
+    })
+
+    it('desmonta las pestañas inactivas con v-if y no retiene nodos DOM al cambiar de pestaña', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_tracks') return [favoriteTrack(1), favoriteTrack(2)]
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(10), favoriteAlbum(11)]
+            if (cmd === 'get_favorites_artists') return [favoriteArtist(20), favoriteArtist(21)]
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=tracks')
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(2)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(0)
+
+        await wrapper.find('[data-testid="favorites-tab-albums"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(0)
+
+        await wrapper.find('[data-testid="favorites-tab-artists"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(2)
+    })
+
+    it('Play all usa get_favorite_queue_tracks en una sola consulta sin aumentar filas montadas', async () => {
+        const allTracks = Array.from({ length: 650 }, (_, i) => favoriteTrack(i + 1))
+        const trackCalls: Array<{ offset: number; limit: number }> = []
+        const queueCalls: unknown[] = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') {
+                const offset = Number(args?.offset ?? 0)
+                const limit = Number(args?.limit ?? 100)
+                trackCalls.push({ offset, limit })
+                return allTracks.slice(offset, offset + limit)
+            }
+            if (cmd === 'get_favorite_queue_tracks') {
+                queueCalls.push(args)
+                return allTracks.map((t) => ({
+                    id: t.id,
+                    title: t.title,
+                    artist_name: t.artist,
+                    album_name: t.album,
+                    cover_art_url: t.cover_art_url,
+                    duration_ms: t.duration_ms,
+                    explicit: t.explicit,
+                }))
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=tracks')
+        const mountedBefore = wrapper.findAll('[data-testid="favorites-track-row"]').length
+        expect(mountedBefore).toBeLessThanOrEqual(40)
+
+        await wrapper.find('[data-testid="favorites-tracks-play-all"]').trigger('click')
+        await flushPromises()
+
+        expect(trackCalls).toEqual([{ offset: 0, limit: 100 }])
+        expect(queueCalls).toHaveLength(1)
+        const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
+        expect(queued).toHaveLength(650)
+        expect(queued[0].id).toBe(1)
+        expect(queued[649].id).toBe(650)
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(mountedBefore)
+    })
+
+    it('virtualiza Álbumes y Artistas en modo cuadrícula y modo lista', async () => {
+        const allAlbums = Array.from({ length: 200 }, (_, i) => favoriteAlbum(i + 1))
+        const allArtists = Array.from({ length: 200 }, (_, i) => favoriteArtist(i + 1))
+        mockInvoke((cmd, args) => {
+            const offset = Number(args?.offset ?? 0)
+            const limit = Number(args?.limit ?? 100)
+            if (cmd === 'get_favorites_albums') return allAlbums.slice(offset, offset + limit)
+            if (cmd === 'get_favorites_artists') return allArtists.slice(offset, offset + limit)
+            return []
+        })
+
+        const { wrapper } = await mountFavorites('/favorites?tab=albums')
+        await wrapper.find('[data-testid="favorites-albums-more"]').trigger('click')
+        await flushPromises()
+
+        // Modo cuadrícula: acotado a filas visibles + overscan (muy por debajo de 200).
+        const albumGridCards = wrapper.findAll('[data-testid="favorites-album-card"]')
+        expect(albumGridCards.length).toBeGreaterThan(0)
+        expect(albumGridCards.length).toBeLessThan(60)
+
+        // Modo lista: acotado a filas visibles + overscan.
+        await wrapper.find('[data-testid="favorites-view-list"]').trigger('click')
+        await flushPromises()
+        const albumListRows = wrapper.findAll('[data-testid="favorites-album-card"]')
+        expect(albumListRows.length).toBeGreaterThan(0)
+        expect(albumListRows.length).toBeLessThanOrEqual(25)
+
+        // Pestaña de artistas en modo lista y cuadrícula.
+        await wrapper.find('[data-testid="favorites-tab-artists"]').trigger('click')
+        await flushPromises()
+        await wrapper.find('[data-testid="favorites-artists-more"]').trigger('click')
+        await flushPromises()
+
+        const artistListRows = wrapper.findAll('[data-testid="favorites-artist-card"]')
+        expect(artistListRows.length).toBeGreaterThan(0)
+        expect(artistListRows.length).toBeLessThanOrEqual(25)
+
+        await wrapper.find('[data-testid="favorites-view-grid"]').trigger('click')
+        await flushPromises()
+        const artistGridCards = wrapper.findAll('[data-testid="favorites-artist-card"]')
+        expect(artistGridCards.length).toBeGreaterThan(0)
+        expect(artistGridCards.length).toBeLessThan(60)
     })
 })

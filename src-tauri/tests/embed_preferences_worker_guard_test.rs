@@ -64,6 +64,7 @@ async fn persisted_embed_preferences_round_trip_both_ways_on_the_real_schema() {
         worker_state: DownloadWorkerState::new(1),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     });
     let state = app.state::<AppState>();
     let saved = get_audio_processing_settings(state.clone())

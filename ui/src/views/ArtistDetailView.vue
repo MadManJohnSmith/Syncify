@@ -419,6 +419,8 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   addMissingArtistAlbum,
   getArtist,
+  getArtistQueueTracks,
+  getArtistTrackIds,
   getFullArtistDiscography,
   queryLibraryArtistTracks,
   type MissingRelease,
@@ -441,11 +443,9 @@ import TrackCover from '@/components/TrackCover.vue'
 import { favoriteState, recordFavorite } from '@/composables/favoriteState'
 import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import FavoriteButton from '@/components/FavoriteButton.vue'
-import type { ArtistDetail, ArtistTrackRow } from '@/api/types'
+import type { ArtistDetail, ArtistTrackRow, QueueTrack } from '@/api/types'
 
 const TRACK_PAGE_SIZE = 100
-/** Página máxima que acepta el servidor: la enumeración completa va a bloque lleno. */
-const FULL_COLLECTION_PAGE_SIZE = 200
 const TRACK_OVERSCAN = 8
 const TRACK_SCROLL_THROTTLE_MS = 120
 
@@ -680,44 +680,20 @@ async function playAppearancesFrom(start: number) {
 }
 
 /**
- * Colección COMPLETA de pistas vivas del artista (#336). Download All y
- * Shuffle Play operan sobre el total que anuncia la cabecera, no sobre la
- * primera página de `top_tracks`: se pagina el MISMO
- * `query_library_artist_tracks` que alimenta la lista, a bloque lleno.
- * Si el artista ya está cargado entero en pantalla, se reutiliza.
+ * Colección COMPLETA de pistas vivas del artista (#336) en una sola consulta
+ * ligera para reproducción / shuffle.
  */
-async function loadArtistCollection(): Promise<ArtistTrackRow[]> {
-  if (!hasMoreTracks.value && tracks.value.length > 0) return [...tracks.value]
-
-  const collected: ArtistTrackRow[] = []
-  const seen = new Set<number>()
-  let offset = 0
-  for (;;) {
-    const page = await queryLibraryArtistTracks({
-      artistId: artistId.value,
-      offset,
-      limit: FULL_COLLECTION_PAGE_SIZE,
-    })
-    for (const track of page.tracks) {
-      if (seen.has(track.id)) continue
-      seen.add(track.id)
-      collected.push(track)
-    }
-    // Una página vacía corta también un `hasMore` incoherente: sin avance no
-    // hay nada más que pedir.
-    if (!page.hasMore || page.tracks.length === 0) break
-    offset += page.tracks.length
-  }
-  return collected
+async function loadArtistCollection(): Promise<QueueTrack[]> {
+  return getArtistQueueTracks(artistId.value)
 }
 
 async function downloadArtistTracks(quality?: JobQuality) {
   if (!artist.value) return
   const artistName = artist.value.name
   collectionLoading.value = true
-  let collection: ArtistTrackRow[]
+  let trackIds: number[]
   try {
-    collection = await loadArtistCollection()
+    trackIds = await getArtistTrackIds(artistId.value)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     toast.error('Failed to load the artist tracks', errStr)
@@ -725,9 +701,8 @@ async function downloadArtistTracks(quality?: JobQuality) {
   } finally {
     collectionLoading.value = false
   }
-  if (collection.length === 0) return
+  if (trackIds.length === 0) return
 
-  const trackIds = collection.map(t => t.id)
   try {
     const res = await enqueueDownloads({
       target: 'tracks',
@@ -762,8 +737,9 @@ async function playArtist(shuffle: boolean) {
     return
   }
   const artistName = artist.value.name
+  const collectionArtistId = artistId.value
   collectionLoading.value = true
-  let collection: ArtistTrackRow[]
+  let collection: QueueTrack[]
   try {
     collection = await loadArtistCollection()
   } catch (err: any) {
@@ -786,12 +762,10 @@ async function playArtist(shuffle: boolean) {
     }
   }
 
-  const toPlayerTrack = (t: { id: number; title: string; album: string | null }) => ({
-    id: t.id,
-    title: t.title,
+  const toPlayerTrack = (t: QueueTrack) => buildPlayerTrack(t, {
     artist: artistName,
-    album: t.album || null,
-    coverUrl: coverForAlbum((t as { albumId?: number | null }).albumId, t.album),
+    artistId: collectionArtistId,
+    coverUrl: coverForAlbum(t.album_id, t.album_name ?? null),
   })
 
   try {

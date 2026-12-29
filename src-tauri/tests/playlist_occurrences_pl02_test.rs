@@ -105,6 +105,7 @@ fn test_state(pool: SqlitePool) -> tauri::App<tauri::test::MockRuntime> {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     });
     app
 }
@@ -407,4 +408,144 @@ async fn el_reorden_rechaza_posiciones_duplicadas_o_fuera_de_rango() {
         before,
         "ningún rechazo puede escribir posiciones"
     );
+}
+
+#[tokio::test]
+async fn move_playlist_track_moves_down_and_up_preserving_duplicate_occurrences() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Single Move").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    let track_c = seed_track(&pool, "Track C").await;
+    // Initial: [A1@0, B@1, C@2, A2@3]
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b, track_c, track_a]).await;
+    let initial = occurrences(&pool, playlist_id).await;
+    let (a1_id, b_id, c_id, a2_id) = (initial[0].0, initial[1].0, initial[2].0, initial[3].0);
+
+    // Move A1 down from 0 -> 2: [B@0, C@1, A1@2, A2@3]
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 0, 2)
+        .await
+        .expect("move down must succeed");
+    let after_down = occurrences(&pool, playlist_id).await;
+    assert_eq!(
+        after_down,
+        vec![
+            (b_id, track_b, 0),
+            (c_id, track_c, 1),
+            (a1_id, track_a, 2),
+            (a2_id, track_a, 3),
+        ],
+        "moving down shifts intermediate rows up and preserves exact occurrence IDs"
+    );
+
+    // Move A2 up from 3 -> 1: [B@0, A2@1, C@2, A1@3]
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 3, 1)
+        .await
+        .expect("move up must succeed");
+    let after_up = occurrences(&pool, playlist_id).await;
+    assert_eq!(
+        after_up,
+        vec![
+            (b_id, track_b, 0),
+            (a2_id, track_a, 1),
+            (c_id, track_c, 2),
+            (a1_id, track_a, 3),
+        ],
+        "moving up shifts intermediate rows down and preserves exact occurrence IDs"
+    );
+
+    // No-op move (1 -> 1) succeeds and leaves rows unchanged.
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 1, 1)
+        .await
+        .expect("no-op move must succeed");
+    assert_eq!(occurrences(&pool, playlist_id).await, after_up);
+}
+
+#[tokio::test]
+async fn move_playlist_track_rejects_out_of_range_positions_without_mutating() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Bounds").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b]).await;
+    let before = occurrences(&pool, playlist_id).await;
+
+    for (from_pos, to_pos) in [(-1, 0), (0, -1), (2, 0), (0, 2)] {
+        syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, from_pos, to_pos)
+            .await
+            .expect_err("out-of-range move must fail");
+    }
+
+    assert_eq!(
+        occurrences(&pool, playlist_id).await,
+        before,
+        "rejected moves must leave playlist untouched"
+    );
+}
+
+#[tokio::test]
+async fn move_playlist_track_accepts_gapped_positions_and_closes_them() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Gaps").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    let track_c = seed_track(&pool, "Track C").await;
+    let track_d = seed_track(&pool, "Track D").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b, track_c, track_d]).await;
+    let initial = occurrences(&pool, playlist_id).await;
+    // Catalog repair deletes rows without recompacting: positions [0, 2, 3].
+    sqlx::query("DELETE FROM playlist_tracks WHERE id = ?")
+        .bind(initial[1].0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 3, 0)
+        .await
+        .expect("moving the last row of a gapped playlist must succeed");
+
+    assert_eq!(
+        occurrences(&pool, playlist_id).await,
+        vec![
+            (initial[3].0, track_d, 0),
+            (initial[0].0, track_a, 1),
+            (initial[2].0, track_c, 2),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn missing_download_ids_include_files_deleted_outside_the_app() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Deleted files").await;
+    let kept = seed_track(&pool, "Kept").await;
+    let deleted = seed_track(&pool, "Deleted").await;
+    seed_occurrences(&pool, playlist_id, &[kept, deleted]).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let kept_path = dir.path().join("kept.flac");
+    std::fs::write(&kept_path, b"audio").unwrap();
+    for (track_id, path) in [(kept, kept_path), (deleted, dir.path().join("gone.flac"))] {
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, ?, 'FLAC')",
+        )
+        .bind(track_id)
+        .bind(path.to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let missing = syncify_tauri_lib::commands::query_playlist_missing_download_track_ids_verified(
+        &pool,
+        playlist_id,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(missing, vec![deleted]);
 }

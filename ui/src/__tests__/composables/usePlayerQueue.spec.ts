@@ -13,6 +13,7 @@
  * the Rust ticker.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { watch } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 
 vi.mock('../../api/tauri', () => ({
@@ -174,5 +175,191 @@ describe('usePlayer playback queue (FE-9)', () => {
         expect(player.current.value?.title).toBe('Promoted song');
         expect(engine.playerLoadTrack).not.toHaveBeenCalled();
         expect(engine.playerLoadQueueEntry).not.toHaveBeenCalled();
+    });
+});
+
+describe('usePlayer.enqueueMany (batch enqueue)', () => {
+    const mkTrack = (id: number) => ({ id, title: `Track ${id}`, artist: 'Artist' });
+
+    beforeEach(() => {
+        mockInvoke.mockReset();
+        configureEngineMocks();
+        const player = usePlayer();
+        player.setAutoplay(false);
+        player.stop();
+        player.clearQueue();
+        if (player.shuffle.value) player.toggleShuffle();
+        mockInvoke.mockClear();
+    });
+
+    it('batches N tracks while playing into one IPC call and one reactive queue update', async () => {
+        mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_enqueue') {
+                const trackIds = args?.trackIds as number[];
+                return Promise.resolve(trackIds.map(id => `be-${id}`));
+            }
+            return Promise.resolve(undefined);
+        });
+        const player = usePlayer();
+        await player.play(mkTrack(1));
+        mockInvoke.mockClear();
+
+        const queueUpdates = vi.fn();
+        const stopWatch = watch(player.queue, queueUpdates, { flush: 'sync' });
+
+        const batch = [mkTrack(2), mkTrack(3), mkTrack(4), mkTrack(5)];
+        const outcome = await player.enqueueMany(batch);
+        stopWatch();
+
+        expect(outcome).toBe('queued');
+        const enqueueCalls = mockInvoke.mock.calls.filter(([cmd]) => cmd === 'playback_queue_enqueue');
+        expect(enqueueCalls).toHaveLength(1);
+        expect(enqueueCalls[0][1]).toEqual({ trackIds: [2, 3, 4, 5], atFront: false });
+        expect(player.queue.value.map(e => e.entryId)).toEqual(['be-2', 'be-3', 'be-4', 'be-5']);
+        expect(player.queue.value.map(e => e.trackId)).toEqual([2, 3, 4, 5]);
+        expect(queueUpdates).toHaveBeenCalledTimes(1);
+
+        // Verify baseOrder recorded all batch entry IDs in order (shuffle on -> off restores order).
+        player.toggleShuffle();
+        player.toggleShuffle();
+        expect(player.queue.value.map(e => e.entryId)).toEqual(['be-2', 'be-3', 'be-4', 'be-5']);
+    });
+
+    it('starts tracks[0] and batch-enqueues tracks.slice(1) when idle', async () => {
+        mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_enqueue') {
+                const trackIds = args?.trackIds as number[];
+                return Promise.resolve(trackIds.map(id => `be-${id}`));
+            }
+            return Promise.resolve(undefined);
+        });
+        const player = usePlayer();
+
+        const outcome = await player.enqueueMany([mkTrack(10), mkTrack(11), mkTrack(12)]);
+
+        expect(outcome).toBe('started');
+        expect(engine.playerLoadTrack).toHaveBeenCalledTimes(1);
+        expect(player.current.value?.id).toBe(10);
+        const enqueueCalls = mockInvoke.mock.calls.filter(([cmd]) => cmd === 'playback_queue_enqueue');
+        expect(enqueueCalls).toHaveLength(1);
+        expect(enqueueCalls[0][1]).toEqual({ trackIds: [11, 12], atFront: false });
+        expect(player.queue.value.map(e => e.entryId)).toEqual(['be-11', 'be-12']);
+    });
+
+    it('starts the only track without calling playback_queue_enqueue when idle with 1 track', async () => {
+        const player = usePlayer();
+
+        const outcome = await player.enqueueMany([mkTrack(20)]);
+
+        expect(outcome).toBe('started');
+        expect(engine.playerLoadTrack).toHaveBeenCalledTimes(1);
+        expect(player.current.value?.id).toBe(20);
+        const enqueueCalls = mockInvoke.mock.calls.filter(([cmd]) => cmd === 'playback_queue_enqueue');
+        expect(enqueueCalls).toHaveLength(0);
+        expect(player.queue.value).toHaveLength(0);
+    });
+
+    it('aborts without enqueueing remaining tracks if playTrack fails in idle mode', async () => {
+        engine.playerLoadTrack.mockRejectedValueOnce(new Error('decode error'));
+        const player = usePlayer();
+
+        await expect(player.enqueueMany([mkTrack(30), mkTrack(31), mkTrack(32)])).rejects.toThrow('decode error');
+
+        const enqueueCalls = mockInvoke.mock.calls.filter(([cmd]) => cmd === 'playback_queue_enqueue');
+        expect(enqueueCalls).toHaveLength(0);
+        expect(player.queue.value).toHaveLength(0);
+    });
+
+    it('is a no-op with no IPC call when given an empty track list', async () => {
+        const player = usePlayer();
+        await player.play(mkTrack(1));
+        mockInvoke.mockClear();
+
+        const outcome = await player.enqueueMany([]);
+
+        expect(outcome).toBe('queued');
+        expect(mockInvoke).not.toHaveBeenCalled();
+        expect(player.queue.value).toHaveLength(0);
+    });
+
+    it('falls back to local UUIDs and warns when playback_queue_enqueue rejects', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const player = usePlayer();
+        await player.play(mkTrack(1));
+        mockInvoke.mockReset();
+        mockInvoke.mockImplementation((cmd: string) => {
+            if (cmd === 'playback_queue_enqueue') return Promise.reject(new Error('db locked'));
+            return Promise.resolve(undefined);
+        });
+
+        const outcome = await player.enqueueMany([mkTrack(40), mkTrack(41)]);
+
+        expect(outcome).toBe('queued');
+        expect(player.queue.value.map(e => e.trackId)).toEqual([40, 41]);
+        expect(player.queue.value[0].entryId).toBeTruthy();
+        expect(player.queue.value[1].entryId).toBeTruthy();
+        expect(player.queue.value[0].entryId).not.toBe(player.queue.value[1].entryId);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[player] enqueue not persisted:'));
+        warnSpy.mockRestore();
+    });
+
+    it('falls back to local UUIDs for missing entries and warns when backend returns fewer IDs', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const player = usePlayer();
+        await player.play(mkTrack(1));
+        mockInvoke.mockReset();
+        mockInvoke.mockImplementation((cmd: string) => {
+            if (cmd === 'playback_queue_enqueue') return Promise.resolve(['be-50']);
+            return Promise.resolve(undefined);
+        });
+
+        const outcome = await player.enqueueMany([mkTrack(50), mkTrack(51), mkTrack(52)]);
+
+        expect(outcome).toBe('queued');
+        expect(player.queue.value.map(e => e.trackId)).toEqual([50, 51, 52]);
+        expect(player.queue.value[0].entryId).toBe('be-50');
+        expect(player.queue.value[1].entryId).toBeTruthy();
+        expect(player.queue.value[2].entryId).toBeTruthy();
+        expect(player.queue.value[1].entryId).not.toBe(player.queue.value[2].entryId);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('enqueue returned 1 ids for 3 tracks'));
+        warnSpy.mockRestore();
+    });
+
+    it('drops autoplay entries once and updates queue in a single batch watcher flush', async () => {
+        mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'get_similar_tracks') {
+                return Promise.resolve([
+                    { track_id: 101, title: 'Auto 1', artist_name: 'A' },
+                    { track_id: 102, title: 'Auto 2', artist_name: 'A' },
+                ]);
+            }
+            if (cmd === 'playback_queue_enqueue') {
+                const trackIds = args?.trackIds as number[];
+                return Promise.resolve(trackIds.map(id => `be-${id}`));
+            }
+            return Promise.resolve(undefined);
+        });
+
+        const player = usePlayer();
+        player.setAutoplay(true);
+        await player.play(mkTrack(1));
+        await flushPromises();
+        expect(player.queue.value.map(e => e.trackId)).toEqual([101, 102]);
+
+        mockInvoke.mockClear();
+        const queueFlush = vi.fn();
+        const stopWatch = watch(player.queue, queueFlush);
+
+        await player.enqueueMany([mkTrack(60), mkTrack(61), mkTrack(62)]);
+        await flushPromises();
+        stopWatch();
+
+        expect(player.queue.value.map(e => e.trackId)).toEqual([60, 61, 62]);
+        const enqueueCalls = mockInvoke.mock.calls.filter(([cmd]) => cmd === 'playback_queue_enqueue');
+        expect(enqueueCalls).toHaveLength(1);
+        expect(enqueueCalls[0][1]).toEqual({ trackIds: [60, 61, 62], atFront: false });
+        const removeCalls = mockInvoke.mock.calls.filter(([cmd]) => cmd === 'playback_queue_remove');
+        expect(removeCalls).toHaveLength(2);
+        expect(queueFlush).toHaveBeenCalledTimes(1);
     });
 });

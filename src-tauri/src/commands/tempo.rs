@@ -300,6 +300,7 @@ mod ipc_state_tests {
                 concurrency_manager: std::sync::Arc::new(
                     crate::services::ConcurrencyManager::new(),
                 ),
+                identity_duplicates_cache: Default::default(),
             })
             .invoke_handler(tauri::generate_handler![
                 super::analyze_library_bpm,
