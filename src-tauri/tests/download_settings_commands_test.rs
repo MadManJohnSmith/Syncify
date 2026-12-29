@@ -466,6 +466,7 @@ async fn test_effective_paths_deterministic_priority_and_compatibility() {
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     };
     let fresh_dto = perform_get_download_settings(&fresh_state)
         .await
