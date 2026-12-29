@@ -8,8 +8,9 @@ use std::sync::{
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::settings::{
-    is_sensitive_setting_key, mask_sensitive_setting_value, perform_complete_lastfm_auth,
-    perform_disconnect_lastfm, perform_disconnect_listenbrainz, perform_get_scrobble_status,
+    is_sensitive_setting_key, mask_sensitive_setting_value, perform_clear_scrobble_queue,
+    perform_complete_lastfm_auth, perform_disconnect_lastfm, perform_disconnect_listenbrainz,
+    perform_get_scrobble_status, perform_retry_scrobble_queue,
     perform_save_encrypted_scrobble_setting, perform_save_setting, perform_set_scrobble_enabled,
     perform_start_lastfm_auth, perform_validate_and_save_listenbrainz_token,
 };
@@ -666,4 +667,62 @@ async fn now_playing_is_best_effort_and_never_enqueues_on_failure() {
     assert_eq!(queued, 0);
     assert_eq!(lfm_server.hit_count.load(Ordering::SeqCst), 1);
     assert_eq!(lb_server.hit_count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn manual_retry_rearms_backoff_and_clear_is_provider_scoped() {
+    let pool = setup_db().await;
+    configure_lastfm(&pool).await;
+    configure_listenbrainz(&pool).await;
+
+    let track_id = seed_library_track(
+        &pool,
+        "Burial",
+        "Untrue",
+        "Archangel",
+        238_000,
+        "GBKPL0700001",
+    )
+    .await;
+
+    let now = syncify_tauri_lib::services::scrobbler::now_unix_secs();
+    enqueue_scrobble_for_track(&pool, track_id, "sess-manual-1", now)
+        .await
+        .expect("enqueue");
+
+    // Push both rows into future backoff so a normal flush would skip them.
+    sqlx::query("UPDATE scrobble_queue SET attempts = 2, next_retry_at = ?")
+        .bind(now + 3600)
+        .execute(&pool)
+        .await
+        .expect("defer rows");
+
+    let lfm_server = spawn_scripted_http_server(vec![(
+        "200 OK".to_string(),
+        r#"{"scrobbles":{"@attr":{"accepted":1,"ignored":0}}}"#.to_string(),
+    )])
+    .await;
+
+    // Retrying Last.fm re-arms & flushes Last.fm only; ListenBrainz remains queued.
+    let after_retry = perform_retry_scrobble_queue(&pool, "lastfm", Some(&lfm_server.base_url))
+        .await
+        .expect("retry lastfm");
+    assert_eq!(after_retry.lastfm.pending_count, 0);
+    assert_eq!(after_retry.listenbrainz.pending_count, 1);
+    assert_eq!(lfm_server.hit_count.load(Ordering::SeqCst), 1);
+
+    // Clearing ListenBrainz removes its queued row and drops pending_count to 0.
+    let after_clear = perform_clear_scrobble_queue(&pool, "listenbrainz")
+        .await
+        .expect("clear listenbrainz");
+    assert_eq!(after_clear.listenbrainz.pending_count, 0);
+    assert_eq!(after_clear.lastfm.pending_count, 0);
+
+    // Unknown provider is rejected cleanly.
+    assert!(perform_retry_scrobble_queue(&pool, "unknown", None)
+        .await
+        .is_err());
+    assert!(perform_clear_scrobble_queue(&pool, "unknown")
+        .await
+        .is_err());
 }

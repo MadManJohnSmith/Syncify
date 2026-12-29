@@ -1149,6 +1149,18 @@ export async function disconnectListenBrainz(): Promise<ScrobbleStatus> {
     return trackSave(invokeCommand<ScrobbleStatus>('disconnect_listenbrainz'));
 }
 
+export async function retryScrobbleQueue(
+    provider: 'lastfm' | 'listenbrainz'
+): Promise<ScrobbleStatus> {
+    return invokeCommand<ScrobbleStatus>('retry_scrobble_queue', { provider });
+}
+
+export async function clearScrobbleQueue(
+    provider: 'lastfm' | 'listenbrainz'
+): Promise<ScrobbleStatus> {
+    return trackSave(invokeCommand<ScrobbleStatus>('clear_scrobble_queue', { provider }));
+}
+
 // ==============================================
 // S203: GLOBAL MAX QUALITY CEILING (settings KV `global_max_quality`)
 // ==============================================

@@ -203,6 +203,7 @@ export const ICONS = {
     processing: 'graphic_eq',
     folders: 'folder_open',
     sync: 'sync',
+    scrobbling: 'history',
     backup: 'backup',
     advanced: 'terminal',
   },
