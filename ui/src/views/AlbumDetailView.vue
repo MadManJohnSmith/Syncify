@@ -101,6 +101,8 @@
                 class="btn btn--secondary target-min p-2"
                 :title="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
                 :aria-label="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+                :aria-pressed="isFavorite"
+                :disabled="busy"
                 @click="handleToggleFavorite"
               >
                 <AppIcon
@@ -447,7 +449,8 @@ import { usePageTitle } from '@/composables/usePageTitle'
 import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
-import { favoriteState } from '@/composables/favoriteState'
+import { favoriteState, recordFavorite } from '@/composables/favoriteState'
+import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { AlbumDetail } from '@/api/types'
 
@@ -461,9 +464,11 @@ const { density } = useDensity()
 const album = ref<AlbumDetail | null>(null)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
+const favorites = useFavoriteToggle()
 const isFavorite = ref(false)
 /** L-65: el corazón no llegó a ningún servicio. */
 const isLocalFavorite = ref(false)
+const busy = ref(false)
 
 // C-04: el id sigue a la ruta; ir de /album/1 a /album/2 reutiliza la vista.
 const albumIdRef = computed(() => Number(route.params.id))
@@ -899,23 +904,28 @@ watch(() => favoriteState('album', albumIdRef.value), (value) => {
 })
 
 async function handleToggleFavorite() {
+  if (busy.value) return
+  const albumId = albumIdRef.value
   const previousState = isFavorite.value
-  isFavorite.value = !previousState
+  const nextState = !previousState
+  const name = album.value?.title || 'this album'
+  busy.value = true
+  isFavorite.value = nextState
   try {
     // C-01 / L-65: se fija el estado pedido y se lleva a los servicios.
-    const result = await setFavorite('album', albumIdRef.value, !previousState)
-    isFavorite.value = result.isFavorite
-    isLocalFavorite.value = result.isFavorite && result.localOnly
-    if (result.failed.length > 0) {
-      toast.warning(
-        result.isFavorite ? 'Saved as a local favorite' : 'Removed here only',
-        result.failed.map(f => `${f.service}: ${f.message}`).join('\n'),
-      )
+    const result = await favorites.apply('album', albumId, nextState, name)
+    if (albumId !== albumIdRef.value) return
+    if (result) {
+      isFavorite.value = result.isFavorite
+      isLocalFavorite.value = result.isFavorite && result.localOnly
+      if (result.isFavorite !== nextState) {
+        recordFavorite('album', albumId, result.isFavorite)
+      }
+    } else {
+      isFavorite.value = previousState
     }
-  } catch (err) {
-    isFavorite.value = previousState
-    console.error('Failed to toggle album favorite:', err)
-    toast.error('Could not update the favorite', formatActionError(err))
+  } finally {
+    busy.value = false
   }
 }
 

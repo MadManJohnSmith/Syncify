@@ -132,6 +132,8 @@
                   class="btn btn--secondary target-min p-2"
                   :title="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
                   :aria-label="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+                  :aria-pressed="isFavorite"
+                  :disabled="busy"
                   @click="handleToggleFavorite"
                 >
                   <AppIcon
@@ -419,7 +421,6 @@ import {
   getArtist,
   getFullArtistDiscography,
   queryLibraryArtistTracks,
-  setFavorite,
   type MissingRelease,
 } from '@/api/library'
 import { formatServiceName } from '@/composables/useGlobalTasks'
@@ -438,7 +439,8 @@ import { usePageTitle } from '@/composables/usePageTitle'
 import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
-import { favoriteState } from '@/composables/favoriteState'
+import { favoriteState, recordFavorite } from '@/composables/favoriteState'
+import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { ArtistDetail, ArtistTrackRow } from '@/api/types'
 
@@ -458,9 +460,11 @@ const artist = ref<ArtistDetail | null>(null)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
 const activeTab = ref<'albums' | 'tracks' | 'appears'>('albums')
+const favorites = useFavoriteToggle()
 const isFavorite = ref(false)
 /** L-65: el corazón no llegó a ningún servicio. */
 const isLocalFavorite = ref(false)
+const busy = ref(false)
 
 /** Todas las pistas vivas cargadas hasta ahora (no todas de golpe). */
 const tracks = ref<ArtistTrackRow[]>([])
@@ -834,23 +838,28 @@ watch(() => favoriteState('artist', artistId.value), (value) => {
 })
 
 async function handleToggleFavorite() {
+  if (busy.value) return
+  const id = artistId.value
   const previousState = isFavorite.value
-  isFavorite.value = !previousState
+  const nextState = !previousState
+  const name = artist.value?.name || 'this artist'
+  busy.value = true
+  isFavorite.value = nextState
   try {
     // C-01 / L-65: se fija el estado pedido y se lleva a los servicios.
-    const result = await setFavorite('artist', artistId.value, !previousState)
-    isFavorite.value = result.isFavorite
-    isLocalFavorite.value = result.isFavorite && result.localOnly
-    if (result.failed.length > 0) {
-      toast.warning(
-        result.isFavorite ? 'Saved as a local favorite' : 'Removed here only',
-        result.failed.map(f => `${f.service}: ${f.message}`).join('\n'),
-      )
+    const result = await favorites.apply('artist', id, nextState, name)
+    if (id !== artistId.value) return
+    if (result) {
+      isFavorite.value = result.isFavorite
+      isLocalFavorite.value = result.isFavorite && result.localOnly
+      if (result.isFavorite !== nextState) {
+        recordFavorite('artist', id, result.isFavorite)
+      }
+    } else {
+      isFavorite.value = previousState
     }
-  } catch (err) {
-    isFavorite.value = previousState
-    console.error('Failed to toggle artist favorite:', err)
-    toast.error('Could not update the favorite', formatActionError(err))
+  } finally {
+    busy.value = false
   }
 }
 
