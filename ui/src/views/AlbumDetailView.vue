@@ -152,7 +152,7 @@
             <template v-if="editions && editions.editions.length > 1">
               <label class="flex items-center gap-2 text-sm text-ink-2">
                 Editions
-                <select class="filter-field target-min text-sm" data-testid="album-edition-mode" :value="editions.mode" @change="chooseMode">
+                <select class="filter-field target-min text-sm" data-testid="album-edition-mode" :value="editions.mode" :disabled="savingEditions" @change="chooseMode">
                   <option value="unified_auto">Combined (automatic)</option>
                   <option value="single_edition">Single edition</option>
                   <option value="mixed">Mixed editions</option>
@@ -165,6 +165,7 @@
                   class="filter-field target-min text-sm max-w-64"
                   data-testid="album-base-edition"
                   :value="editions.baseAlbumId === null ? '' : String(editions.baseAlbumId)"
+                  :disabled="savingEditions"
                   @change="chooseBase"
                 >
                   <option v-if="editions.mode !== 'single_edition'" value="">Most complete</option>
@@ -258,6 +259,7 @@
                 data-testid="album-track-version"
                 :aria-label="`Version of ${row.title}`"
                 :value="row.chosen ? String(row.ownId) : ''"
+                :disabled="savingEditions"
                 @change="chooseVersion(row, $event)"
               >
                 <option value="">Automatic</option>
@@ -359,6 +361,7 @@
                 data-testid="album-track-version"
                 :aria-label="`Version of ${row.title}`"
                 :value="row.chosen ? String(row.ownId) : ''"
+                :disabled="savingEditions"
                 @change="chooseVersion(row, $event)"
               >
                 <option value="">Automatic</option>
@@ -473,8 +476,12 @@ usePageTitle(() => {
 })
 
 async function downloadAlbum(quality?: JobQuality) {
-  if (!album.value?.tracks || album.value.tracks.length === 0) return
-  const trackIds = album.value.tracks.map(t => t.id)
+  if (!album.value) return
+  const trackIds = ownedRows.value.map(r => r.ownId)
+  if (trackIds.length === 0) {
+    toast.warning('No tracks to download', 'This album has no owned tracks in your library to download.')
+    return
+  }
   try {
     const res = await enqueueDownloads({
       target: 'tracks',
@@ -627,6 +634,8 @@ async function loadFullTracklist(forceRefresh = false) {
 /** Elección de edición del álbum (0167); `null` mientras no llega. */
 const editions = ref<AlbumEditionSettings | null>(null)
 const exportOpen = ref(false)
+const savingEditionsCount = ref(0)
+const savingEditions = computed(() => savingEditionsCount.value > 0)
 
 async function loadEditions() {
   const albumId = albumIdRef.value
@@ -638,34 +647,47 @@ async function saveEditions(change: { mode?: EditionMode; baseAlbumId?: number |
   const current = editions.value
   if (!current) return
   const next = { ...current, ...change }
+  savingEditionsCount.value += 1
   try {
-    await setAlbumEditionSettings(current.albumId, next.mode, next.baseAlbumId, next.exportLayout)
-  } catch (e) {
-    toast.error('Could not save the edition choice', formatActionError(e))
+    try {
+      await setAlbumEditionSettings(current.albumId, next.mode, next.baseAlbumId, next.exportLayout)
+    } catch (e) {
+      toast.error('Could not save the edition choice', formatActionError(e))
+    }
+    await loadEditions()
+    if (change.exportLayout === undefined) await loadFullTracklist()
+  } finally {
+    savingEditionsCount.value = Math.max(0, savingEditionsCount.value - 1)
   }
-  await loadEditions()
-  if (change.exportLayout === undefined) await loadFullTracklist()
 }
 
 function chooseMode(event: Event) {
+  if (savingEditions.value) return
   const mode = (event.target as HTMLSelectElement).value as EditionMode
   void saveEditions({ mode })
 }
 
 function chooseBase(event: Event) {
+  if (savingEditions.value) return
   const value = (event.target as HTMLSelectElement).value
   void saveEditions({ baseAlbumId: value ? Number(value) : null })
 }
 
 async function chooseVersion(row: AlbumRow, event: Event) {
+  if (savingEditions.value) return
   const value = (event.target as HTMLSelectElement).value
+  savingEditionsCount.value += 1
   try {
-    await setAlbumTrackVersion(albumIdRef.value, row.slotKey, value ? Number(value) : null)
-  } catch (e) {
-    toast.error('Could not switch the version', formatActionError(e))
+    try {
+      await setAlbumTrackVersion(albumIdRef.value, row.slotKey, value ? Number(value) : null)
+    } catch (e) {
+      toast.error('Could not switch the version', formatActionError(e))
+    }
+    await loadEditions()
+    await loadFullTracklist()
+  } finally {
+    savingEditionsCount.value = Math.max(0, savingEditionsCount.value - 1)
   }
-  await loadEditions()
-  await loadFullTracklist()
 }
 
 function versionLabel(version: TrackVersion): string {
