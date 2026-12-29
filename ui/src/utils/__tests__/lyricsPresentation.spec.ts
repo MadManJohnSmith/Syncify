@@ -15,6 +15,9 @@ import {
   splitPlainStanzas,
   wordFill,
   wordState,
+  backingSpans,
+  soundingBacking,
+  voiceLabels,
 } from '../lyricsPresentation'
 
 const ELRC = '[00:12.00]<00:12.00>Hel<00:12.40>lo <00:13.00>world\n[00:20.00]Second line'
@@ -236,5 +239,45 @@ describe('centeredScrollTop', () => {
   it('deja el elemento en el centro y no baja de 0', () => {
     expect(centeredScrollTop({ scrollTop: 100, containerTop: 50, containerHeight: 400, elementTop: 450, elementHeight: 40 })).toBe(320)
     expect(centeredScrollTop({ scrollTop: 0, containerTop: 0, containerHeight: 400, elementTop: 10, elementHeight: 20 })).toBe(0)
+  })
+})
+
+// ADR-0030. Letra inventada.
+describe('letra con voces', () => {
+  const NS = 'xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"'
+  const credit = '<syncify:credit xmlns:syncify="urn:syncify:lyrics" source="Unison" url="https://example.test/song/1"/>'
+  const lrc = { content: '[00:01.00]Paper boats\n[00:03.00]Tin stars', format: 'lrc' as const, sync_level: 'line' as const }
+  const duet = `<tt ${NS}><head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/>${credit}</metadata></head><body><div><p begin="1" end="2" ttm:agent="v1">Paper boats<span ttm:role="x-bg" begin="1.5" end="4">drift</span></p><p begin="3" end="5" ttm:agent="v2">Tin stars</p><p begin="20" end="21" ttm:agent="v2">Home</p></div></body></tt>`
+
+  it('las líneas salen del TTML si distingue voces', () => {
+    const doc = buildLyricsDocument({ ...lrc, vocal_ttml: duet })
+    expect(doc.quality).toBe('line')
+    expect(doc.lines.map(l => l.voice)).toEqual([undefined, 'other', 'other'])
+    expect(doc.credit).toEqual({ source: 'Unison', url: 'https://example.test/song/1' })
+  })
+
+  it('un TTML sin voces o roto deja la letra como siempre; solo aporta el crédito', () => {
+    const plain = buildLyricsDocument(lrc)
+    const solo = `<tt ${NS}><head><metadata>${credit}</metadata></head><body><div><p begin="1">Otra</p></div></body></tt>`
+    expect(buildLyricsDocument({ ...lrc, vocal_ttml: solo })).toEqual({ ...plain, credit: { source: 'Unison', url: 'https://example.test/song/1' } })
+    expect(buildLyricsDocument({ ...lrc, vocal_ttml: '<tt><p' })).toEqual(plain)
+    expect(buildLyricsDocument({ ...lrc, vocal_ttml: null })).toEqual(plain)
+  })
+
+  it('los coros suenan a su tiempo, también tras empezar la línea siguiente, y retrasan la pausa', () => {
+    const items = buildLyricsItems(buildLyricsDocument({ ...lrc, vocal_ttml: duet }).lines)
+    const spans = backingSpans(items)
+    const sounding = (sec: number) => soundingBacking(spans, sec).map(s => s.itemIndex)
+    expect([1.2, 1.5, 3.5, 4].map(sounding)).toEqual([[], [0], [0], []])
+    expect(items.map(i => i.kind)).toEqual(['line', 'line', 'break', 'line'])
+
+    const open = [{ timeSec: 1, label: '', text: 'a', words: [], backing: { startSec: 2, text: 'b', words: [] } }]
+    expect(soundingBacking(backingSpans(buildLyricsItems(open)), 99)).toHaveLength(1)
+  })
+
+  it('nombra al cantante solo cuando cambia', () => {
+    const line = (timeSec: number, voice?: 'other' | 'group') => ({ timeSec, label: '', text: 'x', words: [], voice })
+    const labels = voiceLabels(buildLyricsItems([line(1), line(2, 'other'), line(3, 'other'), line(4, 'group'), line(5)]))
+    expect(labels).toEqual(['', 'Other singer', '', 'Everyone', 'First singer'])
   })
 })

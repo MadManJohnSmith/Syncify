@@ -32,6 +32,7 @@ function normalizeSearchResult(raw: unknown): LyricsSearchResult {
         plain_lyrics: typeof rec.plain_lyrics === 'string' ? rec.plain_lyrics : null,
         sync_type: asString(rec.sync_type, 'NOT_SYNCED'),
         instrumental: rec.instrumental === true,
+        ...(typeof rec.vocal_ttml === 'string' ? { vocal_ttml: rec.vocal_ttml } : {}),
     };
 }
 
@@ -132,6 +133,8 @@ export async function searchLyrics(params: {
     artist: string;
     album?: string;
     durationMs?: number;
+    /** Con la pista, las Fuentes que lo admiten buscan por su ISRC. */
+    trackId?: number;
 }): Promise<LyricsSearchResult[]> {
     const raw = await invokeCommand<unknown>('search_lyrics', params);
     return asArray<unknown>(raw).map(normalizeSearchResult);
@@ -231,6 +234,7 @@ export async function saveLyrics(params: {
     syncLevel?: 'syllable' | 'word' | 'line' | 'none';
     source?: string;
     language?: string;
+    vocalTtml?: string | null;
 }): Promise<Lyrics> {
     return invokeCommand<Lyrics>('save_lyrics', {
         params: {
@@ -240,6 +244,7 @@ export async function saveLyrics(params: {
             syncLevel: params.syncLevel,
             source: params.source,
             language: params.language,
+            ...(params.vocalTtml ? { vocalTtml: params.vocalTtml } : {}),
         }
     });
 }

@@ -94,6 +94,82 @@ describe('LyricsPane (#793)', () => {
     expect(wrapper.get('[data-testid="lyrics-pane"]').attributes('data-reduced-motion')).toBe('false')
   })
 
+  // ADR-0030. Letra inventada.
+  describe('voces y coros', () => {
+    const NS = 'xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"'
+    const HEAD = `<head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/><ttm:agent type="group" xml:id="v3"/><syncify:credit xmlns:syncify="urn:syncify:lyrics" source="Unison" url="https://example.test/song/1" by="ana" byUrl="https://example.test/c/2"/></metadata></head>`
+    const WORDS = `<tt ${NS}>${HEAD}<body><div><p begin="1" end="3" ttm:agent="v1"><span begin="1" end="2">Paper</span> <span begin="2" end="3">boats</span><span ttm:role="x-bg" begin="2" end="6"><span begin="2" end="4">drift</span> <span begin="4" end="6">on</span></span></p><p begin="4" end="5" ttm:agent="v2"><span begin="4" end="5">Tin</span></p><p begin="6" end="7" ttm:agent="v3"><span begin="6" end="7">We</span></p></div></body></tt>`
+    const vocalDoc = (vocal_ttml: string) =>
+      buildLyricsDocument({ content: ELRC, format: 'lrc', sync_level: 'word', vocal_ttml })
+
+    it('cada voz lleva su lado y quien no ve la pantalla oye quién canta', () => {
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: vocalDoc(WORDS), positionSec: 1.5 } })
+      const lines = [0, 1, 2].map(i => wrapper.get(`[data-testid="lyric-line-${i}"]`))
+      expect(lines.map(l => l.attributes('data-voice'))).toEqual([undefined, 'other', 'group'])
+      expect(lines.map(l => l.find('.sr-only').text())).toEqual(['Backing vocals:', 'Other singer:', 'Everyone:'])
+    })
+
+    it('los coros siguen su propio tiempo cuando su línea ya pasó', async () => {
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: vocalDoc(WORDS), positionSec: 1.5 } })
+      const backing = wrapper.get('[data-testid="lyrics-backing"]')
+      expect(backing.attributes('data-sounding')).toBe('false')
+      expect(backing.find('.backing-word--active').exists()).toBe(false)
+
+      await wrapper.setProps({ positionSec: 5 })
+      expect(wrapper.get('[data-testid="lyric-line-0"]').attributes('data-state')).toBe('past')
+      expect(backing.attributes('data-sounding')).toBe('true')
+      const words = backing.findAll('.backing-word')
+      expect(words[0].classes()).toContain('backing-word--sung')
+      expect(words[1].classes()).toContain('backing-word--active')
+      expect(words[1].attributes('style')).toContain('--word-fill: 50%')
+
+      await backing.trigger('click')
+      expect(wrapper.emitted('seek')).toEqual([[2]])
+    })
+
+    it('entre ticks el relleno de los coros avanza en el DOM', async () => {
+      vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: vocalDoc(WORDS), positionSec: 5.1, playing: true } })
+      vi.advanceTimersByTime(400)
+      const fill = wrapper.get('.backing-word--active').element as HTMLElement
+      expect(parseFloat(fill.style.getPropertyValue('--word-fill'))).toBeGreaterThan(60)
+      wrapper.unmount()
+    })
+
+    it('con movimiento reducido los coros no hacen barrido', () => {
+      mockReducedMotion(true)
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: vocalDoc(WORDS), positionSec: 5 } })
+      expect(wrapper.get('.backing-word--active').attributes('style')).toContain('--word-fill: 100%')
+    })
+
+    it('por línea, los coros van dentro del botón de la línea sin anidar controles', async () => {
+      const ttml = `<tt ${NS}><body><div><p begin="1" end="2">Paper boats<span ttm:role="x-bg">drift</span></p></div></body></tt>`
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: vocalDoc(ttml), positionSec: 1.5 } })
+      expect(wrapper.get('[data-testid="lyrics-backing"]').element.tagName).toBe('SPAN')
+      await wrapper.get('[data-testid="lyrics-backing"]').trigger('click')
+      expect(wrapper.emitted('seek')).toEqual([[1]])
+    })
+
+    it('el crédito enlaza la letra y a quien la envió', async () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: vocalDoc(WORDS), positionSec: 1 } })
+      const credit = wrapper.get('[data-testid="lyrics-credit"]')
+      expect(credit.text().replace(/\s+/g, ' ')).toBe('Lyrics from Unison · submitted by ana')
+      expect(credit.findAll('a').map(a => a.attributes('href'))).toEqual(['https://example.test/song/1', 'https://example.test/c/2'])
+      await credit.get('a').trigger('click')
+      expect(open).toHaveBeenCalledWith('https://example.test/song/1', '_blank', 'noopener,noreferrer')
+      open.mockRestore()
+    })
+
+    it('una letra sin voces se pinta como siempre', () => {
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 1.2 } })
+      expect(wrapper.find('[data-voice]').exists()).toBe(false)
+      expect(wrapper.find('.sr-only').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="lyrics-backing"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="lyrics-credit"]').exists()).toBe(false)
+    })
+  })
+
   describe('auto-scroll', () => {
     function mountWithScrollSpy(reduced: boolean) {
       mockReducedMotion(reduced)

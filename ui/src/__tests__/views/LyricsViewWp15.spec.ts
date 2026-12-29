@@ -220,6 +220,30 @@ describe('WP-15 Lyrics', () => {
     vi.useRealTimers()
   })
 
+  // ADR-0030. Letra inventada.
+  it('a picked result searches by the track, keeps its voices and shows its credit', async () => {
+    const ttml = '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata><syncify:credit xmlns:syncify="urn:syncify:lyrics" source="Unison" url="https://example.test/song/1"/></metadata></head><body><div><p begin="1" end="2">Paper boats<span ttm:role="x-bg">drift</span></p></div></body></tt>'
+    const searches: Args[] = []
+    getLyrics = id => lyrics(id, { vocal_ttml: ttml })
+    backend((cmd, args) => {
+      if (cmd !== 'search_lyrics') return undefined
+      searches.push(args)
+      return [{ source: 'Unison', title: 'Track 1', artist: 'Artist', synced_lyrics: '[00:01.00]Paper boats (drift)', sync_type: 'LINE_SYNCED', vocal_ttml: ttml }]
+    })
+    const wrapper = await open()
+    await select(wrapper, 0)
+    expect(synced(wrapper)).toEqual(['Paper boats (drift)'])
+    expect(wrapper.find('[data-testid="synced-lyrics-container"] [data-testid="lyrics-credit"]').exists()).toBe(true)
+
+    await wrapper.find('button[title="Search for lyrics online"]').trigger('click')
+    await flushPromises()
+    expect(searches[0]).toMatchObject({ trackId: 1 })
+    expect(wrapper.find('.lyrics-result [data-testid="lyrics-credit"]').exists()).toBe(true)
+    await button(wrapper, 'Use This').trigger('click')
+    await flushPromises()
+    expect(saves[0]).toMatchObject({ content: '[00:01.00]Paper boats (drift)', source: 'Unison', vocalTtml: ttml })
+  })
+
   it('PL-61: an instrumental is named as such', async () => {
     getLyrics = id => lyrics(id, { format: 'instrumental', sync_level: 'none', content: '' })
     backend()
