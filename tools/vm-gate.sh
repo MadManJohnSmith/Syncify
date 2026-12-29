@@ -27,8 +27,18 @@ usage() {
     sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
-repo="${VM_GATE_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+script_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo="${VM_GATE_REPO_ROOT:-$script_repo}"
 cd "$repo"
+
+resolve_repo_file() {
+    local rel="$1"
+    if [ -f "$repo/$rel" ]; then
+        printf '%s' "$repo/$rel"
+    else
+        printf '%s' "$script_repo/$rel"
+    fi
+}
 
 mode="auto"
 bootstrap=0
@@ -112,23 +122,35 @@ run_frontend=0
 run_python=0
 run_docs=0
 auto_base=""
+auto_base_missing=0
 
-collect_changed_files() {
-    local files=""
+resolve_auto_base() {
+    auto_base=""
+    auto_base_missing=0
     if [ -n "$base_override" ]; then
         if git rev-parse --verify --quiet "$base_override" >/dev/null 2>&1; then
             auto_base="$base_override"
-            files="$(git diff --name-only "$base_override...HEAD" 2>/dev/null || git diff --name-only "$base_override..HEAD" 2>/dev/null || true)"
         else
             echo "AVISO: no encuentro la base '$base_override'; fallback a todas las áreas." >&2
-            return 0
+            auto_base_missing=1
         fi
     elif git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
         auto_base="origin/main"
-        files="$(git diff --name-only origin/main...HEAD 2>/dev/null || true)"
     elif git rev-parse --verify --quiet HEAD~1 >/dev/null 2>&1; then
         auto_base="HEAD~1"
-        files="$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)"
+    else
+        auto_base_missing=1
+    fi
+}
+
+collect_changed_files() {
+    local files=""
+    if [ "$auto_base_missing" -eq 0 ] && [ -n "$auto_base" ]; then
+        if [ "$auto_base" = "HEAD~1" ]; then
+            files="$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)"
+        else
+            files="$(git diff --name-only "$auto_base...HEAD" 2>/dev/null || git diff --name-only "$auto_base..HEAD" 2>/dev/null || true)"
+        fi
     fi
 
     local wt_unstaged wt_staged wt_untracked
@@ -157,35 +179,23 @@ case "$mode" in
         run_docs=1
         ;;
     auto)
-        changed="$(collect_changed_files)"
-        if [ -n "$changed" ]; then
-            while IFS= read -r path; do
-                case "$path" in
-                    src-tauri/*|crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/*|scripts/install_native_deps.sh|.github/workflows/ci.yml)
-                        run_rust=1
-                        ;;
-                esac
-                case "$path" in
-                    ui/*|.github/workflows/ci.yml)
-                        run_frontend=1
-                        ;;
-                esac
-                case "$path" in
-                    scripts/*|tools/*|ruff.toml|.github/workflows/ci.yml)
-                        run_python=1
-                        ;;
-                esac
-                case "$path" in
-                    docs/*|*.md|AGENTS.md|GLOSSARY.md|.github/workflows/ci.yml|.github/workflows/docs-check.yml)
-                        run_docs=1
-                        ;;
-                esac
-            done <<< "$changed"
+        resolve_auto_base
+        classify_helper="$(resolve_repo_file "scripts/ci/classify_areas.py")"
+        filters_file="$(resolve_repo_file ".github/filters.yml")"
+        if [ "$auto_base_missing" -eq 1 ]; then
+            classified="$(python3 "$classify_helper" --filters "$filters_file" --base-missing)"
+        else
+            changed="$(collect_changed_files)"
+            classified="$(python3 "$classify_helper" --filters "$filters_file" --stdin <<< "$changed")"
         fi
-        if [ "$run_rust" -eq 0 ] && [ "$run_frontend" -eq 0 ] && [ "$run_python" -eq 0 ] && [ "$run_docs" -eq 0 ]; then
-            echo "AVISO: el filtro de rutas no detectó áreas; se ejecutan todas."
-            run_rust=1; run_frontend=1; run_python=1; run_docs=1
-        fi
+        for area in $classified; do
+            case "$area" in
+                rust) run_rust=1 ;;
+                frontend) run_frontend=1 ;;
+                python) run_python=1 ;;
+                docs) run_docs=1 ;;
+            esac
+        done
         ;;
 esac
 
@@ -204,6 +214,10 @@ bootstrap_env() {
     local req_file="$repo/scripts/requirements.txt"
     local lock_file="$repo/ui/package-lock.json"
 
+    local ruff_version_file ruff_version
+    ruff_version_file="$(resolve_repo_file "scripts/ci/ruff-version")"
+    ruff_version="$(sed -n 's/#.*//; /^[[:space:]]*$/d; s/^[[:space:]]*//; s/[[:space:]]*$//; p' "$ruff_version_file" | head -n 1)"
+
     if [ -f "$req_file" ]; then
         local req_hash venv_cache
         req_hash="$(sha256_file "$req_file")"
@@ -215,13 +229,13 @@ bootstrap_env() {
                 local tmp_venv="$cache_root/.tmp-venv-$req_hash-$$"
                 rm -rf "$tmp_venv"
                 python3 -m venv "$tmp_venv"
-                "$tmp_venv/bin/pip" install --disable-pip-version-check -q -r "$req_file" "ruff==0.17.7"
+                "$tmp_venv/bin/pip" install --disable-pip-version-check -q -r "$req_file" "ruff==$ruff_version"
                 touch "$tmp_venv/.ready"
                 if ! mv "$tmp_venv" "$venv_cache" 2>/dev/null; then
                     rm -rf "$tmp_venv"
                 fi
             elif [ ! -x "$venv_cache/bin/ruff" ]; then
-                "$venv_cache/bin/pip" install --disable-pip-version-check -q "ruff==0.17.7"
+                "$venv_cache/bin/pip" install --disable-pip-version-check -q "ruff==$ruff_version"
             fi
             if [ -L "$repo/.venv" ] || [ ! -e "$repo/.venv" ]; then
                 ln -sfn "$venv_cache" "$repo/.venv"
@@ -275,7 +289,16 @@ fi
 
 if [ "$run_rust" -eq 1 ]; then
     export SYNCIFY_ANIMATED_WEBP_E2E=0
-    export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
+    rust_toolchain_file="$(resolve_repo_file "rust-toolchain.toml")"
+    default_rust_toolchain=""
+    if [ -f "$rust_toolchain_file" ]; then
+        default_rust_toolchain="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$rust_toolchain_file" | head -n 1)"
+    fi
+    if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
+        export RUSTUP_TOOLCHAIN
+    elif [ -n "$default_rust_toolchain" ]; then
+        export RUSTUP_TOOLCHAIN="$default_rust_toolchain"
+    fi
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
     if command -v sccache >/dev/null 2>&1; then
         toplevel="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$repo")"
@@ -297,15 +320,15 @@ if [ "$run_rust" -eq 1 ]; then
     run_cmd cargo fmt --all -- --check
 fi
 
-# Paso 2: ruff (errores reales en scripts/)
+# Paso 2: ruff (errores reales en scripts/ y tools/)
 if [ "$run_python" -eq 1 ]; then
     if [ "$dry_run" -eq 1 ] || [ -x "$repo/.venv/bin/ruff" ]; then
-        run_cmd .venv/bin/ruff check scripts
+        run_cmd .venv/bin/ruff check scripts tools
     elif command -v ruff >/dev/null 2>&1; then
         echo "AVISO: falta .venv/bin/ruff; se usa ruff del PATH." >&2
-        run_cmd ruff check scripts
+        run_cmd ruff check scripts tools
     else
-        run_cmd .venv/bin/ruff check scripts
+        run_cmd .venv/bin/ruff check scripts tools
     fi
 fi
 
@@ -339,6 +362,7 @@ if [ "$run_rust" -eq 1 ]; then
         echo "==> ui/dist ausente: construyendo frontend para tauri::generate_context!()"
         npm --prefix ui run build
     fi
+    run_cmd cargo clippy --workspace --all-targets --locked -- -D warnings
     run_cmd cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
 fi
 
