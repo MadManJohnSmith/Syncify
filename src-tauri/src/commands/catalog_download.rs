@@ -11,12 +11,14 @@
 //! El estado del job no se inventa aquí: el evento y los contadores siguen
 //! siendo los de `download::job_events` / `download::jobs`.
 
+use super::normalize_quality_preference;
+use crate::db::DbPool;
+use crate::AppState;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use tauri::State;
 
 use tauri::AppHandle;
-
-#[allow(unused_imports)]
-use super::*;
 
 use crate::download::job_events;
 use crate::download::jobs::{self, DownloadJobFilter, DownloadJobRequest};

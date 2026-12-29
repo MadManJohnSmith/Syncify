@@ -1,7 +1,7 @@
 //! Cliente del motor: construcción inyectada (cliente HTTP + hooks),
 //! política de fuentes y orquestación de la cascada de resolución.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -113,9 +113,6 @@ pub struct LyricsClient {
     // cada Fuente accede al cliente HTTP, hooks y tokens por `pub(crate)`.
     pub(crate) client: Client,
     pub(crate) hooks: Arc<dyn EngineHooks>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
-    pub(crate) cache: RwLock<HashMap<String, (LyricsResponse, Instant)>>,
     pub(crate) mxm_user_token: Option<String>,
     pub(crate) mxm_token: TokioMutex<Option<MxmToken>>,
     pub(crate) spotify_sp_dc: TokioMutex<Option<String>>,
@@ -164,7 +161,6 @@ impl LyricsClient {
         Self {
             client,
             hooks,
-            cache: RwLock::new(HashMap::new()),
             mxm_user_token,
             mxm_token: TokioMutex::new(None),
             spotify_sp_dc: TokioMutex::new(sp_dc),
@@ -183,13 +179,6 @@ impl LyricsClient {
 
     pub fn config(&self) -> LyricsEngineConfig {
         self.config.read().map(|c| c.clone()).unwrap_or_default()
-    }
-
-    #[allow(dead_code)]
-    pub fn set_config(&self, config: LyricsEngineConfig) {
-        if let Ok(mut c) = self.config.write() {
-            *c = config;
-        }
     }
 
     /// Source policy shared by interactive search and automatic downloads.

@@ -1,6 +1,4 @@
 use super::*;
-#[allow(unused_imports)]
-use sqlx::Executor;
 
 // Service Commands - submodule of crate::commands
 //

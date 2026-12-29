@@ -154,7 +154,10 @@ struct LiveTrackAuditRecord {
     phase_timings: Option<DownloadPhaseTimings>,
 }
 
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "pilot target metadata fields retained for live audit diagnostics"
+)]
 #[derive(Clone)]
 struct PilotTarget {
     track_id: i64,

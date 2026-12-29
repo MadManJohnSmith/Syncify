@@ -1,6 +1,8 @@
-#[allow(unused_imports)]
-use super::*;
-
+use super::{ProgressEvent, AUDIO_FILE_EXTENSIONS};
+use crate::db::DbPool;
+use crate::AppState;
+use serde::Deserialize;
+use tauri::{Emitter, State};
 // Tools Commands - submodule of crate::commands
 //
 // Lyrics, metadata, fingerprint, conversion, scanner, organizer, progress, dependencies

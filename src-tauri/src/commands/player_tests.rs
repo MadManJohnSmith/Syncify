@@ -275,16 +275,11 @@ async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
 // Servidor HTTP falso local (patrón de tests/songlink_native_engines_test.rs)
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)] // variantes sin uso tras la purga de tests lentos
 enum ServerStep {
     /// Enviar los siguientes N bytes del cuerpo.
     Send(usize),
-    /// Enviar N bytes con codificación chunked (sin Content-Length).
-    Chunk(usize),
     /// Barrera: esperar a que el test libere el paso.
     Wait(tokio::sync::oneshot::Receiver<()>),
-    /// Cortar la conexión a lo bruto (error de red para el cliente).
-    Abort,
     /// Terminar el cuerpo (chunk terminal si es chunked) y cerrar.
     Finish,
     /// Responder un cuerpo completo con 200 y cerrar (una petición por
@@ -444,8 +439,6 @@ async fn serve_one(
                 }
                 // Respuestas autónomas no se guionizan tras una 206.
                 ServerStep::Respond(_) | ServerStep::Reject(_) => return,
-                ServerStep::Abort => return,
-                ServerStep::Chunk(_) => return,
                 ServerStep::Finish => return,
             }
         }
@@ -511,22 +504,9 @@ async fn serve_plain(
                 }
                 offset = end;
             }
-            ServerStep::Chunk(n) => {
-                let end = (offset + n).min(body.len());
-                let slice = &body[offset..end];
-                let frame = format!("{:x}\r\n", slice.len());
-                if stream.write_all(frame.as_bytes()).await.is_err()
-                    || stream.write_all(slice).await.is_err()
-                    || stream.write_all(b"\r\n").await.is_err()
-                {
-                    return;
-                }
-                offset = end;
-            }
             ServerStep::Wait(rx) => {
                 let _ = rx.await;
             }
-            ServerStep::Abort => return,
             ServerStep::Finish => {
                 if content_length.is_none() {
                     let _ = stream.write_all(b"0\r\n\r\n").await;

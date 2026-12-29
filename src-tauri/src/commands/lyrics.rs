@@ -1,6 +1,4 @@
 use super::*;
-#[allow(unused_imports)]
-use sqlx::Row;
 
 // Lyrics Commands - submodule of crate::commands
 //

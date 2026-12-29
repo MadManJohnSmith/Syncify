@@ -1,6 +1,6 @@
-#[allow(unused_imports)]
-use super::*;
-
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use tauri::State;
 // Unified Search Commands - submodule of crate::commands
 // Provides high-performance multi-entity search and filtering across tracks, albums, artists, and playlists
 

@@ -1,9 +1,8 @@
-#[allow(unused_imports)]
-use super::*;
 use crate::commands::queue::normalize_queue_quality_preference;
 use crate::commands::types::ParsedUrl;
 use crate::download::orchestrator::DownloadOrchestrator;
 use crate::download::songlink::SongLinkClient;
+use crate::AppState;
 use std::sync::Arc;
 use tauri::State;
 

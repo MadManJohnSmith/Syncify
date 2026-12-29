@@ -62,26 +62,20 @@ pub mod timeline;
 // antes de promocionar la fila a `complete` y escribir el ledger.
 pub mod verification;
 
-#[allow(unused_imports)]
 pub use audio_inspector::{
     classify_physical_audio_quality, enforce_post_download_quality_gate,
     inspect_physical_audio_file, populate_flac_streaminfo_md5, verify_flac_stream_integrity,
     PhysicalAudioMetadata,
 };
 
-#[allow(unused_imports)]
 pub use entitlements::{
     expire_stale, load_track_evidence, record_denied, record_granted, EntitlementState,
     TrackEvidence, DENIED_TTL_HOURS, GRANTED_TTL_DAYS,
 };
-#[allow(unused_imports)]
 pub use job::{recover_interrupted_jobs, CancellationGuard, CancellationRegistry};
-#[allow(unused_imports)]
 pub use lyrics::LyricsClient;
-#[allow(unused_imports)]
 pub use orchestrator::{DownloadOrchestrator, SongLinkEngineTarget};
 pub use progress::*;
-#[allow(unused_imports)]
 pub use provider_gateway::{
     AmazonProvider, DownloadProvider, ProviderCapabilities, ProviderDelivery, ProviderError,
     ProviderRequest, ProviderRouting, QobuzProvider, TidalProvider,
@@ -91,10 +85,8 @@ pub use resolver::{
     resolve_download_plan, resolve_locked_track_source_id, DownloadIntent, DownloadPlan,
     ReResolutionTrigger, ResolutionExclusions,
 };
-#[allow(unused_imports)]
 pub use resolver::{
     AttemptStep, CandidateAccount, CandidateIdentity, PlanCandidate, ResolutionError,
     ResolutionLog, ResolvedQuality, MAX_PLAN_CANDIDATES,
 };
-#[allow(unused_imports)]
 pub use songlink::{SongLinkAvailability, SongLinkClient, TrackAvailability};

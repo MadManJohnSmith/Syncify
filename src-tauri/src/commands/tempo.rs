@@ -1,9 +1,8 @@
-#[allow(unused_imports)]
-use super::*;
-
+use crate::AppState;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{command, AppHandle, Runtime};
+use tauri::{Emitter, State};
 use tracing::{info, warn};
 
 use crate::services::tempo_analyzer::TempoAnalyzer;
