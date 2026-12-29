@@ -71,6 +71,80 @@ pub use crate::services::qobuz_wire::{
     QobuzImage, QobuzLabel, QobuzPerformer, QobuzSearchResponse, QobuzTrack, QobuzTracksContainer,
 };
 
+/// The shared models let the library sync read incomplete items. A download needs
+/// these fields to tell which recording it got, so an answer without them fails.
+fn require_fields(entity: &serde_json::Value, fields: &[(&str, &str)]) -> Result<()> {
+    for (parent, field) in fields {
+        let Some(parent_value) = entity.pointer(parent).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        if parent_value.get(field).is_none_or(|value| value.is_null()) {
+            return Err(anyhow!(
+                "error decoding Qobuz response: missing field `{parent}/{field}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The sync needs the album id; for a download it is optional.
+fn default_album_id(album: Option<&mut serde_json::Value>) {
+    if let Some(album) = album.and_then(serde_json::Value::as_object_mut) {
+        let id = album.entry("id").or_insert(serde_json::Value::Null);
+        if id.is_null() {
+            *id = "".into();
+        }
+    }
+}
+
+fn decode_track(mut track: serde_json::Value) -> Result<QobuzTrack> {
+    require_fields(
+        &track,
+        &[
+            ("", "title"),
+            ("", "duration"),
+            ("/performer", "name"),
+            ("/composer", "name"),
+            ("/album", "title"),
+            ("/album/artist", "name"),
+            ("/album/genre", "name"),
+        ],
+    )?;
+    default_album_id(track.get_mut("album"));
+    Ok(serde_json::from_value(track)?)
+}
+
+fn decode_album(mut album: serde_json::Value) -> Result<QobuzAlbum> {
+    require_fields(
+        &album,
+        &[("", "title"), ("/artist", "name"), ("/genre", "name")],
+    )?;
+    default_album_id(Some(&mut album));
+    Ok(serde_json::from_value(album)?)
+}
+
+fn decode_search(mut response: serde_json::Value) -> Result<QobuzSearchResponse> {
+    let Some(tracks) = response
+        .get_mut("tracks")
+        .filter(|tracks| !tracks.is_null())
+    else {
+        return Ok(QobuzSearchResponse { tracks: None });
+    };
+    let Some(serde_json::Value::Array(items)) = tracks.get_mut("items").map(|i| i.take()) else {
+        return Err(anyhow!(
+            "error decoding Qobuz response: missing field `tracks/items`"
+        ));
+    };
+    let items = items
+        .into_iter()
+        .map(decode_track)
+        .collect::<Result<Vec<_>>>()?;
+    let total = items.len() as i32;
+    Ok(QobuzSearchResponse {
+        tracks: Some(QobuzTracksContainer { items, total }),
+    })
+}
+
 /// Download URL response from proxy API
 #[derive(Debug, Deserialize)]
 struct StreamResponse {
@@ -826,7 +900,7 @@ impl QobuzDownloader {
             return Err(anyhow!("Qobuz search failed: HTTP {}", response.status()));
         }
 
-        let result: QobuzSearchResponse = response.json().await?;
+        let result = decode_search(response.json().await?)?;
         let tracks = result
             .tracks
             .ok_or_else(|| anyhow!("No tracks in response"))?;
@@ -1455,7 +1529,7 @@ impl QobuzDownloader {
             return Err(anyhow!("Qobuz search failed: HTTP {}", response.status()));
         }
 
-        let result: QobuzSearchResponse = response.json().await?;
+        let result = decode_search(response.json().await?)?;
         let tracks = result
             .tracks
             .ok_or_else(|| anyhow!("No tracks in search response"))?;
@@ -1503,7 +1577,7 @@ impl QobuzDownloader {
             ));
         }
 
-        let track: QobuzTrack = response.json().await?;
+        let track = decode_track(response.json().await?)?;
         info!(
             "[Qobuz] ✓ Resolved exact track entity: '{}' (ID: {})",
             track.title.as_deref().unwrap_or_default(),
@@ -1687,7 +1761,7 @@ impl QobuzDownloader {
             ));
         }
 
-        let album: QobuzAlbum = response.json().await?;
+        let album = decode_album(response.json().await?)?;
         info!(
             "[Qobuz] ✓ Resolved album entity: '{}' (ID: {:?})",
             album.title.as_deref().unwrap_or_default(),
@@ -4142,6 +4216,32 @@ mod tests {
         ));
     }
 
+    /// The models are shared with the sync, which tolerates gaps; a download does not.
+    #[test]
+    fn a_download_rejects_an_answer_that_does_not_identify_the_recording() {
+        let complete = serde_json::json!({
+            "id": 1, "title": "Song", "duration": 200,
+            "performer": { "name": "Artist" },
+            "album": { "title": "Album", "genre": { "name": "Rock" } }
+        });
+        let track = decode_track(complete.clone()).expect("complete, without an album id");
+        assert_eq!(track.album.expect("album").id, "");
+
+        for path in ["/title", "/duration", "/performer/name", "/album/title"] {
+            let mut incomplete = complete.clone();
+            *incomplete.pointer_mut(path).expect("path") = serde_json::Value::Null;
+            assert!(decode_track(incomplete.clone()).is_err(), "{path}");
+            let page = serde_json::json!({ "tracks": { "items": [complete, incomplete] } });
+            assert!(decode_search(page).is_err(), "{path}");
+        }
+        assert!(decode_search(serde_json::json!({ "tracks": {} })).is_err());
+        assert!(decode_search(serde_json::json!({}))
+            .expect("no tracks key")
+            .tracks
+            .is_none());
+        assert!(decode_album(serde_json::json!({ "id": "a" })).is_err());
+    }
+
     /// #777: un MP3 de Qobuz lleva género, sello, MBID y créditos, sujetos a los
     /// mismos ajustes que el FLAC.
     #[test]
@@ -4199,7 +4299,7 @@ mod tests {
     }
 
     fn text_hit(id: i64, album: &str, track_number: i32, isrc: &str) -> QobuzTrack {
-        serde_json::from_value(serde_json::json!({
+        decode_track(serde_json::json!({
             "id": id,
             "title": "Sexy Drug",
             "duration": 200,

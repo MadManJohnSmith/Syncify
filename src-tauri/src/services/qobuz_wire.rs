@@ -21,19 +21,15 @@ where
     }
 }
 
-/// Helper to deserialize an album ID as string, integer, or null/missing (empty string).
-fn deserialize_id_or_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
+/// Optional field the sync does not need: a malformed value is left out instead
+/// of failing the whole page.
+fn deserialize_lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
 {
-    use serde::de::Error;
     let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
-    match value {
-        None | Some(serde_json::Value::Null) => Ok(String::new()),
-        Some(serde_json::Value::String(s)) => Ok(s),
-        Some(serde_json::Value::Number(n)) => Ok(n.to_string()),
-        _ => Err(D::Error::custom("expected string, number, or null")),
-    }
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// Helper to deserialize track ID as i64 from either integer or string.
@@ -266,9 +262,9 @@ pub struct QobuzTrack {
     pub maximum_bit_depth: Option<i32>,
     #[serde(default)]
     pub maximum_sampling_rate: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient")]
     pub parental_warning: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient")]
     pub bpm: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_artist")]
     pub performer: Option<QobuzArtist>,
@@ -334,11 +330,11 @@ impl QobuzGenre {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QobuzAlbum {
-    #[serde(default, deserialize_with = "deserialize_id_or_empty")]
+    #[serde(deserialize_with = "deserialize_id")]
     pub id: String,
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient")]
     pub release_date_original: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_id_i64")]
     pub released_at: Option<i64>,
@@ -356,13 +352,13 @@ pub struct QobuzAlbum {
     pub tracks: Option<QobuzTracksContainer>,
     #[serde(default)]
     pub tracks_count: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient")]
     pub media_count: Option<i32>,
     // FIX 2026-08-25 (matriz de metadatos): la API de Qobuz trae el género del
     // álbum; antes ni se deserializaba y `tracks.genre` quedaba NULL al 100%.
     #[serde(default)]
     pub genre: Option<QobuzGenre>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_lenient")]
     pub goodies: Option<Vec<QobuzGoodie>>,
 }
 
@@ -530,16 +526,34 @@ mod tests {
         );
     }
 
+    /// An empty id would file every such album under one row of the library.
     #[test]
-    fn album_without_id_or_with_null_id_deserializes_to_empty_string() {
-        let missing: QobuzAlbum =
-            serde_json::from_str(r#"{"title": "No ID"}"#).expect("missing id should deserialize");
-        assert_eq!(missing.id, "");
-        assert_eq!(missing.title.as_deref(), Some("No ID"));
+    fn an_album_without_id_is_rejected() {
+        for json in [
+            r#"{"title": "No ID"}"#,
+            r#"{"id": null, "title": "Null ID"}"#,
+        ] {
+            assert!(serde_json::from_str::<QobuzAlbum>(json).is_err(), "{json}");
+        }
+    }
 
-        let null_id: QobuzAlbum = serde_json::from_str(r#"{"id": null, "title": "Null ID"}"#)
-            .expect("null id should deserialize");
-        assert_eq!(null_id.id, "");
+    #[test]
+    fn a_malformed_download_only_field_does_not_fail_the_sync_page() {
+        let track: QobuzTrack = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "title": "Song",
+            "bpm": 120.5,
+            "parental_warning": "no",
+            "album": { "id": "a", "media_count": "two", "goodies": {}, "release_date_original": 0 }
+        }))
+        .expect("the track is still usable");
+        assert_eq!((track.bpm, track.parental_warning), (None, None));
+        let album = track.album.expect("album");
+        assert_eq!(
+            (album.media_count, album.release_date_original),
+            (None, None)
+        );
+        assert!(album.goodies.is_none());
     }
 
     #[test]
