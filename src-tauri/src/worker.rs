@@ -2942,7 +2942,7 @@ impl DownloadWorker {
         let cites_file = error.starts_with("DeliveryVerificationFailed")
             || error.starts_with("FileVerificationFailed");
         let is_auth = error.contains("RequiresAuth")
-            || (!cites_file && (error.contains("401") || error.contains("403")))
+            || (!cites_file && crate::download::resolver::mentions_auth_status(error))
             || error.contains("desconectada")
             || error.contains("disconnected")
             || error.contains("not connected");
