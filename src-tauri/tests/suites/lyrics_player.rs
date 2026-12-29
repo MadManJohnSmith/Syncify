@@ -18,6 +18,8 @@ mod loudness_domain_tag_contract_test;
 mod loudness_replaygain_test;
 #[path = "../lyrics_active_version_test.rs"]
 mod lyrics_active_version_test;
+#[path = "../lyrics_cleanup_test.rs"]
+mod lyrics_cleanup_test;
 #[path = "../lyrics_negative_cache_test.rs"]
 mod lyrics_negative_cache_test;
 #[path = "../lyrics_pin_persistence_test.rs"]
@@ -26,6 +28,8 @@ mod lyrics_pin_persistence_test;
 mod lyrics_pipeline_test;
 #[path = "../lyrics_stats_single_pass_test.rs"]
 mod lyrics_stats_single_pass_test;
+#[path = "../lyrics_vocal_versions_test.rs"]
+mod lyrics_vocal_versions_test;
 #[path = "../playback_gain_settings_test.rs"]
 mod playback_gain_settings_test;
 #[path = "../player_eq_settings_test.rs"]

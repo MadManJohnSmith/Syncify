@@ -436,7 +436,7 @@ describe('modal and view form label associations', () => {
     host.remove()
   })
 
-  it('SettingsDownloads pairs all 6 fields with labels and passes axe checks', async () => {
+  it('SettingsDownloads pairs all 8 fields with labels and passes axe checks', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
 
@@ -446,6 +446,7 @@ describe('modal and view form label associations', () => {
         stubs: {
           RejectedDownloadsSection: true,
           AutoDownloadNewFavoritesToggle: true,
+          SilenceTrimSection: true,
         },
       },
     })
@@ -462,7 +463,7 @@ describe('modal and view form label associations', () => {
     const explicitFields = Array.from(
       root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input:not([type="checkbox"]), select')
     )
-    expect(explicitFields).toHaveLength(6)
+    expect(explicitFields).toHaveLength(8)
     for (const field of explicitFields) {
       expect(field.id).toBeTruthy()
       expect(field.labels && field.labels.length).toBeGreaterThan(0)

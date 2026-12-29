@@ -103,6 +103,16 @@ fn normalize_country_code(raw: Option<&str>) -> Option<String> {
     (code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic())).then_some(code)
 }
 
+/// Base de la API oficial. `TIDAL_API_BASE_URL` la redirige a un servidor
+/// simulado, igual que en los demás clientes de Tidal de la app.
+fn tidal_api_base() -> String {
+    std::env::var("TIDAL_API_BASE_URL")
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| "https://api.tidal.com/v1".to_string())
+}
+
 /// URLs oficiales de búsqueda de pistas en el mercado indicado. Se construyen
 /// aparte para poder afirmar en un test que el país de la cuenta llega a la
 /// petición: con `US` fijo, una cuenta MX consultaba un catálogo que no puede
@@ -111,14 +121,15 @@ fn official_search_urls(query: &str, country_code: &str) -> [String; 2] {
     let country = normalize_country_code(Some(country_code))
         .unwrap_or_else(|| DEFAULT_TIDAL_SEARCH_COUNTRY.to_string());
     let encoded = urlencoding::encode(query);
+    let base = tidal_api_base();
     [
         format!(
-            "https://api.tidal.com/v1/search/tracks?query={}&limit=50&countryCode={}",
-            encoded, country
+            "{}/search/tracks?query={}&limit=50&countryCode={}",
+            base, encoded, country
         ),
         format!(
-            "https://api.tidal.com/v1/search?query={}&types=TRACKS&limit=50&countryCode={}",
-            encoded, country
+            "{}/search?query={}&types=TRACKS&limit=50&countryCode={}",
+            base, encoded, country
         ),
     ]
 }
@@ -317,7 +328,7 @@ pub async fn fetch_tidal_session_id(
     creds: &TidalGuiCredentials,
 ) -> Option<String> {
     let resp = client
-        .get("https://api.tidal.com/v1/sessions")
+        .get(format!("{}/sessions", tidal_api_base()))
         .timeout(Duration::from_secs(10))
         .header("Authorization", format!("Bearer {}", creds.access_token))
         .header(
@@ -340,6 +351,19 @@ pub async fn fetch_tidal_session_id(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// Marker of a track Tidal lists but does not serve (`subStatus` 4005, «Asset
+/// is not ready for playback»). It is a verdict about the track: Tidal answers
+/// it with a 401, but the session is healthy.
+pub const ASSET_NOT_READY: &str = "AssetNotReady";
+
+/// Does this playback error body say the asset itself cannot be played?
+fn is_asset_not_ready(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|json| json.get("subStatus")?.as_i64())
+        == Some(4005)
 }
 
 /// Failure precedence when no endpoint delivered an acceptable resolution.
@@ -481,13 +505,15 @@ pub fn official_endpoint_url(
 ) -> String {
     match endpoint_name {
         "playbackinfopostpaywall" => format!(
-            "https://api.tidal.com/v1/tracks/{}/playbackinfopostpaywall?audioquality={}&playbackmode=STREAM&assetpresentation=FULL&countryCode={}",
+            "{}/tracks/{}/playbackinfopostpaywall?audioquality={}&playbackmode=STREAM&assetpresentation=FULL&countryCode={}",
+            tidal_api_base(),
             track_id,
             tidal_quality_param_for_endpoint(endpoint_name, quality_param),
             country_code
         ),
         _ => format!(
-            "https://api.tidal.com/v1/tracks/{}/{}?soundQuality={}&countryCode={}",
+            "{}/tracks/{}/{}?soundQuality={}&countryCode={}",
+            tidal_api_base(),
             track_id,
             endpoint_name,
             tidal_quality_param_for_endpoint(endpoint_name, quality_param),
@@ -1283,8 +1309,10 @@ impl TidalDownloader {
 
         for token in &tokens {
             let url = format!(
-                "https://api.tidal.com/v1/tracks/{}?countryCode={}",
-                track_id, country_code
+                "{}/tracks/{}?countryCode={}",
+                tidal_api_base(),
+                track_id,
+                country_code
             );
 
             if let Ok(resp) = self
@@ -1388,8 +1416,10 @@ impl TidalDownloader {
         };
 
         let url = format!(
-            "https://api.tidal.com/v1/tracks/{}/credits?countryCode={}",
-            track_id, country_code
+            "{}/tracks/{}/credits?countryCode={}",
+            tidal_api_base(),
+            track_id,
+            country_code
         );
         let mut last_error = String::from("no token available");
         for token in &tokens {
@@ -1449,8 +1479,10 @@ impl TidalDownloader {
 
         for token in &tokens {
             let url = format!(
-                "https://api.tidal.com/v1/albums/{}?countryCode={}",
-                album_id, country_code
+                "{}/albums/{}?countryCode={}",
+                tidal_api_base(),
+                album_id,
+                country_code
             );
 
             if let Ok(resp) = self
@@ -1899,6 +1931,7 @@ impl TidalDownloader {
             }
 
             let mut last_auth_error: Option<String> = None;
+            let mut asset_unavailable = false;
             let mut best_resolution: Option<TidalStreamResolution> = None;
             let mut downgrade_error: Option<String> = None;
 
@@ -2022,7 +2055,8 @@ impl TidalDownloader {
                                 }
                             }
                         } else {
-                            let is_401 = status.as_u16() == 401;
+                            let asset_not_ready = is_asset_not_ready(&text);
+                            let is_401 = status.as_u16() == 401 && !asset_not_ready;
                             let substatus = if text.contains("11002") {
                                 Some("11002".to_string())
                             } else if text.contains("11003") {
@@ -2033,6 +2067,8 @@ impl TidalDownloader {
 
                             let classification = if is_401 {
                                 "PlaybackUnauthorized"
+                            } else if asset_not_ready {
+                                ASSET_NOT_READY
                             } else {
                                 "SourceUnavailable"
                             };
@@ -2052,6 +2088,7 @@ impl TidalDownloader {
                                 "[Tidal] Official stream endpoint failed"
                             );
 
+                            asset_unavailable |= asset_not_ready;
                             if is_401 {
                                 last_auth_error = Some(format!(
                                     "PlaybackUnauthorized: HTTP 401 on {} (subStatus: {:?}): {}",
@@ -2102,6 +2139,15 @@ impl TidalDownloader {
                 return Ok(best);
             }
 
+            // Only an accepted session gets this answer, so it outranks a 401
+            // from another endpoint. No track id or status here: the message
+            // is classified by its text.
+            if asset_unavailable && downgrade_error.is_none() {
+                return Err(anyhow!(
+                    "{}: Tidal lists this track but it is not available for playback (subStatus 4005)",
+                    ASSET_NOT_READY
+                ));
+            }
             if let Some(err_msg) = select_playback_failure(last_auth_error, downgrade_error) {
                 return Err(anyhow!("{}", err_msg));
             }

@@ -40,6 +40,7 @@ const JUNK_SUBSTRINGS: &[&str] = &["feat.", "remaster", "version", "live", "delu
 
 /// Blacklist of exact mood descriptors that are not musical genres.
 const MOOD_BLACKLIST: &[&str] = &[
+    "catchy",
     "emotional",
     "energetic",
     "extremely bored",
@@ -55,7 +56,9 @@ const MOOD_BLACKLIST: &[&str] = &[
     "reflective",
     "relaxed",
     "romantic",
+    "sad",
     "self-hatred",
+    "sexy",
     "smooth",
     "soothing",
     "sweet",
@@ -76,7 +79,9 @@ const METADATA_BLACKLIST: &[&str] = &[
     "sitarsploitation",
     "test",
     "title track",
+    "varias",
     "varios",
+    "vários",
     "well-known",
 ];
 
@@ -95,7 +100,9 @@ const CONTEXT_BLACKLIST: &[&str] = &[
 ];
 
 /// Blacklist of isolated languages or continents (not composite styles).
-const ISOLATED_TERMS_BLACKLIST: &[&str] = &["english", "spanish", "áfrica", "africa"];
+const ISOLATED_TERMS_BLACKLIST: &[&str] = &[
+    "english", "spanish", "áfrica", "africa", "afrique", "afrika", "asia", "asie", "asien", "ásia",
+];
 
 /// Checks whether a genre string is a corrupt scraper concatenation (e.g. `Dance_electronic`, `Indieindie`, `Rerip Grunge`).
 pub fn is_corrupt_concatenation(lower: &str) -> bool {
@@ -386,6 +393,39 @@ const LOCALIZED_GENRE_TO_ENGLISH: &[(&str, &[&str])] = &[
         ],
     ),
     ("Opera", &["Opera", "Ópera", "Opéra", "Oper"]),
+    (
+        "Chanson française",
+        &[
+            "Chanson française",
+            "French Chanson",
+            "Chanson francesa",
+            "Canción francesa",
+            "Französischer Chanson",
+            "Canzone francese",
+            "Canção francesa",
+        ],
+    ),
+    (
+        "International Pop",
+        &[
+            "International Pop",
+            "Variété internacional",
+            "Variété internationale",
+            "Variedad internacional",
+            "Variété international",
+        ],
+    ),
+    (
+        "Latin",
+        &[
+            "Latin",
+            "América latina",
+            "Latin America",
+            "Amérique latine",
+            "Lateinamerika",
+            "America latina",
+        ],
+    ),
     (
         "Children's",
         &[

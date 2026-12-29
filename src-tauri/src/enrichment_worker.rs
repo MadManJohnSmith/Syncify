@@ -5,12 +5,17 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::Emitter;
 use tokio::sync::Notify;
 
-use crate::services::enrichment::EnrichmentEngine;
+use crate::services::enrichment::{EnrichmentEngine, MusicBrainzQueryOutcome};
+use crate::services::musicbrainz::{
+    musicbrainz_cooldown_remaining, musicbrainz_has_priority_demand,
+    take_musicbrainz_cooldown_warning,
+};
 use crate::services::rate_limiter::RateLimiter;
 
 /// Enrichment event payload for UI logs
@@ -70,6 +75,7 @@ impl EnrichmentWorkerState {
 
     pub fn pause(&self) {
         self.paused.store(true, Ordering::SeqCst);
+        self.unpause_notify.notify_waiters();
     }
 
     pub fn resume(&self) {
@@ -91,6 +97,23 @@ impl EnrichmentWorkerState {
             self.unpause_notify.notified().await;
         }
     }
+
+    /// Sleep up to `duration`, waking immediately if the worker is paused or stopped.
+    pub async fn sleep_interruptible(&self, duration: Duration) {
+        if duration.is_zero() || self.is_stopped() || self.is_paused() {
+            return;
+        }
+        let notified = self.unpause_notify.notified();
+        tokio::pin!(notified);
+        let _ = notified.as_mut().enable();
+        if self.is_stopped() || self.is_paused() {
+            return;
+        }
+        tokio::select! {
+            _ = notified.as_mut() => {}
+            _ = tokio::time::sleep(duration) => {}
+        }
+    }
 }
 
 fn require_one_row(rows: u64, operation: &str) -> Result<(), String> {
@@ -107,9 +130,21 @@ async fn finish_enrichment(
     mb_id: Option<&str>,
 ) -> Result<(), String> {
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    // When MusicBrainz returned no match for a track that is already 'partial',
+    // keep 'partial' directly instead of writing 'enriched' and letting
+    // migration 0070's trigger immediately rewrite it back to 'partial' (which
+    // also fires FTS5 and epoch triggers twice per track).
     let updated_track = sqlx::query(
-        "UPDATE tracks SET musicbrainz_id = ?, enrichment_status = 'enriched', enriched_at = datetime('now') WHERE id = ?",
+        "UPDATE tracks
+         SET musicbrainz_id = COALESCE(?, musicbrainz_id),
+             enrichment_status = CASE
+                 WHEN enrichment_status = 'partial' AND ? IS NULL THEN 'partial'
+                 ELSE 'enriched'
+             END,
+             enriched_at = datetime('now')
+         WHERE id = ?",
     )
+    .bind(mb_id)
     .bind(mb_id)
     .bind(track_id)
     .execute(&mut *tx)
@@ -130,6 +165,45 @@ async fn finish_enrichment(
     )?;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Defers a track when MusicBrainz entered cooldown during its lookup so it is
+/// retried once the cooldown ends instead of being falsely marked completed.
+async fn defer_enrichment_rate_limited(
+    db: &SqlitePool,
+    track_id: i64,
+    reason: &str,
+) -> Result<(), String> {
+    let updated = sqlx::query(
+        "UPDATE enrichment_progress
+         SET status = 'rate_limited', last_attempt = datetime('now'), last_error = ?
+         WHERE track_id = ? AND service = 'all' AND status = 'in_progress'",
+    )
+    .bind(reason)
+    .bind(track_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    require_one_row(updated.rows_affected(), "enrichment_progress rate_limited")
+}
+
+/// Marks a track as failed with incremented retry_count and timestamp so the
+/// selector applies exponential backoff (5 min, 30 min, then stops at 3).
+async fn fail_enrichment(db: &SqlitePool, track_id: i64, reason: &str) -> Result<(), String> {
+    let updated = sqlx::query(
+        "UPDATE enrichment_progress
+         SET status = 'failed',
+             retry_count = retry_count + 1,
+             last_attempt = datetime('now'),
+             last_error = ?
+         WHERE track_id = ? AND service = 'all' AND status = 'in_progress'",
+    )
+    .bind(reason)
+    .bind(track_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    require_one_row(updated.rows_affected(), "enrichment_progress failure")
 }
 
 /// Guarda el release group (en el álbum) y la obra (en la pista) que resolvió
@@ -171,6 +245,7 @@ async fn persist_release_group_and_work_ids(
     }
 }
 
+#[cfg(test)]
 async fn skip_enrichment(db: &SqlitePool, track_id: i64) -> Result<(), String> {
     // The schema has no 'skipped' status; record the terminal no-op as completed.
     let updated = sqlx::query(
@@ -197,6 +272,7 @@ pub struct EnrichmentWorker {
     rate_limiter: Arc<RateLimiter>,
     engine: EnrichmentEngine,
     app_handle: Option<tauri::AppHandle>,
+    last_scanned_track_id: AtomicI64,
 }
 
 // Keep the counter balanced on every return path, including database errors.
@@ -215,11 +291,29 @@ impl EnrichmentWorker {
         rate_limiter: Arc<RateLimiter>,
     ) -> Self {
         Self {
-            engine: EnrichmentEngine::with_db(db.clone()),
+            engine: EnrichmentEngine::for_background_worker(db.clone()),
             db,
             state,
             rate_limiter,
             app_handle: None,
+            last_scanned_track_id: AtomicI64::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_mb_base_url(
+        db: SqlitePool,
+        state: EnrichmentWorkerState,
+        rate_limiter: Arc<RateLimiter>,
+        api_base: impl Into<String>,
+    ) -> Self {
+        Self {
+            engine: EnrichmentEngine::with_db_and_mb_base_url(db.clone(), api_base),
+            db,
+            state,
+            rate_limiter,
+            app_handle: None,
+            last_scanned_track_id: AtomicI64::new(0),
         }
     }
 
@@ -270,11 +364,34 @@ impl EnrichmentWorker {
                 break;
             }
 
+            // Yield to active foreground downloads so they get the 1 req/s
+            // MusicBrainz slot first instead of colliding into 503 cooldowns.
+            if musicbrainz_has_priority_demand() {
+                self.state
+                    .sleep_interruptible(Duration::from_millis(500))
+                    .await;
+                continue;
+            }
+
+            if let Some(remaining) = musicbrainz_cooldown_remaining() {
+                if take_musicbrainz_cooldown_warning().is_some() {
+                    tracing::warn!(
+                        cooldown_secs = remaining.as_secs().max(1),
+                        "[EnrichmentWorker] MusicBrainz in cooldown; sleeping until cooldown expires"
+                    );
+                }
+                self.state.sleep_interruptible(remaining).await;
+                continue;
+            }
+
             match self.process_next_track().await {
                 Ok(has_work) => {
                     if has_work {
                         had_work = true;
                     } else {
+                        // Reset scan cursor when idle so newly imported tracks
+                        // or previously failed tracks whose backoff elapsed are found.
+                        self.last_scanned_track_id.store(0, Ordering::SeqCst);
                         // The UI keeps a single task alive for the whole run
                         // (per-track completions do not close it), so it needs
                         // this one signal when the pending queue drains.
@@ -282,12 +399,12 @@ impl EnrichmentWorker {
                             self.emit_queue_drained();
                         }
                         had_work = false;
-                        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                        self.state.sleep_interruptible(Duration::from_secs(5)).await;
                     }
                 }
                 Err(e) => {
                     tracing::error!("Error in EnrichmentWorker loop: {}", e);
-                    tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                    self.state.sleep_interruptible(Duration::from_secs(2)).await;
                 }
             }
         }
@@ -308,25 +425,144 @@ impl EnrichmentWorker {
         }
     }
 
-    /// Process a single track
-    pub async fn process_next_track(&self) -> Result<bool, String> {
-        // 1. Find next pending track
-        let pending: Option<(i64, String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    async fn fetch_next_candidate(
+        &self,
+    ) -> Result<Option<(i64, String, Option<String>, Option<String>, Option<String>)>, String> {
+        // 1. Check already-tracked pending / rate_limited / backoff-ready failed rows
+        // using idx_enrichment_progress_status(status, service) before scanning tracks,
+        // prioritizing downloaded tracks so FLAC files receive MBIDs first.
+        let retry_ready: Option<(i64, String, Option<String>, Option<String>, Option<String>)> =
+            sqlx::query_as(
+                r#"
+                SELECT t.id, t.title,
+                       (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id LIMIT 1) as artist,
+                       (SELECT alb.title FROM albums alb WHERE alb.id = t.album_id) as album,
+                       t.isrc
+                FROM enrichment_progress ep
+                JOIN tracks t ON t.id = ep.track_id
+                WHERE ep.service = 'all'
+                  AND (
+                      ep.status IN ('pending', 'rate_limited')
+                      OR (
+                          ep.status = 'failed'
+                          AND ep.retry_count < 3
+                          AND (
+                              ep.last_attempt IS NULL
+                              OR (ep.retry_count <= 0)
+                              OR (ep.retry_count = 1 AND datetime(ep.last_attempt, '+5 minutes') <= datetime('now'))
+                              OR (ep.retry_count = 2 AND datetime(ep.last_attempt, '+30 minutes') <= datetime('now'))
+                          )
+                      )
+                  )
+                ORDER BY
+                    EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id) DESC,
+                    ep.track_id ASC
+                LIMIT 1
+                "#,
+            )
+            .fetch_optional(&self.db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if retry_ready.is_some() {
+            return Ok(retry_ready);
+        }
+
+        // 2. Prioritize untracked downloaded tracks missing a MusicBrainz ID so
+        // physical files downloaded during an MB cooldown get backfilled first.
+        let downloaded_missing_mb: Option<(
+            i64,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
             r#"
             SELECT t.id, t.title,
                    (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id LIMIT 1) as artist,
                    (SELECT alb.title FROM albums alb WHERE alb.id = t.album_id) as album,
                    t.isrc
-            FROM tracks t
-            LEFT JOIN enrichment_progress ep ON ep.track_id = t.id AND ep.service = 'all'
-            WHERE (ep.status IS NULL OR ep.status = 'pending' OR (ep.status = 'failed' AND ep.retry_count < 3))
-            ORDER BY t.id ASC
+            FROM downloads d
+            JOIN tracks t ON t.id = d.track_id
+            WHERE (t.musicbrainz_id IS NULL OR t.musicbrainz_id = '')
+              AND NOT EXISTS (
+                  SELECT 1 FROM enrichment_progress ep
+                  WHERE ep.track_id = t.id AND ep.service = 'all'
+              )
+            ORDER BY d.id ASC
             LIMIT 1
-            "#
+            "#,
         )
         .fetch_optional(&self.db)
         .await
         .map_err(|e| e.to_string())?;
+
+        if downloaded_missing_mb.is_some() {
+            return Ok(downloaded_missing_mb);
+        }
+
+        // 3. Scan remaining untracked library tracks incrementally from the cursor
+        // so large libraries with tens of thousands of completed rows do not rescan from id=1 every second.
+        let cursor = self.last_scanned_track_id.load(Ordering::SeqCst);
+        let untracked: Option<(i64, String, Option<String>, Option<String>, Option<String>)> =
+            sqlx::query_as(
+                r#"
+                SELECT t.id, t.title,
+                       (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id LIMIT 1) as artist,
+                       (SELECT alb.title FROM albums alb WHERE alb.id = t.album_id) as album,
+                       t.isrc
+                FROM tracks t
+                WHERE t.id > ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM enrichment_progress ep
+                      WHERE ep.track_id = t.id AND ep.service = 'all'
+                  )
+                ORDER BY t.id ASC
+                LIMIT 1
+                "#,
+            )
+            .bind(cursor)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if let Some((track_id, _, _, _, _)) = &untracked {
+            self.last_scanned_track_id
+                .store(*track_id, Ordering::SeqCst);
+        }
+        Ok(untracked)
+    }
+
+    /// Process a single track
+    pub async fn process_next_track(&self) -> Result<bool, String> {
+        // Never claim or discard tracks while MusicBrainz is cooling down.
+        if let Some(remaining) = musicbrainz_cooldown_remaining() {
+            if take_musicbrainz_cooldown_warning().is_some() {
+                tracing::warn!(
+                    cooldown_secs = remaining.as_secs().max(1),
+                    "[EnrichmentWorker] MusicBrainz in cooldown; sleeping until cooldown expires"
+                );
+            }
+            self.state.sleep_interruptible(remaining).await;
+            return Ok(true);
+        }
+
+        // MT-01: Check user preferences before scanning or claiming tracks so
+        // disabling MusicBrainz sleeps cleanly instead of looping over the whole library.
+        let enable_mb: bool = sqlx::query_scalar::<_, bool>(
+            "SELECT enable_musicbrainz FROM metadata_preferences WHERE id = 1",
+        )
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or(true);
+
+        if !enable_mb {
+            return Ok(false);
+        }
+
+        // 1. Find next pending track
+        let pending = self.fetch_next_candidate().await?;
 
         let (track_id, title, artist_opt, album_opt, isrc_opt) = match pending {
             Some(row) => row,
@@ -364,45 +600,62 @@ impl EnrichmentWorker {
             timestamp: chrono::Utc::now().to_rfc3339(),
         });
 
-        // MT-01: Check user preferences for MusicBrainz enrichment
-        let enable_mb: bool = sqlx::query_scalar::<_, bool>(
-            "SELECT enable_musicbrainz FROM metadata_preferences WHERE id = 1",
-        )
-        .fetch_optional(&self.db)
-        .await
-        .map_err(|e| e.to_string())?
-        .unwrap_or(true);
-
-        if !enable_mb {
-            tracing::info!(
-                "Skipping MusicBrainz query for track {} (enable_musicbrainz disabled in settings)",
-                track_id
-            );
-            skip_enrichment(&self.db, track_id).await?;
-
-            self.emit_event(EnrichmentProgressEvent {
-                track_id,
-                title,
-                artist,
-                service: "all".to_string(),
-                status: "skipped".to_string(),
-                message: "MusicBrainz enrichment disabled in settings".to_string(),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-            });
-
-            return Ok(true);
-        }
-
         // 3. Acquire rate limiter permit
         self.rate_limiter.acquire("musicbrainz").await;
 
+        // Re-check cooldown after waiting on the rate limiter (another task
+        // such as a download worker may have triggered 503/429 in the meantime).
+        if let Some(remaining) = musicbrainz_cooldown_remaining() {
+            defer_enrichment_rate_limited(
+                &self.db,
+                track_id,
+                "MusicBrainz busy; deferred until cooldown expires",
+            )
+            .await?;
+            if take_musicbrainz_cooldown_warning().is_some() {
+                tracing::warn!(
+                    cooldown_secs = remaining.as_secs().max(1),
+                    "[EnrichmentWorker] MusicBrainz in cooldown; sleeping until cooldown expires"
+                );
+            }
+            self.state.sleep_interruptible(remaining).await;
+            return Ok(true);
+        }
+
         // 4. Resolve metadata
-        let result = self
+        let (result, mb_outcome) = self
             .engine
-            .resolve_track_metadata(&artist, &album, &title, isrc_opt.as_deref(), None)
+            .resolve_track_metadata_with_outcome(&artist, &album, &title, isrc_opt.as_deref(), None)
             .await;
 
-        // 5. Update database on success
+        match mb_outcome {
+            MusicBrainzQueryOutcome::Cooldown(remaining) => {
+                defer_enrichment_rate_limited(
+                    &self.db,
+                    track_id,
+                    "MusicBrainz busy; deferred until cooldown expires",
+                )
+                .await?;
+                self.state.sleep_interruptible(remaining).await;
+                return Ok(true);
+            }
+            MusicBrainzQueryOutcome::Error(err) => {
+                fail_enrichment(&self.db, track_id, &err).await?;
+                self.emit_event(EnrichmentProgressEvent {
+                    track_id,
+                    title,
+                    artist,
+                    service: "all".to_string(),
+                    status: "failed".to_string(),
+                    message: format!("MusicBrainz enrichment failed: {err}"),
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                });
+                return Ok(true);
+            }
+            MusicBrainzQueryOutcome::Found(_) | MusicBrainzQueryOutcome::NotFound => {}
+        }
+
+        // 5. Update database on completion (matched or confirmed not-found)
         let mb_id = result.musicbrainz_recording_id.value();
         finish_enrichment(&self.db, track_id, mb_id).await?;
         persist_release_group_and_work_ids(
@@ -435,7 +688,7 @@ impl EnrichmentWorker {
         let stats: (i64, i64, i64) = sqlx::query_as(
             r#"
             SELECT
-                (SELECT COUNT(*) FROM tracks t LEFT JOIN enrichment_progress ep ON ep.track_id = t.id AND ep.service = 'all' WHERE ep.status IS NULL OR ep.status = 'pending' OR (ep.status = 'failed' AND ep.retry_count < 3)) as pending,
+                (SELECT COUNT(*) FROM tracks t LEFT JOIN enrichment_progress ep ON ep.track_id = t.id AND ep.service = 'all' WHERE ep.status IS NULL OR ep.status IN ('pending', 'rate_limited') OR (ep.status = 'failed' AND ep.retry_count < 3)) as pending,
                 (SELECT COUNT(*) FROM enrichment_progress WHERE service = 'all' AND status = 'completed') as completed,
                 (SELECT COUNT(*) FROM enrichment_progress WHERE service = 'all' AND status = 'failed') as failed
             "#
@@ -611,6 +864,182 @@ mod persistence_tests {
                 ("all".into(), "pending".into()),
                 ("spotify".into(), "completed".into())
             ]
+        );
+    }
+
+    async fn start_mb_mock_server(status_line: &'static str, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn worker_waits_out_cooldown_without_falsely_completing_tracks() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, enrichment_status) VALUES ('Cooldown Track', 'ZZCD00000001', 'partial') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let worker = EnrichmentWorker::new(
+            pool.clone(),
+            EnrichmentWorkerState::new(),
+            Arc::new(RateLimiter::new()),
+        );
+
+        crate::services::musicbrainz::force_busy_cooldown_duration_for_tests(
+            Duration::from_millis(120),
+        );
+        let started = std::time::Instant::now();
+        let progressed = worker.process_next_track().await.unwrap();
+        let elapsed = started.elapsed();
+        crate::services::musicbrainz::clear_busy_cooldown_for_tests();
+
+        assert!(progressed);
+        assert!(
+            elapsed >= Duration::from_millis(90),
+            "worker must sleep until cooldown ends instead of spinning; elapsed={elapsed:?}"
+        );
+
+        // Track must NOT have been marked completed while MusicBrainz was cooling down.
+        let progress_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM enrichment_progress WHERE track_id = ? AND service = 'all'",
+        )
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(progress_count, 0);
+    }
+
+    #[tokio::test]
+    async fn partial_track_with_no_mb_match_is_not_reprocessed_endlessly() {
+        crate::services::musicbrainz::clear_busy_cooldown_for_tests();
+        crate::services::musicbrainz::clear_musicbrainz_cache();
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, enrichment_status) VALUES ('Unmatched Partial', 'ZZNM00000001', 'partial') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let base_url = start_mb_mock_server("200 OK", r#"{"recordings":[]}"#).await;
+        let worker = EnrichmentWorker::with_mb_base_url(
+            pool.clone(),
+            EnrichmentWorkerState::new(),
+            Arc::new(RateLimiter::new()),
+            base_url,
+        );
+
+        assert!(worker.process_next_track().await.unwrap());
+        let (ep_status, track_status): (String, String) = sqlx::query_as(
+            "SELECT ep.status, t.enrichment_status
+             FROM enrichment_progress ep
+             JOIN tracks t ON t.id = ep.track_id
+             WHERE ep.track_id = ? AND ep.service = 'all'",
+        )
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ep_status, "completed");
+        assert_eq!(track_status, "partial");
+
+        // Second pass must find no work instead of endlessly reprocessing the 'partial' track.
+        assert!(!worker.process_next_track().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn failed_track_backs_off_before_retry() {
+        crate::services::musicbrainz::clear_busy_cooldown_for_tests();
+        crate::services::musicbrainz::clear_musicbrainz_cache();
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, enrichment_status) VALUES ('Transient Error Track', 'ZZER00000001', 'partial') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let base_url =
+            start_mb_mock_server("500 Internal Server Error", r#"{"error":"boom"}"#).await;
+        let worker = EnrichmentWorker::with_mb_base_url(
+            pool.clone(),
+            EnrichmentWorkerState::new(),
+            Arc::new(RateLimiter::new()),
+            base_url,
+        );
+
+        assert!(worker.process_next_track().await.unwrap());
+        let (status, retries): (String, i64) = sqlx::query_as(
+            "SELECT status, retry_count FROM enrichment_progress WHERE track_id = ? AND service = 'all'",
+        )
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "failed");
+        assert_eq!(retries, 1);
+
+        // Immediately afterwards, backoff (5 min for retry_count=1) prevents hot re-selection.
+        assert!(!worker.process_next_track().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn worker_prioritizes_downloaded_tracks_missing_mbid_over_undownloaded_catalog() {
+        crate::services::musicbrainz::clear_busy_cooldown_for_tests();
+        crate::services::musicbrainz::clear_musicbrainz_cache();
+        let pool = crate::db::test_migrated_memory_pool().await;
+
+        let catalog_only_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, enrichment_status) VALUES ('Catalog Track', 'ZZPR00000001', 'partial') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let downloaded_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, enrichment_status) VALUES ('Downloaded Track', 'ZZPR00000002', 'partial') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, '/tmp/nonexistent-test.flac', 'FLAC')",
+        )
+        .bind(downloaded_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let worker = EnrichmentWorker::new(
+            pool.clone(),
+            EnrichmentWorkerState::new(),
+            Arc::new(RateLimiter::new()),
+        );
+        let next = worker.fetch_next_candidate().await.unwrap().unwrap();
+        assert_eq!(
+            next.0, downloaded_id,
+            "downloaded track (id={downloaded_id}) must be enriched before catalog-only track (id={catalog_only_id})"
         );
     }
 }

@@ -912,7 +912,9 @@ async fn fetch_tracks_page(
                             title,
                             subtitle: Some(artist).filter(|value| !value.is_empty()),
                             playlist_id,
-                            playlist_name,
+                            playlist_name: playlist_name.map(|n| {
+                                syncify_core_domain::playlist_display_name(Some(&n)).to_string()
+                            }),
                         },
                     )
                 },
@@ -1149,7 +1151,7 @@ async fn fetch_playlists_page(
                 MigrationPreviewItem {
                     collection: MigrationCollection::Playlists,
                     external_id,
-                    title: name,
+                    title: syncify_core_domain::playlist_display_name(Some(&name)).to_string(),
                     subtitle: Some(source_service.to_string()),
                     playlist_id: None,
                     playlist_name: None,
