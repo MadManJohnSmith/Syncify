@@ -31,22 +31,16 @@ REPO_ROOT = SCRIPTS_DIR.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-# If running outside venv, check for project .venv site-packages
-for site in REPO_ROOT.glob(".venv/lib/python*/site-packages"):
-    if site.is_dir() and str(site) not in sys.path:
-        sys.path.insert(0, str(site))
+from services.bridge_protocol import (  # noqa: E402
+    BridgeFailure,
+    inject_venv_site_packages,
+    load_dev_env,
+    run,
+    write_ndjson_line,
+)
 
-# .env is loaded only in development runs (SYNCIFY_ENV=development);
-# release builds rely on the OS environment / keyring for credentials.
-if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(REPO_ROOT / ".env")
-    except ImportError:
-        pass
-
-
-from services.bridge_protocol import BridgeFailure, run  # noqa: E402
+inject_venv_site_packages(REPO_ROOT)
+load_dev_env(REPO_ROOT)
 
 
 def check_availability():
@@ -130,12 +124,6 @@ def _format_matches(results: list[Any], path: Path, duration: int) -> dict[str, 
         "file": str(path.absolute()),
         "duration": duration,
     }
-
-
-def _write_ndjson_line(output_stream: TextIO, payload: dict[str, Any]) -> None:
-    """Write a single flushed UTF-8 NDJSON line to output_stream."""
-    output_stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
-    output_stream.flush()
 
 
 def identify_track(audio_path: str):
@@ -248,7 +236,7 @@ def identify_batch_stream(
                 if not isinstance(item, dict):
                     raise ValueError("Batch item must be a JSON object")
             except Exception as exc:
-                _write_ndjson_line(
+                write_ndjson_line(
                     output_stream,
                     {
                         "index": None,
@@ -262,7 +250,7 @@ def identify_batch_stream(
             index = item.get("index")
 
             if startup_error is not None:
-                _write_ndjson_line(
+                write_ndjson_line(
                     output_stream,
                     {
                         "index": index,
@@ -276,7 +264,7 @@ def identify_batch_stream(
             file_path_raw = item.get("file_path")
             file_path = str(file_path_raw).strip() if file_path_raw is not None else ""
             if not file_path:
-                _write_ndjson_line(
+                write_ndjson_line(
                     output_stream,
                     {
                         "index": index,
@@ -305,7 +293,7 @@ def identify_batch_stream(
                 try:
                     path, fingerprint, fp_error = future.result()
                 except Exception as exc:
-                    _write_ndjson_line(
+                    write_ndjson_line(
                         output_stream,
                         {
                             "index": index,
@@ -317,7 +305,7 @@ def identify_batch_stream(
                     continue
 
                 if fp_error is not None or fingerprint is None:
-                    _write_ndjson_line(
+                    write_ndjson_line(
                         output_stream,
                         {
                             "index": index,
@@ -340,7 +328,7 @@ def identify_batch_stream(
                 try:
                     results = matcher.identify_with_fingerprint(duration, fingerprint_data)
                     if results:
-                        _write_ndjson_line(
+                        write_ndjson_line(
                             output_stream,
                             {
                                 "index": index,
@@ -350,7 +338,7 @@ def identify_batch_stream(
                             },
                         )
                     else:
-                        _write_ndjson_line(
+                        write_ndjson_line(
                             output_stream,
                             {
                                 "index": index,
@@ -360,7 +348,7 @@ def identify_batch_stream(
                             },
                         )
                 except Exception as exc:
-                    _write_ndjson_line(
+                    write_ndjson_line(
                         output_stream,
                         {
                             "index": index,
