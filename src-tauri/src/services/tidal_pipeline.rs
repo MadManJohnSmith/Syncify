@@ -2230,30 +2230,38 @@ where
         // #623: one shared decision for the FLAC CoverFront payload.
         // Embedding the animated WebP depends on `dl_generate_animated_cover` being enabled.
         let cover_kv: Vec<(String, String)> = sqlx::query_as(
-            "SELECT key, value FROM settings WHERE key IN ('dl_generate_animated_cover', 'dl_embed_animated_cover')",
+            "SELECT key, value FROM settings WHERE key IN ('dl_generate_animated_cover', 'dl_embed_animated_cover', 'dl_animated_cover_coexistence')",
         )
         .fetch_all(db)
         .await
         .unwrap_or_default();
         let mut generate_animated_cover = true;
         let mut embed_animated_cover = false;
+        let mut coexistence = crate::download::cover_embed::AnimatedCoverCoexistence::default();
         for (key, value) in cover_kv {
             let enabled = value == "true" || value == "1";
             match key.as_str() {
                 "dl_generate_animated_cover" => generate_animated_cover = enabled,
                 "dl_embed_animated_cover" => embed_animated_cover = enabled,
+                "dl_animated_cover_coexistence" => {
+                    coexistence =
+                        crate::download::cover_embed::AnimatedCoverCoexistence::parse(&value);
+                }
                 _ => {}
             }
         }
-        let selected_cover = crate::download::cover_embed::select_flac_cover(
+        let selected_cover = crate::download::cover_embed::select_flac_cover_with_mode(
             raw_jpeg_bytes.as_deref(),
             animated_cover_bytes.as_deref(),
             generate_animated_cover && embed_animated_cover,
+            coexistence,
             "Tidal Cover Art",
             "Apple Music Animated Cover",
         );
         flac_meta.cover_data = selected_cover.cover_data;
         flac_meta.embed_animated_cover = selected_cover.embed_animated_cover;
+        flac_meta.secondary_static_cover_data = selected_cover.secondary_static_cover_data;
+        flac_meta.clear_secondary_static_cover = selected_cover.clear_secondary_static_cover;
         flac_meta.cover_source = selected_cover.cover_source;
 
         on_prog_arc(
@@ -3256,9 +3264,14 @@ where
 
     // 8. Move audio file and sidecars from staging to library — BEFORE database persistence
     phase_tracker.start_phase(DownloadPhase::Promotion);
-    let artifact_policy = request
-        .artifact_policy
-        .without_embedded_duplicates(lyrics_embedded_in_tags, cover_embedded_in_tags);
+    let mut base_policy = request.artifact_policy;
+    base_policy.animated_cover_coexistence =
+        crate::download::cover_embed::AnimatedCoverCoexistence::load_from_db(db).await;
+    let artifact_policy = base_policy.without_embedded_duplicates_with_cover(
+        lyrics_embedded_in_tags,
+        cover_embedded_in_tags,
+        flac_meta.embed_animated_cover,
+    );
     on_prog_arc(
         PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::StagingCompleted)
             .with_resolved_track(resolved_info.clone())

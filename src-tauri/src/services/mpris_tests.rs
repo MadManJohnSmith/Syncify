@@ -317,3 +317,69 @@ fn media_command_set_position_requiere_pista_cargada() {
         })
     );
 }
+
+#[test]
+fn resolve_static_art_url_prefers_static_cover_and_never_emits_animated_webp() {
+    let mut meta = TrackMetadata {
+        track_id: 1,
+        title: "Song".to_string(),
+        artist_name: Some("Artist".to_string()),
+        artist_id: Some(1),
+        album_name: Some("Album".to_string()),
+        album_id: Some(1),
+        duration_ms: Some(180_000),
+        track_number: Some(1),
+        disc_number: Some(1),
+        isrc: None,
+        explicit: None,
+        genre: None,
+        bpm: None,
+        musical_key: None,
+        release_year: None,
+        musicbrainz_id: None,
+        cover_art_url: None,
+        file_path: None,
+        imported_from: None,
+        downloaded_from: None,
+        tempo_confidence: None,
+        tempo_source: None,
+        display_title: None,
+        source_title: None,
+        file_disambiguator: None,
+        album_artist: None,
+        label: None,
+        upc: None,
+        release_date: None,
+        total_tracks: None,
+        total_discs: None,
+        album_musicbrainz_id: None,
+        musicbrainz_release_id: None,
+        file_format: None,
+        file_size_bytes: None,
+        bit_depth: None,
+        sample_rate: None,
+        downloaded_at: None,
+        animated_cover_path: Some("/music/Album/cover.webp".to_string()),
+        hd_cover_path: Some("/music/Album/cover.jpg".to_string()),
+        booklet_path: None,
+        is_favorite: false,
+        sources: None,
+    };
+
+    // Offline track without remote cover_art_url falls back to static file:// cover.jpg.
+    let local_url = super::resolve_static_art_url(&meta).expect("must resolve static local file");
+    assert!(local_url.starts_with("file://"));
+    assert!(local_url.ends_with("/music/Album/cover.jpg"));
+
+    // Animated .webp URLs are ignored in favour of static local cover.
+    meta.cover_art_url = Some("https://cdn.example/cover.webp".to_string());
+    let fallback_url = super::resolve_static_art_url(&meta).unwrap();
+    assert!(fallback_url.ends_with("/music/Album/cover.jpg"));
+
+    // Static HTTPS cover URL is preferred when present.
+    meta.cover_art_url = Some("https://cdn.example/cover.jpg".to_string());
+    assert_eq!(
+        super::resolve_static_art_url(&meta).as_deref(),
+        Some("https://cdn.example/cover.jpg")
+    );
+}

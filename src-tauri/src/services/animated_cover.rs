@@ -2343,14 +2343,26 @@ async fn convert_stream_to_animated_cover(
     }
 }
 
-/// Embed a validated animated WebP cover as `CoverFront` in an existing FLAC
-/// file when it does not already carry an animated WebP `CoverFront`.
-/// Uses `syncify_flac_writer::prepare_flac_picture_with_options` so MIME,
-/// dimensions, and the 8 MB limit follow the exact same contract as downloads.
-fn embed_animated_webp_in_flac_blocking(
+/// Apply the user's animated/static cover coexistence policy (ADR-0032) to an
+/// existing FLAC file:
+/// - `AnimatedInStaticOut`: ensures `CoverFront` is the animated WebP (verified
+///   `image/webp` + real VP8X dimensions) and strips any secondary static
+///   PICTURE block (Symfonium invariant).
+/// - `BothEmbedded`: ensures `CoverFront` is the animated WebP AND embeds
+///   `static_cover_bytes` (when available) as `PictureType::Other`
+///   (`Syncify Static Cover`) with verified MIME and real pixel dimensions.
+///
+/// Returns `(flac_modified, rescued_static_cover_bytes)` where the second element
+/// holds any static cover extracted from the FLAC before modification so the
+/// caller can write `cover.jpg` if needed.
+fn apply_animated_cover_to_flac_blocking(
     flac_path: &Path,
     webp_bytes: &[u8],
-) -> Result<bool, String> {
+    coexistence: crate::download::cover_embed::AnimatedCoverCoexistence,
+    static_cover_bytes: Option<&[u8]>,
+) -> Result<(bool, Option<Vec<u8>>), String> {
+    use crate::download::cover_embed::AnimatedCoverCoexistence;
+
     if webp_bytes.len() > syncify_flac_writer::MAX_EMBEDDED_ANIMATED_WEBP_BYTES {
         warn!(
             path = %flac_path.display(),
@@ -2358,24 +2370,69 @@ fn embed_animated_webp_in_flac_blocking(
             limit = syncify_flac_writer::MAX_EMBEDDED_ANIMATED_WEBP_BYTES,
             "[AnimatedCover] Skipping FLAC embed: animated WebP exceeds 8 MB limit"
         );
-        return Ok(false);
+        return Ok((false, None));
     }
+
+    let rescued_static =
+        crate::services::flac_picture::extract_static_cover_picture(flac_path).map(|p| p.data);
+    let effective_static = static_cover_bytes
+        .filter(|b| !b.is_empty())
+        .or(rescued_static.as_deref());
 
     let mut tag = metaflac::Tag::read_from_path(flac_path)
         .map_err(|e| format!("Failed to read FLAC tags from {:?}: {}", flac_path, e))?;
 
-    let already_animated = tag.pictures().any(|pic| {
+    let desired_front = syncify_flac_writer::prepare_flac_picture_with_options(webp_bytes, true)?;
+    let has_valid_front = tag.pictures().any(|pic| {
         pic.picture_type == metaflac::block::PictureType::CoverFront
             && pic.mime_type.eq_ignore_ascii_case("image/webp")
-            && validate_animated_webp_bytes(&pic.data).is_ok()
+            && pic.width == desired_front.width
+            && pic.height == desired_front.height
+            && pic.data == webp_bytes
     });
-    if already_animated {
-        return Ok(false);
+    let has_secondary_static = tag
+        .pictures()
+        .any(syncify_flac_writer::is_secondary_static_picture);
+    let has_valid_canonical_secondary = tag.pictures().any(|pic| {
+        pic.picture_type == metaflac::block::PictureType::Other
+            && pic.description == syncify_flac_writer::SECONDARY_STATIC_COVER_DESCRIPTION
+            && !pic.mime_type.to_ascii_lowercase().contains("webp")
+            && pic.width > 0
+            && pic.height > 0
+    });
+
+    let needs_update = match coexistence {
+        AnimatedCoverCoexistence::AnimatedInStaticOut => !has_valid_front || has_secondary_static,
+        AnimatedCoverCoexistence::BothEmbedded => {
+            !has_valid_front || (effective_static.is_some() && !has_valid_canonical_secondary)
+        }
+    };
+    if !needs_update {
+        return Ok((false, rescued_static));
     }
 
-    let picture = syncify_flac_writer::prepare_flac_picture_with_options(webp_bytes, true)?;
-    tag.remove_picture_type(metaflac::block::PictureType::CoverFront);
-    tag.push_block(metaflac::Block::Picture(picture));
+    // Preserve any unrelated non-CoverFront, non-secondary-static picture blocks.
+    let mut kept: Vec<_> = tag
+        .pictures()
+        .filter(|p| {
+            p.picture_type != metaflac::block::PictureType::CoverFront
+                && !syncify_flac_writer::is_secondary_static_picture(p)
+        })
+        .cloned()
+        .collect();
+    kept.insert(0, desired_front);
+
+    if coexistence == AnimatedCoverCoexistence::BothEmbedded {
+        if let Some(static_bytes) = effective_static {
+            let secondary = syncify_flac_writer::prepare_secondary_static_picture(static_bytes)?;
+            kept.push(secondary);
+        }
+    }
+
+    tag.remove_blocks(metaflac::BlockType::Picture);
+    for pic in kept {
+        tag.push_block(metaflac::Block::Picture(pic));
+    }
 
     tag.save().map_err(|e| {
         format!(
@@ -2383,20 +2440,46 @@ fn embed_animated_webp_in_flac_blocking(
             flac_path, e
         )
     })?;
-    Ok(true)
+    Ok((true, rescued_static))
+}
+
+fn find_static_cover_bytes_in_album_dir(album_dir: &Path) -> Option<Vec<u8>> {
+    let mut dirs = vec![album_dir.to_path_buf()];
+    if let Some(name) = album_dir.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("disc") || lower.starts_with("cd") {
+            if let Some(parent) = album_dir.parent() {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+    }
+    for dir in dirs {
+        for name in ["cover.jpg", "cover.png", "folder.jpg"] {
+            let p = dir.join(name);
+            if crate::services::flac_picture::is_valid_sidecar(&p) {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Complete all animated cover sidecars in `album_dir` (`cover.webp`,
 /// `cover.animated.webp`, `folder.webp`, `animated.webp`), associate
 /// `animated_cover.mp4` in SQLite when present, and when `embed_animated_cover`
-/// is enabled embed the animated WebP into every `.flac` in `album_dir`.
-/// Returns the number of FLAC files updated.
+/// is enabled apply the user's [`AnimatedCoverCoexistence`] policy (ADR-0032)
+/// to every `.flac` in `album_dir` (and `cover.jpg` when `dl_generate_cover_art`
+/// is enabled in `AnimatedInStaticOut` mode). Returns the number of FLAC files updated.
 pub async fn apply_animated_cover_to_album_dir(
     db: &sqlx::SqlitePool,
     album_dir: &Path,
     webp_path: &Path,
     embed_animated_cover: bool,
 ) -> Result<usize, String> {
+    use crate::download::cover_embed::AnimatedCoverCoexistence;
+
     let webp_bytes = tokio::fs::read(webp_path)
         .await
         .map_err(|e| format!("Failed to read animated WebP {:?}: {}", webp_path, e))?;
@@ -2438,28 +2521,88 @@ pub async fn apply_animated_cover_to_album_dir(
         return Ok(0);
     }
 
+    let coexistence = AnimatedCoverCoexistence::load_from_db(db).await;
+    let generate_cover_art: bool = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM settings WHERE key = 'dl_generate_cover_art'",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .map(|v| v == "true" || v == "1")
+    .unwrap_or(true);
+
     let dir_buf = album_dir.to_path_buf();
     let bytes_clone = webp_bytes.clone();
     tokio::task::spawn_blocking(move || -> Result<usize, String> {
-        let mut updated = 0usize;
+        let mut static_cover_bytes = find_static_cover_bytes_in_album_dir(&dir_buf);
         let entries = std::fs::read_dir(&dir_buf)
             .map_err(|e| format!("Failed to read album directory {:?}: {}", dir_buf, e))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
-            {
-                match embed_animated_webp_in_flac_blocking(&path, &bytes_clone) {
-                    Ok(true) => updated += 1,
-                    Ok(false) => {}
-                    Err(err) => {
-                        warn!(path = %path.display(), error = %err, "[AnimatedCover] Failed to embed animated cover into FLAC");
+        let mut flac_paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+            })
+            .collect();
+        flac_paths.sort();
+
+        // If `cover.jpg` was missing on disk, harvest static cover bytes from
+        // the first FLAC that still has one (either static CoverFront or a
+        // secondary static picture from an earlier `both_embedded` run).
+        if static_cover_bytes.is_none() {
+            for path in &flac_paths {
+                if let Some(pic) =
+                    crate::services::flac_picture::extract_static_cover_picture(path)
+                {
+                    static_cover_bytes = Some(pic.data);
+                    break;
+                }
+            }
+        }
+
+        let mut updated = 0usize;
+        for path in &flac_paths {
+            match apply_animated_cover_to_flac_blocking(
+                path,
+                &bytes_clone,
+                coexistence,
+                static_cover_bytes.as_deref(),
+            ) {
+                Ok((changed, rescued)) => {
+                    if static_cover_bytes.is_none() {
+                        static_cover_bytes = rescued;
+                    }
+                    if changed {
+                        updated += 1;
+                    }
+                }
+                Err(err) => {
+                    warn!(path = %path.display(), error = %err, "[AnimatedCover] Failed to apply animated cover coexistence to FLAC");
+                }
+            }
+        }
+
+        // In AnimatedInStaticOut mode, ensure `cover.jpg` exists in the album
+        // folder whenever the user allows folder cover art (`dl_generate_cover_art`).
+        if coexistence == AnimatedCoverCoexistence::AnimatedInStaticOut && generate_cover_art {
+            let cover_jpg = dir_buf.join("cover.jpg");
+            if !crate::services::flac_picture::is_valid_sidecar(&cover_jpg) {
+                if let Some(ref static_bytes) = static_cover_bytes {
+                    if let Ok(prepared) = syncify_flac_writer::prepare_flac_picture(static_bytes) {
+                        if let Err(err) = crate::download::promotion::write_bytes_atomic_blocking(
+                            &cover_jpg,
+                            &prepared.data,
+                        ) {
+                            warn!(path = %cover_jpg.display(), error = %err, "[AnimatedCover] Failed to write cover.jpg sidecar");
+                        }
                     }
                 }
             }
         }
+
         Ok(updated)
     })
     .await
@@ -2984,6 +3127,89 @@ mod motion_resilience_tests {
         assert_eq!(
             pic.cover_type,
             syncify_core_domain::cover_rules::CoverType::AnimatedWebp
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_animated_cover_switches_coexistence_modes_and_respects_folder_cover_setting() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let flac_path = dir.path().join("01 - Track.flac");
+        std::fs::write(&flac_path, synthetic_minimal_flac()).unwrap();
+
+        // Start with a static JPEG embedded inside the FLAC (typical pre-existing download).
+        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
+            image::ImageBuffer::from_pixel(24, 24, image::Rgb([40, 120, 200]));
+        let mut jpg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+        let mut tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        tag.push_block(metaflac::Block::Picture(
+            syncify_flac_writer::prepare_flac_picture(&jpg).unwrap(),
+        ));
+        tag.save().unwrap();
+
+        let webp = synthetic_animated_webp();
+        let webp_path = dir.path().join("cover.webp");
+        std::fs::write(&webp_path, &webp).unwrap();
+
+        // 1. Default mode (`animated_in_static_out`) with `dl_generate_cover_art = true`:
+        //    FLAC has ONLY animated WebP CoverFront; static JPEG is rescued into cover.jpg.
+        let updated = apply_animated_cover_to_album_dir(&pool, dir.path(), &webp_path, true)
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+        let tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        assert_eq!(tag.pictures().count(), 1);
+        let front = tag.pictures().next().unwrap();
+        assert_eq!(front.picture_type, metaflac::block::PictureType::CoverFront);
+        assert_eq!(front.mime_type, "image/webp");
+        assert!(dir.path().join("cover.jpg").is_file());
+
+        // 2. Switch to `both_embedded`: FLAC now holds animated CoverFront + secondary static JPEG.
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('dl_animated_cover_coexistence', 'both_embedded')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let updated = apply_animated_cover_to_album_dir(&pool, dir.path(), &webp_path, true)
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+        let tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        assert_eq!(tag.pictures().count(), 2);
+        let static_pic = crate::services::flac_picture::extract_static_cover_picture(&flac_path)
+            .expect("secondary static picture must be embedded");
+        assert_eq!(static_pic.picture_type, metaflac::block::PictureType::Other);
+        assert_eq!(static_pic.mime_type, "image/jpeg");
+
+        // 3. Remove cover.jpg, disable dl_generate_cover_art, and switch back to
+        //    `animated_in_static_out`: secondary static is stripped from FLAC and
+        //    cover.jpg is NOT created because the user disabled folder covers.
+        std::fs::remove_file(dir.path().join("cover.jpg")).unwrap();
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES
+               ('dl_animated_cover_coexistence', 'animated_in_static_out'),
+               ('dl_generate_cover_art', 'false')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let updated = apply_animated_cover_to_album_dir(&pool, dir.path(), &webp_path, true)
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+        let tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        assert_eq!(tag.pictures().count(), 1);
+        assert!(
+            !dir.path().join("cover.jpg").exists(),
+            "dl_generate_cover_art=false must be respected"
         );
     }
 }

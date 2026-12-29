@@ -6251,6 +6251,29 @@ pub async fn sweep_animated_covers(
             .await
             .unwrap_or(false);
             if !force && fresh {
+                // ADR-0032: even when `cover.webp` is already on disk, apply the
+                // current coexistence setting to already-downloaded FLACs and
+                // `cover.jpg` when animated cover embedding is enabled.
+                if embed_animated_cover {
+                    let existing_webp = dir.join("cover.webp");
+                    if existing_webp.is_file() {
+                        if let Err(err) =
+                            crate::services::animated_cover::apply_animated_cover_to_album_dir(
+                                &state.db,
+                                dir,
+                                &existing_webp,
+                                true,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                album = %label,
+                                error = %err,
+                                "[S202] Failed to reconcile animated cover coexistence for existing album"
+                            );
+                        }
+                    }
+                }
                 result.already_animated += 1;
                 s202_emit_sweep_progress(
                     &window,

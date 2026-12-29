@@ -26,6 +26,18 @@ pub const HARD_CEILING_PICTURE_BYTES: usize = 1024 * 1024;
 /// `dl_embed_animated_cover`; the default static cover keeps the 800 KB contract.
 pub const MAX_EMBEDDED_ANIMATED_WEBP_BYTES: usize = 8 * 1024 * 1024;
 
+/// Canonical description used by Syncify when a static cover coexists with an
+/// animated `CoverFront` inside the same FLAC (`both_embedded` mode, ADR-0032).
+pub const SECONDARY_STATIC_COVER_DESCRIPTION: &str = "Syncify Static Cover";
+
+/// True when a FLAC PICTURE block is a secondary static cover (non-`CoverFront`
+/// static image, such as `PictureType::Other` with [`SECONDARY_STATIC_COVER_DESCRIPTION`]).
+pub fn is_secondary_static_picture(pic: &metaflac::block::Picture) -> bool {
+    pic.picture_type != metaflac::block::PictureType::CoverFront
+        && !pic.mime_type.to_ascii_lowercase().contains("webp")
+        && !is_embedded_animated_webp(&pic.data)
+}
+
 /// A `std::process::Command` with the shared console-subsystem policy applied.
 /// No local copy of the Windows flag or configuration logic is needed.
 pub fn hidden_std_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
@@ -98,6 +110,13 @@ pub struct FlacMetadata {
     /// [`MAX_EMBEDDED_ANIMATED_WEBP_BYTES`], it is embedded verbatim as the
     /// CoverFront block instead of being converted to a static JPEG.
     pub embed_animated_cover: bool,
+    /// ADR-0032: optional static cover embedded alongside an animated WebP
+    /// `CoverFront` as `PictureType::Other` (`Syncify Static Cover`) in `both_embedded` mode.
+    pub secondary_static_cover_data: Option<Vec<u8>>,
+    /// ADR-0032: when true, remove any secondary static PICTURE block from the
+    /// FLAC so only the animated `CoverFront` remains inside the audio file
+    /// (`animated_in_static_out` mode, required by Symfonium).
+    pub clear_secondary_static_cover: bool,
     pub lyrics_source: Option<String>,
     pub cover_source: Option<String>,
     pub audio_source: Option<String>,
@@ -1105,23 +1124,57 @@ pub fn apply_flac_tags_with_options(
         }
     }
 
-    // Ensure all PICTURE blocks in the FLAC container declare real physical dimensions (TASK-131).
-    // If any PICTURE block has 0x0 dimensions (e.g. legacy tagger or untouched block), extract and assign real dimensions.
+    // ADR-0032: manage optional secondary static PICTURE block without ever
+    // dropping an existing block during ordinary tag rewrites.
+    if metadata.clear_secondary_static_cover {
+        let kept: Vec<_> = tag
+            .pictures()
+            .filter(|p| !is_secondary_static_picture(p))
+            .cloned()
+            .collect();
+        if kept.len() != tag.pictures().count() {
+            tag.remove_blocks(metaflac::BlockType::Picture);
+            for pic in kept {
+                tag.push_block(metaflac::Block::Picture(pic));
+            }
+        }
+    } else if let Some(ref static_bytes) = metadata.secondary_static_cover_data {
+        if !static_bytes.is_empty() {
+            let secondary = prepare_secondary_static_picture(static_bytes)?;
+            let mut kept: Vec<_> = tag
+                .pictures()
+                .filter(|p| !is_secondary_static_picture(p))
+                .cloned()
+                .collect();
+            kept.push(secondary);
+            tag.remove_blocks(metaflac::BlockType::Picture);
+            for pic in kept {
+                tag.push_block(metaflac::Block::Picture(pic));
+            }
+        }
+    }
+
+    // Ensure all PICTURE blocks in the FLAC container declare real physical dimensions
+    // and MIME matching their actual bytes (TASK-131, ADR-0032).
     let pictures: Vec<_> = tag.pictures().cloned().collect();
-    let mut picture_dims_healed = false;
+    let mut picture_meta_healed = false;
     let mut updated_pictures = Vec::new();
     for mut pic in pictures {
-        if pic.width == 0 || pic.height == 0 {
-            let (w, h) = extract_image_dimensions(&pic.data);
-            if w > 0 && h > 0 {
-                pic.width = w;
-                pic.height = h;
-                picture_dims_healed = true;
+        let (real_w, real_h) = extract_image_dimensions(&pic.data);
+        if real_w > 0 && real_h > 0 && (pic.width != real_w || pic.height != real_h) {
+            pic.width = real_w;
+            pic.height = real_h;
+            picture_meta_healed = true;
+        }
+        if let Ok(parsed) = ImageByteValidator::parse_dimensions(&pic.data) {
+            if !pic.mime_type.eq_ignore_ascii_case(parsed.mime_type) {
+                pic.mime_type = parsed.mime_type.to_string();
+                picture_meta_healed = true;
             }
         }
         updated_pictures.push(pic);
     }
-    if picture_dims_healed {
+    if picture_meta_healed {
         tag.remove_blocks(metaflac::BlockType::Picture);
         for pic in updated_pictures {
             tag.push_block(metaflac::Block::Picture(pic));
@@ -1544,6 +1597,18 @@ pub fn prepare_flac_picture_with_options(
     prepare_flac_picture(cover_bytes)
 }
 
+/// ADR-0032: build the secondary static cover PICTURE block (`PictureType::Other`,
+/// description [`SECONDARY_STATIC_COVER_DESCRIPTION`]) with verified MIME and
+/// real pixel dimensions matching the actual bytes.
+pub fn prepare_secondary_static_picture(
+    cover_bytes: &[u8],
+) -> Result<metaflac::block::Picture, String> {
+    let mut pic = prepare_flac_picture(cover_bytes)?;
+    pic.picture_type = metaflac::block::PictureType::Other;
+    pic.description = SECONDARY_STATIC_COVER_DESCRIPTION.to_string();
+    Ok(pic)
+}
+
 fn build_picture_block(
     data: Vec<u8>,
     mut dims: ImageDimensions,
@@ -1806,18 +1871,25 @@ pub fn sanitize_flac_pictures_with_recovery(
             continue;
         }
 
-        let is_corrupt_dims = pic.width == 0 || pic.height == 0;
+        let (real_w, real_h) = extract_image_dimensions(&pic.data);
+        let parsed_mime = ImageByteValidator::parse_dimensions(&pic.data)
+            .ok()
+            .map(|d| d.mime_type);
+        let dims_mismatch = pic.width == 0
+            || pic.height == 0
+            || (real_w > 0 && (pic.width != real_w || pic.height != real_h));
+        let mime_mismatch = parsed_mime.is_some_and(|m| !pic.mime_type.eq_ignore_ascii_case(m));
 
-        // #635: a legacy/external block that says 0x0 over a valid animated WebP is
-        // healed from the VP8X canvas rather than transcoded to a static JPEG.
-        if is_corrupt_dims
+        // #635 / ADR-0032: an animated WebP CoverFront with mismatched header
+        // dims or MIME is healed directly from the bytes rather than flattened.
+        if (dims_mismatch || mime_mismatch)
             && pic.picture_type == metaflac::block::PictureType::CoverFront
-            && pic.mime_type.to_lowercase().contains("webp")
             && pic.data.len() <= MAX_EMBEDDED_ANIMATED_WEBP_BYTES
         {
             if let Ok(info) = WebpByteValidator::validate_animated_webp(&pic.data) {
                 pic.width = info.canvas_width;
                 pic.height = info.canvas_height;
+                pic.mime_type = "image/webp".to_string();
                 sanitized_blocks.push(pic);
                 report.repaired_blocks += 1;
                 report.modified = true;
@@ -1826,12 +1898,16 @@ pub fn sanitize_flac_pictures_with_recovery(
         }
 
         let is_oversized = pic.data.len() > MAX_EMBEDDED_PICTURE_BYTES;
-        let is_webp = pic.mime_type.to_lowercase().contains("webp");
+        let is_webp = pic.mime_type.to_lowercase().contains("webp")
+            || parsed_mime.is_some_and(|m| m.eq_ignore_ascii_case("image/webp"));
 
-        if is_corrupt_dims || is_oversized || is_webp {
+        if dims_mismatch || mime_mismatch || is_oversized || is_webp {
             match prepare_flac_picture(&pic.data) {
                 Ok(mut clean_pic) => {
                     clean_pic.picture_type = pic.picture_type;
+                    if !pic.description.is_empty() {
+                        clean_pic.description = pic.description.clone();
+                    }
                     sanitized_blocks.push(clean_pic);
                     report.repaired_blocks += 1;
                     report.modified = true;
@@ -2071,8 +2147,13 @@ pub fn verify_flac_tags(
         }
     }
 
-    // Check Cover Art
-    if let Some(pic) = tag.pictures().next() {
+    // Check Cover Art (prefer CoverFront so secondary static pictures in
+    // `both_embedded` mode never shadow the primary CoverFront block).
+    let primary_pic = tag
+        .pictures()
+        .find(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+        .or_else(|| tag.pictures().next());
+    if let Some(pic) = primary_pic {
         verification.cover_present = true;
         verification.cover_size_bytes = Some(pic.data.len());
         verification.cover_mime = Some(pic.mime_type.clone());
@@ -5688,5 +5769,121 @@ mod tests {
             drained > 0,
             "a chatty child must have produced drain counters"
         );
+    }
+
+    #[test]
+    fn both_embedded_writes_animated_and_secondary_static_with_matching_mime_dims_and_survives_retag(
+    ) {
+        use image::{ImageBuffer, Rgb};
+
+        let dir = tempfile::tempdir().unwrap();
+        let flac_path = dir.path().join("both_embedded.flac");
+        // Minimal valid FLAC header (fLaC + last STREAMINFO block).
+        let mut flac = Vec::new();
+        flac.extend_from_slice(b"fLaC");
+        flac.push(0x80);
+        flac.extend_from_slice(&[0x00, 0x00, 0x22]);
+        let mut si = [0u8; 34];
+        si[0] = 0x10;
+        si[2] = 0x10;
+        si[10] = 0x0A;
+        si[11] = 0xC4;
+        si[12] = 0x42;
+        si[13] = 0xF0;
+        si[18] = 0xAA; // non-zero MD5
+        flac.extend_from_slice(&si);
+        std::fs::write(&flac_path, flac).unwrap();
+
+        // Synthetic 32x24 JPEG static cover.
+        let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(32, 24, Rgb([20, 80, 160]));
+        let mut static_jpg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut static_jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+
+        // Synthetic 16x16 animated WebP.
+        let mut anim_webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();
+        anim_webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        anim_webp.extend_from_slice(b"ANMF\x18\0\0\0");
+        anim_webp.extend_from_slice(&[0u8; 16]);
+        anim_webp.extend_from_slice(b"VP8L\0\0\0\0");
+        let riff = (anim_webp.len() as u32 - 8).to_le_bytes();
+        anim_webp[4..8].copy_from_slice(&riff);
+
+        let meta = FlacMetadata {
+            title: "Motion Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            cover_data: Some(anim_webp.clone()),
+            embed_animated_cover: true,
+            secondary_static_cover_data: Some(static_jpg.clone()),
+            ..Default::default()
+        };
+        apply_flac_tags(&flac_path, &meta).unwrap();
+
+        let tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        let pics: Vec<_> = tag.pictures().collect();
+        assert_eq!(pics.len(), 2, "must contain CoverFront + secondary static");
+
+        let front = pics
+            .iter()
+            .find(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+            .expect("CoverFront missing");
+        assert_eq!(front.mime_type, "image/webp");
+        assert_eq!((front.width, front.height), (16, 16));
+        assert_eq!(front.data, anim_webp);
+
+        let secondary = pics
+            .iter()
+            .find(|p| p.picture_type == metaflac::block::PictureType::Other)
+            .expect("secondary static block missing");
+        assert_eq!(secondary.description, SECONDARY_STATIC_COVER_DESCRIPTION);
+        assert_eq!(secondary.mime_type, "image/jpeg");
+        assert_eq!((secondary.width, secondary.height), (32, 24));
+        assert_eq!(extract_image_dimensions(&secondary.data), (32, 24));
+
+        // Rewriting Vorbis comments without cover fields must preserve BOTH pictures.
+        let retag = FlacMetadata {
+            title: "Motion Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            genre: Some("Electronic".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&flac_path, &retag).unwrap();
+        let sanitize = sanitize_flac_pictures(&flac_path).unwrap();
+        assert!(!sanitize.dropped_cover_art());
+
+        let tag_after = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        assert_eq!(tag_after.pictures().count(), 2);
+        assert!(tag_after.pictures().any(|p| p.picture_type
+            == metaflac::block::PictureType::CoverFront
+            && p.mime_type == "image/webp"));
+        assert!(tag_after
+            .pictures()
+            .any(|p| p.picture_type == metaflac::block::PictureType::Other
+                && p.description == SECONDARY_STATIC_COVER_DESCRIPTION
+                && p.mime_type == "image/jpeg"));
+
+        // Switching to animated_in_static_out strips the secondary static picture.
+        let clear = FlacMetadata {
+            title: "Motion Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            clear_secondary_static_cover: true,
+            ..Default::default()
+        };
+        apply_flac_tags(&flac_path, &clear).unwrap();
+        let tag_cleared = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        let remaining: Vec<_> = tag_cleared.pictures().collect();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(
+            remaining[0].picture_type,
+            metaflac::block::PictureType::CoverFront
+        );
+        assert_eq!(remaining[0].mime_type, "image/webp");
     }
 }

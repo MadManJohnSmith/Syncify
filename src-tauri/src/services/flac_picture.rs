@@ -55,6 +55,50 @@ pub fn extract_cover_picture<P: AsRef<Path>>(flac_path: P) -> Option<FlacPicture
     })
 }
 
+/// Extract the best static (non-WebP) cover picture embedded in a FLAC file (ADR-0032).
+///
+/// Order of preference:
+/// 1. `CoverFront` when its payload is static (JPEG/PNG).
+/// 2. Secondary `PictureType::Other` with description `Syncify Static Cover` (`both_embedded` mode).
+/// 3. Any other non-WebP embedded PICTURE block.
+///
+/// Returns `None` when the FLAC contains only an animated WebP (`animated_in_static_out` mode)
+/// or no picture blocks at all.
+pub fn extract_static_cover_picture<P: AsRef<Path>>(flac_path: P) -> Option<FlacPictureInfo> {
+    let tag = Tag::read_from_path(flac_path.as_ref()).ok()?;
+    let pictures: Vec<_> = tag.pictures().collect();
+    if pictures.is_empty() {
+        return None;
+    }
+
+    let is_static = |p: &&metaflac::block::Picture| {
+        !p.data.is_empty()
+            && !p.mime_type.to_ascii_lowercase().contains("webp")
+            && !WebpByteValidator::detect_cover_type(&p.data).is_webp()
+    };
+
+    let selected = pictures
+        .iter()
+        .find(|p| p.picture_type == PictureType::CoverFront && is_static(p))
+        .or_else(|| {
+            pictures.iter().find(|p| {
+                p.picture_type == PictureType::Other
+                    && p.description == syncify_flac_writer::SECONDARY_STATIC_COVER_DESCRIPTION
+                    && is_static(p)
+            })
+        })
+        .or_else(|| pictures.iter().find(|p| is_static(p)))
+        .copied()?;
+
+    let cover_type = WebpByteValidator::detect_cover_type(&selected.data);
+    Some(FlacPictureInfo {
+        mime_type: selected.mime_type.clone(),
+        picture_type: selected.picture_type,
+        data: selected.data.clone(),
+        cover_type,
+    })
+}
+
 /// Ensure a sidecar file exists with valid, non-zero content.
 ///
 /// If the destination file already exists and has size > 0, it is left untouched and returns `Ok(false)`.
@@ -175,6 +219,26 @@ pub fn ensure_flac_sidecars_intact<P: AsRef<Path>, Q: AsRef<Path>>(
         }
     }
 
+    // ADR-0032: in `both_embedded` mode, if CoverFront is animated WebP and a
+    // secondary static picture is also embedded, regenerate missing/0-byte `cover.jpg` too.
+    if is_webp {
+        if let Some(static_pic) = extract_static_cover_picture(flac_path) {
+            let static_name = if static_pic.cover_type == CoverType::StaticPng
+                || static_pic.mime_type.to_ascii_lowercase().contains("png")
+            {
+                "cover.png"
+            } else {
+                "cover.jpg"
+            };
+            let dest = target_dir.join(static_name);
+            if !is_valid_sidecar(&dest) {
+                if let Ok(true) = ensure_valid_sidecar(&dest, &static_pic.data) {
+                    regenerated.push(dest);
+                }
+            }
+        }
+    }
+
     Ok(regenerated)
 }
 
@@ -254,24 +318,101 @@ pub fn scan_and_repair_album_sidecars<P: AsRef<Path>>(
         Some(p) => p,
         None => return Err(format!("No PICTURE block found in {:?}", flac_path)),
     };
+    let static_pic = extract_static_cover_picture(&flac_path);
 
     let mut repaired = Vec::new();
-    // #623: never write WebP bytes into `cover.jpg` (or JPEG bytes into a `.webp`
-    // sidecar) when repairing truncated files from the CoverFront block.
+    // #623 / ADR-0032: never write WebP bytes into `cover.jpg` (or JPEG bytes into a `.webp`
+    // sidecar); use the secondary static picture for `cover.jpg` when `CoverFront` is animated.
     let pic_is_webp = pic.cover_type.is_webp() || pic.mime_type.to_lowercase().contains("webp");
     for target in zero_byte_targets {
         let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let target_is_webp = name.ends_with(".webp");
         let target_is_jpg = name.ends_with(".jpg") || name.ends_with(".jpeg");
-        if (pic_is_webp && target_is_jpg) || (!pic_is_webp && target_is_webp) {
+        let payload = if target_is_webp && pic_is_webp {
+            Some(&pic.data)
+        } else if target_is_jpg {
+            static_pic.as_ref().map(|p| &p.data)
+        } else {
+            None
+        };
+        let Some(bytes) = payload else {
             continue;
-        }
-        // Rewrite truncated file with extracted picture data
-        if std::fs::write(&target, &pic.data).is_ok() {
+        };
+        // Rewrite truncated file atomically with extracted picture data
+        if crate::download::promotion::write_bytes_atomic_blocking(&target, bytes).is_ok() {
             info!(path = %target.display(), "[FlacPicture] Repaired 0-byte sidecar from FLAC PICTURE block");
             repaired.push(target);
         }
     }
 
     Ok(repaired)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_flac_bytes() -> Vec<u8> {
+        let mut flac = Vec::new();
+        flac.extend_from_slice(b"fLaC");
+        flac.push(0x80);
+        flac.extend_from_slice(&[0x00, 0x00, 0x22]);
+        let mut si = [0u8; 34];
+        si[0] = 0x10;
+        si[2] = 0x10;
+        si[10] = 0x0A;
+        si[11] = 0xC4;
+        si[12] = 0x42;
+        si[13] = 0xF0;
+        si[18] = 0x55;
+        flac.extend_from_slice(&si);
+        flac
+    }
+
+    #[test]
+    fn extract_static_cover_finds_secondary_picture_in_both_embedded_and_none_in_animated_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let flac_path = dir.path().join("track.flac");
+        std::fs::write(&flac_path, minimal_flac_bytes()).unwrap();
+
+        let mut anim_webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();
+        anim_webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        anim_webp.extend_from_slice(b"ANMF\x18\0\0\0");
+        anim_webp.extend_from_slice(&[0u8; 16]);
+        anim_webp.extend_from_slice(b"VP8L\0\0\0\0");
+        let riff = (anim_webp.len() as u32 - 8).to_le_bytes();
+        anim_webp[4..8].copy_from_slice(&riff);
+
+        // 1. animated_in_static_out: only animated WebP inside FLAC.
+        let mut tag = Tag::read_from_path(&flac_path).unwrap();
+        let front =
+            syncify_flac_writer::prepare_flac_picture_with_options(&anim_webp, true).unwrap();
+        tag.push_block(metaflac::Block::Picture(front));
+        tag.save().unwrap();
+
+        let primary = extract_cover_picture(&flac_path).unwrap();
+        assert_eq!(primary.mime_type, "image/webp");
+        assert!(extract_static_cover_picture(&flac_path).is_none());
+
+        // 2. both_embedded: animated CoverFront + secondary static JPEG.
+        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
+            image::ImageBuffer::from_pixel(16, 16, image::Rgb([10, 20, 30]));
+        let mut jpg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+        let secondary = syncify_flac_writer::prepare_secondary_static_picture(&jpg).unwrap();
+        let mut tag = Tag::read_from_path(&flac_path).unwrap();
+        tag.push_block(metaflac::Block::Picture(secondary));
+        tag.save().unwrap();
+
+        let primary2 = extract_cover_picture(&flac_path).unwrap();
+        assert_eq!(primary2.mime_type, "image/webp");
+        let static_pic = extract_static_cover_picture(&flac_path)
+            .expect("must recognize secondary static picture in both_embedded mode");
+        assert_eq!(static_pic.picture_type, PictureType::Other);
+        assert_eq!(static_pic.mime_type, "image/jpeg");
+    }
 }

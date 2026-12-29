@@ -209,6 +209,7 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_generate_cover_art",
     "dl_generate_animated_cover",
     "dl_embed_animated_cover",
+    "dl_animated_cover_coexistence",
     "dl_generate_booklet",
     "dl_generate_artist_sidecars",
     "dl_skip_lrc_when_embedded",

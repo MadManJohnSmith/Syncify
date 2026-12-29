@@ -22,6 +22,16 @@ pub struct TrackTagsSnapshot {
     pub all_tags: BTreeMap<String, Vec<String>>,
     pub has_cover: bool,
     pub cover_mime: Option<String>,
+    /// ADR-0032: true when the FLAC carries an animated WebP `CoverFront`.
+    #[serde(default)]
+    pub has_animated_cover: bool,
+    /// ADR-0032: true when the FLAC carries a static cover (either as
+    /// `CoverFront` or as a secondary PICTURE block in `both_embedded` mode).
+    #[serde(default)]
+    pub has_static_cover: bool,
+    /// ADR-0032: MIME type of the static embedded cover when present.
+    #[serde(default)]
+    pub static_cover_mime: Option<String>,
 }
 
 async fn resolve_track_audio_path(
@@ -64,38 +74,65 @@ pub async fn read_track_tags(
     // metaflac is blocking file IO; keep the async runtime free.
     let snapshot =
         tauri::async_runtime::spawn_blocking(move || -> Result<TrackTagsSnapshot, String> {
-            let tag = metaflac::Tag::read_from_path(&file_path).map_err(|e| {
-                crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagFlacReadFailed)
-                    .with_detail(format!("metaflac read failed for {file_path}: {e}"))
-                    .into_ipc_json("read_track_tags")
-            })?;
-
-            let mut all_tags = BTreeMap::new();
-            if let Some(comments) = tag.vorbis_comments() {
-                for (key, values) in comments.comments.iter() {
-                    all_tags.insert(key.to_uppercase(), values.clone());
-                }
-            }
-
-            let (has_cover, cover_mime) = tag
-                .pictures()
-                .next()
-                .map(|p| (true, Some(p.mime_type.clone())))
-                .unwrap_or((false, None));
-
-            Ok(TrackTagsSnapshot {
-                track_id,
-                file_path,
-                file_format,
-                all_tags,
-                has_cover,
-                cover_mime,
-            })
+            read_flac_tags_snapshot(track_id, file_path, file_format)
         })
         .await
         .map_err(|e| format!("join error: {}", e))??;
 
     Ok(snapshot)
+}
+
+fn read_flac_tags_snapshot(
+    track_id: i64,
+    file_path: String,
+    file_format: String,
+) -> Result<TrackTagsSnapshot, String> {
+    let tag = metaflac::Tag::read_from_path(&file_path).map_err(|e| {
+        crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::TagFlacReadFailed)
+            .with_detail(format!("metaflac read failed for {file_path}: {e}"))
+            .into_ipc_json("read_track_tags")
+    })?;
+
+    let mut all_tags = BTreeMap::new();
+    if let Some(comments) = tag.vorbis_comments() {
+        for (key, values) in comments.comments.iter() {
+            all_tags.insert(key.to_uppercase(), values.clone());
+        }
+    }
+
+    let pictures: Vec<_> = tag.pictures().collect();
+    // Prefer CoverFront so secondary static pictures in `both_embedded` mode
+    // never shadow the primary cover block.
+    let primary = pictures
+        .iter()
+        .find(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+        .or_else(|| pictures.first())
+        .copied();
+
+    let (has_cover, cover_mime) = primary
+        .map(|p| (true, Some(p.mime_type.clone())))
+        .unwrap_or((false, None));
+
+    let has_animated_cover = primary.is_some_and(|p| {
+        syncify_core_domain::byte_validators::WebpByteValidator::detect_cover_type(&p.data)
+            == syncify_core_domain::cover_rules::CoverType::AnimatedWebp
+    });
+
+    let static_pic = crate::services::flac_picture::extract_static_cover_picture(&file_path);
+    let has_static_cover = static_pic.is_some();
+    let static_cover_mime = static_pic.map(|p| p.mime_type);
+
+    Ok(TrackTagsSnapshot {
+        track_id,
+        file_path,
+        file_format,
+        all_tags,
+        has_cover,
+        cover_mime,
+        has_animated_cover,
+        has_static_cover,
+        static_cover_mime,
+    })
 }
 
 /// S200 — ffprobe fallback for non-FLAC containers (M4A/MP3/WAV/…).
@@ -163,6 +200,9 @@ async fn read_tags_via_ffprobe(
         all_tags,
         has_cover: false,
         cover_mime: None,
+        has_animated_cover: false,
+        has_static_cover: false,
+        static_cover_mime: None,
     })
 }
 
@@ -536,4 +576,104 @@ pub async fn apply_country_tag_repair(
         )
         .await;
     run_country_tag_repair(&state, track_id, true).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_flac() -> Vec<u8> {
+        let mut flac = Vec::new();
+        flac.extend_from_slice(b"fLaC");
+        flac.push(0x80);
+        flac.extend_from_slice(&[0x00, 0x00, 0x22]);
+        let mut si = [0u8; 34];
+        si[0] = 0x10;
+        si[2] = 0x10;
+        si[10] = 0x0A;
+        si[11] = 0xC4;
+        si[12] = 0x42;
+        si[13] = 0xF0;
+        si[18] = 0x77;
+        flac.extend_from_slice(&si);
+        flac
+    }
+
+    #[test]
+    fn read_flac_tags_snapshot_prefers_cover_front_and_detects_both_embedded_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("both.flac");
+        std::fs::write(&path, minimal_flac()).unwrap();
+
+        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
+            image::ImageBuffer::from_pixel(20, 20, image::Rgb([100, 120, 140]));
+        let mut jpg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();
+        webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        webp.extend_from_slice(b"ANMF\x18\0\0\0");
+        webp.extend_from_slice(&[0u8; 16]);
+        webp.extend_from_slice(b"VP8L\0\0\0\0");
+        let riff = (webp.len() as u32 - 8).to_le_bytes();
+        webp[4..8].copy_from_slice(&riff);
+
+        // Intentionally insert secondary static BEFORE CoverFront to prove ordering independence.
+        let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+        tag.push_block(metaflac::Block::Picture(
+            syncify_flac_writer::prepare_secondary_static_picture(&jpg).unwrap(),
+        ));
+        tag.push_block(metaflac::Block::Picture(
+            syncify_flac_writer::prepare_flac_picture_with_options(&webp, true).unwrap(),
+        ));
+        tag.save().unwrap();
+
+        let snap =
+            read_flac_tags_snapshot(1, path.to_string_lossy().into_owned(), "FLAC".into()).unwrap();
+        assert!(snap.has_cover);
+        assert_eq!(snap.cover_mime.as_deref(), Some("image/webp"));
+        assert!(snap.has_animated_cover);
+        assert!(snap.has_static_cover);
+        assert_eq!(snap.static_cover_mime.as_deref(), Some("image/jpeg"));
+
+        // Rewriting tags via TagEditPayload must preserve both embedded pictures.
+        let edit = TagEditPayload {
+            title: "Edited Title".to_string(),
+            artist: "Edited Artist".to_string(),
+            album: "Edited Album".to_string(),
+            album_artist: None,
+            composer: None,
+            genre: Some("Ambient".to_string()),
+            style: None,
+            mood: None,
+            grouping: None,
+            language: None,
+            copyright: None,
+            label: None,
+            catalog_number: None,
+            isrc: None,
+            release_year: None,
+            comment: None,
+            track_number: Some(1),
+            track_total: Some(10),
+            disc_number: Some(1),
+            disc_total: Some(1),
+            bpm: None,
+            initial_key: None,
+            artists: None,
+        };
+        let flac_meta: syncify_flac_writer::FlacMetadata = edit.into();
+        let ver = syncify_flac_writer::apply_and_verify_flac_tags(&path, &flac_meta).unwrap();
+        assert!(ver.cover_present);
+        assert_eq!(ver.cover_mime.as_deref(), Some("image/webp"));
+
+        let snap_after =
+            read_flac_tags_snapshot(1, path.to_string_lossy().into_owned(), "FLAC".into()).unwrap();
+        assert!(snap_after.has_animated_cover);
+        assert!(snap_after.has_static_cover);
+        assert_eq!(snap_after.static_cover_mime.as_deref(), Some("image/jpeg"));
+    }
 }
