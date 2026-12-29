@@ -125,8 +125,8 @@ jobs:
       # verifica el SHA-256 de la tabla de pines, habilita `import site` en el
       # ._pth, bootstrapa pip con get-pip.py pineado (su hash vive en la
       # tabla: el repin de emergencia es un commit allí), instala
-      # requirements y corre el smoke canónico de 10 imports (gana aiohttp,
-      # yaml, musicbrainzngs y m3u8 frente a los 6 que se verificaban antes).
+      # requirements y corre el smoke canónico de 9 imports (gana aiohttp,
+      # yaml y musicbrainzngs frente a los 6 que se verificaban antes).
       # Produce python/, el árbol que consume el overlay de Tauri
       # (../python/**) y los pasos de packaging de abajo.
       - id: pip-cache

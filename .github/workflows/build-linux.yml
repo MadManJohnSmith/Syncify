@@ -134,7 +134,7 @@ jobs:
       # reubicable con las dependencias ya instaladas viaja dentro de cada
       # artefacto Linux, de modo que la app funcione tras instalar sin pedirle
       # Python ni pip al usuario. Descarga (python-build-standalone 20240415),
-      # verificación SHA-256, requirements y smoke canónico de 10 imports viven
+      # verificación SHA-256, requirements y smoke canónico de 9 imports viven
       # en la tabla de pines y el módulo del proveedor
       # (scripts/dependency_manager.py): un repin es un commit allí, no aquí.
       # Produce bundle/python, el árbol que consumen la inyección en el
