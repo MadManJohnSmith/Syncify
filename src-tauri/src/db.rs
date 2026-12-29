@@ -960,6 +960,7 @@ pub async fn test_migrated_file_pool(path: &Path) -> DbPool {
 /// Migrador embebido compartido para tests que necesitan inspeccionar metadatos
 /// de migraciones (p. ej. `description` o `version`) sin volver a expandir
 /// `sqlx::migrate!`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn test_migrator() -> &'static Migrator {
     &MIGRATOR
 }
@@ -967,6 +968,7 @@ pub fn test_migrator() -> &'static Migrator {
 /// Construye un [`Migrator`] acotado hasta `max_version` (incluida), o con
 /// todas las migraciones si `max_version` es `None`, a partir del
 /// `static MIGRATOR` embebido.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn test_migrator_through(max_version: Option<i64>) -> Migrator {
     Migrator {
         migrations: std::borrow::Cow::Owned(
@@ -982,6 +984,7 @@ pub fn test_migrator_through(max_version: Option<i64>) -> Migrator {
 
 /// Aplica sobre `pool` (en memoria o en fichero) las migraciones reales hasta
 /// `max_version` (incluida), o todas si es `None`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn run_test_migrations_through(pool: &DbPool, max_version: Option<i64>) {
     if max_version.is_none() {
         MIGRATOR
@@ -1009,6 +1012,7 @@ pub async fn run_test_migrations_through(pool: &DbPool, max_version: Option<i64>
 /// [`test_migrated_memory_pool_with_foreign_keys`]). Si se indica un límite de
 /// versión, crea una conexión única en memoria y aplica las migraciones reales
 /// hasta esa versión.
+#[cfg(any(test, feature = "test-helpers"))]
 pub async fn test_memory_pool_through(max_version: Option<i64>, foreign_keys: bool) -> DbPool {
     if max_version.is_none() {
         return if foreign_keys {
