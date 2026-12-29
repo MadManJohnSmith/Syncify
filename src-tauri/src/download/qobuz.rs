@@ -364,6 +364,52 @@ fn is_account_scoped_payload_failure(error: &anyhow::Error) -> bool {
     error.to_string().contains("QobuzPreviewPayload")
 }
 
+/// ¿El proveedor rechazó a la CUENTA (credenciales o 401/403) sin llegar a decir
+/// nada de la pista?
+fn is_account_rejection(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text.starts_with("RequiresAuth") || text.contains("HTTP 401") || text.contains("HTTP 403")
+}
+
+/// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
+/// que otra ya dijo de la pista: un 404 seguido de un 403 sigue siendo un 404.
+fn record_candidate_failure(last_error: &mut Option<anyhow::Error>, error: anyhow::Error) {
+    let keeps_previous = is_account_rejection(&error)
+        && last_error
+            .as_ref()
+            .is_some_and(|previous| !is_account_rejection(previous));
+    if !keeps_previous {
+        *last_error = Some(error);
+    }
+}
+
+/// Quita las cuentas marcadas `credentials_invalid` mientras quede una sana. Si
+/// todas están marcadas (o no se pudo leer la marca) la lista no cambia.
+async fn without_rejected_accounts(pool: &sqlx::SqlitePool, ids: Vec<i64>) -> Vec<i64> {
+    let rejected: Vec<i64> = match sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE IFNULL(credentials_invalid, 0) <> 0",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rejected) => rejected,
+        Err(e) => {
+            warn!(error = %e, "Could not read which Qobuz accounts need to be reconnected");
+            return ids;
+        }
+    };
+    let healthy: Vec<i64> = ids
+        .iter()
+        .copied()
+        .filter(|id| !rejected.contains(id))
+        .collect();
+    if healthy.is_empty() {
+        ids
+    } else {
+        healthy
+    }
+}
+
 /// Build pure deterministic MD5 signature for `track/getFileUrl`
 pub fn build_request_signature(
     format_id: &str,
@@ -446,6 +492,30 @@ impl QobuzDownloader {
         };
 
         self.resolve_token_for_account(pool, None).await
+    }
+
+    /// Token para consultar el catálogo: el de la primera cuenta sana en el orden
+    /// de descarga, o el de la cuenta activa si ninguna resuelve.
+    pub async fn resolve_catalog_token(
+        &self,
+        db: Option<&sqlx::SqlitePool>,
+    ) -> Result<String, QobuzAuthStatus> {
+        if let Some(pool) = db {
+            for account_id in Self::fallback_accounts(pool).await {
+                if let Ok(token) = self.resolve_token_for_account(pool, Some(account_id)).await {
+                    return Ok(token);
+                }
+            }
+        }
+        self.resolve_token(db).await
+    }
+
+    /// Cuentas que pueden descargar sin plan, en orden de preferencia.
+    async fn fallback_accounts(pool: &sqlx::SqlitePool) -> Vec<i64> {
+        let ids = crate::commands::accounts::get_service_fallback_account_ids(pool, "qobuz", None)
+            .await
+            .unwrap_or_default();
+        without_rejected_accounts(pool, ids).await
     }
 
     /// Resolve Qobuz user auth token for a specific account ID or the active account if None.
@@ -2243,9 +2313,7 @@ impl QobuzDownloader {
                 }
                 candidate_ids
             } else if let Some(pool) = db_opt {
-                crate::commands::accounts::get_service_fallback_account_ids(pool, "qobuz", None)
-                    .await
-                    .unwrap_or_default()
+                Self::fallback_accounts(pool).await
             } else {
                 Vec::new()
             };
@@ -2288,7 +2356,10 @@ impl QobuzDownloader {
                                 error = %reason,
                                 "Qobuz candidate account failed auth resolution"
                             );
-                            last_error = Some(anyhow!("RequiresAuth: {}", reason));
+                            record_candidate_failure(
+                                &mut last_error,
+                                anyhow!("RequiresAuth: {}", reason),
+                            );
                             continue;
                         }
                     };
@@ -2312,7 +2383,7 @@ impl QobuzDownloader {
                                 Ok(t) => t,
                                 Err(e) => {
                                     warn!(account_id = cand_account_id, error = %e, "Qobuz get_track_by_id failed with candidate account");
-                                    last_error = Some(e);
+                                    record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
                             };
@@ -2327,7 +2398,7 @@ impl QobuzDownloader {
                                         error = %e,
                                         "Qobuz locked-source identity verification failed"
                                     );
-                                    last_error = Some(e);
+                                    record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
                             }
@@ -2354,7 +2425,7 @@ impl QobuzDownloader {
                             Ok(t) => t,
                             Err(e) => {
                                 warn!(account_id = cand_account_id, error = %e, "Qobuz edition discovery failed with candidate account");
-                                last_error = Some(e);
+                                record_candidate_failure(&mut last_error, e);
                                 continue;
                             }
                         }
@@ -2380,7 +2451,7 @@ impl QobuzDownloader {
                             if is_account_scoped_payload_failure(&e) {
                                 record_delivery(pool, cand_account_id, track.id, true).await;
                             }
-                            last_error = Some(e);
+                            record_candidate_failure(&mut last_error, e);
                             continue;
                         }
                     };
@@ -2429,7 +2500,7 @@ impl QobuzDownloader {
                                 "Qobuz candidate account served a preview/short payload; checking sibling account"
                             );
                             record_delivery(pool, cand_account_id, track.id, true).await;
-                            last_error = Some(e);
+                            record_candidate_failure(&mut last_error, e);
                             continue;
                         }
                         Err(e) if e.to_string().contains(STREAM_REFUSED) => {

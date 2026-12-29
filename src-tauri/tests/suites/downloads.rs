@@ -35,6 +35,8 @@ mod disk_layout_normalization_test;
 mod dlx01_local_baseline_test;
 #[path = "../dlx05_cover_dedupe_test.rs"]
 mod dlx05_cover_dedupe_test;
+#[path = "../download_fallback_paths_test.rs"]
+mod download_fallback_paths_test;
 #[path = "../download_format_normalization_test.rs"]
 mod download_format_normalization_test;
 #[path = "../download_path_collision_test.rs"]

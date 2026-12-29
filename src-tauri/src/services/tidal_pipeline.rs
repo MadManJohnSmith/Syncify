@@ -1295,10 +1295,15 @@ where
     }
 
     let mut last_error_msg: Option<String> = None;
+    // What a working account said about the track; the next account failing to
+    // authenticate must not replace it.
+    let mut asset_unavailable_msg: Option<String> = None;
     let mut last_resolved_info: Option<ResolvedTrackInfo> = None;
     let mut resolved_stream_context = None;
 
     for (attempt_idx, &cand_account_id) in candidate_account_ids.iter().enumerate() {
+        // The account name can be an e-mail: it goes to the UI event, never to
+        // a log or an error text (the queue stores those).
         let (cand_creds, cand_account_name) = resolve_and_refresh_gui_credentials_for_account(
             db,
             &http_client,
@@ -1311,8 +1316,7 @@ where
             Some(c) => c,
             None => {
                 let err_msg = format!(
-                    "RequiresAuth: Tidal account '{}' (id={}) has no valid credentials or token refresh failed.",
-                    cand_account_name.as_deref().unwrap_or("unknown"),
+                    "RequiresAuth: Tidal account {} has no valid credentials or token refresh failed.",
                     cand_account_id
                 );
                 warn!(
@@ -1330,7 +1334,6 @@ where
         let user_token = Some(creds.access_token.clone());
 
         info!(
-            account = ?active_account_name,
             account_id = cand_account_id,
             region = ?active_account_region,
             attempt = attempt_idx + 1,
@@ -1686,8 +1689,11 @@ where
             Ok(res) => res,
             Err(e) => {
                 let err_str = e.to_string();
+                if err_str.contains(syncify_tidal_downloader::ASSET_NOT_READY) {
+                    asset_unavailable_msg = Some(err_str.clone());
+                }
                 let is_auth_error = err_str.contains("PlaybackUnauthorized")
-                    || err_str.contains("401")
+                    || crate::download::resolver::mentions_auth_status(&err_str)
                     || err_str.contains("RequiresAuth")
                     || err_str.contains("unauthorized");
 
@@ -1725,19 +1731,18 @@ where
                     // last_auth_error above.
                     format!(
                     "Download failed (Tidal playback endpoint rejected for account {}): no endpoint delivered a usable stream (HTTP 401/403). Error: {}",
-                    active_account_name.as_deref().unwrap_or("unknown"),
+                    cand_account_id,
                     err_str
                 )
                 } else if err_str.contains("requested_lossless_but_received_aac") {
                     format!(
                     "TIDAL catalog marks this track as Lossless, but the playback service returned AAC for account {}. The download was rejected to prevent quality downgrade.",
-                    active_account_name.as_deref().unwrap_or("unknown")
+                    cand_account_id
                 )
                 } else {
                     format!(
                         "Stream resolution rejected or unavailable for account {}: {}",
-                        active_account_name.as_deref().unwrap_or("unknown"),
-                        err_str
+                        cand_account_id, err_str
                     )
                 };
 
@@ -1786,7 +1791,7 @@ where
     ) = match resolved_stream_context {
         Some(ctx) => ctx,
         None => {
-            let err_msg = last_error_msg.unwrap_or_else(|| {
+            let err_msg = asset_unavailable_msg.or(last_error_msg).unwrap_or_else(|| {
             "RequiresAuth: No active or valid Tidal account credentials available. Please connect or re-authenticate Tidal in Settings > Accounts.".to_string()
         });
             error!(target = %target, error = %err_msg, "All candidate Tidal accounts failed");
