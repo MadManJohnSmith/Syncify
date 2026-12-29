@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import re
 import subprocess
@@ -193,11 +195,15 @@ class PruneRustCachesUnitTests(unittest.TestCase):
         )
 
         # Dry-run never invokes DELETE
-        with mock.patch.object(
-            PRUNE,
-            "_run",
-            return_value=subprocess.CompletedProcess(["gh"], 0, stdout=payload, stderr=""),
-        ) as run_mock:
+        dry_stdout = io.StringIO()
+        with (
+            contextlib.redirect_stdout(dry_stdout),
+            mock.patch.object(
+                PRUNE,
+                "_run",
+                return_value=subprocess.CompletedProcess(["gh"], 0, stdout=payload, stderr=""),
+            ) as run_mock,
+        ):
             rc = PRUNE.run_prune(repo="owner/repo", keep=1, dry_run=True)
             self.assertEqual(rc, 0)
             self.assertEqual(run_mock.call_count, 1)
@@ -209,15 +215,19 @@ class PruneRustCachesUnitTests(unittest.TestCase):
                 ["gh"], 1, stdout="", stderr="gh: Not Found (HTTP 404)"
             ),
         ]
-        with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as summary_file:
+        warn_stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary_path = Path(tmpdir) / "step_summary.md"
             with (
-                mock.patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": summary_file.name}),
+                contextlib.redirect_stdout(warn_stdout),
+                mock.patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": str(summary_path)}),
                 mock.patch.object(PRUNE, "_run", side_effect=responses) as run_mock,
             ):
                 rc = PRUNE.run_prune(repo="owner/repo", keep=1, dry_run=False)
             self.assertEqual(rc, 0)
             self.assertEqual(run_mock.call_count, 2)
-            summary_text = Path(summary_file.name).read_text(encoding="utf-8")
+            self.assertIn("::warning::", warn_stdout.getvalue())
+            summary_text = summary_path.read_text(encoding="utf-8")
             self.assertIn("Rust Cache Prune", summary_text)
             self.assertIn("v0-rust-Linux", summary_text)
 
@@ -228,9 +238,14 @@ class PruneRustCachesUnitTests(unittest.TestCase):
                 ["gh"], 1, stdout="", stderr="gh: Forbidden (HTTP 403)"
             ),
         ]
-        with mock.patch.object(PRUNE, "_run", side_effect=err_responses):
+        err_stdout = io.StringIO()
+        with (
+            contextlib.redirect_stdout(err_stdout),
+            mock.patch.object(PRUNE, "_run", side_effect=err_responses),
+        ):
             rc = PRUNE.run_prune(repo="owner/repo", keep=1, dry_run=False)
             self.assertEqual(rc, 1)
+        self.assertIn("::error::", err_stdout.getvalue())
 
 
 class WorkflowCacheConsolidationContractTests(unittest.TestCase):
