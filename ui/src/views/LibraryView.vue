@@ -775,14 +775,14 @@
         <div class="flex gap-2 flex-wrap justify-center">
           <button
             type="button"
-            @click="router.push('/accounts')"
+            @click="router.push('/accounts?section=local')"
             class="h-9 px-4 bg-elevated border border-line-control hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer"
           >
             Scan Local Files
           </button>
           <button
             type="button"
-            @click="router.push('/accounts')"
+            @click="router.push('/accounts?section=services')"
             class="h-9 px-4 bg-accent hover:bg-accent-hover text-on-accent rounded-[8px] text-sm font-semibold transition-colors cursor-pointer"
           >
             Connect Services

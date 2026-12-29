@@ -189,24 +189,30 @@ describe('DashboardView.vue — empty library', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/accounts')
   })
 
-  it('L-19: offers a three-step setup checklist with completion status and dismissal while there are no accounts or tracks', async () => {
+  it('L-19: offers a three-step setup checklist with Pending download step on fresh install, tab deep-linking, and dismissal', async () => {
     localStorage.clear()
     mockInvoke(baseHandler({
-      get_download_settings: { library_root: '/music/Syncify', download_path: '/music/Syncify' },
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: false,
+      },
     }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     const checklist = wrapper.get('[data-testid="setup-checklist"]')
     expect(checklist.findAll('li')).toHaveLength(3)
+    expect(checklist.get('[data-testid="setup-checklist-progress"]').text()).toBe('0 of 3 completed')
     expect(checklist.get('[data-testid="setup-service"]').attributes('data-completed')).toBe('false')
     expect(checklist.get('[data-testid="setup-folder"]').attributes('data-completed')).toBe('false')
-    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('true')
+    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-location-status"]').text()).toBe('Pending')
 
     await checklist.get('[data-testid="setup-service"]').trigger('click')
-    expect(mockPush).toHaveBeenCalledWith('/accounts')
+    expect(mockPush).toHaveBeenCalledWith('/accounts?section=services')
     await checklist.get('[data-testid="setup-folder"]').trigger('click')
-    expect(mockPush).toHaveBeenCalledWith('/accounts')
+    expect(mockPush).toHaveBeenCalledWith('/accounts?section=local')
     await checklist.get('[data-testid="setup-location"]').trigger('click')
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=general')
 
@@ -218,30 +224,88 @@ describe('DashboardView.vue — empty library', () => {
     localStorage.clear()
   })
 
-  it('L-19: hides the checklist when there is an account but no tracks yet', async () => {
-    mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+  it('L-19: keeps the checklist visible with Step 1 Done when one account is connected and zero tracks exist', async () => {
+    localStorage.clear()
+    mockInvoke(baseHandler({
+      get_accounts: [{ id: 1, service_id: 1, is_active: true }],
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: false,
+      },
+    }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     expect(testText(wrapper, 'kpi-tracks-value')).toBe('0')
-    expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
+    const checklist = wrapper.get('[data-testid="setup-checklist"]')
+    expect(checklist.get('[data-testid="setup-checklist-progress"]').text()).toBe('1 of 3 completed')
+    expect(checklist.get('[data-testid="setup-service"]').attributes('data-completed')).toBe('true')
+    expect(checklist.get('[data-testid="setup-service-status"]').text()).toBe('Done')
+    expect(checklist.get('[data-testid="setup-folder"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('false')
     wrapper.unmount()
   })
 
-  it('L-19: shows the checklist again after the last account is deleted', async () => {
+  it('L-19: keeps the checklist visible with Step 2 Done when local tracks exist and zero services are connected', async () => {
+    localStorage.clear()
+    mockInvoke(baseHandler({
+      get_dashboard_snapshot: unifiedSnapshot({
+        stats: { total_tracks: 12, total_downloads: 0, total_albums: 2 },
+      }),
+      query_library_counts: { total: 12, downloaded: 0, albums: 2, artists: 2, byService: [], byAccount: [] },
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: false,
+      },
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const checklist = wrapper.get('[data-testid="setup-checklist"]')
+    expect(checklist.get('[data-testid="setup-checklist-progress"]').text()).toBe('1 of 3 completed')
+    expect(checklist.get('[data-testid="setup-service"]').attributes('data-completed')).toBe('false')
+    expect(checklist.get('[data-testid="setup-folder"]').attributes('data-completed')).toBe('true')
+    expect(checklist.get('[data-testid="setup-folder-status"]').text()).toBe('Done')
+    expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('L-19: marks Step 3 Done once a download location is saved and re-shows the checklist if an account is deleted', async () => {
+    localStorage.clear()
     vi.useFakeTimers()
     try {
-      mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+      mockInvoke(baseHandler({
+        get_accounts: [{ id: 1, service_id: 1, is_active: true }],
+        get_dashboard_snapshot: unifiedSnapshot({
+          stats: { total_tracks: 5, total_downloads: 5, total_albums: 1 },
+        }),
+        query_library_counts: { total: 5, downloaded: 5, albums: 1, artists: 1, byService: [], byAccount: [] },
+        get_download_settings: {
+          library_root: '/music/Syncify',
+          download_path: '/music/Syncify',
+          download_path_configured: true,
+        },
+      }))
       const wrapper = mount(DashboardView)
       await flushPromises()
       expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
 
-      mockInvoke(baseHandler())
+      mockInvoke(baseHandler({
+        get_download_settings: {
+          library_root: '/music/Syncify',
+          download_path: '/music/Syncify',
+          download_path_configured: true,
+        },
+      }))
       emitMockEvent('auth-state-updated', {})
       await vi.advanceTimersByTimeAsync(15_000)
       await flushPromises()
 
-      expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(true)
+      const checklist = wrapper.get('[data-testid="setup-checklist"]')
+      expect(checklist.get('[data-testid="setup-location"]').attributes('data-completed')).toBe('true')
+      expect(checklist.get('[data-testid="setup-location-status"]').text()).toBe('Done')
       wrapper.unmount()
     } finally {
       vi.useRealTimers()
@@ -350,8 +414,16 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/downloads?filter=failed')
   })
 
-  it('L-19: hides the setup checklist once the library has content', async () => {
-    mockInvoke(populated())
+  it('L-19: hides the setup checklist once all three setup steps are complete', async () => {
+    localStorage.clear()
+    mockInvoke(populated({
+      get_accounts: [{ id: 1, service_id: 1, is_active: true }],
+      get_download_settings: {
+        library_root: '/music/Syncify',
+        download_path: '/music/Syncify',
+        download_path_configured: true,
+      },
+    }))
     const wrapper = mount(DashboardView)
     await flushPromises()
     expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)

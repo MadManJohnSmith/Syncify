@@ -93,6 +93,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         staging_root: None,
         path_status: None,
         free_space_bytes: None,
+        download_path_configured: false,
     };
 
     let saved = perform_save_download_settings(&state, new_settings)
@@ -100,6 +101,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         .expect("save_download_settings should succeed");
 
     assert_eq!(saved.download_path, physical_str);
+    assert!(saved.download_path_configured);
     assert_eq!(saved.max_concurrent_downloads, 1);
     assert_eq!(saved.fallback_action, "strict");
 
@@ -120,6 +122,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         loaded.download_path, physical_str,
         "Download path must survive restart"
     );
+    assert!(loaded.download_path_configured);
     assert_eq!(loaded.fallback_action, "strict");
 
     // 3. Process Track 1 with Concurrency = 1

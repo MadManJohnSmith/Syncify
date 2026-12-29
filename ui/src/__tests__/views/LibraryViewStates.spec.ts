@@ -29,8 +29,10 @@ vi.mock('@tauri-apps/api/event', () => ({
     }),
 }));
 
+const mockPush = vi.fn();
+
 vi.mock('vue-router', () => ({
-    useRouter: () => ({ push: vi.fn() }),
+    useRouter: () => ({ push: mockPush }),
     useRoute: () => ({ query: {}, params: {} }),
 }));
 
@@ -102,6 +104,28 @@ describe('LibraryView — estados de carga y error (auditoría 5)', () => {
         await flushPromises();
 
         expect(wrapper.find('[data-testid="library-load-error"]').exists()).toBe(false);
+    });
+
+    it('routes empty-state Scan Local Files and Connect Services buttons to their Accounts tabs', async () => {
+        mockPush.mockReset();
+        const wrapper = await mountView((cmd) => {
+            if (cmd === 'query_library') {
+                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
+            }
+            return null;
+        });
+
+        const buttons = wrapper.findAll('.library-empty button');
+        const scanLocalBtn = buttons.find(b => b.text().trim() === 'Scan Local Files');
+        const connectServicesBtn = buttons.find(b => b.text().trim() === 'Connect Services');
+        expect(scanLocalBtn).toBeDefined();
+        expect(connectServicesBtn).toBeDefined();
+
+        await scanLocalBtn!.trigger('click');
+        expect(mockPush).toHaveBeenLastCalledWith('/accounts?section=local');
+
+        await connectServicesBtn!.trigger('click');
+        expect(mockPush).toHaveBeenLastCalledWith('/accounts?section=services');
     });
 });
 

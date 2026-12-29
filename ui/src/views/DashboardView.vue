@@ -931,7 +931,7 @@ function readChecklistDismissed(): boolean {
 }
 
 const setupChecklistDismissed = ref(readChecklistDismissed())
-const configuredDownloadPath = ref('')
+const downloadPathConfigured = ref(false)
 
 function dismissSetupChecklist() {
   setupChecklistDismissed.value = true
@@ -947,14 +947,14 @@ const setupSteps = computed(() => [
     id: 'service',
     title: 'Connect a service',
     hint: 'Bring in your favorites and playlists.',
-    to: '/accounts',
+    to: '/accounts?section=services',
     done: accounts.value.length > 0,
   },
   {
     id: 'folder',
     title: 'Add a music folder',
     hint: 'Scan files you already have, under Accounts → Local Library.',
-    to: '/accounts',
+    to: '/accounts?section=local',
     done: stats.value.totalTracks > 0,
   },
   {
@@ -962,7 +962,7 @@ const setupSteps = computed(() => [
     title: 'Choose a download location',
     hint: 'Decide where new downloads are saved.',
     to: '/settings?tab=general',
-    done: configuredDownloadPath.value.length > 0,
+    done: downloadPathConfigured.value,
   },
 ])
 
@@ -970,7 +970,9 @@ const setupCompletedCount = computed(() => setupSteps.value.filter(step => step.
 
 // Solo con lecturas buenas: un fallo al leer las cuentas no es «no hay cuentas».
 const showSetupChecklist = computed(() =>
-  !setupChecklistDismissed.value && accountsLoaded.value && accounts.value.length === 0 && stats.value.totalTracks === 0)
+  !setupChecklistDismissed.value
+  && accountsLoaded.value
+  && setupCompletedCount.value < setupSteps.value.length)
 
 const identifiedCount = computed(() => metadataStats.value?.with_musicbrainz_id ?? 0)
 const identifiedPercent = computed(() => {
@@ -1542,11 +1544,9 @@ const hasLoadedOnce = ref(false)
 async function loadDownloadLocation() {
   try {
     const settings = await getDownloadSettings()
-    configuredDownloadPath.value = typeof settings?.download_path === 'string'
-      ? settings.download_path.trim()
-      : ''
+    downloadPathConfigured.value = settings?.download_path_configured === true
   } catch {
-    configuredDownloadPath.value = ''
+    downloadPathConfigured.value = false
   }
 }
 
