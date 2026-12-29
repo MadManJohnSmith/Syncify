@@ -2381,6 +2381,7 @@ async fn controls_do_not_block_during_slow_device_open_in_open_target_once() {
         enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
 
     let handle = app.handle().clone();
@@ -2430,6 +2431,53 @@ async fn controls_do_not_block_during_slow_device_open_in_open_target_once() {
             .map(|t| t.path.clone()),
         Some(wav)
     );
+    // La pausa y el volumen pulsados durante la carga valen para la pista nueva.
+    let engine = core.engine.as_ref().unwrap();
+    assert_eq!(engine.state(), EngineState::Paused);
+    assert!((engine.volume() - 0.45).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn stop_during_track_preparation_leaves_the_player_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("stopped.wav");
+    write_wav_file(&wav, WAV_SAMPLE_RATE, 1.0);
+    let db = test_db().await;
+    let track_id = insert_track(&db, "Stopped While Loading").await;
+    insert_download(&db, track_id, &wav).await;
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let hook: crate::services::playback_session::PrepareHook = Arc::new(move |_| {
+        if let Some(tx) = entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+    });
+    let clock = VirtualClock::new();
+    let state = PlayerState::default().with_prepare_hook(hook);
+    lock_core(&state).unwrap().engine = Some(sim_engine(&clock));
+    let app = tauri::test::mock_app();
+    app.manage(state);
+    app.manage(StreamCacheState::default());
+
+    let handle = app.handle().clone();
+    let open_task = tokio::spawn(async move {
+        let state = handle.state::<PlayerState>();
+        let cache = handle.state::<StreamCacheState>();
+        state.open(&handle, &cache, &db, track_id, true, 0.8).await
+    });
+    entered_rx.await.unwrap();
+    let state = app.state::<PlayerState>();
+    state.stop(&app.state::<StreamCacheState>()).unwrap();
+    release_tx.send(()).unwrap();
+    open_task.await.unwrap().unwrap();
+
+    let core = lock_core(&state).unwrap();
+    assert!(core.engine.as_ref().unwrap().loaded().is_none());
+    assert_eq!(core.listen_target, None);
 }
 
 #[tokio::test]
@@ -2478,6 +2526,7 @@ async fn superseded_open_target_discards_prepared_source_without_mutating_active
         enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
 
     let handle_a = app.handle().clone();
@@ -2593,6 +2642,7 @@ fn single_thread_tokio_heartbeat_not_stalled_during_track_load_and_500_file_cach
             enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
             concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
             identity_duplicates_cache: Default::default(),
+            storage_stats_cache: Default::default(),
         });
 
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));

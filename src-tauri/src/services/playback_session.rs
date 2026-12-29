@@ -278,6 +278,19 @@ pub(crate) struct PlayerCore {
     /// rápida (local) sobrescribía al motor con la pista que el usuario ya
     /// había dejado atrás.
     pub(crate) open_ticket: u64,
+    /// Controles pulsados mientras una carga se prepara fuera del lock.
+    pub(crate) during_load: ControlsDuringLoad,
+}
+
+/// Controles que llegan entre el inicio de una preparación y su instalación.
+/// El motor todavía tiene la pista anterior (o no existe), así que se aplican
+/// también a la nueva al instalarla.
+#[derive(Default)]
+pub(crate) struct ControlsDuringLoad {
+    playing: Option<bool>,
+    volume: Option<f64>,
+    rate: Option<f64>,
+    stopped: bool,
 }
 
 impl PlayerCore {
@@ -465,7 +478,8 @@ struct PrepSnapshot {
 }
 
 impl PrepSnapshot {
-    fn capture(core: &PlayerCore) -> Self {
+    fn capture(core: &mut PlayerCore) -> Self {
+        core.during_load = ControlsDuringLoad::default();
         Self {
             needs_engine: core.engine.is_none(),
             output_device_id: core.output_device_id.clone(),
@@ -496,6 +510,8 @@ fn install_prepared_into_core(
     autoplay: bool,
     volume: f64,
 ) -> Result<Option<Duration>, String> {
+    let autoplay = core.during_load.playing.unwrap_or(autoplay);
+    let volume = core.during_load.volume.unwrap_or(volume);
     let mut unused_backend = None;
     if core.engine.is_none() {
         let Some((backend, status)) = opened_backend else {
@@ -514,6 +530,9 @@ fn install_prepared_into_core(
         return Err("player engine unavailable".to_string());
     };
     engine.set_volume(volume.clamp(0.0, 1.0) as f32);
+    if let Some(rate) = core.during_load.rate {
+        engine.set_rate(rate as f32);
+    }
     let loaded = engine.install_prepared(prepared, autoplay, None);
     core.gapless_next = None;
     core.unreported_advance = None;
@@ -696,6 +715,21 @@ fn rebuild_engine_source(
     }
     core.dirty = true;
     result.map_err(engine_error)
+}
+
+/// Detiene y descarga la pista actual sin cerrar el stream de salida.
+fn stop_core(core: &mut PlayerCore) {
+    if let Some(engine) = core.engine.as_mut() {
+        engine.stop();
+    }
+    core.gapless_next = None;
+    core.unreported_advance = None;
+    core.ended_reported = false;
+    // Sin pista no hay identidad que publicar en MPRIS ni escucha que
+    // acreditar (#644).
+    core.listen_target = None;
+    core.listen_session_id = None;
+    core.dirty = true;
 }
 
 /// Abre la sesión de escucha de una pista (P01): identidad nueva por carga
@@ -931,11 +965,11 @@ impl PlayerState {
         replaygain: ReplayGain,
     ) -> Result<PlayerLoadResult, String> {
         let mut snap = {
-            let core = lock_core(self)?;
+            let mut core = lock_core(self)?;
             if core.seq != seq {
                 return Err(REPLACED_LOAD_ERROR.to_string());
             }
-            PrepSnapshot::capture(&core)
+            PrepSnapshot::capture(&mut core)
         };
         let session = StreamSession::for_target(seq, target.clone(), info.clone(), path.clone());
         let _ = session.replaygain.set(replaygain);
@@ -1020,6 +1054,10 @@ impl PlayerState {
                     volume,
                 )?;
                 begin_listen_session(&mut core, target);
+                if core.during_load.stopped {
+                    StreamCacheState::cancel_in_slot(&cache_slot);
+                    stop_core(&mut core);
+                }
                 session_for_worker.started.store(true, Ordering::SeqCst);
                 return Ok(duration);
             }
@@ -1124,11 +1162,11 @@ impl PlayerState {
                     .map_err(|e| e.to_string())?;
             if let Some(path) = local {
                 let mut snap = {
-                    let core = lock_core(self)?;
+                    let mut core = lock_core(self)?;
                     if core.is_superseded(ticket) {
                         return Err(REPLACED_LOAD_ERROR.to_string());
                     }
-                    PrepSnapshot::capture(&core)
+                    PrepSnapshot::capture(&mut core)
                 };
                 let path_buf = PathBuf::from(path);
                 let core_arc = Arc::clone(&self.core);
@@ -1211,6 +1249,9 @@ impl PlayerState {
                         core.seq += 1;
                         let seq = core.seq;
                         begin_listen_session(&mut core, target_for_worker);
+                        if core.during_load.stopped {
+                            stop_core(&mut core);
+                        }
                         return Ok(Some((seq, duration)));
                     }
                 })
@@ -1428,6 +1469,7 @@ impl PlayerState {
             session.paused_for_buffer.store(false, Ordering::SeqCst);
             session.set_resume_after_seek(false);
         }
+        core.during_load.playing = Some(false);
         if let Some(engine) = core.engine.as_mut() {
             if matches!(engine.state(), EngineState::Playing) {
                 engine.pause();
@@ -1440,6 +1482,7 @@ impl PlayerState {
     /// Reanuda la pista pausada (no-op si no hay nada cargado).
     pub fn resume(&self) -> Result<(), String> {
         let mut core = lock_core(self)?;
+        core.during_load.playing = Some(true);
         if let Some(engine) = core.engine.as_mut() {
             if engine.loaded().is_some() {
                 engine.resume().map_err(engine_error)?;
@@ -1453,17 +1496,8 @@ impl PlayerState {
     pub fn stop(&self, cache: &StreamCacheState) -> Result<(), String> {
         cache.cancel_current();
         let mut core = lock_core(self)?;
-        if let Some(engine) = core.engine.as_mut() {
-            engine.stop();
-        }
-        core.gapless_next = None;
-        core.unreported_advance = None;
-        core.ended_reported = false;
-        // Sin pista no hay identidad que publicar en MPRIS ni escucha que
-        // acreditar (#644).
-        core.listen_target = None;
-        core.listen_session_id = None;
-        core.dirty = true;
+        core.during_load.stopped = true;
+        stop_core(&mut core);
         Ok(())
     }
 
@@ -1540,6 +1574,7 @@ impl PlayerState {
     /// aplica el volumen recibido.
     pub fn set_volume(&self, volume: f64) -> Result<(), String> {
         let mut core = lock_core(self)?;
+        core.during_load.volume = Some(volume);
         if let Some(engine) = core.engine.as_mut() {
             engine.set_volume(volume.clamp(0.0, 1.0) as f32);
         }
@@ -1553,6 +1588,7 @@ impl PlayerState {
             return Err("invalid playback rate".to_string());
         }
         let mut core = lock_core(self)?;
+        core.during_load.rate = Some(rate);
         if let Some(engine) = core.engine.as_mut() {
             engine.set_rate(rate as f32);
         }
@@ -1729,6 +1765,7 @@ impl PlayerState {
             output_device_id: _,
             output_device_status: _,
             open_ticket: _,
+            during_load: _,
             eq: _,
             gain: _,
             agc: _,
