@@ -434,13 +434,12 @@ pub async fn enqueue_pending_animated_cover(
 
 /// Remove a resolved or confirmed-absent album from `animated_cover_pending`.
 pub async fn clear_pending_animated_cover(db: &sqlx::SqlitePool, artist: &str, album: &str) {
-    let _ = sqlx::query(
+    crate::db::write_or_log("animated_cover_pending", sqlx::query(
         "DELETE FROM animated_cover_pending WHERE artist = ? COLLATE NOCASE AND album = ? COLLATE NOCASE",
     )
     .bind(artist.trim())
     .bind(album.trim())
-    .execute(db)
-    .await;
+    .execute(db)).await;
 }
 
 /// Explicit 3-state lookup result separating confirmed absence from transient failures.
@@ -2694,15 +2693,18 @@ pub async fn process_one_pending_animated_cover(
         // Track may still be in staging / download queue; defer gently without
         // consuming retries until either promoted or retried a few times.
         let backoff_secs = 120i64 * (retry_count + 1);
-        let _ = sqlx::query(
-            "UPDATE animated_cover_pending
+        crate::db::write_or_log(
+            "animated_cover_pending",
+            sqlx::query(
+                "UPDATE animated_cover_pending
              SET retry_count = retry_count + 1,
                  next_retry_at = datetime('now', '+' || ? || ' seconds')
              WHERE id = ?",
+            )
+            .bind(backoff_secs)
+            .bind(pending_id)
+            .execute(db),
         )
-        .bind(backoff_secs)
-        .bind(pending_id)
-        .execute(db)
         .await;
         return Ok(true);
     }
@@ -2742,10 +2744,13 @@ pub async fn process_one_pending_animated_cover(
                     );
                 }
             }
-            let _ = sqlx::query("DELETE FROM animated_cover_pending WHERE id = ?")
-                .bind(pending_id)
-                .execute(db)
-                .await;
+            crate::db::write_or_log(
+                "animated_cover_pending",
+                sqlx::query("DELETE FROM animated_cover_pending WHERE id = ?")
+                    .bind(pending_id)
+                    .execute(db),
+            )
+            .await;
             info!(
                 artist,
                 album,
@@ -2754,10 +2759,13 @@ pub async fn process_one_pending_animated_cover(
             );
         }
         AnimatedCoverStatus::NotFound => {
-            let _ = sqlx::query("DELETE FROM animated_cover_pending WHERE id = ?")
-                .bind(pending_id)
-                .execute(db)
-                .await;
+            crate::db::write_or_log(
+                "animated_cover_pending",
+                sqlx::query("DELETE FROM animated_cover_pending WHERE id = ?")
+                    .bind(pending_id)
+                    .execute(db),
+            )
+            .await;
         }
         AnimatedCoverStatus::SourceUnavailable(reason) | AnimatedCoverStatus::Failed(reason) => {
             let next_retry_count = retry_count + 1;
@@ -2769,17 +2777,20 @@ pub async fn process_one_pending_animated_cover(
                 5 => 60,
                 _ => 120,
             };
-            let _ = sqlx::query(
-                "UPDATE animated_cover_pending
+            crate::db::write_or_log(
+                "animated_cover_pending",
+                sqlx::query(
+                    "UPDATE animated_cover_pending
                  SET retry_count = ?, last_error = ?,
                      next_retry_at = datetime('now', '+' || ? || ' minutes')
                  WHERE id = ?",
+                )
+                .bind(next_retry_count)
+                .bind(&reason)
+                .bind(backoff_minutes)
+                .bind(pending_id)
+                .execute(db),
             )
-            .bind(next_retry_count)
-            .bind(&reason)
-            .bind(backoff_minutes)
-            .bind(pending_id)
-            .execute(db)
             .await;
         }
     }
