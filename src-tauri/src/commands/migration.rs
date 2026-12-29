@@ -6004,7 +6004,7 @@ pub async fn run_scheduled_migration_template<R: tauri::Runtime>(
     db: &sqlx::SqlitePool,
     template_id: i64,
 ) -> Result<String, String> {
-    run_saved_migration_template(app, db, template_id, true).await
+    run_saved_migration_template(app, db, template_id, None).await
 }
 
 /// «Run now»: also runs a paused template, and waits its turn on the same
@@ -6014,7 +6014,7 @@ pub async fn run_migration_template_on_demand<R: tauri::Runtime>(
     db: &sqlx::SqlitePool,
     template_id: i64,
 ) -> Result<String, String> {
-    let (source, destination): (String, String) = sqlx::query_as(
+    let gated: (String, String) = sqlx::query_as(
         "SELECT source_service, destination_service FROM migration_templates WHERE id = ?",
     )
     .bind(template_id)
@@ -6022,15 +6022,16 @@ pub async fn run_migration_template_on_demand<R: tauri::Runtime>(
     .await
     .map_err(|e| format!("Failed to load scheduled template {}: {}", template_id, e))?
     .ok_or_else(|| format!("Scheduled migration template {} not found", template_id))?;
-    let _guards = crate::sync_scheduler::acquire_template_sync_gates(&source, &destination).await;
-    run_saved_migration_template(app, db, template_id, false).await
+    let _guards = crate::sync_scheduler::acquire_template_sync_gates(&gated.0, &gated.1).await;
+    run_saved_migration_template(app, db, template_id, Some(gated)).await
 }
 
 async fn run_saved_migration_template<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     db: &sqlx::SqlitePool,
     template_id: i64,
-    require_enabled: bool,
+    // `Some` for «Run now»: the services whose gates the caller holds.
+    on_demand: Option<(String, String)>,
 ) -> Result<String, String> {
     let template =
         sqlx::query_as::<_, MigrationTemplate>("SELECT * FROM migration_templates WHERE id = ?")
@@ -6040,7 +6041,14 @@ async fn run_saved_migration_template<R: tauri::Runtime>(
             .map_err(|e| format!("Failed to load scheduled template {}: {}", template_id, e))?
             .ok_or_else(|| format!("Scheduled migration template {} not found", template_id))?;
 
-    if require_enabled && !template.schedule_enabled {
+    if let Some((source, destination)) = &on_demand {
+        if template.source_service != *source || template.destination_service != *destination {
+            return Err(format!(
+                "Migration template {} changed while waiting to run; run it again",
+                template_id
+            ));
+        }
+    } else if !template.schedule_enabled {
         return Err(format!(
             "Migration template {} has scheduling disabled",
             template_id

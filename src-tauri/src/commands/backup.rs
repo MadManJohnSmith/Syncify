@@ -1627,15 +1627,35 @@ pub async fn import_library_with_bases(
                 .push_bind(pending.track.explicit.unwrap_or(0))
                 .push_bind(pending.favorite_at);
         });
-        qb.push(" RETURNING id");
+        qb.push(" RETURNING id, title, album_id, isrc");
 
-        let returned_ids: Vec<i64> = qb
-            .build_query_scalar()
+        // SQLite returns RETURNING rows in arbitrary order: match them by key.
+        type TrackKey = (String, Option<i64>, Option<String>);
+        let rows: Vec<(i64, String, Option<i64>, Option<String>)> = qb
+            .build_query_as()
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| format!("Failed to insert tracks batch: {}", e))?;
+        let mut ids_by_key: std::collections::HashMap<TrackKey, Vec<i64>> =
+            std::collections::HashMap::with_capacity(rows.len());
+        for (id, title, album_id, isrc) in rows {
+            ids_by_key
+                .entry((title, album_id, isrc))
+                .or_default()
+                .push(id);
+        }
 
-        for (pending, id) in chunk.iter().zip(returned_ids.iter().copied()) {
+        for pending in chunk {
+            let key: TrackKey = (
+                pending.track.title.clone(),
+                pending.album_id,
+                pending.track.isrc.clone(),
+            );
+            let id = ids_by_key
+                .get_mut(&key)
+                .and_then(Vec::pop)
+                .ok_or_else(|| format!("Restored track '{}' has no row id", key.0))?;
+            pending_track_ids.push(id);
             if let Some(isrc_val) = &pending.track.isrc {
                 track_ids_by_isrc.entry(isrc_val.clone()).or_insert(id);
             }
@@ -1643,7 +1663,6 @@ pub async fn import_library_with_bases(
                 .entry((pending.track.title.clone(), pending.album_id))
                 .or_insert(id);
         }
-        pending_track_ids.extend(returned_ids);
     }
 
     batch_update_favorite_at(&mut tx, "tracks", &track_fav_updates).await;
@@ -1682,13 +1701,16 @@ pub async fn import_library_with_bases(
     // 4. Import Playlists (batch playlists, resolve ISRCs in memory, batch playlist_tracks)
     let mut playlist_ids: Vec<i64> = Vec::with_capacity(manifest.playlists.len());
     for chunk in manifest.playlists.chunks(PLAYLIST_INSERT_CHUNK_SIZE) {
+        // PL00 (#153): las playlists restauradas son locales, sin cuenta y con
+        // local_uuid propio (antes colgaban de la cuenta 1).
+        let local_uuids: Vec<String> = chunk
+            .iter()
+            .map(|_| uuid::Uuid::new_v4().to_string())
+            .collect();
         let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
             "INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description) ",
         );
-        qb.push_values(chunk, |mut b, pl| {
-            // PL00 (#153): las playlists restauradas son locales, sin cuenta y con
-            // local_uuid propio (antes colgaban de la cuenta 1).
-            let local_uuid = uuid::Uuid::new_v4().to_string();
+        qb.push_values(chunk.iter().zip(&local_uuids), |mut b, (pl, local_uuid)| {
             let service_playlist_id = format!("local_{}", pl.name);
             b.push("NULL")
                 .push_bind(service_playlist_id)
@@ -1696,14 +1718,21 @@ pub async fn import_library_with_bases(
                 .push_bind(&pl.name)
                 .push_bind(&pl.description);
         });
-        qb.push(" RETURNING id");
+        qb.push(" RETURNING id, local_uuid");
 
-        let returned_ids: Vec<i64> = qb
-            .build_query_scalar()
+        let rows: Vec<(i64, String)> = qb
+            .build_query_as()
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| format!("Failed to create playlists batch: {}", e))?;
-        playlist_ids.extend(returned_ids);
+        let ids_by_uuid: std::collections::HashMap<String, i64> =
+            rows.into_iter().map(|(id, uuid)| (uuid, id)).collect();
+        for uuid in &local_uuids {
+            let id = ids_by_uuid
+                .get(uuid)
+                .ok_or_else(|| "Restored playlist has no row id".to_string())?;
+            playlist_ids.push(*id);
+        }
     }
 
     let mut playlist_track_links: Vec<(i64, i64, i64)> = Vec::new();

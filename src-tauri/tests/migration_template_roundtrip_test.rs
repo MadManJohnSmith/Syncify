@@ -370,6 +370,43 @@ async fn run_now_accepts_a_paused_template_and_waits_for_the_service_gate() {
     }
 }
 
+/// The template can be re-saved while «Run now» waits for its gates.
+#[tokio::test]
+async fn run_now_refuses_services_it_did_not_wait_for() {
+    let db = SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect("sqlite::memory:?cache=shared")
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+    perform_save_migration_template(&db, "moving", None, "deezer", "tidal", options())
+        .await
+        .expect("save");
+    let id: i64 = sqlx::query_scalar("SELECT id FROM migration_templates WHERE name = 'moving'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let app = tauri::test::mock_app();
+    let busy =
+        syncify_tauri_lib::services::concurrency_manager::acquire_service_sync_gate("tidal").await;
+    let run = syncify_tauri_lib::commands::migration::run_migration_template_on_demand(
+        app.handle(),
+        &db,
+        id,
+    );
+    let resave = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        perform_save_migration_template(&db, "moving", None, "deezer", "qobuz", options())
+            .await
+            .expect("re-save");
+        drop(busy);
+    };
+
+    let (result, ()) = tokio::join!(run, resave);
+    let error = result.expect_err("ran on a service it holds no gate for");
+    assert!(error.contains("changed while waiting"), "{error}");
+}
+
 fn options() -> serde_json::Value {
     json!({
         "match_threshold": 0.8, "skip_unmatched": false, "create_playlists": true,

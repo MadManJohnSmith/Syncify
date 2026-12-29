@@ -2138,8 +2138,12 @@ onUnmounted(() => {
 })
 
 // Methods
-async function fetchPlaylistPage(playlistId: number, offset: number, limit: number): Promise<LibraryPage> {
-  const sort = selectedPlaylist.value?.id === playlistId ? activeTrackSort.value : null
+async function fetchPlaylistPage(
+  playlistId: number,
+  offset: number,
+  limit: number,
+  sort = selectedPlaylist.value?.id === playlistId ? activeTrackSort.value : null,
+): Promise<LibraryPage> {
   if (playlistId === FAVORITES_PLAYLIST_ID) {
     return libraryApi.getFavoriteTracks(offset, limit, sort?.by ?? null, sort?.direction ?? null)
   }
@@ -3359,8 +3363,10 @@ async function playFromTrack(track: any) {
     const playlistId = selectedPlaylist.value?.id
     if (hasMoreTracks.value && typeof playlistId === 'number' && typeof player.playFrom === 'function') {
       const first = playlistTracks.value.slice(index, index + PLAY_FROM_HERE_FIRST_WINDOW).map(toPlayerTrack)
+      // The queue keeps the order it started with, whatever the view does next.
+      const sort = activeTrackSort.value
       const loadMore = createQueryFeeder({
-        fetchPage: (offset, limit) => fetchPlaylistPage(playlistId, offset, limit),
+        fetchPage: (offset, limit) => fetchPlaylistPage(playlistId, offset, limit, sort),
         startOffset: index + first.length,
         toPlayerTrack: item => toPlayerTrack(mapToTrack(item, 0)),
       })
