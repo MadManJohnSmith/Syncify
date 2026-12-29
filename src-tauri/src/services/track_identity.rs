@@ -163,6 +163,16 @@ fn isrc_evidence(item_isrc: Option<&str>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Consulta de respaldo por ISRC normalizado.
+///
+/// La expresión y el filtro `WHERE isrc IS NOT NULL` deben coincidir carácter a
+/// carácter con el índice parcial `idx_tracks_isrc_normalized` (migración 0174)
+/// para que SQLite use una búsqueda cubierta `O(log N)` en vez de `SCAN tracks`.
+const ISRC_NORMALIZED_FALLBACK_SQL: &str = "SELECT id FROM tracks
+     WHERE isrc IS NOT NULL
+       AND UPPER(REPLACE(REPLACE(TRIM(isrc), '-', ''), ' ', '')) = ?
+     ORDER BY id";
+
 /// Resuelve la identidad del ítem contra los Tracks canónicos.
 ///
 /// No escribe: la revisión la registra [`record_review`] con lo que devuelve
@@ -185,16 +195,11 @@ pub async fn resolve_identity(
             // de proveedor siguen insertando el ISRC tal cual (con guiones o
             // espacios) durante la sesión. Sin este fallback el ítem compacto
             // no enlazaría con esa fila.
-            matches = sqlx::query_as(
-                "SELECT id FROM tracks
-                 WHERE isrc IS NOT NULL
-                   AND UPPER(REPLACE(REPLACE(TRIM(isrc), '-', ''), ' ', '')) = ?
-                 ORDER BY id",
-            )
-            .bind(&isrc)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(|e| format!("identity ISRC fallback lookup failed: {e}"))?;
+            matches = sqlx::query_as(ISRC_NORMALIZED_FALLBACK_SQL)
+                .bind(&isrc)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|e| format!("identity ISRC fallback lookup failed: {e}"))?;
         }
         // Una fila plegada que conserva su ISRC (fusión «misma canción», #814)
         // sigue ocupando el código: el ítem enlaza con la fila que quedó, no
@@ -868,5 +873,189 @@ mod tests {
         assert_eq!(normalize_valid_isrc(Some("USUM7160700"), false), None);
         assert_eq!(normalize_valid_isrc(Some(""), false), None);
         assert_eq!(normalize_valid_isrc(None, false), None);
+    }
+
+    async fn fallback_query_plan(conn: &mut SqliteConnection, isrc: &str) -> Vec<String> {
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(&format!(
+            "EXPLAIN QUERY PLAN {ISRC_NORMALIZED_FALLBACK_SQL}"
+        ))
+        .persistent(false)
+        .bind(isrc)
+        .fetch_all(&mut *conn)
+        .await
+        .expect("EXPLAIN QUERY PLAN for ISRC fallback");
+        rows.into_iter().map(|(_, _, _, detail)| detail).collect()
+    }
+
+    fn uses_normalized_isrc_index(plan: &[String]) -> bool {
+        plan.iter().any(|d| {
+            d.contains("SEARCH tracks USING ") && d.contains("INDEX idx_tracks_isrc_normalized")
+        })
+    }
+
+    #[tokio::test]
+    async fn isrc_fallback_uses_index_and_links_formatted_isrcs() {
+        let pool = pool().await;
+        let mut conn = pool.acquire().await.unwrap();
+
+        let idx_name: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_tracks_isrc_normalized'",
+        )
+        .fetch_optional(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            idx_name.as_deref(),
+            Some("idx_tracks_isrc_normalized"),
+            "migration 0174 must create idx_tracks_isrc_normalized"
+        );
+
+        let hyphenated = track(
+            &mut conn,
+            "Artist A",
+            "Hyphenated Track",
+            200_000,
+            Some("US-CGH-12-34567"),
+        )
+        .await;
+        let spaced_lower = track(
+            &mut conn,
+            "Artist B",
+            "Spaced Lower Track",
+            210_000,
+            Some("gb ayc 99 00001"),
+        )
+        .await;
+        let padded_mixed = track(
+            &mut conn,
+            "Artist C",
+            "Padded Mixed Track",
+            220_000,
+            Some("  fr-z01 23-45678 "),
+        )
+        .await;
+        let merge_target = track(&mut conn, "Artist A", "Canonical Target", 200_000, None).await;
+
+        let plan = fallback_query_plan(&mut conn, "USCGH1234567").await;
+        assert!(
+            uses_normalized_isrc_index(&plan),
+            "expected fallback query to use idx_tracks_isrc_normalized, got: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|d| d.contains("SCAN tracks")),
+            "fallback query must not fall back to SCAN tracks: {plan:?}"
+        );
+
+        for (incoming_isrc, expected_id) in [
+            ("USCGH1234567", hyphenated),
+            ("us-cgh-12-34567", hyphenated),
+            ("GBAYC9900001", spaced_lower),
+            ("gb-ayc-99-00001", spaced_lower),
+            ("FRZ012345678", padded_mixed),
+        ] {
+            let mut req = request("Other Artist", "Other Title", None);
+            req.isrc = Some(incoming_isrc);
+            assert_eq!(
+                resolve_identity(&mut conn, &req).await.unwrap(),
+                IdentityOutcome::Linked {
+                    track_id: expected_id,
+                    basis: IdentityBasis::Isrc,
+                },
+                "expected formatted ISRC {incoming_isrc} to link to track {expected_id}"
+            );
+        }
+
+        // Verify follow_applied_merge still resolves through applied track_merges.
+        sqlx::query(
+            "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json, status)
+             VALUES (?, ?, 'isrc', '{}', 'applied')",
+        )
+        .bind(hyphenated)
+        .bind(merge_target)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let mut merged_req = request("Other Artist", "Other Title", None);
+        merged_req.isrc = Some("USCGH1234567");
+        assert_eq!(
+            resolve_identity(&mut conn, &merged_req).await.unwrap(),
+            IdentityOutcome::Linked {
+                track_id: merge_target,
+                basis: IdentityBasis::Isrc,
+            },
+            "fallback ISRC lookup must follow applied track_merges"
+        );
+
+        // Dropping the index must cause the query plan to degrade to SCAN tracks,
+        // proving the assertion above fails if idx_tracks_isrc_normalized is absent.
+        sqlx::query("DROP INDEX idx_tracks_isrc_normalized")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let degraded_plan = fallback_query_plan(&mut conn, "USCGH1234567").await;
+        assert!(
+            !uses_normalized_isrc_index(&degraded_plan),
+            "expected idx_tracks_isrc_normalized not to be used after DROP INDEX, got: {degraded_plan:?}"
+        );
+        assert!(
+            degraded_plan.iter().any(|d| d.contains("SCAN tracks")),
+            "expected SCAN tracks when idx_tracks_isrc_normalized is dropped, got: {degraded_plan:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn migration_0174_upgrades_with_duplicate_normalized_isrcs_and_preserves_needs_review() {
+        let pool = crate::db::test_memory_pool_through(Some(173), true).await;
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            track(
+                &mut conn,
+                "Artist Dup",
+                "Duplicate Variant 1",
+                200_000,
+                Some("US-DUP-12-34567"),
+            )
+            .await;
+            track(
+                &mut conn,
+                "Artist Dup",
+                "Duplicate Variant 2",
+                200_000,
+                Some("US DUP 12 34567"),
+            )
+            .await;
+        }
+
+        // Apply migration 0174 on top of a database that already has two rows
+        // normalizing to the same ISRC.
+        crate::db::run_test_migrations_through(&pool, None).await;
+
+        let mut conn = pool.acquire().await.unwrap();
+        let plan = fallback_query_plan(&mut conn, "USDUP1234567").await;
+        assert!(
+            uses_normalized_isrc_index(&plan),
+            "expected idx_tracks_isrc_normalized after 0173 -> 0174 upgrade, got: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|d| d.contains("SCAN tracks")),
+            "fallback query must not scan tracks after 0173 -> 0174 upgrade: {plan:?}"
+        );
+
+        // Stored raw ISRCs must remain untouched (migration 0151 contract).
+        let stored_isrcs: Vec<String> =
+            sqlx::query_scalar("SELECT isrc FROM tracks WHERE isrc IS NOT NULL ORDER BY id")
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored_isrcs,
+            vec!["US-DUP-12-34567".to_string(), "US DUP 12 34567".to_string()]
+        );
+
+        let mut req = request("Other Artist", "Other Title", None);
+        req.isrc = Some("USDUP1234567");
+        let err = resolve_identity(&mut conn, &req).await.unwrap_err();
+        assert_eq!(err, "needs_review: ISRC maps to multiple canonical tracks");
     }
 }
