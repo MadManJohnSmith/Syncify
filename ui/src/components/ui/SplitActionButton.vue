@@ -39,7 +39,7 @@
         :key="option.id"
         type="button"
         role="menuitem"
-        :data-testid="testid ? `${testid}-option-${option.id}` : undefined"
+        :data-testid="option.testid ?? (testid ? `${testid}-option-${option.id}` : undefined)"
         :disabled="option.disabled"
         class="w-full rounded-lg px-2 py-2 text-left target-min hover:bg-surface disabled:opacity-40 disabled:cursor-not-allowed"
         @click="choose(option.id)"
@@ -68,6 +68,7 @@ export interface SplitActionOption {
   label: string
   description?: string
   disabled?: boolean
+  testid?: string
 }
 
 withDefaults(

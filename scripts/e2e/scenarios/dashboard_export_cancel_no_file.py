@@ -28,6 +28,7 @@ def run(session, app):
     app.goto("/logs")
     before = _reports(session.root)
 
+    app.click(selector="[data-testid='export-logs-menu']")
     app.click(selector="[data-testid='export-diagnostic-report']")
 
     # Criterio 1: el clic abre el diálogo de guardar (título propio, distinto

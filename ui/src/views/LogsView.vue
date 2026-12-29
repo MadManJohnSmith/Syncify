@@ -33,65 +33,9 @@
           </span>
         </template>
         <template #actions>
-          <!-- C-62: outside the one-line subtitle, which clipped it. -->
-          <button
-            v-if="loggingStatus?.is_development && loggingStatus.active_log_file_path"
-            type="button"
-            class="btn btn--compact btn--secondary font-mono"
-            data-testid="copy-log-path"
-            title="Click to copy active log file path to clipboard"
-            @click="copyLogPath"
-          >
-            <AppIcon :name="ICONS.system.logFile" size="xs" />
-            {{ activeLogFileName }}
-          </button>
-          <!-- Informe de diagnóstico (antes en la cabecera del Dashboard). -->
+          <!-- 1) Auto-scroll Toggle -->
           <button
             type="button"
-            class="btn btn--compact btn--secondary"
-            data-testid="export-diagnostic-report"
-            :disabled="exportingReport"
-            title="Save library, queue, services and accounts figures as a JSON file for diagnosis"
-            @click="exportReport"
-          >
-            <AppIcon :name="ICONS.nav.downloads" size="sm" />
-            {{ exportingReport ? 'Exporting…' : 'Export report' }}
-          </button>
-          <!-- Worker Controls -->
-          <button
-            v-if="enrichmentStatus"
-            @click="toggleWorkerPause"
-            class="btn btn--compact btn--secondary"
-          >
-            <AppIcon :name="enrichmentStatus.is_paused ? ICONS.media.play : ICONS.media.pause" size="sm" />
-            {{ enrichmentStatus.is_paused ? 'Resume Worker' : 'Pause Worker' }}
-          </button>
-
-          <!-- R15: load history from disk (paginated) -->
-          <button
-            @click="loadHistoryPage(true)"
-            :disabled="historyLoading"
-            class="btn btn--compact btn--secondary"
-            title="Load the log history stored on disk for the current filters"
-          >
-            <AppIcon :name="ICONS.status.history" size="sm" />
-            {{ historyLoading ? 'Loading…' : 'Load History' }}
-          </button>
-
-          <!-- R15: load the next (older) history page -->
-          <button
-            v-if="historyHasMore"
-            @click="loadHistoryPage(false)"
-            :disabled="historyLoading"
-            class="btn btn--compact btn--secondary"
-            :title="`Load older history (${historyShownCount} of ${historyTotal} loaded)`"
-          >
-            <AppIcon :name="ICONS.nav.expand" size="sm" />
-            Load Older
-          </button>
-
-          <!-- Auto-scroll Toggle -->
-          <button
             @click="toggleAutoScroll"
             class="btn btn--icon btn--secondary"
             :class="autoScroll && 'logs-autoscroll-active'"
@@ -102,35 +46,99 @@
             <AppIcon :name="ICONS.action.followLine" size="sm" />
           </button>
 
-          <!-- Copy Logs -->
+          <!-- 2) R15: load history from disk (paginated) -->
           <button
-            @click="handleCopy"
-            class="btn btn--icon btn--secondary"
-            title="Copy displayed logs"
-            aria-label="Copy displayed logs"
-          >
-            <AppIcon :name="ICONS.action.copy" size="sm" />
-          </button>
-
-          <!-- Export Log File -->
-          <button
-            @click="handleExport"
+            type="button"
+            @click="loadHistoryPage(true)"
+            :disabled="historyLoading"
             class="btn btn--compact btn--secondary"
-            title="Export the log history (disk) for the current filters to a file"
+            title="Load the log history stored on disk for the current filters"
           >
-            <AppIcon :name="ICONS.nav.downloads" size="sm" />
-            Export
+            <AppIcon :name="ICONS.status.history" size="sm" />
+            {{ historyLoading ? 'Loading…' : 'Load History' }}
           </button>
 
-          <!-- Clear Logs -->
-          <button
-            @click="handleClear"
-            class="btn btn--compact btn--danger"
-            title="Clear system and console logs"
+          <!-- 3) Export logs (.txt) + Diagnostic report (JSON) split menu -->
+          <SplitActionButton
+            testid="export-logs"
+            button-class="btn btn--compact btn--secondary"
+            title="Export filtered log history (.txt) to a file"
+            menu-label="More export options"
+            :options="exportOptions"
+            @primary="handleExport"
+            @choose="handleExportOption"
           >
-            <AppIcon :name="ICONS.action.clearAll" size="sm" />
-            Clear logs
-          </button>
+            <AppIcon :name="ICONS.sync.export" size="sm" />
+            Export logs
+          </SplitActionButton>
+
+          <!-- 4) Secondary actions overflow menu -->
+          <div ref="moreMenuRoot" class="relative">
+            <button
+              ref="moreMenuTrigger"
+              type="button"
+              class="btn btn--icon btn--ghost"
+              data-testid="logs-more-actions"
+              aria-label="More log actions"
+              title="More log actions"
+              aria-haspopup="dialog"
+              :aria-expanded="moreMenuOpen"
+              @click="moreMenuOpen = !moreMenuOpen"
+            >
+              <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
+            </button>
+            <PopoverPanel
+              v-model:open="moreMenuOpen"
+              title="Log actions"
+              side="bottom"
+              align="right"
+              width="15rem"
+              close-label="Close log actions"
+            >
+              <div class="flex flex-col gap-1">
+                <button
+                  v-if="enrichmentStatus"
+                  type="button"
+                  data-testid="toggle-worker-pause"
+                  class="logs-menu-item"
+                  @click="handleMenuWorkerToggle"
+                >
+                  <AppIcon :name="enrichmentStatus.is_paused ? ICONS.media.play : ICONS.media.pause" size="sm" />
+                  <span>{{ enrichmentStatus.is_paused ? 'Resume Worker' : 'Pause Worker' }}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="copy-displayed-logs"
+                  aria-label="Copy displayed logs"
+                  class="logs-menu-item"
+                  @click="handleMenuCopy"
+                >
+                  <AppIcon :name="ICONS.action.copy" size="sm" />
+                  <span>Copy displayed logs</span>
+                </button>
+                <button
+                  v-if="loggingStatus?.is_development && loggingStatus.active_log_file_path"
+                  type="button"
+                  data-testid="copy-log-path"
+                  :title="loggingStatus.active_log_file_path"
+                  class="logs-menu-item"
+                  @click="handleMenuCopyLogPath"
+                >
+                  <AppIcon :name="ICONS.system.logFile" size="sm" />
+                  <span class="truncate">Copy log file path ({{ activeLogFileName }})</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="clear-logs"
+                  class="logs-menu-item logs-menu-item--danger"
+                  @click="handleMenuClear"
+                >
+                  <AppIcon :name="ICONS.action.clearAll" size="sm" />
+                  <span>Clear logs</span>
+                </button>
+              </div>
+            </PopoverPanel>
+          </div>
         </template>
       </PageHeader>
 
@@ -190,7 +198,20 @@
     </div>
 
     <!-- Logs Console Output -->
-    <div class="page-body flex-1 min-h-0 flex flex-col">
+    <div class="page-body flex-1 min-h-0 flex flex-col gap-3">
+    <ErrorMessage
+      v-if="!isLoadingLogs && showRefreshErrorBanner"
+      variant="card"
+      data-testid="logs-refresh-error"
+      :title="loadError ? 'Could not refresh system logs' : 'Could not refresh logging status'"
+      :message="loadError
+        ? 'Showing previously loaded logs. Check that the desktop service is running and try again.'
+        : 'Some logging or worker status details could not be loaded.'"
+      :detail="activeErrorDetail"
+      retry-label="Retry"
+      retry-testid="logs-refresh-retry"
+      @retry="reloadLogs"
+    />
     <ScrollRegion
       :ref="setLogContainerRef"
       label="System logs"
@@ -199,6 +220,23 @@
     >
       <!-- Initial Loading State -->
       <SkeletonRows v-if="isLoadingLogs" :count="10" label="Loading system logs…" />
+
+      <!-- Initial Load Failure State -->
+      <div
+        v-else-if="loadError && logs.length === 0"
+        data-testid="logs-load-error"
+        class="h-full min-h-72 flex items-center justify-center p-6 font-sans"
+      >
+        <ErrorMessage
+          variant="block"
+          title="Could not load system logs"
+          message="The backend log buffer could not be reached. Check that the desktop service is running and try again."
+          :detail="loadError"
+          retry-label="Retry"
+          retry-testid="logs-load-retry"
+          @retry="reloadLogs"
+        />
+      </div>
 
       <!-- Honest Empty State -->
       <div v-else-if="filteredLogs.length === 0" class="py-16 flex items-center justify-center font-sans">
@@ -213,12 +251,14 @@
           kind="filtered"
           title="No logs match these filters"
           hint="No audit logs match the current filter or search criteria."
+          action-label="Clear filters"
+          @action="clearAllFilters"
         />
       </div>
 
       <!-- Live Logs List (virtualized via useVirtualWindow) -->
+      <template v-else>
       <div
-        v-else
         data-testid="logs-virtual-spacer"
         :style="{ height: virtualTotalHeight + 'px', position: 'relative', width: '100%' }"
       >
@@ -289,6 +329,27 @@
           </div>
         </div>
       </div>
+      <div
+        v-if="historyHasMore"
+        data-testid="logs-load-older-bar"
+        class="flex items-center justify-between gap-3 border-t border-line bg-surface px-4 py-3 font-sans"
+      >
+        <span class="text-xs text-ink-2 tabular-nums">
+          Loaded {{ historyShownCount }} of {{ historyTotal }} history entries from disk
+        </span>
+        <button
+          type="button"
+          data-testid="load-older-logs"
+          :disabled="historyLoading"
+          class="btn btn--compact btn--secondary"
+          :title="`Load older history (${historyShownCount} of ${historyTotal} loaded)`"
+          @click="loadHistoryPage(false)"
+        >
+          <AppIcon :name="ICONS.nav.expand" size="sm" />
+          {{ historyLoading ? 'Loading…' : 'Load Older' }}
+        </button>
+      </div>
+      </template>
     </ScrollRegion>
     </div>
   </div>
@@ -300,10 +361,13 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import { exportDiagnosticReport } from '@/utils/diagnosticReport'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import PopoverPanel from '@/components/ui/PopoverPanel.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import ScrollRegion from '@/components/ui/ScrollRegion.vue'
+import SplitActionButton, { type SplitActionOption } from '@/components/ui/SplitActionButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, type EnrichmentStatus } from '../api/library'
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
 import { useLogs, type LogEntry } from '@/composables/useLogs'
@@ -360,7 +424,35 @@ function setLogContainerRef(inst: unknown) {
 }
 const enrichmentStatus = ref<EnrichmentStatus | null>(null)
 const loggingStatus = ref<LoggingStatus | null>(null)
+const statusError = ref<string | null>(null)
 const expandedLogs = ref<Set<string>>(new Set())
+
+const moreMenuOpen = ref(false)
+const moreMenuRoot = ref<HTMLElement | null>(null)
+const moreMenuTrigger = ref<HTMLButtonElement | null>(null)
+
+function onOutsideMoreMenuPointer(event: PointerEvent) {
+  if (!moreMenuRoot.value?.contains(event.target as Node)) {
+    moreMenuOpen.value = false
+  }
+}
+
+watch(moreMenuOpen, async (open) => {
+  if (open) {
+    document.addEventListener('pointerdown', onOutsideMoreMenuPointer)
+    await nextTick()
+    moreMenuRoot.value?.querySelector<HTMLElement>('.popover-body button')?.focus()
+  } else {
+    document.removeEventListener('pointerdown', onOutsideMoreMenuPointer)
+    if (document.activeElement === document.body || moreMenuRoot.value?.contains(document.activeElement)) {
+      moreMenuTrigger.value?.focus()
+    }
+  }
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onOutsideMoreMenuPointer)
+})
 
 const BASE_LOG_ROW_HEIGHT = 52
 const LOG_VIRTUAL_OVERSCAN = 8
@@ -409,6 +501,7 @@ async function copyLogPath() {
 // Use singleton global logs state
 const {
   logs,
+  loadError,
   clearLogs,
   copyLogs,
   loadLogHistory,
@@ -417,6 +510,12 @@ const {
   getProviderBadgeClass,
   fetchLogs
 } = useLogs()
+
+const activeErrorDetail = computed(() => loadError.value || statusError.value || undefined)
+const showRefreshErrorBanner = computed(
+  () => (logs.value.length > 0 && Boolean(loadError.value || statusError.value))
+    || (logs.value.length === 0 && !loadError.value && Boolean(statusError.value)),
+)
 
 // ── R15: on-disk history state ──────────────────────────────────────────────
 const historyFrom = ref('')
@@ -431,6 +530,12 @@ function clearMoreFilters(): void {
   filterProvider.value = 'all'
   historyFrom.value = ''
   historyTo.value = ''
+}
+
+function clearAllFilters(): void {
+  filterLevel.value = 'all'
+  searchQuery.value = ''
+  clearMoreFilters()
 }
 const historyLoading = ref(false)
 const historyOffset = ref(0)
@@ -577,17 +682,64 @@ async function handleExport() {
   await exportHistory()
 }
 
+const exportOptions = computed<SplitActionOption[]>(() => [
+  {
+    id: 'txt',
+    label: 'Export filtered logs (.txt)',
+    description: 'Plain text log lines matching current filters',
+  },
+  {
+    id: 'report',
+    testid: 'export-diagnostic-report',
+    label: exportingReport.value ? 'Exporting diagnostic report…' : 'Export diagnostic report (JSON)',
+    description: 'Full structured bundle with system metadata',
+    disabled: exportingReport.value,
+  },
+])
+
+function handleExportOption(optionId: string) {
+  if (optionId === 'report') {
+    void exportReport()
+    return
+  }
+  void handleExport()
+}
+
+function handleMenuWorkerToggle() {
+  moreMenuOpen.value = false
+  void toggleWorkerPause()
+}
+
+function handleMenuCopy() {
+  moreMenuOpen.value = false
+  void handleCopy()
+}
+
+function handleMenuCopyLogPath() {
+  moreMenuOpen.value = false
+  void copyLogPath()
+}
+
+function handleMenuClear() {
+  moreMenuOpen.value = false
+  void handleClear()
+}
+
 async function fetchStatus() {
+  const errors: string[] = []
   try {
     enrichmentStatus.value = await getEnrichmentStatus()
   } catch (e) {
     console.error('Failed to fetch enrichment status:', e)
+    errors.push(`Enrichment status: ${formatActionError(e)}`)
   }
   try {
     loggingStatus.value = await getLoggingStatus()
   } catch (e) {
     console.error('Failed to fetch logging status:', e)
+    errors.push(`Logging status: ${formatActionError(e)}`)
   }
+  statusError.value = errors.length > 0 ? errors.join('\n') : null
 }
 
 async function toggleWorkerPause() {
@@ -610,8 +762,10 @@ async function toggleWorkerPause() {
   }
 }
 
-onMounted(async () => {
-  isLoadingLogs.value = true
+async function reloadLogs() {
+  if (logs.value.length === 0) {
+    isLoadingLogs.value = true
+  }
   try {
     await Promise.all([
       fetchStatus(),
@@ -622,6 +776,10 @@ onMounted(async () => {
   } finally {
     isLoadingLogs.value = false
   }
+}
+
+onMounted(() => {
+  void reloadLogs()
 })
 
 const exportingReport = ref(false)
@@ -644,5 +802,33 @@ async function exportReport(): Promise<void> {
 .logs-autoscroll-active {
   border-color: var(--accent);
   color: var(--accent-ink);
+}
+.logs-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-1);
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+.logs-menu-item:hover {
+  background: var(--surface-2);
+}
+.logs-menu-item:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
+  box-shadow: var(--focus-ring);
+}
+.logs-menu-item--danger {
+  color: var(--error);
+}
+.logs-menu-item--danger:hover {
+  background: color-mix(in srgb, var(--error) 12%, transparent);
 }
 </style>

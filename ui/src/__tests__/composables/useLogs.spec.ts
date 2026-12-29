@@ -3,8 +3,9 @@
  * Tests singleton persistence, IPC buffer integration, background event listeners, and export/copy functions.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { watchEffect } from 'vue'
+import { useToast } from '@/composables/useToast'
 import {
   useLogs,
   resetLogs,
@@ -365,5 +366,71 @@ describe('useLogs Composable', () => {
     expect(parsed[0].details.error).toContain('Expires=[REDACTED]')
     expect(parsed[0].details.error).toContain('Key-Pair-Id=[REDACTED]')
     expect(parsed[0].details.error).toContain('code=[REDACTED]')
+  })
+
+  it('exposes loadError when fetchLogs rejects and clears it on the next successful fetch', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let shouldFail = true
+    mockInvoke((command) => {
+      if (command === 'get_system_logs') {
+        if (shouldFail) throw new Error('IPC ring buffer unavailable')
+        return [
+          {
+            id: 'recovered-1',
+            timestamp: '2026-08-23T15:10:00Z',
+            level: 'info',
+            target: 'syncify_tauri::core',
+            module: 'System',
+            message: 'Recovered log entry',
+            fields: null,
+          },
+        ]
+      }
+      return null
+    })
+
+    const { loadError, logs, fetchLogs } = useLogs()
+    expect(loadError.value).toBeNull()
+
+    await fetchLogs({ limit: 500 })
+    expect(loadError.value).toBe('IPC ring buffer unavailable')
+    expect(logs.value).toHaveLength(0)
+
+    shouldFail = false
+    await fetchLogs({ limit: 500 })
+    expect(loadError.value).toBeNull()
+    expect(logs.value).toHaveLength(1)
+    expect(logs.value[0].id).toBe('recovered-1')
+
+    warnSpy.mockRestore()
+  })
+
+  it('reports an error toast instead of a false success toast when clear_system_logs rejects', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { clearAllHistory, toasts, dismiss } = useToast()
+    clearAllHistory()
+    toasts.value.forEach((t) => dismiss(t.id))
+
+    mockInvoke((command) => {
+      if (command === 'clear_system_logs') {
+        throw new Error('Ring buffer locked')
+      }
+      return null
+    })
+
+    const { addLog, clearLogs, logs } = useLogs()
+    addLog({ level: 'info', provider: 'System', category: 'Core', message: 'Buffered entry', rawCategory: 'system' })
+    flushPendingLogs()
+    expect(logs.value).toHaveLength(1)
+
+    await clearLogs()
+
+    expect(logs.value).toHaveLength(0)
+    expect(toasts.value).toHaveLength(1)
+    expect(toasts.value[0].type).toBe('error')
+    expect(toasts.value[0].title).not.toBe('Logs Cleared')
+    expect(toasts.value[0].description).toContain('Ring buffer locked')
+
+    warnSpy.mockRestore()
   })
 })
