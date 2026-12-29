@@ -51,7 +51,7 @@ function normalizeAccount(raw: unknown): SyncSchedulerAccount {
 
 function normalizeTemplate(raw: unknown): SyncSchedulerTemplate {
     const record = asRecord(raw) ?? {};
-    return {
+    const template: SyncSchedulerTemplate = {
         template_id: asNumber(record.template_id),
         name: asString(record.name),
         source_service: asString(record.source_service),
@@ -63,6 +63,10 @@ function normalizeTemplate(raw: unknown): SyncSchedulerTemplate {
         last_failure: optionalString(record.last_failure),
         needs_reauth: asBoolean(record.needs_reauth, false),
     };
+    if (record.schedule_enabled !== undefined) {
+        template.schedule_enabled = asBoolean(record.schedule_enabled, true);
+    }
+    return template;
 }
 
 /**

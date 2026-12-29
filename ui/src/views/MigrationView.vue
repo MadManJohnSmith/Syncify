@@ -891,7 +891,7 @@
                     Destination: {{ getServiceName(dest) }} · {{ resolveMigrationAccountLabel(destinationAccounts[dest], 'default account', 'selected account') }}
                     · {{ previewedPairMatches(dest) ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
                   </p>
-                  <p class="mt-2">Content selected: {{ selectedContent.join(', ') }}. Tracks, albums and followed artists are read and matched independently; playlists are mirrored from the transferred tracks. The preview counts tracks only.</p>
+                  <p class="mt-2" data-testid="transfer-safety-content-summary">{{ step5ContentSummary }}</p>
                   <p v-if="destinationServices.length !== 1" class="mt-2 font-medium text-warn" data-testid="batch-blocked">Batch writes are disabled: each destination account needs a verified preview and explicit confirmation.</p>
                   <label v-else class="mt-3 flex items-start gap-2 cursor-pointer">
                     <input v-model="transferConfirmed" type="checkbox" data-testid="confirm-transfer" class="mt-1" :disabled="!previewedPairMatches(destinationServices[0])">
@@ -1414,7 +1414,7 @@
       :open="showSaveTemplateModal"
       title="Save as Preset"
       :icon="ICONS.action.save"
-      size="sm"
+      size="md"
       @close="showSaveTemplateModal = false"
     >
       <div class="space-y-4">
@@ -1439,32 +1439,128 @@
               class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent"
             >
           </label>
-          <div v-if="templateScheduleEnabled" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div>
-              <label class="form-label" for="migration-preset-cadence">Cadence</label>
-              <select
-                id="migration-preset-cadence"
-                v-model="templateScheduleCadence"
-                data-testid="template-schedule-cadence"
-                class="form-field"
-              >
-                <option value="daily">Daily (every 24h)</option>
-                <option value="weekly">Weekly (every 7 days)</option>
-                <option value="custom">Custom hours</option>
-              </select>
+          <div v-if="templateScheduleEnabled" class="space-y-3 pt-1">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="form-label" for="migration-preset-cadence">Cadence</label>
+                <select
+                  id="migration-preset-cadence"
+                  v-model="templateScheduleCadence"
+                  data-testid="template-schedule-cadence"
+                  class="form-field"
+                >
+                  <option value="daily">Daily (every 24h)</option>
+                  <option value="weekly">Weekly (every 7 days)</option>
+                  <option value="custom">Custom hours</option>
+                </select>
+              </div>
+              <div v-if="templateScheduleCadence === 'custom'">
+                <label class="form-label" for="migration-preset-custom-hours">Interval (hours)</label>
+                <input
+                  id="migration-preset-custom-hours"
+                  v-model.number="templateScheduleCustomHours"
+                  data-testid="template-schedule-custom-hours"
+                  type="number"
+                  min="1"
+                  max="720"
+                  step="1"
+                  class="form-field"
+                >
+              </div>
             </div>
-            <div v-if="templateScheduleCadence === 'custom'">
-              <label class="form-label" for="migration-preset-custom-hours">Interval (hours)</label>
-              <input
-                id="migration-preset-custom-hours"
-                v-model.number="templateScheduleCustomHours"
-                data-testid="template-schedule-custom-hours"
-                type="number"
-                min="1"
-                max="720"
-                step="1"
-                class="form-field"
-              >
+
+            <div class="space-y-2 pt-2 border-t border-line/60" data-testid="template-playlist-scope">
+              <p class="form-label mb-1">Playlist scope</p>
+              <div class="flex flex-wrap gap-3">
+                <label class="inline-flex items-center gap-2 text-xs text-ink cursor-pointer">
+                  <input
+                    v-model="templatePlaylistScopeMode"
+                    type="radio"
+                    value="all"
+                    data-testid="template-playlist-scope-all"
+                    class="text-accent accent-accent focus:ring-accent"
+                  >
+                  <span>All source playlists</span>
+                </label>
+                <label class="inline-flex items-center gap-2 text-xs text-ink cursor-pointer">
+                  <input
+                    v-model="templatePlaylistScopeMode"
+                    type="radio"
+                    value="selected"
+                    data-testid="template-playlist-scope-selected"
+                    class="text-accent accent-accent focus:ring-accent"
+                  >
+                  <span>Selected playlists</span>
+                </label>
+              </div>
+
+              <div v-if="templatePlaylistScopeMode === 'selected'" class="space-y-2 pt-1">
+                <div class="flex items-center gap-2">
+                  <input
+                    v-model="templatePlaylistSearch"
+                    type="search"
+                    data-testid="template-playlist-search"
+                    placeholder="Filter source playlists..."
+                    class="form-field text-xs py-1"
+                  >
+                  <button
+                    v-if="filteredSourcePlaylists.length > 0"
+                    type="button"
+                    data-testid="template-playlist-select-all"
+                    class="shrink-0 px-2 py-1 text-xs rounded border border-line bg-surface text-ink hover:bg-elevated"
+                    @click="selectAllFilteredTemplatePlaylists"
+                  >
+                    Select all
+                  </button>
+                  <button
+                    v-if="selectedTemplatePlaylistCount > 0"
+                    type="button"
+                    data-testid="template-playlist-clear"
+                    class="shrink-0 px-2 py-1 text-xs rounded border border-line bg-surface text-ink-2 hover:bg-elevated"
+                    @click="clearSelectedTemplatePlaylists"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <p v-if="sourcePlaylistsLoading" class="text-xs text-ink-2 py-1">
+                  Loading source playlists…
+                </p>
+                <p v-else-if="sourcePlaylistsError" role="alert" class="text-xs text-error py-1">
+                  {{ sourcePlaylistsError }}
+                </p>
+                <div
+                  v-else-if="filteredSourcePlaylists.length > 0"
+                  class="max-h-44 overflow-y-auto custom-scrollbar rounded-lg border border-line bg-surface divide-y divide-line/60"
+                  data-testid="template-playlist-list"
+                >
+                  <label
+                    v-for="playlist in filteredSourcePlaylists"
+                    :key="playlistServiceId(playlist)"
+                    data-testid="template-playlist-option"
+                    class="flex items-center justify-between gap-2 px-3 py-2 text-xs text-ink hover:bg-elevated cursor-pointer"
+                  >
+                    <span class="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        :checked="isTemplatePlaylistSelected(playlistServiceId(playlist))"
+                        :value="playlistServiceId(playlist)"
+                        data-testid="template-playlist-checkbox"
+                        class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent"
+                        @change="toggleTemplatePlaylist(playlistServiceId(playlist))"
+                      >
+                      <span class="truncate font-medium">{{ playlist.name }}</span>
+                    </span>
+                    <span class="shrink-0 text-ink-2">{{ playlist.track_count }} tracks</span>
+                  </label>
+                </div>
+                <p v-else class="text-xs text-ink-2 py-1" data-testid="template-playlist-empty">
+                  {{ templatePlaylistSearch.trim() ? 'No playlists match your filter.' : 'No synced playlists found for the selected source account.' }}
+                </p>
+                <p class="text-xs text-ink-2" data-testid="template-playlist-selected-count">
+                  {{ selectedTemplatePlaylistCount > 0 ? `${selectedTemplatePlaylistCount} playlist${selectedTemplatePlaylistCount === 1 ? '' : 's'} selected` : 'No specific playlists selected (all source playlists will sync).' }}
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -1503,19 +1599,21 @@ import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useTablist } from '@/composables/useTablist'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
 import { formatActionError, reportActionError } from '../composables/useActionError'
 import { accountsApi } from '../api/accounts'
 import { toolsApi } from '../api/tools'
+import { getPlaylists } from '../api/playlists'
 import { exportMigrationUnmatchedCsv, getMigrationItemsPage, getMigrationItemSummary, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
 import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
 import MigrationMultiSourcePanel from '../components/MigrationMultiSourcePanel.vue'
-import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
+import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, MigrationOptions, MigrationTemplate, Playlist, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
 // an opaque provider id or a session placeholder).
@@ -1536,6 +1634,8 @@ onMounted(async () => {
     loadServiceStatuses(),
     loadAccounts(),
   ])
+  initialDataLoaded.value = true
+  tryOpenPendingEditTemplate()
   await migration.setupProgressListener()
 
   // M-04: Re-engage in-flight migration job on mount
@@ -2447,6 +2547,23 @@ const selectedCollections = computed(() => {
     .filter((collection): collection is string => Boolean(collection))
 })
 
+const step5ContentSummary = computed(() => {
+  const labels = selectedContent.value.map(
+    id => contentTypes.value.find(c => c.id === id)?.label ?? id
+  )
+  const collectionList = labels.length > 0 ? labels.join(', ') : 'none'
+  const hasFavorites = selectedContent.value.includes('favorites')
+  const hasPlaylists = selectedContent.value.includes('playlists')
+
+  if (hasPlaylists && !hasFavorites) {
+    return `Content selected: ${collectionList}. Selected playlists transfer independently without modifying destination favorite tracks. Preview counts include the selected collections (${collectionList}).`
+  }
+  if (hasPlaylists) {
+    return `Content selected: ${collectionList}. Each selected collection, including playlists, transfers independently. Preview counts include the selected collections (${collectionList}).`
+  }
+  return `Content selected: ${collectionList}. Each selected collection is read and matched independently. Preview counts include the selected collections (${collectionList}).`
+})
+
 /** Selected content the chosen destinations do not declare (M00 gating). */
 const capabilityConflicts = computed(() => {
   const conflicts: { contentId: string; destinations: string[] }[] = []
@@ -3324,6 +3441,120 @@ const templateScheduleEnabled = ref(false)
 const templateScheduleCadence = ref<'daily' | 'weekly' | 'custom'>('daily')
 const templateScheduleCustomHours = ref(24)
 const templateSchedulePlaylistIds = ref<string[] | null>(null)
+const templatePlaylistScopeMode = ref<'all' | 'selected'>('all')
+const templatePlaylistSearch = ref('')
+const sourcePlaylists = ref<Playlist[]>([])
+const sourcePlaylistsLoading = ref(false)
+const sourcePlaylistsError = ref<string | null>(null)
+const initialDataLoaded = ref(false)
+const pendingEditTemplateId = ref<number | null>(null)
+
+function playlistServiceId(playlist: Playlist): string {
+  return playlist.service_playlist_id || playlist.source_id || ''
+}
+
+const filteredSourcePlaylists = computed(() => {
+  const service = sourceService.value.toLowerCase()
+  if (!service) return []
+  const query = templatePlaylistSearch.value.trim().toLowerCase()
+  return sourcePlaylists.value.filter(playlist => {
+    if (playlist.is_smart) return false
+    const externalId = playlistServiceId(playlist)
+    if (!externalId) return false
+    const playlistService = (playlist.source_service ?? playlist.service_name ?? '').toLowerCase()
+    if (playlistService !== service) return false
+    if (sourceAccount.value !== null && playlist.account_id !== undefined) {
+      if (playlist.account_id !== sourceAccount.value) return false
+    }
+    if (query && !playlist.name.toLowerCase().includes(query)) return false
+    return true
+  })
+})
+
+const selectedTemplatePlaylistCount = computed(() => templateSchedulePlaylistIds.value?.length ?? 0)
+
+function isTemplatePlaylistSelected(servicePlaylistId: string): boolean {
+  return (templateSchedulePlaylistIds.value ?? []).includes(servicePlaylistId)
+}
+
+function toggleTemplatePlaylist(servicePlaylistId: string): void {
+  const current = new Set(templateSchedulePlaylistIds.value ?? [])
+  if (current.has(servicePlaylistId)) {
+    current.delete(servicePlaylistId)
+  } else {
+    current.add(servicePlaylistId)
+  }
+  templateSchedulePlaylistIds.value = Array.from(current)
+}
+
+function selectAllFilteredTemplatePlaylists(): void {
+  const current = new Set(templateSchedulePlaylistIds.value ?? [])
+  for (const playlist of filteredSourcePlaylists.value) {
+    const externalId = playlistServiceId(playlist)
+    if (externalId) current.add(externalId)
+  }
+  templateSchedulePlaylistIds.value = Array.from(current)
+}
+
+function clearSelectedTemplatePlaylists(): void {
+  templateSchedulePlaylistIds.value = []
+}
+
+async function loadTemplateSourcePlaylists(): Promise<void> {
+  if (sourcePlaylistsLoading.value) return
+  sourcePlaylistsLoading.value = true
+  sourcePlaylistsError.value = null
+  try {
+    sourcePlaylists.value = await getPlaylists()
+  } catch (err) {
+    sourcePlaylistsError.value = `Could not load source playlists: ${formatActionError(err)}`
+  } finally {
+    sourcePlaylistsLoading.value = false
+  }
+}
+
+watch(templatePlaylistScopeMode, (mode) => {
+  if (mode === 'all') {
+    templateSchedulePlaylistIds.value = null
+  } else {
+    if (templateSchedulePlaylistIds.value === null) {
+      templateSchedulePlaylistIds.value = []
+    }
+    if (showSaveTemplateModal.value) {
+      void loadTemplateSourcePlaylists()
+    }
+  }
+})
+
+watch(templateScheduleEnabled, (enabled) => {
+  if (enabled && showSaveTemplateModal.value && templatePlaylistScopeMode.value === 'selected') {
+    void loadTemplateSourcePlaylists()
+  }
+})
+
+function tryOpenPendingEditTemplate(): void {
+  if (pendingEditTemplateId.value === null || !initialDataLoaded.value) return
+  const targetId = pendingEditTemplateId.value
+  pendingEditTemplateId.value = null
+  const found = migration.templates.value.find(template => template.id === targetId)
+  if (found) {
+    editTemplate(found)
+  }
+}
+
+useRouteQuery(
+  'editTemplate',
+  async (rawId) => {
+    const id = Number(rawId)
+    if (!Number.isInteger(id) || id <= 0) return
+    pendingEditTemplateId.value = id
+    if (initialDataLoaded.value) {
+      await migration.loadTemplates()
+      tryOpenPendingEditTemplate()
+    }
+  },
+  { consume: true },
+)
 
 function formatTemplateScheduleLabel(hours?: number | null): string {
   const effective = typeof hours === 'number' && hours >= 1 ? hours : 24
@@ -3350,7 +3581,10 @@ function openSaveTemplateModal(): void {
   templateScheduleEnabled.value = false
   templateScheduleCadence.value = 'daily'
   templateScheduleCustomHours.value = 24
+  templatePlaylistScopeMode.value = 'all'
+  templatePlaylistSearch.value = ''
   templateSchedulePlaylistIds.value = null
+  sourcePlaylistsError.value = null
   showSaveTemplateModal.value = true
 }
 
@@ -3424,19 +3658,26 @@ function editTemplate(template: MigrationTemplate): void {
     templateScheduleCadence.value = 'custom'
     templateScheduleCustomHours.value = hours >= 1 ? hours : 24
   }
+  let parsedPlaylistIds: string[] | null = null
   if (template.playlist_ids) {
     try {
       const parsed = JSON.parse(template.playlist_ids)
-      templateSchedulePlaylistIds.value = Array.isArray(parsed)
-        ? parsed.filter((id): id is string => typeof id === 'string')
-        : null
+      const validIds = Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : []
+      parsedPlaylistIds = validIds.length > 0 ? validIds : null
     } catch {
-      templateSchedulePlaylistIds.value = null
+      parsedPlaylistIds = null
     }
-  } else {
-    templateSchedulePlaylistIds.value = null
   }
+  templatePlaylistSearch.value = ''
+  sourcePlaylistsError.value = null
+  templatePlaylistScopeMode.value = parsedPlaylistIds ? 'selected' : 'all'
+  templateSchedulePlaylistIds.value = parsedPlaylistIds
   showSaveTemplateModal.value = true
+  if (templateScheduleEnabled.value && parsedPlaylistIds) {
+    void loadTemplateSourcePlaylists()
+  }
 }
 
 async function saveTemplate(): Promise<void> {
@@ -3446,6 +3687,13 @@ async function saveTemplate(): Promise<void> {
   }
   const primaryDestination = destinationServices.value[0]
   isSavingTemplate.value = true
+  const effectivePlaylistIds =
+    templateScheduleEnabled.value &&
+    templatePlaylistScopeMode.value === 'selected' &&
+    templateSchedulePlaylistIds.value &&
+    templateSchedulePlaylistIds.value.length > 0
+      ? templateSchedulePlaylistIds.value
+      : null
   const ok = await migration.saveTemplate(
     newTemplateName.value.trim() || 'New Template',
     `Source: ${sourceService.value}, Content: ${selectedContent.value.join(', ')}`,
@@ -3470,7 +3718,7 @@ async function saveTemplate(): Promise<void> {
       schedule_interval_hours: resolveTemplateScheduleHours(),
       source_account_id: sourceAccount.value,
       destination_account_id: destinationAccounts.value[primaryDestination] ?? null,
-      playlist_ids: templateSchedulePlaylistIds.value,
+      playlist_ids: effectivePlaylistIds,
     }
   )
   isSavingTemplate.value = false

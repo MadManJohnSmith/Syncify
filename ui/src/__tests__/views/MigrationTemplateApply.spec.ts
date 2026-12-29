@@ -128,4 +128,165 @@ describe('aplicar un preset de Migrate', () => {
     expect(savedCalls[0].args.destinationAccountId).toBe(2)
     expect(savedCalls[0].args.playlistIds).toEqual(['pl-1'])
   })
+
+  it('permite buscar y seleccionar playlists de origen en el modal Save as Preset y restaurarlas al editar', async () => {
+    const savedCalls: Array<{ cmd: string; args: Record<string, unknown> }> = []
+    const playlists = [
+      { id: 10, name: 'Focus Beats', description: null, track_count: 14, service_name: 'spotify', account_id: 1, service_playlist_id: 'sp-focus' },
+      { id: 11, name: 'Roadtrip Classics', description: null, track_count: 25, service_name: 'spotify', account_id: 1, service_playlist_id: 'sp-road' },
+      { id: 12, name: 'Other Account List', description: null, track_count: 8, service_name: 'spotify', account_id: 99, service_playlist_id: 'sp-other' },
+      { id: 13, name: 'Qobuz Only', description: null, track_count: 12, service_name: 'qobuz', account_id: 2, service_playlist_id: 'qb-only' },
+    ]
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_accounts') return accounts
+      if (cmd === 'get_migration_destinations') return ['qobuz']
+      if (cmd === 'get_migration_capabilities') return []
+      if (cmd === 'get_migration_templates') return [template(2)]
+      if (cmd === 'get_playlists') return playlists
+      if (cmd === 'save_migration_template') {
+        savedCalls.push({ cmd, args: (args ?? {}) as Record<string, unknown> })
+        return 7
+      }
+      return []
+    })
+
+    const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
+    await flushPromises()
+
+    // Apply preset so source/destination/accounts are selected, then open Save as Preset modal
+    await wrapper.find('[data-testid="template-apply"]').trigger('click')
+    await flushPromises()
+
+    const savePresetOpenBtn = wrapper.findAll('button').find(b => b.text().includes('Create Preset'))
+    expect(savePresetOpenBtn).toBeDefined()
+    await savePresetOpenBtn!.trigger('click')
+    await flushPromises()
+
+    await wrapper.find('#migration-preset-name').setValue('Curated Daily')
+    await wrapper.find('[data-testid="template-schedule-enabled"]').setValue(true)
+    await flushPromises()
+
+    // Defaults to all source playlists
+    expect((wrapper.find('[data-testid="template-playlist-scope-all"]').element as HTMLInputElement).checked).toBe(true)
+
+    // Switch to selected playlists
+    await wrapper.find('[data-testid="template-playlist-scope-selected"]').setValue(true)
+    await flushPromises()
+
+    // Only source service + source account playlists appear (2 of 4)
+    expect(wrapper.findAll('[data-testid="template-playlist-option"]')).toHaveLength(2)
+
+    // Search narrows down list
+    await wrapper.find('[data-testid="template-playlist-search"]').setValue('Focus')
+    await flushPromises()
+    const visibleOptions = wrapper.findAll('[data-testid="template-playlist-option"]')
+    expect(visibleOptions).toHaveLength(1)
+    expect(visibleOptions[0].text()).toMatch(/Focus Beats/)
+
+    // Check the playlist and save
+    await wrapper.find('[data-testid="template-playlist-checkbox"]').setValue(true)
+    await flushPromises()
+
+    const saveBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Save Preset')
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(savedCalls).toHaveLength(1)
+    expect(savedCalls[0].args.playlistIds).toEqual(['sp-focus'])
+  })
+
+  it('abre automáticamente el modal de edición al navegar con ?editTemplate=<id>', async () => {
+    const { createRouter, createMemoryHistory } = await import('vue-router')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/migration', component: MigrationView }],
+    })
+    await router.push('/migration?editTemplate=7')
+    await router.isReady()
+
+    const scheduledTemplate = {
+      ...template(2),
+      schedule_enabled: true,
+      schedule_interval_hours: 168,
+      source_account_id: 1,
+      destination_account_id: 2,
+      playlist_ids: JSON.stringify(['sp-focus']),
+    }
+    mockInvoke((cmd) => {
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_accounts') return accounts
+      if (cmd === 'get_migration_destinations') return ['qobuz']
+      if (cmd === 'get_migration_capabilities') return []
+      if (cmd === 'get_migration_templates') return [scheduledTemplate]
+      if (cmd === 'get_playlists') return [
+        { id: 10, name: 'Focus Beats', description: null, track_count: 14, service_name: 'spotify', account_id: 1, service_playlist_id: 'sp-focus' },
+      ]
+      return []
+    })
+
+    const wrapper = mount(MigrationView, {
+      global: {
+        plugins: [router],
+        stubs: { transition: true, teleport: true },
+      },
+    })
+    await flushPromises()
+
+    expect((wrapper.find('#migration-preset-name').element as HTMLInputElement).value).toBe('Mi preset')
+    expect((wrapper.find('[data-testid="template-schedule-cadence"]').element as HTMLSelectElement).value).toBe('weekly')
+    expect((wrapper.find('[data-testid="template-playlist-scope-selected"]').element as HTMLInputElement).checked).toBe(true)
+    const checkbox = wrapper.find('[data-testid="template-playlist-checkbox"]').element as HTMLInputElement
+    expect(checkbox.checked).toBe(true)
+  })
+
+  it('el paso 5 describe playlists independientes sin afirmar que reflejan pistas transferidas', async () => {
+    const capabilities = [
+      {
+        service: 'qobuz',
+        collections: [
+          { collection: 'tracks', supported: true },
+          { collection: 'albums', supported: false },
+          { collection: 'artists', supported: false },
+          { collection: 'playlists', supported: true },
+        ],
+      },
+    ]
+    mockInvoke((cmd) => {
+      if (cmd === 'get_service_statuses') return statuses
+      if (cmd === 'get_accounts') return accounts
+      if (cmd === 'get_migration_destinations') return ['qobuz']
+      if (cmd === 'get_migration_capabilities') return capabilities
+      if (cmd === 'get_migration_templates') return []
+      if (cmd === 'preview_migration') return { total_tracks: 5, matched_tracks: 4, unmatched_tracks: 1, playlists: [] }
+      return []
+    })
+
+    const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
+    await flushPromises()
+
+    const next = async () => {
+      await wrapper.findAll('button').find(b => b.text().includes('Next'))!.trigger('click')
+      await flushPromises()
+    }
+
+    // Step 1: source
+    await wrapper.find('[data-service-id="spotify"]').trigger('click')
+    await next()
+    // Step 2: deselect favorites so only playlists remain selected
+    const favCard = wrapper.findAll('.content-card').find(c => c.text().includes('Favorites'))
+    expect(favCard).toBeDefined()
+    await favCard!.trigger('click')
+    await flushPromises()
+    await next()
+    // Step 3: destination
+    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+    await next()
+    // Step 4 -> Step 5
+    await next()
+
+    const summary = wrapper.find('[data-testid="transfer-safety-content-summary"]').text()
+    expect(summary).toMatch(/transfer independently/i)
+    expect(summary).not.toMatch(/mirrored from the transferred tracks/i)
+  })
 })

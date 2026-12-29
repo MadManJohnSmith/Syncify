@@ -5,7 +5,7 @@ use serde_json::json;
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::migration::{
     perform_save_migration_template, perform_save_migration_template_with_schedule,
-    MigrationTemplateScheduleConfig,
+    perform_set_migration_template_schedule_enabled, MigrationTemplateScheduleConfig,
 };
 use syncify_tauri_lib::models::MigrationTemplate;
 
@@ -262,4 +262,73 @@ async fn scheduled_template_rejects_non_positive_interval() {
     .unwrap();
     assert!(defaulted.schedule_enabled);
     assert_eq!(defaulted.schedule_interval_hours, Some(24));
+}
+
+#[tokio::test]
+async fn set_migration_template_schedule_enabled_toggles_and_rejects_missing() {
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+
+    let options = json!({
+        "match_threshold": 0.85,
+        "skip_unmatched": true,
+        "create_playlists": true,
+        "merge_existing": true,
+        "download_matched": false
+    });
+
+    let id = perform_save_migration_template_with_schedule(
+        &db,
+        "Toggleable Schedule",
+        None,
+        "spotify",
+        "qobuz",
+        options,
+        &MigrationTemplateScheduleConfig {
+            schedule_enabled: true,
+            schedule_interval_hours: Some(24),
+            source_account_id: None,
+            destination_account_id: None,
+            playlist_ids: Some(vec!["sp-1".into()]),
+        },
+    )
+    .await
+    .expect("save toggleable schedule");
+
+    let paused = perform_set_migration_template_schedule_enabled(&db, id, false)
+        .await
+        .expect("pause schedule");
+    assert!(!paused);
+
+    let after_pause: MigrationTemplate =
+        sqlx::query_as("SELECT * FROM migration_templates WHERE id = ?")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(!after_pause.schedule_enabled);
+    assert_eq!(after_pause.schedule_interval_hours, Some(24));
+    assert_eq!(after_pause.playlist_ids.as_deref(), Some(r#"["sp-1"]"#));
+
+    let resumed = perform_set_migration_template_schedule_enabled(&db, id, true)
+        .await
+        .expect("resume schedule");
+    assert!(resumed);
+
+    let after_resume: MigrationTemplate =
+        sqlx::query_as("SELECT * FROM migration_templates WHERE id = ?")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(after_resume.schedule_enabled);
+
+    let missing_err = perform_set_migration_template_schedule_enabled(&db, 999_999, false)
+        .await
+        .unwrap_err();
+    assert!(missing_err.contains("not found"), "{missing_err}");
 }

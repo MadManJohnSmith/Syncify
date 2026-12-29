@@ -1745,6 +1745,8 @@ fn main() {
             commands::delete_migration,
             commands::get_migration_templates,
             commands::save_migration_template,
+            commands::run_scheduled_migration_template_now,
+            commands::set_migration_template_schedule_enabled,
             commands::delete_migration_template,
             commands::use_migration_template,
             commands::search_destination_track,
