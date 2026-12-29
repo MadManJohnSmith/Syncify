@@ -1840,18 +1840,41 @@ fn escape_lucene(input: &str) -> String {
     escaped
 }
 
-/// Extract MusicBrainz track/recording ID physically recorded in FLAC Vorbis comments (TASK-84).
-pub fn extract_musicbrainz_track_id_from_flac(flac_path: &Path) -> Option<String> {
+/// Vorbis comment fields needed for MusicBrainz FLAC reconciliation, read in one pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FlacReconciliationTags {
+    musicbrainz_track_id: Option<String>,
+    isrc: Option<String>,
+}
+
+/// Read `MUSICBRAINZ_TRACKID` (or `MUSICBRAINZ_RELEASETRACKID`) and optional `ISRC`
+/// from a FLAC file's Vorbis comments in a single `metaflac::Tag::read_from_path` call.
+fn read_flac_reconciliation_tags(flac_path: &Path) -> Option<FlacReconciliationTags> {
     if !flac_path.exists() || !flac_path.is_file() {
         return None;
     }
     let tag = metaflac::Tag::read_from_path(flac_path).ok()?;
     let vc = tag.vorbis_comments()?;
-    vc.get("MUSICBRAINZ_TRACKID")
+    let musicbrainz_track_id = vc
+        .get("MUSICBRAINZ_TRACKID")
         .and_then(|v| v.first())
         .or_else(|| vc.get("MUSICBRAINZ_RELEASETRACKID").and_then(|v| v.first()))
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    let isrc = vc
+        .get("ISRC")
+        .and_then(|v| v.first())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Some(FlacReconciliationTags {
+        musicbrainz_track_id,
+        isrc,
+    })
+}
+
+/// Extract MusicBrainz track/recording ID physically recorded in FLAC Vorbis comments (TASK-84).
+pub fn extract_musicbrainz_track_id_from_flac(flac_path: &Path) -> Option<String> {
+    read_flac_reconciliation_tags(flac_path).and_then(|tags| tags.musicbrainz_track_id)
 }
 
 /// Helper that reads physical Vorbis comments from a FLAC file and updates `tracks.musicbrainz_id` in SQLite (TASK-84).
@@ -1860,7 +1883,18 @@ pub async fn sync_flac_musicbrainz_id_to_track(
     track_id: i64,
     flac_path: &Path,
 ) -> Result<Option<String>, String> {
-    if let Some(mbid) = extract_musicbrainz_track_id_from_flac(flac_path) {
+    let owned_path = flac_path.to_path_buf();
+    let mbid_opt =
+        tokio::task::spawn_blocking(move || extract_musicbrainz_track_id_from_flac(&owned_path))
+            .await
+            .map_err(|e| {
+                format!(
+                    "Failed to join blocking FLAC tag read for track {}: {}",
+                    track_id, e
+                )
+            })?;
+
+    if let Some(mbid) = mbid_opt {
         sqlx::query("UPDATE tracks SET musicbrainz_id = ? WHERE id = ?")
             .bind(&mbid)
             .bind(track_id)
@@ -1884,6 +1918,27 @@ pub struct MusicBrainzTagReconciliationReport {
     pub errors: Vec<String>,
 }
 
+struct ScannedFlacTagRecord {
+    file_path: String,
+    musicbrainz_track_id: String,
+    isrc: Option<String>,
+}
+
+struct OverrideScanBatch {
+    scanned_files: usize,
+    records: Vec<ScannedFlacTagRecord>,
+}
+
+enum OverrideScanOutcome<F> {
+    Matched(OverrideScanBatch),
+    NotFileOrDir(F),
+}
+
+struct LedgerScanBatch {
+    scanned_files: usize,
+    records: Vec<(i64, Option<String>, String)>,
+}
+
 /// Reconciles physical FLAC Vorbis comments with `tracks.musicbrainz_id` in SQLite (TASK-84).
 /// If `path_override` is specified:
 /// - A single file will be reconciled against the corresponding track in the database.
@@ -1893,152 +1948,134 @@ pub async fn reconcile_musicbrainz_from_physical_flacs(
     db: &sqlx::SqlitePool,
     path_override: Option<&Path>,
 ) -> Result<MusicBrainzTagReconciliationReport, String> {
+    reconcile_musicbrainz_from_physical_flacs_with(db, path_override, read_flac_reconciliation_tags)
+        .await
+}
+
+async fn reconcile_musicbrainz_from_physical_flacs_with<F>(
+    db: &sqlx::SqlitePool,
+    path_override: Option<&Path>,
+    mut read_tags: F,
+) -> Result<MusicBrainzTagReconciliationReport, String>
+where
+    F: FnMut(&Path) -> Option<FlacReconciliationTags> + Send + 'static,
+{
     let mut report = MusicBrainzTagReconciliationReport::default();
 
     if let Some(path) = path_override {
-        if path.is_file() {
-            report.scanned_files += 1;
-            if let Some(mbid) = extract_musicbrainz_track_id_from_flac(path) {
-                report.mbid_found_in_tags += 1;
-                let path_str = path.to_string_lossy().to_string();
+        let owned_path = path.to_path_buf();
+        let outcome = tokio::task::spawn_blocking(move || {
+            if owned_path.is_file() {
+                let mut records = Vec::new();
+                if let Some(tags) = read_tags(&owned_path) {
+                    if let Some(mbid) = tags.musicbrainz_track_id {
+                        records.push(ScannedFlacTagRecord {
+                            file_path: owned_path.to_string_lossy().to_string(),
+                            musicbrainz_track_id: mbid,
+                            isrc: tags.isrc,
+                        });
+                    }
+                }
+                OverrideScanOutcome::Matched(OverrideScanBatch {
+                    scanned_files: 1,
+                    records,
+                })
+            } else if owned_path.is_dir() {
+                let mut scanned_files = 0;
+                let mut records = Vec::new();
+                for entry in walkdir::WalkDir::new(&owned_path)
+                    .into_iter()
+                    .filter_map(|e| e.ok())
+                {
+                    let p = entry.path();
+                    if p.is_file()
+                        && p.extension()
+                            .map(|e| e.to_string_lossy().to_lowercase() == "flac")
+                            .unwrap_or(false)
+                    {
+                        scanned_files += 1;
+                        if let Some(tags) = read_tags(p) {
+                            if let Some(mbid) = tags.musicbrainz_track_id {
+                                records.push(ScannedFlacTagRecord {
+                                    file_path: p.to_string_lossy().to_string(),
+                                    musicbrainz_track_id: mbid,
+                                    isrc: tags.isrc,
+                                });
+                            }
+                        }
+                    }
+                }
+                OverrideScanOutcome::Matched(OverrideScanBatch {
+                    scanned_files,
+                    records,
+                })
+            } else {
+                OverrideScanOutcome::NotFileOrDir(read_tags)
+            }
+        })
+        .await
+        .map_err(|e| format!("Failed to join blocking FLAC reconciliation scan: {}", e))?;
 
-                // 1. Try resolving track by downloads.file_path
-                let mut tid_opt: Option<i64> = sqlx::query_scalar(
-                    "SELECT track_id FROM downloads WHERE file_path = ? LIMIT 1",
-                )
-                .bind(&path_str)
-                .fetch_optional(db)
-                .await
-                .unwrap_or(None);
+        match outcome {
+            OverrideScanOutcome::Matched(batch) => {
+                report.scanned_files = batch.scanned_files;
+                for record in batch.records {
+                    report.mbid_found_in_tags += 1;
 
-                // 2. Fallback: match by ISRC from Vorbis comments
-                if tid_opt.is_none() {
-                    if let Ok(tag) = metaflac::Tag::read_from_path(path) {
-                        if let Some(vc) = tag.vorbis_comments() {
-                            if let Some(isrc) = vc
-                                .get("ISRC")
-                                .and_then(|v| v.first())
-                                .map(|s| s.trim())
-                                .filter(|s| !s.is_empty())
-                            {
-                                tid_opt = sqlx::query_scalar(
-                                    "SELECT id FROM tracks WHERE isrc = ? LIMIT 1",
-                                )
-                                .bind(isrc)
+                    // 1. Try resolving track by downloads.file_path
+                    let mut tid_opt: Option<i64> = sqlx::query_scalar(
+                        "SELECT track_id FROM downloads WHERE file_path = ? LIMIT 1",
+                    )
+                    .bind(&record.file_path)
+                    .fetch_optional(db)
+                    .await
+                    .unwrap_or(None);
+
+                    // 2. Fallback: match by ISRC extracted in the same FLAC header read
+                    if tid_opt.is_none() {
+                        if let Some(isrc) = record.isrc.as_deref() {
+                            tid_opt =
+                                sqlx::query_scalar("SELECT id FROM tracks WHERE isrc = ? LIMIT 1")
+                                    .bind(isrc)
+                                    .fetch_optional(db)
+                                    .await
+                                    .unwrap_or(None);
+                        }
+                    }
+
+                    if let Some(tid) = tid_opt {
+                        let current_mbid: Option<String> =
+                            sqlx::query_scalar("SELECT musicbrainz_id FROM tracks WHERE id = ?")
+                                .bind(tid)
                                 .fetch_optional(db)
                                 .await
-                                .unwrap_or(None);
-                            }
-                        }
-                    }
-                }
+                                .unwrap_or(None)
+                                .flatten();
 
-                if let Some(tid) = tid_opt {
-                    let current_mbid: Option<String> =
-                        sqlx::query_scalar("SELECT musicbrainz_id FROM tracks WHERE id = ?")
-                            .bind(tid)
-                            .fetch_optional(db)
-                            .await
-                            .unwrap_or(None)
-                            .flatten();
-
-                    if current_mbid.as_deref() != Some(&mbid) {
-                        if let Err(e) =
-                            sqlx::query("UPDATE tracks SET musicbrainz_id = ? WHERE id = ?")
-                                .bind(&mbid)
-                                .bind(tid)
-                                .execute(db)
-                                .await
-                        {
-                            report
-                                .errors
-                                .push(format!("Failed to update track {}: {}", tid, e));
-                        } else {
-                            report.db_updated += 1;
-                        }
-                    } else {
-                        report.already_synchronized += 1;
-                    }
-                }
-            }
-            return Ok(report);
-        } else if path.is_dir() {
-            for entry in walkdir::WalkDir::new(path)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                let p = entry.path();
-                if p.is_file()
-                    && p.extension()
-                        .map(|e| e.to_string_lossy().to_lowercase() == "flac")
-                        .unwrap_or(false)
-                {
-                    report.scanned_files += 1;
-                    if let Some(mbid) = extract_musicbrainz_track_id_from_flac(p) {
-                        report.mbid_found_in_tags += 1;
-                        let path_str = p.to_string_lossy().to_string();
-
-                        let mut tid_opt: Option<i64> = sqlx::query_scalar(
-                            "SELECT track_id FROM downloads WHERE file_path = ? LIMIT 1",
-                        )
-                        .bind(&path_str)
-                        .fetch_optional(db)
-                        .await
-                        .unwrap_or(None);
-
-                        if tid_opt.is_none() {
-                            if let Ok(tag) = metaflac::Tag::read_from_path(p) {
-                                if let Some(vc) = tag.vorbis_comments() {
-                                    if let Some(isrc) = vc
-                                        .get("ISRC")
-                                        .and_then(|v| v.first())
-                                        .map(|s| s.trim())
-                                        .filter(|s| !s.is_empty())
-                                    {
-                                        tid_opt = sqlx::query_scalar(
-                                            "SELECT id FROM tracks WHERE isrc = ? LIMIT 1",
-                                        )
-                                        .bind(isrc)
-                                        .fetch_optional(db)
-                                        .await
-                                        .unwrap_or(None);
-                                    }
-                                }
-                            }
-                        }
-
-                        if let Some(tid) = tid_opt {
-                            let current_mbid: Option<String> = sqlx::query_scalar(
-                                "SELECT musicbrainz_id FROM tracks WHERE id = ?",
-                            )
-                            .bind(tid)
-                            .fetch_optional(db)
-                            .await
-                            .unwrap_or(None)
-                            .flatten();
-
-                            if current_mbid.as_deref() != Some(&mbid) {
-                                if let Err(e) =
-                                    sqlx::query("UPDATE tracks SET musicbrainz_id = ? WHERE id = ?")
-                                        .bind(&mbid)
-                                        .bind(tid)
-                                        .execute(db)
-                                        .await
-                                {
-                                    report
-                                        .errors
-                                        .push(format!("Failed to update track {}: {}", tid, e));
-                                } else {
-                                    report.db_updated += 1;
-                                }
+                        if current_mbid.as_deref() != Some(&record.musicbrainz_track_id) {
+                            if let Err(e) =
+                                sqlx::query("UPDATE tracks SET musicbrainz_id = ? WHERE id = ?")
+                                    .bind(&record.musicbrainz_track_id)
+                                    .bind(tid)
+                                    .execute(db)
+                                    .await
+                            {
+                                report
+                                    .errors
+                                    .push(format!("Failed to update track {}: {}", tid, e));
                             } else {
-                                report.already_synchronized += 1;
+                                report.db_updated += 1;
                             }
+                        } else {
+                            report.already_synchronized += 1;
                         }
                     }
                 }
+                return Ok(report);
             }
-            return Ok(report);
+            OverrideScanOutcome::NotFileOrDir(returned_reader) => {
+                read_tags = returned_reader;
+            }
         }
     }
 
@@ -2055,34 +2092,490 @@ pub async fn reconcile_musicbrainz_from_physical_flacs(
     .await
     .map_err(|e| format!("Failed to query downloads for FLAC reconciliation: {}", e))?;
 
-    for (tid, file_path_str, current_mbid) in rows {
-        let p = Path::new(&file_path_str);
-        if !p.exists() {
-            continue;
-        }
-        report.scanned_files += 1;
-        if let Some(mbid) = extract_musicbrainz_track_id_from_flac(p) {
-            report.mbid_found_in_tags += 1;
-            if current_mbid.as_deref() != Some(&mbid) {
-                if let Err(e) = sqlx::query("UPDATE tracks SET musicbrainz_id = ? WHERE id = ?")
-                    .bind(&mbid)
-                    .bind(tid)
-                    .execute(db)
-                    .await
-                {
-                    report
-                        .errors
-                        .push(format!("Failed to update track {}: {}", tid, e));
-                } else {
-                    report.db_updated += 1;
-                }
-            } else {
-                report.already_synchronized += 1;
+    let ledger_batch = tokio::task::spawn_blocking(move || {
+        let mut scanned_files = 0;
+        let mut records = Vec::new();
+        for (tid, file_path_str, current_mbid) in rows {
+            let p = Path::new(&file_path_str);
+            if !p.exists() {
+                continue;
             }
+            scanned_files += 1;
+            if let Some(mbid) = read_tags(p).and_then(|tags| tags.musicbrainz_track_id) {
+                records.push((tid, current_mbid, mbid));
+            }
+        }
+        LedgerScanBatch {
+            scanned_files,
+            records,
+        }
+    })
+    .await
+    .map_err(|e| {
+        format!(
+            "Failed to join blocking ledger FLAC reconciliation scan: {}",
+            e
+        )
+    })?;
+
+    report.scanned_files = ledger_batch.scanned_files;
+    for (tid, current_mbid, mbid) in ledger_batch.records {
+        report.mbid_found_in_tags += 1;
+        if current_mbid.as_deref() != Some(&mbid) {
+            if let Err(e) = sqlx::query("UPDATE tracks SET musicbrainz_id = ? WHERE id = ?")
+                .bind(&mbid)
+                .bind(tid)
+                .execute(db)
+                .await
+            {
+                report
+                    .errors
+                    .push(format!("Failed to update track {}: {}", tid, e));
+            } else {
+                report.db_updated += 1;
+            }
+        } else {
+            report.already_synchronized += 1;
         }
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod flac_reconciliation_tests {
+    use super::{
+        extract_musicbrainz_track_id_from_flac, read_flac_reconciliation_tags,
+        reconcile_musicbrainz_from_physical_flacs, reconcile_musicbrainz_from_physical_flacs_with,
+        sync_flac_musicbrainz_id_to_track, MusicBrainzTagReconciliationReport,
+    };
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    fn write_minimal_flac(path: &Path, mbid_tag: Option<(&str, &str)>, isrc: Option<&str>) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut file = File::create(path).unwrap();
+        let flac_header: [u8; 8] = [0x66, 0x4C, 0x61, 0x43, 0x80, 0x00, 0x00, 0x22];
+        file.write_all(&flac_header).unwrap();
+        file.write_all(&[0u8; 34]).unwrap();
+        file.flush().unwrap();
+
+        if mbid_tag.is_some() || isrc.is_some() {
+            let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+            let vc = tag.vorbis_comments_mut();
+            if let Some((key, value)) = mbid_tag {
+                vc.set(key, vec![value.to_string()]);
+            }
+            if let Some(isrc_val) = isrc {
+                vc.set("ISRC", vec![isrc_val.to_string()]);
+            }
+            tag.write_to_path(path).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn single_file_override_uses_isrc_fallback_with_single_read() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let flac_path = dir.path().join("unmatched_by_path.flac");
+        let expected_mbid = "11111111-2222-3333-4444-555555555555";
+        write_minimal_flac(
+            &flac_path,
+            Some(("MUSICBRAINZ_TRACKID", expected_mbid)),
+            Some("USRC99990001"),
+        );
+
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, musicbrainz_id) VALUES ('Single Track', 'USRC99990001', NULL) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        let read_counts = Arc::new(Mutex::new(HashMap::<PathBuf, usize>::new()));
+        let counts_clone = Arc::clone(&read_counts);
+
+        let report = reconcile_musicbrainz_from_physical_flacs_with(
+            &db,
+            Some(&flac_path),
+            move |p: &Path| {
+                *counts_clone
+                    .lock()
+                    .unwrap()
+                    .entry(p.to_path_buf())
+                    .or_insert(0) += 1;
+                read_flac_reconciliation_tags(p)
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            report,
+            MusicBrainzTagReconciliationReport {
+                scanned_files: 1,
+                mbid_found_in_tags: 1,
+                db_updated: 1,
+                already_synchronized: 0,
+                errors: Vec::new(),
+            }
+        );
+
+        let stored_mbid: Option<String> =
+            sqlx::query_scalar("SELECT musicbrainz_id FROM tracks WHERE id = ?")
+                .bind(track_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(stored_mbid.as_deref(), Some(expected_mbid));
+
+        let counts = read_counts.lock().unwrap();
+        assert_eq!(
+            counts.get(&flac_path).copied(),
+            Some(1),
+            "unmatched single file must be read exactly once even when falling back to ISRC"
+        );
+    }
+
+    #[tokio::test]
+    async fn directory_override_reconciles_path_isrc_and_errors_reading_each_file_once() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("library");
+        std::fs::create_dir_all(&music_dir).unwrap();
+
+        let service_id: i64 =
+            sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz' LIMIT 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+
+        // 1. Matched by downloads.file_path -> updated
+        let path_matched = music_dir.join("01_path_match.flac");
+        write_minimal_flac(
+            &path_matched,
+            Some((
+                "MUSICBRAINZ_TRACKID",
+                "aaaaaaaa-1111-1111-1111-111111111111",
+            )),
+            Some("USRC10000001"),
+        );
+        let tid1: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, musicbrainz_id) VALUES ('Path Match', 'USRC10000001', NULL) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, ?, ?, 'FLAC')",
+        )
+        .bind(tid1)
+        .bind(service_id)
+        .bind(path_matched.to_string_lossy().to_string())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // 2. Unmatched by downloads.file_path, matched via ISRC fallback (using MUSICBRAINZ_RELEASETRACKID)
+        let isrc_fallback = music_dir.join("nested").join("02_isrc_fallback.flac");
+        write_minimal_flac(
+            &isrc_fallback,
+            Some((
+                "MUSICBRAINZ_RELEASETRACKID",
+                "bbbbbbbb-2222-2222-2222-222222222222",
+            )),
+            Some("USRC10000002"),
+        );
+        let tid2: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, isrc, musicbrainz_id) VALUES ('ISRC Match', 'USRC10000002', NULL) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        // 3. Already synchronized via ISRC fallback
+        let already_synced = music_dir.join("03_synced.flac");
+        write_minimal_flac(
+            &already_synced,
+            Some((
+                "MUSICBRAINZ_TRACKID",
+                "cccccccc-3333-3333-3333-333333333333",
+            )),
+            Some("USRC10000003"),
+        );
+        sqlx::query(
+            "INSERT INTO tracks (title, isrc, musicbrainz_id) VALUES ('Synced', 'USRC10000003', 'cccccccc-3333-3333-3333-333333333333')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // 4. FLAC without Vorbis comments (scanned, no MBID found)
+        let no_tags = music_dir.join("04_no_tags.flac");
+        write_minimal_flac(&no_tags, None, None);
+
+        // 5. Non-FLAC file (ignored)
+        std::fs::write(music_dir.join("notes.txt"), b"ignore me").unwrap();
+
+        let read_counts = Arc::new(Mutex::new(HashMap::<PathBuf, usize>::new()));
+        let counts_clone = Arc::clone(&read_counts);
+
+        let report = reconcile_musicbrainz_from_physical_flacs_with(
+            &db,
+            Some(&music_dir),
+            move |p: &Path| {
+                *counts_clone
+                    .lock()
+                    .unwrap()
+                    .entry(p.to_path_buf())
+                    .or_insert(0) += 1;
+                read_flac_reconciliation_tags(p)
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            report,
+            MusicBrainzTagReconciliationReport {
+                scanned_files: 4,
+                mbid_found_in_tags: 3,
+                db_updated: 2,
+                already_synchronized: 1,
+                errors: Vec::new(),
+            }
+        );
+
+        let mbid1: Option<String> =
+            sqlx::query_scalar("SELECT musicbrainz_id FROM tracks WHERE id = ?")
+                .bind(tid1)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let mbid2: Option<String> =
+            sqlx::query_scalar("SELECT musicbrainz_id FROM tracks WHERE id = ?")
+                .bind(tid2)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            mbid1.as_deref(),
+            Some("aaaaaaaa-1111-1111-1111-111111111111")
+        );
+        assert_eq!(
+            mbid2.as_deref(),
+            Some("bbbbbbbb-2222-2222-2222-222222222222")
+        );
+
+        let counts = read_counts.lock().unwrap();
+        assert_eq!(counts.len(), 4);
+        for flac in [&path_matched, &isrc_fallback, &already_synced, &no_tags] {
+            assert_eq!(
+                counts.get(flac).copied(),
+                Some(1),
+                "expected {:?} to be read exactly once",
+                flac
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn default_ledger_mode_skips_missing_files_and_records_update_errors() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let service_id: i64 =
+            sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz' LIMIT 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+
+        // Track 1: exists on disk, needs update
+        let flac1 = dir.path().join("ledger_update.flac");
+        write_minimal_flac(
+            &flac1,
+            Some((
+                "MUSICBRAINZ_TRACKID",
+                "dddddddd-4444-4444-4444-444444444444",
+            )),
+            None,
+        );
+        let tid1: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, musicbrainz_id) VALUES ('Ledger Update', NULL) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        // Track 2: exists on disk, already synchronized
+        let flac2 = dir.path().join("ledger_synced.flac");
+        write_minimal_flac(
+            &flac2,
+            Some((
+                "MUSICBRAINZ_TRACKID",
+                "eeeeeeee-5555-5555-5555-555555555555",
+            )),
+            None,
+        );
+        let tid2: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, musicbrainz_id) VALUES ('Ledger Synced', 'eeeeeeee-5555-5555-5555-555555555555') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        // Track 3: missing on disk -> skipped
+        let missing_flac = dir.path().join("missing.flac");
+        let tid3: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, musicbrainz_id) VALUES ('Missing', NULL) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        // Track 4: exists on disk, trigger rejects update -> error recorded
+        let flac4 = dir.path().join("ledger_error.flac");
+        write_minimal_flac(
+            &flac4,
+            Some((
+                "MUSICBRAINZ_TRACKID",
+                "ffffffff-6666-6666-6666-666666666666",
+            )),
+            None,
+        );
+        let tid4: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, musicbrainz_id) VALUES ('Ledger Error', NULL) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        for (tid, path) in [
+            (tid1, &flac1),
+            (tid2, &flac2),
+            (tid3, &missing_flac),
+            (tid4, &flac4),
+        ] {
+            sqlx::query(
+                "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, ?, ?, 'FLAC')",
+            )
+            .bind(tid)
+            .bind(service_id)
+            .bind(path.to_string_lossy().to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        sqlx::query(&format!(
+            "CREATE TRIGGER block_track_{tid4}_mbid_update \
+             BEFORE UPDATE OF musicbrainz_id ON tracks \
+             WHEN NEW.id = {tid4} \
+             BEGIN SELECT RAISE(ABORT, 'simulated update failure'); END;"
+        ))
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let report = reconcile_musicbrainz_from_physical_flacs(&db, None)
+            .await
+            .unwrap();
+
+        assert_eq!(report.scanned_files, 3);
+        assert_eq!(report.mbid_found_in_tags, 3);
+        assert_eq!(report.db_updated, 1);
+        assert_eq!(report.already_synchronized, 1);
+        assert_eq!(report.errors.len(), 1);
+        assert!(
+            report.errors[0].contains(&format!("Failed to update track {}", tid4)),
+            "unexpected error entry: {:?}",
+            report.errors
+        );
+
+        // Verify sync_flac_musicbrainz_id_to_track & extract_musicbrainz_track_id_from_flac public API
+        assert_eq!(
+            extract_musicbrainz_track_id_from_flac(&flac1).as_deref(),
+            Some("dddddddd-4444-4444-4444-444444444444")
+        );
+        let synced = sync_flac_musicbrainz_id_to_track(&db, tid1, &flac1)
+            .await
+            .unwrap();
+        assert_eq!(
+            synced.as_deref(),
+            Some("dddddddd-4444-4444-4444-444444444444")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn directory_reconciliation_does_not_block_concurrent_tokio_ticks() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("bulk");
+        std::fs::create_dir_all(&music_dir).unwrap();
+
+        let file_count = 12usize;
+        for i in 0..file_count {
+            let isrc = format!("USRC2000{:04}", i);
+            let mbid = format!("00000000-0000-0000-0000-{:012}", i);
+            let flac = music_dir.join(format!("track_{:02}.flac", i));
+            write_minimal_flac(&flac, Some(("MUSICBRAINZ_TRACKID", &mbid)), Some(&isrc));
+            sqlx::query("INSERT INTO tracks (title, isrc) VALUES (?, ?)")
+                .bind(format!("Track {}", i))
+                .bind(&isrc)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticks_clone = Arc::clone(&ticks);
+        let ticker = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(5));
+            loop {
+                interval.tick().await;
+                ticks_clone.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reads_clone = Arc::clone(&reads);
+
+        // Simulate realistic blocking disk latency per FLAC header read on a single-threaded runtime.
+        let report = reconcile_musicbrainz_from_physical_flacs_with(
+            &db,
+            Some(&music_dir),
+            move |p: &Path| {
+                reads_clone.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(8));
+                read_flac_reconciliation_tags(p)
+            },
+        )
+        .await
+        .unwrap();
+
+        ticker.abort();
+
+        assert_eq!(report.scanned_files, file_count);
+        assert_eq!(report.mbid_found_in_tags, file_count);
+        assert_eq!(report.db_updated, file_count);
+        assert!(report.errors.is_empty());
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            file_count,
+            "every unmatched file must be read once"
+        );
+        assert!(
+            ticks.load(Ordering::Relaxed) >= 3,
+            "expected concurrent Tokio ticker to keep ticking during blocking FLAC scan, got {} ticks",
+            ticks.load(Ordering::Relaxed)
+        );
+    }
 }
 
 #[cfg(test)]
