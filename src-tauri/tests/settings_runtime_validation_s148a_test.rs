@@ -111,21 +111,7 @@ async fn setup_runtime_test_db(temp_dir: &TempDir) -> (SqlitePool, String) {
         "sqlite://{}?mode=rwc",
         db_path.to_string_lossy().replace('\\', "/")
     );
-
-    let opts = SqliteConnectOptions::from_str(&db_url)
-        .unwrap()
-        .create_if_missing(true);
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(opts)
-        .await
-        .expect("Failed to connect to test runtime DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     // Seed services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

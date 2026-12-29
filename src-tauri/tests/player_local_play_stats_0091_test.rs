@@ -417,8 +417,12 @@ async fn uuid_case_variants_normalize_to_the_same_token() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_calls_with_same_token_count_once() {
     let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("stats.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let opts = SqliteConnectOptions::new()
-        .filename(dir.path().join("stats.db"))
+        .filename(&db_path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true)
@@ -428,10 +432,6 @@ async fn concurrent_calls_with_same_token_count_once() {
         .connect_with(opts)
         .await
         .expect("pool de archivo compartido");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones frescas");
     let t = seed_track(&pool, "A").await;
 
     let pool = Arc::new(pool);
@@ -467,8 +467,12 @@ async fn concurrent_calls_with_same_token_count_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_distinct_tokens_each_count() {
     let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("stats_distinct.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let opts = SqliteConnectOptions::new()
-        .filename(dir.path().join("stats_distinct.db"))
+        .filename(&db_path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true)
@@ -478,10 +482,6 @@ async fn concurrent_distinct_tokens_each_count() {
         .connect_with(opts)
         .await
         .expect("pool de archivo compartido");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones frescas");
     let t = seed_track(&pool, "A").await;
 
     let pool = Arc::new(pool);
