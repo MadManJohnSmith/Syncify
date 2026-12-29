@@ -3,7 +3,7 @@
 //! Callers keep ownership of their staging paths. This module only returns
 //! immutable bytes; it never writes into a track's staging directory.
 
-use futures_util::{FutureExt, StreamExt};
+use futures::{FutureExt, StreamExt};
 use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};

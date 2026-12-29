@@ -343,7 +343,7 @@ impl SoundCloudDownloader {
         item_id: &str,
         cancel_token: Option<&CancellationToken>,
     ) -> Result<()> {
-        use futures_util::StreamExt;
+        use futures::StreamExt;
         let mut file = tokio::fs::File::create(path).await?;
         let mut written = 0u64;
         for url in urls {

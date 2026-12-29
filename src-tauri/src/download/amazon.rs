@@ -401,7 +401,7 @@ impl AmazonDownloader {
 
         let mut downloaded: u64 = 0;
         let mut stream = response.bytes_stream();
-        use futures_util::StreamExt;
+        use futures::StreamExt;
 
         while let Some(chunk) = stream.next().await {
             if let Some(token) = cancel_token {
