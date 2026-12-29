@@ -5,7 +5,6 @@ use crate::download::edition_gate::{coverage_of, rank_editions, CatalogEdition, 
 use crate::download::file_io::{embed_flac_lyrics, restore_flac_sidecars, tag_flac};
 use crate::download::http_client::{
     calculate_backoff_with_jitter, create_http_client, get_user_agent, parse_retry_after,
-    QOBUZ_LIMITER,
 };
 use crate::download::identity::{identity_conflicts, IdentityCandidate};
 use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
@@ -20,6 +19,7 @@ use crate::services::account_subscription::record_delivery;
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use crate::services::qobuz::{qobuz_api_base, QOBUZ_APP_ID, QOBUZ_APP_SECRET};
+use crate::services::rate_limiter::GLOBAL_RATE_LIMITER;
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::Client;
@@ -846,7 +846,7 @@ impl QobuzDownloader {
         expected_duration_sec: i32,
         user_auth_token: Option<&str>,
     ) -> Result<(Vec<QobuzTrack>, DiscoveryCoverage)> {
-        QOBUZ_LIMITER.wait("qobuz").await;
+        GLOBAL_RATE_LIMITER.acquire("qobuz").await;
 
         let url = format!("{}/track/search", qobuz_api_base());
         let mut params = vec![
@@ -1450,7 +1450,7 @@ impl QobuzDownloader {
         artist_name: &str,
         user_auth_token: Option<&str>,
     ) -> Result<Vec<QobuzTrack>> {
-        QOBUZ_LIMITER.wait("qobuz").await;
+        GLOBAL_RATE_LIMITER.acquire("qobuz").await;
 
         // La consulta va sin la anotación de rol: `田中 望(CV:赤﨑千夏)` no
         // aparece así en el catálogo y el paréntesis sólo añade ruido al
@@ -1505,7 +1505,7 @@ impl QobuzDownloader {
         track_id: i64,
         user_auth_token: Option<&str>,
     ) -> Result<QobuzTrack> {
-        QOBUZ_LIMITER.wait("qobuz").await;
+        GLOBAL_RATE_LIMITER.acquire("qobuz").await;
 
         let url = format!("{}/track/get", qobuz_api_base());
         let mut params = vec![
@@ -1687,7 +1687,7 @@ impl QobuzDownloader {
         album_id: &str,
         user_auth_token: Option<&str>,
     ) -> Result<QobuzAlbum> {
-        QOBUZ_LIMITER.wait("qobuz").await;
+        GLOBAL_RATE_LIMITER.acquire("qobuz").await;
 
         let url = format!("{}/album/get", qobuz_api_base());
         let mut params = vec![
@@ -1793,7 +1793,7 @@ impl QobuzDownloader {
                 }
             }
 
-            QOBUZ_LIMITER.wait("qobuz").await;
+            GLOBAL_RATE_LIMITER.acquire("qobuz").await;
 
             let mut request = self
                 .client
