@@ -25,6 +25,8 @@ const props = withDefaults(
     /** data-testid for the retry button, for views whose tests click it. */
     retryTestid?: string
     secondaryLabel?: string
+    /** data-testid for the secondary action button. */
+    secondaryTestid?: string
   }>(),
   { variant: 'card' },
 )
@@ -47,7 +49,7 @@ const fullText = computed(() => [props.title, props.message, props.detail].filte
         <button v-if="retryLabel" type="button" class="error-button is-primary" :data-testid="retryTestid" @click="$emit('retry')">
           <AppIcon :name="ICONS.sync.retry" size="xs" />{{ retryLabel }}
         </button>
-        <button v-if="secondaryLabel" type="button" class="error-button" @click="$emit('secondary')">
+        <button v-if="secondaryLabel" type="button" class="error-button" :data-testid="secondaryTestid" @click="$emit('secondary')">
           {{ secondaryLabel }}
         </button>
         <button
