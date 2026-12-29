@@ -17,6 +17,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use std::path::Path;
 use std::time::Duration;
+use syncify_core_domain::layout::sanitize_filename;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
@@ -502,10 +503,45 @@ impl Default for AmazonDownloader {
     }
 }
 
-fn sanitize_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| if "/:*?\"<>|\\".contains(c) { '_' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_string()
+#[cfg(test)]
+mod tests {
+    use super::sanitize_filename;
+
+    #[test]
+    fn sanitize_filename_preserves_normal_names_and_replaces_forbidden_chars() {
+        assert_eq!(sanitize_filename("Pink Floyd"), "Pink Floyd");
+        assert_eq!(
+            sanitize_filename("Artist: Track/Name*\"<>|?\\"),
+            "Artist_ Track_Name_______"
+        );
+    }
+
+    #[test]
+    fn sanitize_filename_handles_control_chars_and_consecutive_spaces() {
+        assert_eq!(sanitize_filename("Intro\tOutro"), "Intro_Outro");
+        assert_eq!(sanitize_filename("A\u{0}B\u{1b}C\nD"), "A_B_C_D");
+        assert_eq!(
+            sanitize_filename("Pink    Floyd   -   Time"),
+            "Pink Floyd - Time"
+        );
+    }
+
+    #[test]
+    fn sanitize_filename_trims_dots_spaces_and_handles_empty_fallback() {
+        assert_eq!(sanitize_filename("  ...Hidden...  "), "Hidden");
+        assert_eq!(sanitize_filename("Track."), "Track");
+        assert_eq!(sanitize_filename(""), "Unknown");
+        assert_eq!(sanitize_filename("   "), "Unknown");
+        assert_eq!(sanitize_filename("..."), "Unknown");
+    }
+
+    #[test]
+    fn sanitize_filename_protects_windows_reserved_names() {
+        assert_eq!(sanitize_filename("CON"), "CON_");
+        assert_eq!(sanitize_filename("prn"), "prn_");
+        assert_eq!(sanitize_filename("Aux"), "Aux_");
+        assert_eq!(sanitize_filename("NUL"), "NUL_");
+        assert_eq!(sanitize_filename("COM1"), "COM1_");
+        assert_eq!(sanitize_filename("LPT9"), "LPT9_");
+    }
 }
