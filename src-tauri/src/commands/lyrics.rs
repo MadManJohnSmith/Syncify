@@ -7288,7 +7288,10 @@ mod lyrics_source_credentials_tests {
                 .unwrap();
         assert_eq!(remaining_failures, 0);
 
-        let (after_save_res, _) = empty_pipeline
+        let crate::download::lyrics::LyricsDelivery {
+            resolution: after_save_res,
+            ..
+        } = empty_pipeline
             .resolve_lyrics_and_sidecar("Cred Artist", "Cache Song", Some("Cred Album"), 120.0)
             .await
             .expect("empty pipeline resolve after save");
@@ -7322,7 +7325,10 @@ mod lyrics_source_credentials_tests {
                 .unwrap();
         assert_eq!(after_clear, 0);
 
-        let (after_clear_res, _) = empty_pipeline
+        let crate::download::lyrics::LyricsDelivery {
+            resolution: after_clear_res,
+            ..
+        } = empty_pipeline
             .resolve_lyrics_and_sidecar("Cred Artist", "Cache Song", Some("Cred Album"), 120.0)
             .await
             .expect("empty pipeline resolve after clear");

@@ -706,7 +706,11 @@ fn identity_cache_reuses_negative_resolution_without_expiry() {
             None,
         );
 
-        let (resolution, sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution,
+            sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar("artist x", "song y", Some("album z"), 180.0)
             .await
             .expect("la caché negativa se sirve como resultado");
@@ -1088,7 +1092,11 @@ fn native_candidate_competes_with_generic_source_by_case() {
             let native =
                 fake_tidal_native_gateway(&fake_native_json(case.subtitles, case.lyrics)).await;
 
-            let (winner, sidecar) = service
+            let crate::pipeline::LyricsDelivery {
+                resolution: winner,
+                sidecar,
+                ..
+            } = service
                 .resolve_lyrics_and_sidecar_competing(
                     "artist x",
                     "song y",
@@ -1133,11 +1141,19 @@ fn without_a_native_candidate_the_generic_result_is_unchanged() {
             fixture_generic_line_resolution().generate_sidecar_lrc(),
         );
 
-        let (plain_call, plain_sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: plain_call,
+            sidecar: plain_sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar("artist x", "song y", Some("album z"), 180.0)
             .await
             .expect("resolución genérica");
-        let (competing_call, competing_sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: competing_call,
+            sidecar: competing_sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "artist x",
                 "song y",
@@ -1176,7 +1192,9 @@ fn native_candidate_is_rejudged_instead_of_being_frozen_in_the_cache() {
         ))
         .await;
 
-        let (first, _) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: first, ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "artist x",
                 "song y",
@@ -1186,7 +1204,9 @@ fn native_candidate_is_rejudged_instead_of_being_frozen_in_the_cache() {
             )
             .await
             .expect("competición resuelta");
-        let (second, _) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: second, ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "artist x",
                 "song y",
@@ -1271,7 +1291,11 @@ async fn sidecar_only_leaves_the_service_when_the_format_is_lrc() {
     for (format, expects_sidecar) in [("lrc", true), ("embedded", false), ("database", false)] {
         let service = storage_service(format);
         let native = fake_tidal_native_gateway(&payload).await;
-        let (resolution, sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution,
+            sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "Storage Artist",
                 "Storage Title",
@@ -1378,7 +1402,11 @@ async fn tidal_pipeline_entry_competes_when_enabled_and_never_calls_when_disable
 
     let (base, request) = one_shot_server(200, body).await;
     let service = storage_service("lrc");
-    let (resolution, sidecar) = service
+    let crate::pipeline::LyricsDelivery {
+        resolution,
+        sidecar,
+        ..
+    } = service
         .resolve_lyrics_and_sidecar_with_tidal(
             &tidal_access(base),
             "Tidal Artist",
@@ -1405,7 +1433,7 @@ async fn tidal_pipeline_entry_competes_when_enabled_and_never_calls_when_disable
     let off = crate::pipeline::LyricsPipelineService::with_client(
         LyricsClient::with_parts_and_config(reqwest::Client::new(), Arc::new(NoopHooks), config),
     );
-    let (resolution, _) = off
+    let crate::pipeline::LyricsDelivery { resolution, .. } = off
         .resolve_lyrics_and_sidecar_with_tidal(
             &tidal_access(base),
             "Tidal Artist Off",
@@ -1431,7 +1459,11 @@ async fn tidal_pipeline_entry_competes_when_enabled_and_never_calls_when_disable
 async fn tidal_native_failure_leaves_the_generic_result_untouched() {
     let (base, _) = one_shot_server(500, "boom").await;
     let service = storage_service("lrc");
-    let (resolution, sidecar) = service
+    let crate::pipeline::LyricsDelivery {
+        resolution,
+        sidecar,
+        ..
+    } = service
         .resolve_lyrics_and_sidecar_with_tidal(
             &tidal_access(base),
             "Tidal Artist Err",
@@ -2726,9 +2758,10 @@ async fn resolve_generic_does_not_write_back_after_invalidation() {
         if guard.generation == stale_gen {
             guard.entries.get_or_insert_with(Default::default).insert(
                 key.to_string(),
-                (
+                crate::cache::CachedLyrics::new(
                     LyricsResolution::new_not_found("Orchestrator", "stale"),
                     None,
+                    Vec::new(),
                 ),
             );
         }
@@ -3130,7 +3163,7 @@ mod owner_rules {
     async fn an_instrumental_download_does_not_ask_tidal_either() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
-        let (resolution, _) = storage_service("lrc")
+        let crate::pipeline::LyricsDelivery { resolution, .. } = storage_service("lrc")
             .resolve_lyrics_and_sidecar_with_tidal(
                 &tidal_access(base),
                 "Linkin Park",

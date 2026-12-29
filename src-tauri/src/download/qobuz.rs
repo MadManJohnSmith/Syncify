@@ -8,7 +8,7 @@ use crate::download::http_client::{
     QOBUZ_LIMITER,
 };
 use crate::download::identity::{identity_conflicts, IdentityCandidate};
-use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
+use crate::download::lyrics::{LyricsDelivery, LyricsResolution, LyricsSyncType, ResolutionStatus};
 use crate::download::progress::{
     ByteStreamTracker, DownloadPhase, DownloadPhaseTracker, DownloadProgress, DownloadRequest,
     DownloadResult, PROGRESS_TRACKER,
@@ -3031,6 +3031,8 @@ impl QobuzDownloader {
 
                 resolved_lyrics_res = None;
 
+                let mut lyrics_attempt =
+                    crate::services::lyrics_negative_cache::DownloadLyricsAttempt::start();
                 match lyrics_service
                     .resolve_lyrics_and_sidecar(
                         &artist_name,
@@ -3046,7 +3048,16 @@ impl QobuzDownloader {
                     )
                     .await
                 {
-                    Ok((res, sidecar_opt)) => {
+                    Ok(delivery) => {
+                        lyrics_attempt.observe(&delivery);
+                        if let (Some(pool), Some(tid)) = (db_opt, lyrics_identity.track_id()) {
+                            lyrics_attempt.record(pool, tid).await;
+                        }
+                        let LyricsDelivery {
+                            resolution: res,
+                            sidecar: sidecar_opt,
+                            ..
+                        } = delivery;
                         if res.status == ResolutionStatus::Resolved {
                             let track_id = lyrics_identity.track_id();
                             let format = match res.sync_type {
@@ -3096,16 +3107,16 @@ impl QobuzDownloader {
                                     }
                                 } else {
                                     info!(
-                                    "[Qobuz] Plain lyrics acquired from {} (no sidecar created)",
-                                    res.provider
-                                );
+                                        "[Qobuz] Lyrics acquired from {} ({:?}, no .lrc file needed)",
+                                        res.provider, res.sync_type
+                                    );
                                 }
 
                                 has_lyrics_cached = true;
                                 resolved_lyrics_res = Some(res);
                             }
                         } else {
-                            debug!("[Qobuz] Lyrics not resolved (status: {:?})", res.status);
+                            info!("[Qobuz] Lyrics not resolved (status: {:?})", res.status);
                         }
                     }
                     Err(e) => {

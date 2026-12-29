@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEGATIVE_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-use crate::download::lyrics::ReleaseHints;
+use crate::download::lyrics::{LyricsDelivery, ReleaseHints};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use syncify_lyrics_domain::ResolutionStatus;
 use syncify_lyrics_engine::{
@@ -214,6 +214,59 @@ async fn record_outcome(
         return Ok(());
     }
     record_failures(db, track_id, failures, retry_frequency).await
+}
+
+/// La búsqueda de letra de una descarga. La pista puede no estar en la BD hasta
+/// que la descarga termina, así que lo que contestó cada Fuente se guarda aparte
+/// y se escribe cuando ya se sabe de quién es.
+#[derive(Debug)]
+pub struct DownloadLyricsAttempt {
+    generation: u64,
+    outcome: Option<(bool, Vec<LyricsSourceFailure>)>,
+}
+
+impl DownloadLyricsAttempt {
+    /// Se llama antes de preguntar: si los ajustes cambian mientras tanto, lo que
+    /// contesten las Fuentes ya no vale.
+    pub fn start() -> Self {
+        Self {
+            generation: NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire),
+            outcome: None,
+        }
+    }
+
+    pub fn observe(&mut self, delivery: &LyricsDelivery) {
+        self.outcome = Some((
+            delivery.resolution.status == ResolutionStatus::Resolved,
+            delivery.failures.clone(),
+        ));
+    }
+
+    /// Escribe el motivo por Fuente, o lo borra si hubo letra. La descarga sigue
+    /// aunque falle: solo se pierde el diagnóstico, y queda en el registro.
+    pub async fn record(self, db: &SqlitePool, track_id: i64) {
+        let Some((resolved, failures)) = self.outcome else {
+            return;
+        };
+        let result = async {
+            let marked = crate::commands::lyrics::lyrics_track_blocked(db, track_id).await?;
+            let config = crate::commands::lyrics::load_lyrics_engine_config(db).await;
+            record_outcome(
+                db,
+                track_id,
+                marked,
+                resolved,
+                &failures,
+                &config.retry_frequency,
+                self.generation,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(track_id, %error, "the reason a download got no lyrics was not saved");
+        }
+    }
 }
 
 async fn failing_sources(

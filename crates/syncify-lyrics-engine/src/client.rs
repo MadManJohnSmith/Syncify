@@ -553,6 +553,18 @@ impl LyricsClient {
         }
     }
 
+    /// Sin letra, una Fuente a la que no dio tiempo a contestar es un fallo
+    /// temporal: si no quedara escrito, nadie volvería a preguntarle.
+    fn record_unanswered(pending: &[LyricsSourceSetting], report: &mut LyricsCascadeReport) {
+        report
+            .failures
+            .extend(pending.iter().map(|source| LyricsSourceFailure {
+                provider_id: source.provider_id.clone(),
+                kind: LyricsFailureKind::SourceUnavailable,
+                detail: "no answer within the time budget".to_string(),
+            }));
+    }
+
     /// Si la mejor letra sigue con palabras tapadas después de cruzarla con las
     /// demás: entonces merece la pena preguntar a otra Fuente solo por ellas.
     fn needs_words(selection: &QualitySelection<LyricsResponse>) -> bool {
@@ -655,6 +667,9 @@ impl LyricsClient {
             };
             deadline = deadline.min(tokio::time::Instant::now() + settle);
         }
+        if selection.best_score().is_none() {
+            Self::record_unanswered(&waiting, &mut report);
+        }
         Self::close_report(report, selection)
     }
 
@@ -700,6 +715,9 @@ impl LyricsClient {
                     limits.budget.as_millis(),
                     target.title
                 );
+                if selection.best_score().is_none() {
+                    Self::record_unanswered(&plan[index..], &mut report);
+                }
                 break;
             }
             let timeout = limits.per_source.min(remaining);
