@@ -2,45 +2,16 @@
 //! migraciones sobre `:memory:` y, para el upgrade, el migrador truncado en
 //! 0123 con jobs, ítems y cuentas ya escritos antes de aplicar 0124.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("FK activas");
-    run_migrator(&pool, max_version).await;
-    pool
-}
-
-async fn run_migrator(pool: &Pool<Sqlite>, max_version: Option<i64>) {
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(pool).await.expect("migraciones reales");
-}
+use crate::db::{
+    run_test_migrations_through, test_memory_pool_through,
+    test_migrated_memory_pool_with_foreign_keys,
+};
 
 async fn seed_account(pool: &Pool<Sqlite>, label: &str) -> i64 {
     sqlx::query_scalar(
@@ -152,7 +123,7 @@ impl UndoGateway for FakeUndoGateway {
 
 #[tokio::test]
 async fn journal_lists_what_the_job_wrote_with_destination_and_account() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let account = seed_account(&pool, "dest").await;
     seed_job(&pool, "job", "completed", Some(account)).await;
     let item = seed_item(&pool, "job", "sp-1", "track").await;
@@ -195,7 +166,7 @@ async fn journal_lists_what_the_job_wrote_with_destination_and_account() {
 
 #[tokio::test]
 async fn recording_is_idempotent_and_keeps_the_first_observation() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let account = seed_account(&pool, "dest").await;
     seed_job(&pool, "job", "completed", Some(account)).await;
 
@@ -280,7 +251,7 @@ async fn recording_is_idempotent_and_keeps_the_first_observation() {
 
 #[tokio::test]
 async fn playlist_tracks_are_keyed_by_their_playlist() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let account = seed_account(&pool, "dest").await;
     seed_job(&pool, "job", "completed", Some(account)).await;
 
@@ -324,7 +295,7 @@ async fn playlist_tracks_are_keyed_by_their_playlist() {
 /// preexistente, con los dos presentes en el mismo job.
 #[tokio::test]
 async fn undo_removes_only_what_the_job_created_and_keeps_preexisting() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let account = seed_account(&pool, "dest").await;
     seed_job(&pool, "job", "completed", Some(account)).await;
     for (collection, id, preexistence) in [
@@ -435,7 +406,7 @@ async fn undo_removes_only_what_the_job_created_and_keeps_preexisting() {
 
 #[tokio::test]
 async fn undo_failures_are_recorded_per_item_and_retried() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let account = seed_account(&pool, "dest").await;
     seed_job(&pool, "job", "completed", Some(account)).await;
     for (collection, id) in [
@@ -506,7 +477,7 @@ async fn undo_failures_are_recorded_per_item_and_retried() {
 
 #[tokio::test]
 async fn undo_refuses_another_account_and_unfinished_jobs() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let account = seed_account(&pool, "dest").await;
     let other = seed_account(&pool, "other").await;
     seed_job(&pool, "job", "completed", Some(account)).await;
@@ -540,13 +511,13 @@ async fn undo_refuses_another_account_and_unfinished_jobs() {
 /// se aplica sobre una BD en 0123 con datos previos.
 #[tokio::test]
 async fn upgrade_from_0123_keeps_history_and_journals_new_writes() {
-    let pool = pool_through(Some(123)).await;
+    let pool = test_memory_pool_through(Some(123), true).await;
     let account = seed_account(&pool, "dest").await;
     seed_job(&pool, "legacy-job", "completed", Some(account)).await;
     let item = seed_item(&pool, "legacy-job", "sp-1", "track").await;
     seed_job(&pool, "orphan-job", "completed", None).await;
 
-    run_migrator(&pool, None).await;
+    run_test_migrations_through(&pool, None).await;
 
     let applied: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
         .fetch_one(&pool)

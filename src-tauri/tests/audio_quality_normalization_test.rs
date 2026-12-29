@@ -18,7 +18,6 @@
 //!    - `PRAGMA integrity_check` reports "ok".
 //!    - `PRAGMA foreign_key_check` reports 0 violations.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::quality::{classify_audio_tier, normalize_audio_quality};
 
 #[test]
@@ -110,38 +109,8 @@ fn test_normalize_audio_quality_rust_function() {
 
 #[tokio::test]
 async fn test_sqlite_migration_0072_normalization_and_triggers() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Connect to clean in-memory SQLite database");
-
-    // Enable foreign keys
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
     // 1. Apply migrations 0001..=0071 first to create pre-migration dirty catalog
-    let migrator = sqlx::migrate!("./migrations");
-    let migrations: Vec<_> = migrator.iter().collect();
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrations
-                .iter()
-                .filter(|m| m.version <= 71)
-                .map(|m| (*m).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Apply migrations 0001..=0071");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(71), true).await;
 
     // 2. Seed dirty tracks matching the diagnosed production state
     let artist_id: i64 = sqlx::query_scalar(
@@ -209,8 +178,7 @@ async fn test_sqlite_migration_0072_normalization_and_triggers() {
     );
 
     // 3. Apply migration 0072
-    let full_migrator = sqlx::migrate!("./migrations");
-    full_migrator.run(&pool).await.expect("Run migration 0072");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 4. Verify post-migration normalization
     let non_canonical_post: i64 = sqlx::query_scalar(

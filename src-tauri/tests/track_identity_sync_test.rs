@@ -28,10 +28,7 @@
 //! **Upgrade real** de 0114 a 0115 sobre migraciones de verdad, truncadas en
 //! 0114 sobre una BD limpia y sembradas antes de aplicar la nueva.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Acquire, Row};
-use std::borrow::Cow;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
@@ -40,17 +37,7 @@ use syncify_tauri_lib::services::track_identity::{
 };
 
 async fn setup() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-    pool
+    syncify_tauri_lib::db::test_memory_pool_through(None, true).await
 }
 
 async fn service_id(pool: &sqlx::SqlitePool, name: &str) -> i64 {
@@ -761,53 +748,14 @@ async fn zero_or_negative_duration_is_not_fingerprint_evidence() {
     }
 }
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const PREVIOUS_VERSION: i64 = 114;
 const NEW_VERSION: i64 = 115;
-
-/// El migrador real truncado en `max_version` ejecuta la misma ruta de
-/// producción que el arranque (incluida `_sqlx_migrations`). El `MIGRATOR`
-/// completo después revalida los checksums ya registrados y aplica 0115.
-fn migrator_through(max_version: i64) -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    }
-}
-
-/// Memoria con nombre único por pool: `sqlite::memory:` sin nombre comparte
-/// espacio entre pools del proceso y este test necesita un esquema PREVIO
-/// (0001-0114) limpio.
-fn unique_memory_uri() -> String {
-    format!(
-        "sqlite:file:#73upgrade_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    )
-}
 
 /// Upgrade real de 0114 a 0115: la cola aparece sin tocar pistas, fuentes ni
 /// ledger, y el número nuevo no se reutiliza.
 #[tokio::test]
 async fn upgrade_0115_crea_la_cola_sin_tocar_el_esquema_previo() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&unique_memory_uri())
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .unwrap();
-    migrator_through(PREVIOUS_VERSION)
-        .run(&pool)
-        .await
-        .expect("migraciones reales hasta 0114");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(PREVIOUS_VERSION), true).await;
 
     // Siembra del esquema vigente antes del upgrade: una pista, su fuente y
     // una ligadura del ledger de ediciones (0097).
@@ -853,7 +801,7 @@ async fn upgrade_0115_crea_la_cola_sin_tocar_el_esquema_previo() {
     .unwrap();
     assert_eq!(tables_before, 0, "el esquema previo no conoce la cola");
 
-    MIGRATOR.run(&pool).await.expect("0115 se aplica");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     let applied: (i64, i64) = sqlx::query_as(
         "SELECT MAX(version), COUNT(*) FROM _sqlx_migrations WHERE version IN (114, 115)",

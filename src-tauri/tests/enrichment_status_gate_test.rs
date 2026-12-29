@@ -12,8 +12,8 @@
 //!    are present; assigns 'partial' when acoustic fields are missing.
 //! 5. Updating a 'partial' track with missing acoustic fields upgrades it to 'enriched'.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
+use syncify_tauri_lib::db::{run_test_migrations_through, test_memory_pool_through};
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
@@ -29,31 +29,8 @@ async fn setup_clean_db() -> SqlitePool {
 
 #[tokio::test]
 async fn test_migration_0070_reclassifies_falsely_enriched_tracks() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to test DB");
-
     // 1. Run migrations up to 0069
-    let migrator = sqlx::migrate!("./migrations");
-    let initial_migrations: Vec<_> = migrator
-        .iter()
-        .filter(|m| m.version <= 69)
-        .cloned()
-        .collect();
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(initial_migrations),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Migrations 1..=69 must apply cleanly");
+    let pool = test_memory_pool_through(Some(69), false).await;
 
     // 2. Insert test tracks simulating legacy/falsely enriched data
     // Track 1: Truly enriched (bpm, musical_key, acoustid_fingerprint all present)
@@ -129,10 +106,7 @@ async fn test_migration_0070_reclassifies_falsely_enriched_tracks() {
     .unwrap();
 
     // 3. Apply migration 0070
-    migrator
-        .run(&pool)
-        .await
-        .expect("Migration 0070 must apply cleanly");
+    run_test_migrations_through(&pool, None).await;
 
     // 4. Verify verdicts
     let status_1: String = sqlx::query_scalar("SELECT enrichment_status FROM tracks WHERE id = 1")

@@ -21,8 +21,6 @@
 //!    - Runs cleanly with `--dry-run` and live execution.
 //!    - Creates VACUUM INTO backup snapshot prior to mutation.
 
-use sqlx::sqlite::SqlitePoolOptions;
-use std::borrow::Cow;
 use syncify_core_domain::metadata::{
     is_various_artists_variant, normalize_compilation_artist, normalize_compilation_artist_name,
     sanitize_artist_name, CANONICAL_VARIOUS_ARTISTS,
@@ -128,23 +126,7 @@ fn test_domain_various_artists_detection_and_normalization() {
 
 #[tokio::test]
 async fn test_sqlite_migration_0081_clean_application_and_triggers() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::query("PRAGMA foreign_keys = ON;")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
-    // Apply all canonical migrations
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&pool)
-        .await
-        .expect("All migrations through 0081 must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool_with_foreign_keys().await;
 
     // Verify is_compilation column exists on albums
     let album_id: i64 = sqlx::query_scalar(
@@ -252,37 +234,8 @@ async fn test_sqlite_migration_0081_clean_application_and_triggers() {
 
 #[tokio::test]
 async fn test_sqlite_migration_0081_unifies_variants_and_remaps_albums() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to memory DB");
-
-    sqlx::query("PRAGMA foreign_keys = ON;")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
     // 1. Run migrations 0001 through 0080
-    let migrator = sqlx::migrate!("./migrations");
-    let all_migrations: Vec<_> = migrator.iter().collect();
-
-    let pre_0081_migrator = sqlx::migrate::Migrator {
-        migrations: Cow::Owned(
-            all_migrations
-                .iter()
-                .filter(|m| m.version <= 80)
-                .map(|m| (*m).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    pre_0081_migrator
-        .run(&pool)
-        .await
-        .expect("Run migrations 0001..=0080");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(80), true).await;
 
     // Temporarily allow inserting test seed names that might have been guarded in 0079
     sqlx::query("DROP TRIGGER IF EXISTS trg_artists_reject_garbage_ins;")
@@ -427,10 +380,7 @@ async fn test_sqlite_migration_0081_unifies_variants_and_remaps_albums() {
 
     // 3. Apply migration 0081 using the full migrator
     // SQLx checks _sqlx_migrations and sees 0001..=0080 already applied, so it runs only 0081.
-    migrator
-        .run(&pool)
-        .await
-        .expect("Run migration 0081 via full migrator");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 4. Assertions:
     // Assert 0 albums remain under 'Various Interprets', 'Unknown', or 'Unknown Artist'

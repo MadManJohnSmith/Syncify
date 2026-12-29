@@ -957,6 +957,83 @@ pub async fn test_migrated_file_pool(path: &Path) -> DbPool {
         .expect("abrir pool SQLite de test desde plantilla")
 }
 
+/// Migrador embebido compartido para tests que necesitan inspeccionar metadatos
+/// de migraciones (p. ej. `description` o `version`) sin volver a expandir
+/// `sqlx::migrate!`.
+pub fn test_migrator() -> &'static Migrator {
+    &MIGRATOR
+}
+
+/// Construye un [`Migrator`] acotado hasta `max_version` (incluida), o con
+/// todas las migraciones si `max_version` es `None`, a partir del
+/// `static MIGRATOR` embebido.
+pub fn test_migrator_through(max_version: Option<i64>) -> Migrator {
+    Migrator {
+        migrations: std::borrow::Cow::Owned(
+            MIGRATOR
+                .iter()
+                .filter(|migration| max_version.is_none_or(|max| migration.version <= max))
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Aplica sobre `pool` (en memoria o en fichero) las migraciones reales hasta
+/// `max_version` (incluida), o todas si es `None`.
+pub async fn run_test_migrations_through(pool: &DbPool, max_version: Option<i64>) {
+    if max_version.is_none() {
+        MIGRATOR
+            .run(pool)
+            .await
+            .expect("ejecutar todas las migraciones reales en pool de tests");
+        return;
+    }
+    test_migrator_through(max_version)
+        .run(pool)
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "ejecutar migraciones reales hasta {:?} en pool de tests: {error}",
+                max_version
+            )
+        });
+}
+
+/// Pool `:memory:` con migraciones reales aplicadas hasta `max_version`
+/// (incluida).
+///
+/// Si `max_version` es `None`, delega en las plantillas cacheadas de esquema
+/// completo ([`test_migrated_memory_pool`] /
+/// [`test_migrated_memory_pool_with_foreign_keys`]). Si se indica un límite de
+/// versión, crea una conexión única en memoria y aplica las migraciones reales
+/// hasta esa versión.
+pub async fn test_memory_pool_through(max_version: Option<i64>, foreign_keys: bool) -> DbPool {
+    if max_version.is_none() {
+        return if foreign_keys {
+            test_migrated_memory_pool_with_foreign_keys().await
+        } else {
+            test_migrated_memory_pool().await
+        };
+    }
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect("sqlite::memory:")
+        .await
+        .expect("conectar SQLite en memoria para migración parcial de tests");
+    if foreign_keys {
+        sqlx::query("PRAGMA foreign_keys = ON;")
+            .execute(&pool)
+            .await
+            .expect("activar foreign_keys en el pool de tests");
+    }
+    run_test_migrations_through(&pool, max_version).await;
+    pool
+}
+
 #[cfg(test)]
 mod write_boundary_tests {}
 
@@ -3171,5 +3248,65 @@ mod pool_pragma_tests {
 
         drop(connections);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn partial_migration_helpers_slice_upgrade_and_preserve_foreign_keys() {
+        assert!(test_migrator().iter().count() > 10);
+
+        let sliced = test_migrator_through(Some(10));
+        assert!(sliced.iter().all(|m| m.version <= 10));
+        assert_eq!(sliced.iter().map(|m| m.version).max(), Some(10));
+
+        let partial = test_memory_pool_through(Some(10), true).await;
+        let fk_on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&partial)
+            .await
+            .expect("PRAGMA foreign_keys");
+        assert_eq!(fk_on, 1);
+        let max_applied: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&partial)
+            .await
+            .expect("max applied");
+        assert_eq!(max_applied, 10);
+
+        run_test_migrations_through(&partial, None).await;
+        let max_after_upgrade: i64 =
+            sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+                .fetch_one(&partial)
+                .await
+                .expect("max after upgrade");
+        let latest_version = test_migrator().iter().map(|m| m.version).max();
+        assert_eq!(Some(max_after_upgrade), latest_version);
+
+        // `test_memory_pool_through(None, false)` delega en `test_migrated_memory_pool()`,
+        // que usa el pool de SQLx por defecto (`PRAGMA foreign_keys = ON` en `SqliteConnectOptions`).
+        let full_default = test_memory_pool_through(None, false).await;
+        let max_full_default: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&full_default)
+            .await
+            .expect("max version on full default pool");
+        assert_eq!(Some(max_full_default), latest_version);
+        let fk_default: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&full_default)
+            .await
+            .expect("PRAGMA foreign_keys default");
+        let expected_fk_default: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&test_migrated_memory_pool().await)
+            .await
+            .expect("PRAGMA foreign_keys from test_migrated_memory_pool");
+        assert_eq!(fk_default, expected_fk_default);
+
+        let full_fk_on = test_memory_pool_through(None, true).await;
+        let max_full_fk_on: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&full_fk_on)
+            .await
+            .expect("max version on full fk_on pool");
+        assert_eq!(Some(max_full_fk_on), latest_version);
+        let fk_on_full: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&full_fk_on)
+            .await
+            .expect("PRAGMA foreign_keys on");
+        assert_eq!(fk_on_full, 1);
     }
 }

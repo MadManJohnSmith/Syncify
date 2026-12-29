@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::{
@@ -430,25 +429,7 @@ async fn a_merged_pair_that_diverges_below_threshold_is_separated() {
 async fn migration_0129_upgrades_a_populated_catalog_and_detects_existing_pairs() {
     // Una BD :memory: recién migrada no demuestra el upgrade: se siembra el
     // catálogo bajo 0128 y se aplica 0129 encima.
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    let migrator = sqlx::migrate!("./migrations");
-    let through_0128 = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrator
-                .iter()
-                .filter(|migration| migration.version <= 128)
-                .map(|migration| (*migration).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    through_0128.run(&pool).await.expect("migración hasta 0128");
+    let pool = crate::db::test_memory_pool_through(Some(128), false).await;
 
     let spotify = seed_account(&pool, "spotify", "Upgrade").await;
     let tracks = seed_tracks(&pool, 11).await;
@@ -456,10 +437,7 @@ async fn migration_0129_upgrades_a_populated_catalog_and_detects_existing_pairs(
     let second = seed_remote_playlist(&pool, spotify, "up-2", "Upgrade", &tracks[0..11]).await;
     let before = row_counts(&pool).await;
 
-    migrator
-        .run(&pool)
-        .await
-        .expect("0129 aplica sobre datos reales");
+    crate::db::run_test_migrations_through(&pool, None).await;
     assert!(
         review_statuses(&pool).await.is_empty(),
         "la migración no inventa pares"

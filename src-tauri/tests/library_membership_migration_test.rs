@@ -12,23 +12,10 @@
 //! enumerados existen tras el upgrade. La 0112 no edita migraciones
 //! aplicadas ni reutiliza números.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+use syncify_tauri_lib::db::{run_test_migrations_through, test_memory_pool_through, test_migrator};
 
 const NEW_VERSION: i64 = 112;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 /// Índices presentes en una tabla según sqlite_master.
 async fn index_names(pool: &Pool<Sqlite>, table: &str) -> Vec<String> {
@@ -115,14 +102,8 @@ async fn seed_pre_upgrade(pool: &Pool<Sqlite>) {
 
 #[tokio::test]
 async fn el_upgrade_a_0112_sobre_base_0111_rellena_pertenencia_y_materializado() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
     // 1. Base vigente: migraciones reales hasta 0111 (0112 aún no existe).
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
     seed_pre_upgrade(&pool).await;
 
     // El espejo de migración (0067) NO participa: ninguna fila suya se lee
@@ -133,7 +114,7 @@ async fn el_upgrade_a_0112_sobre_base_0111_rellena_pertenencia_y_materializado()
         .unwrap();
 
     // 2. El upgrade: el fichero REAL de la migración nueva.
-    let new_migration = MIGRATOR
+    let new_migration = test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0112 está en el árbol");
@@ -141,10 +122,7 @@ async fn el_upgrade_a_0112_sobre_base_0111_rellena_pertenencia_y_materializado()
         new_migration.description, "library memberships",
         "el número 0112 es nuevo y describe la pertenencia de biblioteca"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0112 aplica sobre la base 0111");
+    run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // 3. El backfill no pierde pertenencias ni cuentas.
     // T1: favorito A1 (2024) + favorito A2 (2020) + playlist A1 (2024).

@@ -5,39 +5,15 @@
 //! `lyrics_config` con elecciones del usuario y después aplica 0144 con el
 //! `MIGRATOR` completo.
 
-use std::borrow::Cow;
+use syncify_tauri_lib::db::{
+    run_test_migrations_through, test_memory_pool_through, test_migrated_memory_pool,
+};
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const NEW_VERSION: i64 = 144;
-
-fn migrator_through(max_version: i64) -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    }
-}
 
 #[tokio::test]
 async fn upgrade_keeps_the_user_choices_and_turns_the_tidal_toggle_on() {
-    let uri = format!(
-        "sqlite:file:ly762_upgrade_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    );
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&uri)
-        .await
-        .unwrap();
-    migrator_through(NEW_VERSION - 1).run(&pool).await.unwrap();
+    let pool = test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
 
     let before: Result<i64, _> =
         sqlx::query_scalar("SELECT tidal_native_enabled FROM lyrics_config WHERE id = 1")
@@ -53,7 +29,7 @@ async fn upgrade_keeps_the_user_choices_and_turns_the_tidal_toggle_on() {
     .await
     .unwrap();
 
-    MIGRATOR.run(&pool).await.unwrap();
+    run_test_migrations_through(&pool, None).await;
 
     let row: (String, i64, i64, String, i64) = sqlx::query_as(
         "SELECT storage_format, auto_fetch_on_import, retry_failed, retry_frequency, tidal_native_enabled \
@@ -74,20 +50,7 @@ async fn upgrade_keeps_the_user_choices_and_turns_the_tidal_toggle_on() {
 const LANGUAGE_VERSION: i64 = 150;
 
 async fn pool_before_language_migration() -> sqlx::SqlitePool {
-    let uri = format!(
-        "sqlite:file:ly792_language_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    );
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&uri)
-        .await
-        .unwrap();
-    migrator_through(LANGUAGE_VERSION - 1)
-        .run(&pool)
-        .await
-        .unwrap();
-    pool
+    test_memory_pool_through(Some(LANGUAGE_VERSION - 1), false).await
 }
 
 #[tokio::test]
@@ -115,7 +78,7 @@ async fn upgrade_turns_the_old_default_language_into_original_and_keeps_explicit
         .await
         .unwrap();
 
-        MIGRATOR.run(&pool).await.unwrap();
+        run_test_migrations_through(&pool, None).await;
 
         let row: (String, String) = sqlx::query_as(
             "SELECT preferred_language, storage_format FROM lyrics_config WHERE id = 1",
@@ -152,7 +115,7 @@ async fn upgrade_drops_only_the_negative_cache_evidence_that_stopped_being_true(
         .unwrap();
     }
 
-    MIGRATOR.run(&pool).await.unwrap();
+    run_test_migrations_through(&pool, None).await;
 
     let left: Vec<String> = sqlx::query_scalar(
         "SELECT provider_id FROM lyrics_resolution_failures ORDER BY provider_id",
@@ -173,7 +136,7 @@ async fn upgrade_drops_only_the_negative_cache_evidence_that_stopped_being_true(
 async fn migration_0153_swaps_only_the_factory_pair_and_updates_sync_levels() {
     // 1. Default factory order swaps cleanly.
     let pool = pool_before_language_migration().await;
-    MIGRATOR.run(&pool).await.unwrap();
+    run_test_migrations_through(&pool, None).await;
 
     let rows: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT provider_id, priority, sync_level FROM lyrics_provider_settings \
@@ -212,7 +175,7 @@ async fn migration_0153_swaps_only_the_factory_pair_and_updates_sync_levels() {
     .execute(&custom_pool)
     .await
     .unwrap();
-    MIGRATOR.run(&custom_pool).await.unwrap();
+    run_test_migrations_through(&custom_pool, None).await;
 
     let custom_rows: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT provider_id, priority, sync_level FROM lyrics_provider_settings \
@@ -234,16 +197,7 @@ async fn migration_0153_swaps_only_the_factory_pair_and_updates_sync_levels() {
 
 #[tokio::test]
 async fn a_fresh_install_and_a_settings_reset_both_start_on_original() {
-    let uri = format!(
-        "sqlite:file:ly792_fresh_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    );
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&uri)
-        .await
-        .unwrap();
-    MIGRATOR.run(&pool).await.unwrap();
+    let pool = test_migrated_memory_pool().await;
 
     let stored: String =
         sqlx::query_scalar("SELECT preferred_language FROM lyrics_config WHERE id = 1")

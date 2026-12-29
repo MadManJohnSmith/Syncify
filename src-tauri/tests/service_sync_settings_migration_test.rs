@@ -7,25 +7,12 @@
 //!    executes cleanly and updates `updated_at` timestamp.
 //! 4. Verifies persisted timestamp and toggles for service settings (e.g. spotify).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::perform_update_service_sync_settings;
 use syncify_tauri_lib::crypto;
 
 async fn setup_in_memory_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
-
-    pool
+    syncify_tauri_lib::db::test_migrated_memory_pool().await
 }
 
 #[tokio::test]
@@ -123,32 +110,8 @@ fn is_timestamp(value: &str) -> bool {
 
 #[tokio::test]
 async fn test_service_sync_settings_regression_without_0066() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
     // Run migrations up to 0065 only
-    let migrator = sqlx::migrate!("./migrations");
-    let mut v65_migrations = Vec::new();
-    for m in migrator.migrations.iter() {
-        if m.version <= 65 {
-            v65_migrations.push(m.clone());
-        }
-    }
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(v65_migrations),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Failed to apply migrations 1..=65");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(65), false).await;
 
     // Attempt the UPDATE that includes updated_at: must fail before 0066
     let query_result = sqlx::query(
@@ -175,10 +138,7 @@ async fn test_service_sync_settings_regression_without_0066() {
     );
 
     // Now run full migrations (applying 0066)
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Applying remaining migrations including 0066 must succeed");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // The exact same operation now succeeds
     let success_result =

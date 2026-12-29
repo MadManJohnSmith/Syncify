@@ -1703,7 +1703,6 @@ async fn read_summary(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
     use sqlx::{Pool, Sqlite};
 
     use crate::services::playlist_canonical::{
@@ -2361,25 +2360,7 @@ mod tests {
 
     #[tokio::test]
     async fn migrations_0117_0118_drop_fabricated_evidence_and_recover_after_reexpansion() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("pool :memory:");
-        let migrator = sqlx::migrate!("./migrations");
-        let through_0116 = sqlx::migrate::Migrator {
-            migrations: std::borrow::Cow::Owned(
-                migrator
-                    .iter()
-                    .filter(|migration| migration.version <= 116)
-                    .map(|migration| (*migration).clone())
-                    .collect(),
-            ),
-            ignore_missing: false,
-            locking: true,
-            no_tx: false,
-        };
-        through_0116.run(&pool).await.expect("migración hasta 0116");
+        let pool = crate::db::test_memory_pool_through(Some(116), false).await;
 
         let account = seed_account(&pool, "spotify", "Upgrade").await;
         let tracks = seed_tracks(&pool, 2).await;
@@ -2435,14 +2416,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let migration_0117 = migrator
-            .iter()
-            .find(|migration| migration.version == 117)
-            .expect("0117 embebida");
-        sqlx::raw_sql(&migration_0117.sql)
-            .execute(&pool)
-            .await
-            .expect("0117 aplica");
+        crate::db::run_test_migrations_through(&pool, Some(117)).await;
 
         let after = get_playlist_canonical_membership(&pool, first)
             .await
@@ -2458,14 +2432,7 @@ mod tests {
         .unwrap();
         assert_eq!(unknown_totals, 2);
 
-        let migration_0118 = migrator
-            .iter()
-            .find(|migration| migration.version == 118)
-            .expect("0118 embebida");
-        sqlx::raw_sql(&migration_0118.sql)
-            .execute(&pool)
-            .await
-            .expect("0118 aplica");
+        crate::db::run_test_migrations_through(&pool, Some(118)).await;
         assert!(get_playlist_canonical_membership(&pool, first)
             .await
             .unwrap()
@@ -2481,12 +2448,7 @@ mod tests {
         // El código de canonicalización corre siempre sobre el esquema completo:
         // la app aplica todas las migraciones pendientes antes de usarlo (las
         // posteriores, como 0129 de casi duplicados, son tablas que lee).
-        for migration in migrator.iter().filter(|migration| migration.version > 118) {
-            sqlx::raw_sql(&migration.sql)
-                .execute(&pool)
-                .await
-                .unwrap_or_else(|error| panic!("{} aplica tras 0118: {error}", migration.version));
-        }
+        crate::db::run_test_migrations_through(&pool, None).await;
 
         // Una re-expansión real vuelve a capturar la declaración del proveedor.
         sqlx::query("UPDATE playlist_sources SET synced_at = CURRENT_TIMESTAMP")

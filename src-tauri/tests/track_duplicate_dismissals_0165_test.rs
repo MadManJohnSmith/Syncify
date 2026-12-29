@@ -1,28 +1,11 @@
 //! DT-B (#516): «no es duplicado» sobre una BD que sube desde 0164.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
+use syncify_tauri_lib::db::run_test_migrations_through;
 use syncify_tauri_lib::services::track_duplicates::{
     dismiss_duplicates, list_clusters, list_dismissals, undo_dismissal, DismissalGroup,
 };
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-fn migrator_through(max_version: i64) -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    }
-}
 
 async fn track(pool: &SqlitePool, title: &str, isrc: Option<&str>, print: Option<&str>) -> i64 {
     sqlx::query_scalar(
@@ -79,7 +62,7 @@ async fn upgraded_database_dismisses_and_restores_strong_key_clusters() {
         ))
         .await
         .expect("pool");
-    migrator_through(164).run(&pool).await.expect("0164");
+    run_test_migrations_through(&pool, Some(164)).await;
 
     let pair = [
         track(&pool, "Pair", Some("USABC1234567"), None).await,
@@ -91,7 +74,7 @@ async fn upgraded_database_dismisses_and_restores_strong_key_clusters() {
         track(&pool, "Trio", None, Some("print")).await,
     ];
 
-    MIGRATOR.run(&pool).await.expect("0165 over existing data");
+    run_test_migrations_through(&pool, None).await;
     assert_eq!(clusters(&pool).await, vec![pair.to_vec(), trio.to_vec()]);
 
     let pair_group = group(&[pair[1], pair[0]], "isrc", "USABC1234567");

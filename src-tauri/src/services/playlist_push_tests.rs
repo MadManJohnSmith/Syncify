@@ -2,43 +2,17 @@
 //! sobre `:memory:` y, para el upgrade, el migrador truncado en 0122 con datos
 //! ya escritos antes de aplicar 0123.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
+use crate::db::{
+    run_test_migrations_through, test_memory_pool_through,
+    test_migrated_memory_pool_with_foreign_keys,
+};
 use crate::services::playlist_canonical::PlaylistConflictMode;
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("FK activas");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migraciones reales");
-    pool
-}
-
 async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
+    test_migrated_memory_pool_with_foreign_keys().await
 }
 
 async fn seed_account(pool: &Pool<Sqlite>, label: &str) -> i64 {
@@ -298,11 +272,11 @@ async fn deleting_playlist_cascades_state_and_queue() {
 /// los checksums): todo sigue visible y nada queda empujable por defecto.
 #[tokio::test]
 async fn upgrade_from_0122_defaults_existing_rows_to_off() {
-    let pool = pool_through(Some(122)).await;
+    let pool = test_memory_pool_through(Some(122), true).await;
     let account = seed_account(&pool, "a").await;
     let playlist = seed_playlist(&pool, account, "pl").await;
 
-    MIGRATOR.run(&pool).await.expect("upgrade a 0123");
+    run_test_migrations_through(&pool, None).await;
 
     let applied: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 123 AND success = 1",

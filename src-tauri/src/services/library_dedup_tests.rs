@@ -3,43 +3,13 @@
 //! sobre `:memory:` y, para el upgrade, el migrador truncado en 0150 con la
 //! biblioteca ya duplicada antes de aplicar 0151.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("foreign keys");
-    run_migrations(&pool, max_version).await;
-    pool
-}
-
-async fn run_migrations(pool: &Pool<Sqlite>, max_version: Option<i64>) {
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(pool).await.expect("migraciones reales");
-}
+use crate::db::{
+    run_test_migrations_through, test_memory_pool_through,
+    test_migrated_memory_pool_with_foreign_keys,
+};
 
 async fn artist(pool: &Pool<Sqlite>, name: &str) -> i64 {
     sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
@@ -165,7 +135,7 @@ fn artist_name_key_ignores_case_dots_and_spaces() {
 
 #[tokio::test]
 async fn el_mismo_upc_entre_servicios_se_propone_y_se_fusiona_sin_perder_nada() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let band = artist(&pool, "Fixture Band").await;
     let spotify = album(&pool, "Trench", band, Some(2)).await;
     let tidal = album(&pool, "Trench (Deluxe Edition)", band, Some(14)).await;
@@ -269,7 +239,7 @@ async fn el_mismo_upc_entre_servicios_se_propone_y_se_fusiona_sin_perder_nada() 
 
 #[tokio::test]
 async fn mismo_titulo_artista_y_numero_de_pistas_se_proponen_pero_las_ediciones_distintas_no() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let band = artist(&pool, "Fixture Band").await;
     let spotify = album(&pool, "Trench", band, Some(14)).await;
     let qobuz = album(&pool, "Trench [Explicit]", band, Some(14)).await;
@@ -322,7 +292,7 @@ async fn mismo_titulo_artista_y_numero_de_pistas_se_proponen_pero_las_ediciones_
 
 #[tokio::test]
 async fn un_id_de_proveedor_distinto_o_una_compilacion_impiden_la_fusion() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let band = artist(&pool, "Fixture Band").await;
     let a = album(&pool, "Greatest Hits", band, Some(12)).await;
     let b = album(&pool, "Greatest Hits", band, Some(12)).await;
@@ -350,7 +320,7 @@ async fn un_id_de_proveedor_distinto_o_una_compilacion_impiden_la_fusion() {
 
 #[tokio::test]
 async fn un_favorito_sin_pistas_se_pliega_en_su_copia_con_pistas() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let band = artist(&pool, "Fixture Band").await;
     let full = album(&pool, "Trench", band, Some(14)).await;
     let empty = album(&pool, "Trench", band, None).await;
@@ -374,7 +344,7 @@ async fn un_favorito_sin_pistas_se_pliega_en_su_copia_con_pistas() {
 
 #[tokio::test]
 async fn una_vista_previa_caducada_o_inventada_no_escribe() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let band = artist(&pool, "Fixture Band").await;
     let a = album(&pool, "Trench", band, Some(14)).await;
     let b = album(&pool, "Trench", band, Some(14)).await;
@@ -398,7 +368,7 @@ async fn una_vista_previa_caducada_o_inventada_no_escribe() {
 async fn artistas_variantes_con_evidencia_se_fusionan_y_los_creditos_quedan_una_vez() {
     // La biblioteca ya duplicada viene de antes de 0151: el disparador nuevo
     // habría impedido sembrar el crédito doble.
-    let pool = pool_through(Some(150)).await;
+    let pool = test_memory_pool_through(Some(150), true).await;
     let with_dot = artist(&pool, "Albert Hammond Jr.").await;
     let without = artist(&pool, "Albert Hammond Jr").await;
     sqlx::query("UPDATE artists SET musicbrainz_id = 'mbid-1', is_favorite = 0 WHERE id = ?")
@@ -419,7 +389,7 @@ async fn artistas_variantes_con_evidencia_se_fusionan_y_los_creditos_quedan_una_
         .await
         .unwrap();
     let only_variant = track(&pool, "Holiday", without, None, None).await;
-    run_migrations(&pool, None).await;
+    run_test_migrations_through(&pool, None).await;
 
     let preview = preview(&pool).await.unwrap();
     assert_eq!(preview.artists.len(), 1, "{:?}", preview.artists);
@@ -477,7 +447,7 @@ async fn artistas_variantes_con_evidencia_se_fusionan_y_los_creditos_quedan_una_
 
 #[tokio::test]
 async fn air_y_a_i_r_no_se_fusionan_sin_evidencia_ni_con_ids_contradictorios() {
-    let pool = pool_through(Some(150)).await;
+    let pool = test_memory_pool_through(Some(150), true).await;
     let air = artist(&pool, "Air").await;
     let a_i_r = artist(&pool, "A.I.R.").await;
     track(&pool, "La Femme d'Argent", air, None, None).await;
@@ -511,7 +481,7 @@ async fn air_y_a_i_r_no_se_fusionan_sin_evidencia_ni_con_ids_contradictorios() {
 
 #[tokio::test]
 async fn el_disparador_de_0151_no_inserta_la_variante_en_la_misma_pista_pero_si_a_air() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let with_dot = artist(&pool, "Albert Hammond Jr.").await;
     let without = artist(&pool, "Albert Hammond Jr").await;
     let t = track(&pool, "Call Me Back", with_dot, None, None).await;
@@ -567,7 +537,7 @@ async fn el_disparador_de_0151_no_inserta_la_variante_en_la_misma_pista_pero_si_
 
 #[tokio::test]
 async fn upgrade_a_0151_normaliza_isrc_y_marca_los_albumes_vacios_sin_borrar_favoritos() {
-    let pool = pool_through(Some(150)).await;
+    let pool = test_memory_pool_through(Some(150), true).await;
     let band = artist(&pool, "Fixture Band").await;
     let lower = track(&pool, "Lowercase", band, None, Some("ushm81513710")).await;
     let upper = track(&pool, "Upper", band, None, Some("USHM81513711")).await;
@@ -590,7 +560,7 @@ async fn upgrade_a_0151_normaliza_isrc_y_marca_los_albumes_vacios_sin_borrar_fav
         0
     );
 
-    run_migrations(&pool, None).await;
+    run_test_migrations_through(&pool, None).await;
 
     let isrc = |id: i64| {
         let pool = pool.clone();
@@ -665,7 +635,7 @@ async fn numbered(pool: &Pool<Sqlite>, title: &str, artist_id: i64, album_id: i6
 
 #[tokio::test]
 async fn dos_importaciones_parciales_se_proponen_y_dos_listas_que_se_contradicen_no() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let who = artist(&pool, "Muse").await;
     let first = album(&pool, "Drones", who, None).await;
     numbered(&pool, "Dead Inside", who, first, 1).await;
@@ -689,7 +659,7 @@ async fn dos_importaciones_parciales_se_proponen_y_dos_listas_que_se_contradicen
 
 #[tokio::test]
 async fn una_parcial_no_entra_en_un_album_de_otro_ano_ni_con_otro_titulo_literal() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let who = artist(&pool, "Muse").await;
     let first = album(&pool, "Drones", who, None).await;
     numbered(&pool, "Dead Inside", who, first, 1).await;
@@ -771,7 +741,7 @@ async fn la_fusion_de_albumes_conserva_la_decision_local_de_corazon() {
         ((true, false), Some((true, OLD)), Some((false, OLD)), true),
     ];
     for (index, (flags, source_choice, target_choice, expected)) in cases.into_iter().enumerate() {
-        let pool = pool_through(None).await;
+        let pool = test_migrated_memory_pool_with_foreign_keys().await;
         let who = artist(&pool, "Muse").await;
         let source = album(&pool, "Drones", who, None).await;
         let target = album(&pool, "Drones", who, None).await;
@@ -795,7 +765,7 @@ async fn la_fusion_de_albumes_conserva_la_decision_local_de_corazon() {
 
 #[tokio::test]
 async fn la_fusion_de_albumes_pasa_el_release_group() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let who = artist(&pool, "Muse").await;
     let source = album(&pool, "Drones", who, None).await;
     let target = album(&pool, "Drones", who, None).await;
@@ -822,7 +792,7 @@ async fn la_fusion_de_albumes_pasa_el_release_group() {
 /// queda, con la misma regla que en álbumes.
 #[tokio::test]
 async fn la_fusion_de_artistas_conserva_la_decision_local_de_corazon() {
-    let pool = pool_through(None).await;
+    let pool = test_migrated_memory_pool_with_foreign_keys().await;
     let source = artist(&pool, "Muse").await;
     let target = artist(&pool, "Muse (duplicate)").await;
     sqlx::query("UPDATE artists SET is_favorite = 1 WHERE id = ?")

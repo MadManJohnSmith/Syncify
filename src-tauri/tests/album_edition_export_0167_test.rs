@@ -2,14 +2,13 @@
 //! vista previa, aplicar y deshacer sobre ficheros de audio reales en un
 //! directorio temporal.
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use id3::TagLike;
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::full_album::{build_full_album_tracklist, AlbumCache};
+use syncify_tauri_lib::db::run_test_migrations_through;
 use syncify_tauri_lib::services::album_editions::{
     load_context, save_preference, save_track_version, EditionPreference,
 };
@@ -20,29 +19,14 @@ use syncify_tauri_lib::services::catalog_search::{CatalogAlbumTrack, CatalogSear
 
 mod synthetic_media;
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-fn migrator_through(max_version: i64) -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    }
-}
-
-async fn pool_at(dir: &Path, version: i64) -> SqlitePool {
+async fn pool_at(dir: &Path, version: Option<i64>) -> SqlitePool {
     let pool = SqlitePoolOptions::new()
         .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(
             &dir.join("library.db"),
         ))
         .await
         .expect("pool");
-    migrator_through(version).run(&pool).await.expect("migrate");
+    run_test_migrations_through(&pool, version).await;
     pool
 }
 
@@ -140,7 +124,7 @@ async fn download(db: &SqlitePool, track: i64, path: &Path) {
 
 async fn library() -> Library {
     let dir = tempfile::tempdir().expect("tempdir");
-    let db = pool_at(dir.path(), i64::MAX).await;
+    let db = pool_at(dir.path(), None).await;
     let root = dir.path().join("Music");
     std::fs::create_dir_all(&root).expect("root");
     let root = std::fs::canonicalize(root).expect("canonical root");
@@ -269,7 +253,7 @@ async fn paths(db: &SqlitePool) -> Vec<(i64, String)> {
 #[tokio::test]
 async fn upgrade_from_0166_keeps_the_library_and_logs_the_choices() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let db = pool_at(dir.path(), 166).await;
+    let db = pool_at(dir.path(), Some(166)).await;
     let artist: i64 = sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Band') RETURNING id")
         .fetch_one(&db)
         .await
@@ -279,7 +263,7 @@ async fn upgrade_from_0166_keeps_the_library_and_logs_the_choices() {
     download(&db, song, &dir.path().join("One.flac")).await;
     let before = paths(&db).await;
 
-    MIGRATOR.run(&db).await.expect("0167");
+    run_test_migrations_through(&db, None).await;
 
     assert_eq!(paths(&db).await, before);
     let context = load_context(&db, id).await.expect("context");

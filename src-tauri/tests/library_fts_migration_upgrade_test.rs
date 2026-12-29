@@ -9,23 +9,10 @@
 //! triggers cubren los cambios. La 0019 aplicada no se edita; el número 0107
 //! no se reutiliza (0106 lo ocupa sync_runs del PR #304).
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+use syncify_tauri_lib::db::{run_test_migrations_through, test_memory_pool_through, test_migrator};
 
 const NEW_VERSION: i64 = 107;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 /// Siembra el esquema vigente antes del upgrade: álbum, artistas y tres
 /// pistas con género e ISRC (con guiones, como llegan del proveedor).
@@ -72,19 +59,13 @@ async fn fts_ids(pool: &Pool<Sqlite>, fts_query: &str) -> Vec<i64> {
 
 #[tokio::test]
 async fn el_upgrade_a_0107_sobre_base_0105_reconstruye_el_indice() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
     // 1. Base vigente: migraciones reales hasta 0106 (0107 aún no existe).
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
     seed_tracks(&pool).await;
 
     // 2. El upgrade: el fichero real de la migración nueva, sin editar las
     //    aplicadas ni reutilizar números.
-    let new_migration = MIGRATOR
+    let new_migration = test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0107 está en el árbol");
@@ -92,10 +73,7 @@ async fn el_upgrade_a_0107_sobre_base_0105_reconstruye_el_indice() {
         new_migration.description, "library fts v2",
         "el número 0107 es nuevo y describe el índice de búsqueda v2"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0107 aplica sobre la base 0105/0106");
+    run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // 3. Nada previo se pierde: el rebuild deja una fila por track.
     let (tracks, fts): (i64, i64) =
@@ -216,27 +194,18 @@ async fn el_upgrade_a_0107_sobre_base_0105_reconstruye_el_indice() {
 
     // 9. Y el esquema completo con la migración nueva también migra desde
     //    cero (la puerta de integridad de sqlx sigue aplicando).
-    let fresh = SqlitePoolOptions::new()
+    let fresh = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("segunda BD en memoria");
-    MIGRATOR
-        .run(&fresh)
-        .await
-        .expect("migración completa desde cero con 0107 incluida");
+    run_test_migrations_through(&fresh, None).await;
 }
 
 /// #745: el upgrade 0142 quita el stemmer sin perder filas ni triggers.
 #[tokio::test]
 async fn el_upgrade_a_0142_reindexa_sin_stemmer() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
-    apply_migrations_through(&pool, 141).await;
+    let pool = test_memory_pool_through(Some(141), false).await;
     seed_tracks(&pool).await;
     sqlx::query("UPDATE tracks SET title = 'Nothing' WHERE id = 2")
         .execute(&pool)
@@ -247,14 +216,7 @@ async fn el_upgrade_a_0142_reindexa_sin_stemmer() {
         "el fallo que se corrige"
     );
 
-    let migration = MIGRATOR
-        .iter()
-        .find(|m| m.version == 142)
-        .expect("la migración 0142 está en el árbol");
-    sqlx::raw_sql(&migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0142 aplica sobre la base anterior");
+    run_test_migrations_through(&pool, Some(142)).await;
 
     assert_eq!(fts_ids(&pool, "\"nothin\"*").await, vec![2]);
     assert_eq!(fts_ids(&pool, "\"nothing\"*").await, vec![2]);

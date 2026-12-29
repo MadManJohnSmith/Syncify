@@ -2,46 +2,16 @@
 //! las migraciones sobre `:memory:` y, para el upgrade, el migrador truncado
 //! en 0130 con un catálogo ya escrito antes de aplicar 0131.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("foreign keys");
-    run_migrations(&pool, max_version).await;
-    pool
-}
-
-async fn run_migrations(pool: &Pool<Sqlite>, max_version: Option<i64>) {
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(pool).await.expect("migraciones reales");
-}
+use crate::db::{
+    run_test_migrations_through, test_memory_pool_through,
+    test_migrated_memory_pool_with_foreign_keys,
+};
 
 async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
+    test_migrated_memory_pool_with_foreign_keys().await
 }
 
 async fn service_id(pool: &Pool<Sqlite>, name: &str) -> i64 {
@@ -715,7 +685,7 @@ async fn el_esquema_rechaza_registros_incoherentes() {
 
 #[tokio::test]
 async fn upgrade_desde_0130_con_datos_deja_el_catalogo_intacto() {
-    let pool = pool_through(Some(130)).await;
+    let pool = test_memory_pool_through(Some(130), true).await;
     let account = seed_account(&pool, "deezer", "fan").await;
     let a = seed_track(&pool, "Song", "Artist", Some("USABC1234567"), Some("fp")).await;
     let b = seed_track(&pool, "Song", "Artist", None, Some("fp")).await;
@@ -724,7 +694,7 @@ async fn upgrade_desde_0130_con_datos_deja_el_catalogo_intacto() {
     add_download(&pool, b, "/fixtures/b.flac").await;
     let before = library_snapshot(&pool).await;
 
-    run_migrations(&pool, None).await;
+    run_test_migrations_through(&pool, None).await;
 
     assert_eq!(library_snapshot(&pool).await, before);
     let merges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM track_merges")
@@ -1208,7 +1178,7 @@ async fn un_fallo_o_una_propuesta_caducada_no_dejan_la_bd_a_medias() {
 
 #[tokio::test]
 async fn upgrade_a_0148_conserva_las_fusiones_registradas() {
-    let pool = pool_through(Some(147)).await;
+    let pool = test_memory_pool_through(Some(147), true).await;
     let (source, target) = seed_mixed(&pool).await;
     // La fusión tal como la escribió la versión anterior: el código de hoy no
     // corre nunca contra un esquema sin 0148.
@@ -1259,7 +1229,7 @@ async fn upgrade_a_0148_conserva_las_fusiones_registradas() {
     .unwrap();
     let merge = list_merges(&pool).await.unwrap().remove(0);
 
-    run_migrations(&pool, None).await;
+    run_test_migrations_through(&pool, None).await;
 
     assert_eq!(list_merges(&pool).await.unwrap(), vec![merge.clone()]);
     let violations = sqlx::query("PRAGMA foreign_key_check")
