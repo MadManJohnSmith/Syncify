@@ -87,7 +87,7 @@ export default [
     rules: { 'vue/no-dupe-v-else-if': 'warn' },
   },
   {
-    // Componentes de prueba y prototipos: nombres de una palabra y varios
+    // Componentes de prueba: nombres de una palabra y varios
     // componentes por fichero son normales en un spec.
     files: ['src/__tests__/**/*.{ts,vue}'],
     rules: {
@@ -100,10 +100,6 @@ export default [
     // sin `withDefaults`; la regla es herencia de Vue 2 y no detecta fallos.
     files: ['src/**/*.vue'],
     rules: { 'vue/require-default-prop': 'off' },
-  },
-  {
-    files: ['src/views/__prototype__/**/*.vue'],
-    rules: { 'vue/multi-word-component-names': 'off' },
   },
   {
     files: ['src/__tests__/**/*.{ts,vue}'],
