@@ -1741,6 +1741,7 @@ fn main() {
             commands::run_migration_audit,
             // Metadata Tab
             commands::update_track_metadata,
+            commands::batch_update_track_metadata,
             commands::get_metadata_stats,
             // 80c (#437): revisión y resolución de contradicciones de metadatos.
             commands::delete_decision_history,

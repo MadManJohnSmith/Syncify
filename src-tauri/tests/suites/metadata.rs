@@ -12,6 +12,8 @@ mod artists_canonical_unification_test;
 mod artists_tags_roundtrip_test;
 #[path = "../audio_inspector_truncated_input_test.rs"]
 mod audio_inspector_truncated_input_test;
+#[path = "../batch_update_track_metadata_test.rs"]
+mod batch_update_track_metadata_test;
 #[path = "../compilation_artist_unification_test.rs"]
 mod compilation_artist_unification_test;
 #[path = "../compilation_flag_test.rs"]
