@@ -23,14 +23,9 @@ from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass, asdict
 
-# .env is loaded only in development runs (SYNCIFY_ENV=development);
-# release builds rely on the OS environment / keyring for credentials.
-if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(Path(__file__).parent.parent / ".env")
-    except ImportError:
-        pass
+from services.bridge_protocol import BridgeFailure, _force_utf8_stdio, load_dev_env, run
+
+load_dev_env(Path(__file__).parent.parent)
 
 try:
     from mutagen import File as MutagenFile
@@ -43,9 +38,6 @@ AUDIO_EXTENSIONS = {'.mp3', '.flac', '.m4a', '.wav', '.ogg', '.aac', '.wma', '.o
 DEFAULT_SCAN_WORKERS = min(8, max(2, os.cpu_count() or 4))
 MAX_SCAN_WORKERS = 32
 PROGRESS_DISCOVERY_INTERVAL = 500
-
-
-from services.bridge_protocol import BridgeFailure, _force_utf8_stdio, run  # noqa: E402
 
 
 @dataclass

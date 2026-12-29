@@ -10,18 +10,33 @@ cambia el contrato con Rust. Estos tests fijan los cuatro desenlaces:
 * excepción inesperada-> traceback a stderr, sin envelope, exit 1
 """
 
+import builtins
 import io
 import json
+import os
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from services.bridge_protocol import BridgeFailure, FailureEnvelope, run, run_cli  # noqa: E402
+from services import bridge_protocol  # noqa: E402
+from services.bridge_protocol import (  # noqa: E402
+    BridgeFailure,
+    FailureEnvelope,
+    inject_venv_site_packages,
+    load_dev_env,
+    run,
+    run_cli,
+    write_ndjson_line,
+)
 
 
 def _capture(fn, *args, **kwargs):
@@ -108,6 +123,135 @@ class CliModeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIsNone(envelope)
         self.assertIn("RuntimeError: boom", stderr)
+
+
+class _TrackingStream(io.StringIO):
+    """StringIO subclass that records how many times flush() is called."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.flush_count = 0
+
+    def flush(self) -> None:
+        self.flush_count += 1
+        super().flush()
+
+
+class BootstrapAndNdjsonHelpersTests(unittest.TestCase):
+    def test_public_exports_include_bootstrap_and_ndjson_helpers(self):
+        for symbol in ("load_dev_env", "inject_venv_site_packages", "write_ndjson_line"):
+            self.assertIn(symbol, bridge_protocol.__all__)
+
+    def test_load_dev_env_skips_in_release_mode(self):
+        loaded_paths: list[Path] = []
+        fake_dotenv = types.ModuleType("dotenv")
+        fake_dotenv.load_dotenv = lambda path: loaded_paths.append(Path(path)) or True  # type: ignore[attr-defined]
+
+        for env_val in (None, "", "production", "release"):
+            with self.subTest(syncify_env=env_val):
+                env = dict(os.environ)
+                if env_val is None:
+                    env.pop("SYNCIFY_ENV", None)
+                else:
+                    env["SYNCIFY_ENV"] = env_val
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.dict(sys.modules, {"dotenv": fake_dotenv}),
+                ):
+                    self.assertFalse(load_dev_env(Path("/tmp/nonexistent-syncify")))
+        self.assertEqual(loaded_paths, [])
+
+    def test_load_dev_env_loads_in_dev_and_development_modes(self):
+        for env_val in ("dev", "development", " Development "):
+            with self.subTest(syncify_env=env_val):
+                loaded_paths: list[Path] = []
+                fake_dotenv = types.ModuleType("dotenv")
+                fake_dotenv.load_dotenv = lambda path: loaded_paths.append(Path(path)) or True  # type: ignore[attr-defined]
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    with (
+                        patch.dict(os.environ, {"SYNCIFY_ENV": env_val}),
+                        patch.dict(sys.modules, {"dotenv": fake_dotenv}),
+                    ):
+                        self.assertTrue(load_dev_env(root))
+                    self.assertEqual(loaded_paths, [root / ".env"])
+
+    def test_load_dev_env_ignores_missing_dotenv(self):
+        real_import = builtins.__import__
+
+        def _failing_import(name, *args, **kwargs):
+            if name == "dotenv":
+                raise ImportError("No module named 'dotenv'")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            patch.dict(os.environ, {"SYNCIFY_ENV": "development"}),
+            patch.dict(sys.modules, {"dotenv": None}),
+            patch.object(builtins, "__import__", side_effect=_failing_import),
+        ):
+            self.assertFalse(load_dev_env(Path("/tmp/nonexistent-syncify")))
+
+    def test_inject_venv_site_packages_prepends_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site_dir = root / ".venv" / "lib" / "python3.11" / "site-packages"
+            site_dir.mkdir(parents=True)
+            original_sys_path = list(sys.path)
+            try:
+                first = inject_venv_site_packages(root)
+                self.assertEqual(first, [site_dir])
+                self.assertEqual(sys.path[0], str(site_dir))
+
+                second = inject_venv_site_packages(root)
+                self.assertEqual(second, [])
+                self.assertEqual(sys.path.count(str(site_dir)), 1)
+            finally:
+                sys.path[:] = original_sys_path
+
+    def test_write_ndjson_line_emits_utf8_and_flushes(self):
+        stream = _TrackingStream()
+        payload = {"title": "Canción 日本語", "path": Path("/tmp/track.flac")}
+        write_ndjson_line(stream, payload)
+
+        raw = stream.getvalue()
+        self.assertTrue(raw.endswith("\n"))
+        self.assertIn("Canción 日本語", raw)
+        self.assertEqual(
+            json.loads(raw),
+            {"title": "Canción 日本語", "path": str(Path("/tmp/track.flac"))},
+        )
+        self.assertEqual(stream.flush_count, 1)
+
+    def test_import_has_no_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text("SYNCIFY_IMPORT_SIDE_EFFECT_MARKER=leaked\n", encoding="utf-8")
+            site_dir = root / ".venv" / "lib" / "python3.11" / "site-packages"
+            site_dir.mkdir(parents=True)
+
+            code = (
+                "import json, os, sys; "
+                f"sys.path.insert(0, {str(SCRIPTS_DIR)!r}); "
+                "before = list(sys.path); "
+                "import services.bridge_protocol; "
+                "print(json.dumps({'path_changed': sys.path != before, "
+                "'marker': os.getenv('SYNCIFY_IMPORT_SIDE_EFFECT_MARKER')}))"
+            )
+            env = dict(os.environ)
+            env["SYNCIFY_ENV"] = "development"
+            env.pop("SYNCIFY_IMPORT_SIDE_EFFECT_MARKER", None)
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            result = json.loads(proc.stdout)
+            self.assertFalse(result["path_changed"])
+            self.assertIsNone(result["marker"])
 
 
 if __name__ == "__main__":

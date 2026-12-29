@@ -18,17 +18,9 @@ import subprocess
 import shutil
 from pathlib import Path
 
-# .env is loaded only in development runs (SYNCIFY_ENV=development);
-# release builds rely on the OS environment / keyring for credentials.
-if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(Path(__file__).parent.parent / ".env")
-    except ImportError:
-        pass
+from services.bridge_protocol import BridgeFailure, load_dev_env, run
 
-
-from services.bridge_protocol import BridgeFailure, run  # noqa: E402
+load_dev_env(Path(__file__).parent.parent)
 
 
 def find_ffmpeg():

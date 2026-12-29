@@ -25,12 +25,65 @@ que ``BridgeFailure`` sí se convierte en el envelope de fallo.
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import sys
 import traceback
-from typing import Any
+from typing import Any, TextIO
 from collections.abc import Callable
 
-__all__ = ["BridgeFailure", "FailureEnvelope", "run", "run_cli"]
+__all__ = [
+    "BridgeFailure",
+    "FailureEnvelope",
+    "inject_venv_site_packages",
+    "load_dev_env",
+    "run",
+    "run_cli",
+    "write_ndjson_line",
+]
+
+
+def _default_repo_root() -> Path:
+    """Devuelve la raíz del repositorio relativa a ``scripts/services/``."""
+    return Path(__file__).resolve().parents[2]
+
+
+def inject_venv_site_packages(repo_root: Path | None = None) -> list[Path]:
+    """Anteponer ``.venv/lib/python*/site-packages`` existentes a ``sys.path``.
+
+    Es idempotente: omite rutas ya presentes en ``sys.path`` y devuelve solo
+    las rutas añadidas en esta llamada. No se ejecuta al importar el módulo.
+    """
+    root = repo_root if repo_root is not None else _default_repo_root()
+    added: list[Path] = []
+    for site in sorted(root.glob(".venv/lib/python*/site-packages")):
+        if site.is_dir() and str(site) not in sys.path:
+            sys.path.insert(0, str(site))
+            added.append(site)
+    return added
+
+
+def load_dev_env(repo_root: Path | None = None) -> bool:
+    """Carga ``.env`` solo en ejecuciones de desarrollo (``SYNCIFY_ENV=dev|development``).
+
+    Las builds de release dependen del entorno del SO / keyring para las
+    credenciales. La importación de ``python-dotenv`` es perezosa e ignora
+    ``ImportError`` para no fallar en entornos mínimos.
+    """
+    if os.getenv("SYNCIFY_ENV", "").strip().lower() not in ("development", "dev"):
+        return False
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return False
+    root = repo_root if repo_root is not None else _default_repo_root()
+    return bool(load_dotenv(root / ".env"))
+
+
+def write_ndjson_line(output_stream: TextIO, payload: dict[str, Any]) -> None:
+    """Escribe una línea NDJSON UTF-8 con flush inmediato en ``output_stream``."""
+    output_stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+    output_stream.flush()
 
 
 class BridgeFailure(Exception):
@@ -75,8 +128,7 @@ def _write_envelope(payload: dict) -> None:
     except (AttributeError, ValueError):
         # StringIO o stdout ya cerrado: el payload se escribe igual.
         pass
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
-    sys.stdout.flush()
+    write_ndjson_line(sys.stdout, payload)
 
 
 def _invoke(
