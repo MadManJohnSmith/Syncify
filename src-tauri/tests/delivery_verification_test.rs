@@ -756,6 +756,57 @@ async fn rejected_quality_decision_never_completes() {
     assert!(ledger_row(&pool, track_id).await.is_none(), "sin ledger");
 }
 
+/// Un AAC por debajo del piso de Tidal no pasa el gate aunque los tags y la
+/// duración cuadren.
+#[tokio::test]
+async fn an_aac_below_the_provider_floor_is_rejected_by_the_gate() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "aac-floor.db").await;
+    let (queue_id, _) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
+    let worker = DownloadWorker::new(pool, DownloadWorkerState::new(1));
+    let file = dir.path().join("delivered.flac");
+    write_verified_flac(&file, 200 * 44_100);
+    let gate = |bitrate: &'static str| {
+        let mut res = delivered_result(&file);
+        res.quality_decision = Some(
+            syncify_core_domain::quality::QualityPolicy::evaluate_stream_resolution(
+                "lossless",
+                bitrate,
+                "AAC",
+                16,
+                44_100.0,
+                "tidal",
+                "tidal",
+                false,
+                true,
+                provider_lossy_floor_kbps("tidal", false),
+            ),
+        );
+        let worker = &worker;
+        async move {
+            worker
+                .verify_delivery_before_complete(
+                    queue_id,
+                    &res,
+                    expected_delivery(200_000),
+                    true,
+                    false,
+                    0.0,
+                )
+                .await
+        }
+    };
+
+    let reason = gate("AAC 112kbps")
+        .await
+        .expect_err("112 kbps no llega al piso");
+    assert!(
+        reason.contains("below the minimum allowed floor of 320 kbps"),
+        "{reason}"
+    );
+    gate("AAC 320kbps").await.expect("el piso justo sí pasa");
+}
+
 /// AC «SoundCloud 128 se acepta y se declara; nunca se etiqueta lossless»:
 /// el piso por proveedor consume la matriz, y un MP3 128 es lossy.
 #[tokio::test]

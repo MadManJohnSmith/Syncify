@@ -633,13 +633,12 @@ enum AttemptOutcome {
 
 /// #939: ¿un veredicto del gate de entrega justifica probar otro candidato?
 /// Sí para lo que dice que ESE fichero no es la pista pedida (duración, ISRC,
-/// tags): otra edición u otro servicio pueden traer la correcta. No para la
-/// revisión por identidad (ED-04: va a revisión sin reintentos), ni para el
-/// rechazo de calidad estricta (tiene su propia evidencia de cuenta), ni para
-/// una verificación que no llegó a correr.
+/// tags) o que no se puede confirmar (revisión por identidad): otra edición u
+/// otro servicio pueden traer la correcta, y si ninguno la trae la entrega
+/// dudosa va a Reviews. No para el rechazo de calidad estricta (tiene su propia
+/// evidencia de cuenta), ni para una verificación que no llegó a correr.
 fn gate_rejection_tries_next_candidate(reason: &str) -> bool {
-    !reason.contains("IdentityConflict")
-        && !reason.contains("RejectedQuality")
+    !reason.contains("RejectedQuality")
         && !reason.contains("delivery verification task was cancelled")
 }
 
@@ -1461,7 +1460,7 @@ impl DownloadWorker {
         expected: crate::download::verification::ExpectedDelivery,
         require_cover: bool,
         strict_quality: bool,
-        extra_tolerance_secs: f64,
+        trimmed_silence_secs: f64,
     ) -> Result<crate::download::verification::VerifiedDelivery, String> {
         let file_path = std::path::PathBuf::from(&res.file_path);
         // #627: el gate contrasta la grabación con lo que el adaptador recibió
@@ -1484,7 +1483,7 @@ impl DownloadWorker {
                     &expected,
                     Some(&delivered_item),
                     require_cover,
-                    extra_tolerance_secs,
+                    trimmed_silence_secs,
                     known_physical,
                 )
             })
@@ -1634,6 +1633,55 @@ impl DownloadWorker {
         }
     }
 
+    /// Un candidato posterior puede acabar la fila sin pasar por el gate (el
+    /// proveedor falla, la cuenta no autentica). La entrega dudosa que quedó en
+    /// cuarentena se ofrece igual en Reviews: la fila conserva su error, y si un
+    /// reintento la completa la revisión deja de mostrarse.
+    async fn keep_held_delivery_reviewable(
+        &self,
+        queue_id: i64,
+        track_id: i64,
+        title: &str,
+        artist: &str,
+        held: &crate::download::delivery_review::HeldReview,
+    ) {
+        let row: Result<Option<(String, Option<String>)>, sqlx::Error> =
+            sqlx::query_as("SELECT status, error_message FROM download_queue WHERE id = ?")
+                .bind(queue_id)
+                .fetch_optional(&self.db)
+                .await;
+        let failed_outside_reviews = match row {
+            Ok(Some((status, error))) => {
+                status == "failed"
+                    && !error.is_some_and(|error| {
+                        error.contains(crate::download::delivery_review::SENT_TO_REVIEWS)
+                    })
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(queue_id, %error, "[939] Cannot read the row of a held delivery");
+                false
+            }
+        };
+        if !failed_outside_reviews {
+            return;
+        }
+        match crate::download::delivery_review::open_review(
+            &self.db, queue_id, track_id, title, artist, held,
+        )
+        .await
+        {
+            Ok(review_id) => tracing::warn!(
+                queue_id,
+                review_id,
+                "[939] The next candidate failed; the held delivery waits in Reviews"
+            ),
+            Err(error) => {
+                tracing::error!(queue_id, %error, "[939] Cannot open the download review");
+            }
+        }
+    }
+
     /// #939: la fila probó todos los candidatos que pudo y no queda ninguno
     /// sin rechazar: falla con el último veredicto del gate y su ruta, no con
     /// «sin fuente» (que contaría la pista como no disponible).
@@ -1692,7 +1740,7 @@ impl DownloadWorker {
         expected: crate::download::verification::ExpectedDelivery,
         require_cover: bool,
         strict_quality: bool,
-        extra_tolerance_secs: f64,
+        trimmed_silence_secs: f64,
     ) -> Result<
         (
             crate::download::verification::VerifiedDelivery,
@@ -1706,7 +1754,7 @@ impl DownloadWorker {
             expected,
             require_cover,
             strict_quality,
-            extra_tolerance_secs,
+            trimmed_silence_secs,
         )
         .await
         .map_err(|failure| failure.reason)
@@ -1721,7 +1769,7 @@ impl DownloadWorker {
         expected: crate::download::verification::ExpectedDelivery,
         require_cover: bool,
         strict_quality: bool,
-        extra_tolerance_secs: f64,
+        trimmed_silence_secs: f64,
     ) -> Result<
         (
             crate::download::verification::VerifiedDelivery,
@@ -1736,7 +1784,7 @@ impl DownloadWorker {
                 expected,
                 require_cover,
                 strict_quality,
-                extra_tolerance_secs,
+                trimmed_silence_secs,
             )
             .await
         {
@@ -3251,7 +3299,13 @@ impl DownloadWorker {
                 Box::pin(self.process_download_attempt(queue_id, track_id, title, artist, &retry))
                     .await;
             match outcome {
-                AttemptOutcome::Finished => return,
+                AttemptOutcome::Finished => {
+                    if let Some(held) = retry.held_review.as_deref() {
+                        self.keep_held_delivery_reviewable(queue_id, track_id, title, artist, held)
+                            .await;
+                    }
+                    return;
+                }
                 AttemptOutcome::NextCandidate { items, rejection } => {
                     let mut excluded = Vec::with_capacity(items.len());
                     for (service, item) in items {
@@ -4124,6 +4178,16 @@ impl DownloadWorker {
                         &mut download_result,
                     )
                     .await;
+                // La duración que mandó el proveedor, antes de que el recorte o
+                // las etiquetas de ReplayGain invaliden la instantánea.
+                let delivered_duration_secs = download_result
+                    .physical_audio
+                    .as_ref()
+                    .and_then(|physical| physical.duration_secs)
+                    .or_else(|| {
+                        let before_ms = trim_report.as_ref()?.duration_ms_before?;
+                        Some(before_ms as f64 / 1000.0)
+                    });
                 if trim_report.as_ref().is_some_and(|report| report.trimmed) {
                     // El trim cambia bytes y duración: la instantánea previa
                     // ya no describe el fichero final. El gate hará una única
@@ -4131,9 +4195,9 @@ impl DownloadWorker {
                     download_result.physical_audio = None;
                 }
                 // D05: el silencio recortado es una diferencia legítima frente
-                // a la duración del catálogo; el gate lo absorbe en su
-                // tolerancia en vez de fallar un fichero correcto.
-                let trim_tolerance_secs = trim_report
+                // a la duración del catálogo; el gate lo descuenta en vez de
+                // fallar un fichero correcto.
+                let trimmed_silence_secs = trim_report
                     .as_ref()
                     .filter(|report| report.trimmed)
                     .and_then(|report| {
@@ -4241,10 +4305,7 @@ impl DownloadWorker {
                             track_number: Some(i64::from(download_result.track_number)),
                             isrc: download_result.item_isrc.clone(),
                             artist: Some(download_result.artist.clone()),
-                            duration_secs: download_result
-                                .physical_audio
-                                .as_ref()
-                                .and_then(|physical| physical.duration_secs),
+                            duration_secs: delivered_duration_secs,
                         },
                     )
                 } else {
@@ -4257,7 +4318,7 @@ impl DownloadWorker {
                         expected_delivery,
                         require_cover,
                         strict_quality,
-                        trim_tolerance_secs,
+                        trimmed_silence_secs,
                     )
                     .await;
                 let delivery_outcome = match delivery_gate {
@@ -6319,8 +6380,8 @@ mod delivery_next_candidate_tests {
         }
     }
 
-    /// #939: los veredictos que dicen que ESE fichero no es la pista prueban
-    /// otro candidato; la revisión por identidad y la calidad estricta no.
+    /// #939: los veredictos que dicen que ESE fichero no es la pista, o que no se
+    /// puede confirmar, prueban otro candidato; la calidad estricta no.
     #[test]
     fn only_wrong_file_verdicts_try_the_next_candidate() {
         assert!(gate_rejection_tries_next_candidate(
@@ -6329,7 +6390,7 @@ mod delivery_next_candidate_tests {
         assert!(gate_rejection_tries_next_candidate(
             "isrc mismatch: delivered item 'USA560790989' vs catalog 'ES64E2403644'"
         ));
-        assert!(!gate_rejection_tries_next_candidate(
+        assert!(gate_rejection_tries_next_candidate(
             "IdentityConflict: delivery needs manual review: title differs"
         ));
         assert!(!gate_rejection_tries_next_candidate(

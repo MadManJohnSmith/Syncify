@@ -26,7 +26,7 @@ use syncify_tauri_lib::services::musicbrainz::{
 };
 use syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
-use synthetic_media::{build_flac, build_jpeg, SAMPLE_RATE};
+use synthetic_media::{build_flac, build_flac_with_silent_tail, build_jpeg, SAMPLE_RATE};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -126,7 +126,21 @@ fn query_params(target: &str) -> HashMap<String, String> {
 static BAD_ON_CATALOG_ALBUM: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// El ítem malo es la grabación pedida (mismo ISRC) dentro de una recopilación:
+/// el gate no la acepta ni la rechaza, pide revisión.
+static BAD_IS_A_COMPILATION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// El ítem bueno sale en la búsqueda, pero Qobuz no deja bajarlo.
+static GOOD_CANNOT_BE_STREAMED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Duración que Qobuz declara para sus dos ítems.
+static DECLARED_SECS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DURATION_SECS);
+
 fn track_json(base: &str, id: i64) -> serde_json::Value {
+    let bad_is_a_compilation = BAD_IS_A_COMPILATION.load(std::sync::atomic::Ordering::SeqCst);
     let bad_album = if BAD_ON_CATALOG_ALBUM.load(std::sync::atomic::Ordering::SeqCst) {
         ALBUM
     } else {
@@ -134,13 +148,20 @@ fn track_json(base: &str, id: i64) -> serde_json::Value {
     };
     let (isrc, album, album_id) = if id == GOOD_ID {
         (ISRC, ALBUM, "9001")
+    } else if bad_is_a_compilation {
+        (ISRC, BAD_ALBUM, "9002")
     } else {
         (BAD_ISRC, bad_album, "9002")
+    };
+    let release_type = if bad_is_a_compilation && id != GOOD_ID {
+        "compilation"
+    } else {
+        "album"
     };
     serde_json::json!({
         "id": id,
         "title": TITLE,
-        "duration": DURATION_SECS,
+        "duration": DECLARED_SECS.load(std::sync::atomic::Ordering::SeqCst),
         "isrc": isrc,
         "track_number": 1,
         "media_number": 1,
@@ -150,7 +171,7 @@ fn track_json(base: &str, id: i64) -> serde_json::Value {
         "album": {
             "id": album_id,
             "title": album,
-            "release_type": "album",
+            "release_type": release_type,
             "release_date_original": "2020-01-01",
             "released_at": 1_600_000_000i64,
             "artist": {"name": ARTIST},
@@ -195,6 +216,11 @@ async fn spawn_mock(flac: Vec<u8>, jpeg: Vec<u8>, search_has_good: bool) -> Mock
             ),
             "/track/getFileUrl" => {
                 let id = id_param("track_id");
+                if id == GOOD_ID
+                    && GOOD_CANNOT_BE_STREAMED.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return (404, "application/json", b"{\"code\":404}".to_vec());
+                }
                 (
                     200,
                     "application/json",
@@ -839,4 +865,178 @@ async fn a_plain_rejection_does_not_open_a_review() {
     assert_eq!(open, 0, "{:?}", row.error);
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+// ---- La revisión por identidad también prueba los demás candidatos ----
+
+async fn run_compilation_row(
+    search_has_good: bool,
+    good_cannot_be_streamed: bool,
+) -> (SqlitePool, TempDir, MockServer, i64, Row) {
+    use std::sync::atomic::Ordering::SeqCst;
+    BAD_IS_A_COMPILATION.store(true, SeqCst);
+    GOOD_CANNOT_BE_STREAMED.store(good_cannot_be_streamed, SeqCst);
+    let run = run_row(search_has_good).await;
+    BAD_IS_A_COMPILATION.store(false, SeqCst);
+    GOOD_CANNOT_BE_STREAMED.store(false, SeqCst);
+    run
+}
+
+/// La recopilación llega primero y el álbum pedido existe: se baja el álbum en
+/// vez de parar la fila en Reviews.
+#[tokio::test]
+async fn an_identity_review_downloads_the_next_candidate_first() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (pool, _output_dir, mock, _track_id, row) = run_compilation_row(true, false).await;
+
+    assert_eq!(row.status, "complete", "{:?}", row.error);
+    assert_eq!(
+        streams(&mock),
+        vec![
+            format!("/stream/{BAD_ID}.flac"),
+            format!("/stream/{GOOD_ID}.flac")
+        ]
+    );
+    assert_eq!(
+        row.effective_item.as_deref(),
+        Some(GOOD_ID.to_string().as_str())
+    );
+    assert!(delivery_review::list_pending(&pool)
+        .await
+        .unwrap()
+        .is_empty());
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+/// Sin otro candidato la recopilación espera en Reviews con su fichero, y la
+/// persona puede quedársela.
+#[tokio::test]
+async fn an_identity_review_without_another_candidate_waits_in_reviews() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (pool, _output_dir, _mock, _track_id, row) = run_compilation_row(false, false).await;
+
+    assert_eq!(row.status, "failed");
+    let error = row.error.unwrap_or_default();
+    assert!(
+        error.contains("SentToReviews") && error.contains("no other candidate left"),
+        "{error}"
+    );
+    let reviews = delivery_review::list_pending(&pool).await.expect("reviews");
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert_eq!(reviews[0].kind, "identity_conflict");
+    assert!(reviews[0].file_present);
+
+    delivery_review::keep(&pool, &DownloadWorkerState::new(1), reviews[0].id)
+        .await
+        .expect("keep anyway");
+    let (status, _, _) = queue_state(&pool, reviews[0].queue_id).await;
+    assert_eq!(status, "complete");
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+/// El siguiente candidato falla en el proveedor, sin llegar al gate: la fila
+/// dice ese fallo, pero la primera entrega sigue ofreciéndose en Reviews.
+#[tokio::test]
+async fn a_held_delivery_survives_a_provider_failure_of_the_next_candidate() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (pool, _output_dir, mock, _track_id, row) = run_compilation_row(true, true).await;
+
+    assert_eq!(row.status, "failed", "{:?}", row.error);
+    assert_eq!(streams(&mock), vec![format!("/stream/{BAD_ID}.flac")]);
+    let error = row.error.unwrap_or_default();
+    assert!(
+        !error.contains("SentToReviews"),
+        "la fila conserva el fallo del proveedor: {error}"
+    );
+    let reviews = delivery_review::list_pending(&pool).await.expect("reviews");
+    assert_eq!(reviews.len(), 1, "{error}");
+    assert_eq!(reviews[0].service_track_id, Some(BAD_ID.to_string()));
+    assert!(reviews[0].file_present);
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+// ---- El recorte de silencio previo al gate no cambia la grabación ----
+
+/// La única copia trae otro ISRC, suena 5 s y acaba en 4 s de silencio que el
+/// trimmer quita antes del gate. El catálogo dice 9 s, como Qobuz.
+async fn run_row_with_a_silent_tail(catalog_is_compilation: bool) -> Row {
+    use std::sync::atomic::Ordering::SeqCst;
+    const AUDIBLE_SECS: u32 = 5;
+    const SILENT_SECS: u32 = 4;
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let output_dir = TempDir::new().expect("output dir");
+    let (track_id, queue_id) = seed(&pool, &output_dir).await;
+    sqlx::query("UPDATE tracks SET duration_ms = ? WHERE id = ?")
+        .bind(i64::from(AUDIBLE_SECS + SILENT_SECS) * 1000)
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .expect("catalog duration");
+    sqlx::query("UPDATE albums SET is_compilation = ? WHERE title = ?")
+        .bind(catalog_is_compilation)
+        .bind(ALBUM)
+        .execute(&pool)
+        .await
+        .expect("compilation flag");
+    DECLARED_SECS.store(AUDIBLE_SECS + SILENT_SECS, SeqCst);
+    BAD_ON_CATALOG_ALBUM.store(!catalog_is_compilation, SeqCst);
+    let flac = build_flac_with_silent_tail(
+        u64::from(AUDIBLE_SECS * SAMPLE_RATE),
+        u64::from(SILENT_SECS * SAMPLE_RATE),
+    );
+    let mock = spawn_mock(flac, build_jpeg(), false).await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
+    DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+        .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
+        .await;
+    DECLARED_SECS.store(DURATION_SECS, SeqCst);
+    BAD_ON_CATALOG_ALBUM.store(false, SeqCst);
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+    let (status, error, effective_item) = sqlx::query_as(
+        "SELECT status, error_message, effective_service_track_id FROM download_queue WHERE id = ?",
+    )
+    .bind(queue_id)
+    .fetch_one(&pool)
+    .await
+    .expect("queue row");
+    Row {
+        status,
+        error,
+        effective_item,
+    }
+}
+
+#[tokio::test]
+async fn a_trimmed_silent_tail_is_still_the_same_recording() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let row = run_row_with_a_silent_tail(false).await;
+    assert_eq!(row.status, "complete", "{:?}", row.error);
+}
+
+/// La excepción de las recopilaciones (#871) exige la duración entregada como
+/// prueba: recortar el fichero no la borra.
+#[tokio::test]
+async fn a_trimmed_silent_tail_keeps_the_original_release_evidence() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let row = run_row_with_a_silent_tail(true).await;
+    assert_eq!(row.status, "complete", "{:?}", row.error);
 }

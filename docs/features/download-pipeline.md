@@ -219,9 +219,16 @@ recortado (TASK-76), a través de `verify_then_complete` (`worker.rs`), que es
 la costura única gate → `mark_complete`:
 
 - **Duración física** dentro de la tolerancia fijada de ±2 s frente a la del
-  catálogo (`DURATION_TOLERANCE_SECS`); el silencio recortado por el trimmer
-  amplía la tolerancia en lo recortado. Sin evidencia en alguno de los dos
-  lados (MP3 sin lector de duración, catálogo sin `duration_ms`) no se compara.
+  catálogo (`DURATION_TOLERANCE_SECS`). El silencio recortado por el trimmer se
+  descuenta exacto y no amplía la tolerancia: cuenta la duración entregada (antes
+  del recorte) o la del fichero recortado, por si el catálogo ya venía sin ese
+  silencio. Lo que la API declara del ítem se compara solo con la entregada.
+  Con el mismo ISRC y un fichero que dura lo que declara la API, la diferencia
+  con el catálogo puede llegar a 10 s (o al 10 % en pistas de menos de 100 s).
+  Más allá puede ser otra versión con el ISRC reutilizado, o un catálogo
+  equivocado: se prueban los demás candidatos y, sin otro mejor, va a Reviews.
+  Sin evidencia en alguno de los dos lados (MP3 sin lector de duración, catálogo
+  sin `duration_ms`) no se compara.
 - **Tags releídos** (título, artista, álbum, disco, pista) corroboran el
   catálogo: un tag ausente o distinto cuando el catálogo lo declara es fallo.
   FLAC vía metaflac, M4A vía mp4ameta y MP3 vía el escritor ID3 compartido
@@ -325,7 +332,8 @@ no se toca.
 **Siguiente candidato antes de fallar (#939, puntos 1 y 2).** Un rechazo del
 gate ya no termina la fila al primer veredicto. Si el motivo dice que *ese
 fichero* no es la pista (duración fuera de tolerancia, ISRC o tags que no
-cuadran), el worker excluye ese ítem del proveedor y vuelve a resolver:
+cuadran) o que no se puede confirmar (`IdentityConflict`, p. ej. una
+recopilación en lugar del álbum pedido), el worker excluye ese ítem del proveedor y vuelve a resolver:
 primero el plan sin él (`ResolutionExclusions`, por id de servicio e ítem) y,
 si el plan se queda sin candidatos, una búsqueda en catálogo (ISRC primero,
 servicios por prioridad) que salta los ítems ya rechazados
@@ -340,9 +348,8 @@ así que una fila prueba como mucho `MAX_DELIVERY_CANDIDATES` (3) candidatos; un
 ítem rechazado no se descarga dos veces en la misma fila y el rechazado sigue
 yendo a cuarentena como siempre. Sin otro candidato, la fila falla con el
 último veredicto del gate y su ruta, con la marca `[N candidates tried; no
-other candidate left]`, nunca con «sin fuente». No prueban otro candidato: la
-revisión por identidad (`IdentityConflict`, ED-04: va a revisión sin
-reintentos), el rechazo de calidad estricta (`RejectedQuality`, que ya deja su
+other candidate left]`, nunca con «sin fuente». No prueban otro candidato: el
+rechazo de calidad estricta (`RejectedQuality`, que ya deja su
 evidencia `denied` por cuenta) y una verificación que no llegó a correr. Tras
 un rechazo tampoco se repite el refinamiento de fuente (#829/#830): ya eligió
 en el primer intento y su búsqueda no conoce los ítems rechazados. Las
@@ -366,8 +373,13 @@ los decide en Reviews → Downloads con **Keep anyway** o **Reject**:
   duración declarada tampoco hay revisión. Es un rechazo a todos los efectos:
   el worker prueba otro candidato antes (punto 1), y solo si ninguno pasa el
   gate va a Reviews la primera entrega dudosa de la fila (la del plan).
-- *Conflicto de identidad* (`NeedsReview`, `kind = identity_conflict`): como
-  antes, sin reintentos, pero ahora con su fichero y sus acciones.
+- *Conflicto de identidad* (`NeedsReview`, `kind = identity_conflict`): mismo
+  recorrido. Primero se prueban los demás candidatos; si ninguno pasa, va a
+  Reviews con su fichero y sus acciones.
+
+Si el candidato siguiente falla en el proveedor sin llegar al gate, la fila
+conserva ese error y la entrega retenida se ofrece igual en Reviews
+(`keep_held_delivery_reviewable`).
 
 En los dos casos el fichero sigue en la cuarentena de rechazos y la fila falla
 con la clase `needs_review` y el mensaje `SentToReviews: …` con el veredicto
