@@ -551,6 +551,23 @@ export async function reorderPlaylistTracks(playlistId: number, positions: { tra
     invalidateLibraryPages('playlist');
 }
 
+/**
+ * Move a single track occurrence from `fromPosition` to `toPosition` on the backend
+ * without loading remaining playlist pages.
+ */
+export async function movePlaylistTrack(
+    playlistId: number,
+    fromPosition: number,
+    toPosition: number,
+): Promise<void> {
+    await invokeCommand<void>('move_playlist_track', {
+        playlistId,
+        fromPosition,
+        toPosition,
+    });
+    invalidateLibraryPages('playlist');
+}
+
 // ==============================================
 // PLAYLIST SYNC
 // ==============================================
@@ -1188,6 +1205,7 @@ export const playlistsApi = {
     addTracksToPlaylist,
     removeTracksFromPlaylist,
     reorderPlaylistTracks,
+    movePlaylistTrack,
     clonePlaylist,
     mergePlaylists,
     splitPlaylist,
