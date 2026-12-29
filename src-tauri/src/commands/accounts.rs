@@ -1383,6 +1383,26 @@ pub fn qobuz_streaming_entitlement(credentials: &serde_json::Value) -> Option<bo
     Some(flags.iter().any(|flag| *flag))
 }
 
+/// ¿SoundCloud rechazó el token guardado? Cualquier otro fallo se reintenta.
+fn soundcloud_token_rejected(error: &str) -> bool {
+    crate::download::resolver::mentions_auth_status(error)
+}
+
+#[cfg(test)]
+mod auth_status_tests {
+    use super::*;
+
+    #[test]
+    fn an_id_with_those_digits_does_not_reject_the_soundcloud_token() {
+        assert!(soundcloud_token_rejected(
+            "SoundCloud API error 401 Unauthorized: {}"
+        ));
+        assert!(!soundcloud_token_rejected(
+            "SoundCloud API error 500 Internal Server Error: trace 142401376"
+        ));
+    }
+}
+
 #[cfg(test)]
 mod entitlement_tests {
     use super::*;
@@ -3285,7 +3305,7 @@ pub async fn perform_get_service_auth_status(
                 // The API answered: 401/403 means the stored token no longer
                 // works; anything else is a transport hiccup worth retrying.
                 Err(err) => {
-                    let rejected = err.contains("401") || err.contains("403");
+                    let rejected = soundcloud_token_rejected(&err);
                     Ok(ServiceAuthStatus {
                         service: svc_name,
                         account_id: Some(id),

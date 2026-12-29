@@ -5,7 +5,8 @@
 //! This module is a **boundary** utility for the *derived* copy of a payload, never
 //! for the payload itself. Freshly resolved lyrics lose their song header earlier,
 //! synced ones included: that is `crate::song_header` (ADR-0027 §4.2), and it runs in
-//! the engine. Lyrics already stored are not rewritten.
+//! the engine. Lyrics already stored are only rewritten when the user asks to clean
+//! them, with the same rules (`crate::cleanup`).
 //!
 //! Applied today at every UNSYNCEDLYRICS writing boundary:
 //!

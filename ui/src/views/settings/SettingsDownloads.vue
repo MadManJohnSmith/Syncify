@@ -37,6 +37,8 @@
       <p v-if="sidecarError" role="alert" class="text-sm text-error">{{ sidecarError }}</p>
     </section>
 
+    <SilenceTrimSection />
+
     <RejectedDownloadsSection />
 
     <!-- Section 5: Folder & File Structure (Template Editor) -->
@@ -212,6 +214,7 @@ import { reportSaveError } from '@/api/saveStatus'
 import { useToast } from '@/composables/useToast'
 import { copyText } from '@/utils/clipboard'
 import RejectedDownloadsSection from '@/components/settings/RejectedDownloadsSection.vue'
+import SilenceTrimSection from '@/components/settings/SilenceTrimSection.vue'
 import AutoDownloadNewFavoritesToggle from '@/components/settings/AutoDownloadNewFavoritesToggle.vue'
 import { nextFormId } from '@/utils/formId'
 

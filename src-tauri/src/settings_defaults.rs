@@ -136,6 +136,12 @@ pub const LYRICS_PROVIDER_SEEDS: &[LyricsProviderSeed] = &[
         sync_level: "syllable",
     },
     LyricsProviderSeed {
+        provider_id: "unison",
+        provider_name: "Unison",
+        priority: 4,
+        sync_level: "syllable",
+    },
+    LyricsProviderSeed {
         provider_id: "spotify_color",
         provider_name: "Spotify Color Lyrics",
         priority: 5,
@@ -213,6 +219,7 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_generate_artist_sidecars",
     "dl_skip_lrc_when_embedded",
     "dl_skip_cover_when_embedded",
+    crate::services::silence_trimmer::TRIM_SETTING,
     "dl_allow_downgrade",
     "dl_analyze_bpm_on_download",
     "dl_rejected_max_age_days",

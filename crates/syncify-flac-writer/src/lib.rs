@@ -5,6 +5,14 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tracing::{debug, info};
 
+mod container;
+pub mod silence_trim;
+
+pub use container::{
+    complete_flac_container, flac_container_gaps, flac_first_frame_offset, FlacContainerCompletion,
+    FlacContainerGaps,
+};
+
 pub use syncify_core_domain::byte_validators::{
     ImageByteValidator, ImageDimensions, WebpByteValidator,
 };
@@ -40,6 +48,9 @@ pub fn hidden_std_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlacMetadata {
     pub title: String,
+    /// Versión que el proveedor sirve aparte del título («2009 Remaster»,
+    /// «Radio Edit»). Es el campo `VERSION` estándar de Vorbis.
+    pub version: Option<String>,
     pub artist: String,
     pub album: String,
     pub album_artist: Option<String>,
@@ -119,6 +130,15 @@ pub struct FlacMetadata {
 }
 
 impl FlacMetadata {
+    /// Valor de `DATE`: la fecha completa si se conoce; si no, el año.
+    fn vorbis_date(&self) -> Option<&str> {
+        [&self.release_date, &self.release_year]
+            .into_iter()
+            .flatten()
+            .map(|date| date.trim())
+            .find(|date| !date.is_empty())
+    }
+
     /// Return the effective total tracks for the specific disc.
     /// In multidisc releases, TRACKTOTAL must reflect the local disc track count,
     /// preferring `disc_track_total` if set, otherwise falling back to `track_total`.
@@ -202,6 +222,17 @@ pub struct TagVerification {
 /// Strip LRC timestamps [mm:ss.xx] or <mm:ss.xx> for clean UNSYNCEDLYRICS plain text
 pub fn strip_lrc_timestamps(lrc: &str) -> String {
     syncify_lyrics_domain::strip_lrc_timestamps(lrc)
+}
+
+/// Texto de una etiqueta sin espacios sobrantes en los extremos ni caracteres de
+/// control (los proveedores sirven «Álbum » o nombres con `\r`).
+pub fn clean_tag_text(value: &str) -> String {
+    value
+        .split(char::is_control)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Validate tag value to reject empty and placeholder strings ("Unknown", "N/A", "null", "none", "???")
@@ -385,6 +416,7 @@ impl Default for TagWriteOptions {
 /// `TagWriteOptions::preserve_custom_tags` is `true`.
 const MANAGED_VORBIS_KEYS: &[&str] = &[
     "TITLE",
+    "VERSION",
     "ARTIST",
     "ALBUM",
     "ALBUMARTIST",
@@ -540,6 +572,9 @@ pub fn apply_flac_tags_with_options(
     if is_valid_tag_val(title_to_write) {
         comments.set_title(vec![title_to_write.clone()]);
     }
+    if let Some(version) = metadata.version.as_deref().filter(|v| is_valid_tag_val(v)) {
+        comments.set("VERSION", vec![clean_tag_text(version)]);
+    }
 
     let artists_to_write = resolve_flac_artists(
         &metadata.artist,
@@ -552,14 +587,14 @@ pub fn apply_flac_tags_with_options(
         comments.set_artist(vec![metadata.artist.clone()]);
     }
     if is_valid_tag_val(&metadata.album) {
-        comments.set_album(vec![metadata.album.clone()]);
+        comments.set_album(vec![clean_tag_text(&metadata.album)]);
     }
 
     let is_comp = metadata.is_compilation();
 
     if let Some(ref album_artist) = metadata.album_artist {
         if is_valid_tag_val(album_artist) {
-            comments.set("ALBUMARTIST", vec![album_artist.clone()]);
+            comments.set("ALBUMARTIST", vec![clean_tag_text(album_artist)]);
         } else if is_comp {
             comments.set("ALBUMARTIST", vec!["Various Artists".to_string()]);
         }
@@ -571,8 +606,11 @@ pub fn apply_flac_tags_with_options(
     // reparte en etiquetas por rol (PRODUCER, MIXER, ENGINEER, LYRICIST, …) y
     // `PERFORMER` pasa a ser `Nombre (instrumento)`. Sin créditos con rol, la
     // cadena se escribe como siempre.
-    let credit_tags = metadata
+    let performers = metadata
         .performers
+        .as_deref()
+        .map(syncify_core_domain::credits_without_business_roles);
+    let credit_tags = performers
         .as_deref()
         .filter(|p| is_valid_tag_val(p))
         .map(syncify_core_domain::credit_tags_from_string)
@@ -592,7 +630,7 @@ pub fn apply_flac_tags_with_options(
     // no deben saltárselo.
     if let Some(ref composer) = metadata.composer {
         if is_valid_tag_val(composer) {
-            comments.set("COMPOSER", vec![composer.clone()]);
+            comments.set("COMPOSER", vec![clean_tag_text(composer)]);
         }
     }
 
@@ -603,9 +641,9 @@ pub fn apply_flac_tags_with_options(
             }
             comments.set(key, values.clone());
         }
-    } else if let Some(ref performers) = metadata.performers {
+    } else if let Some(ref performers) = performers {
         if is_valid_tag_val(performers) {
-            comments.set("PERFORMER", vec![performers.clone()]);
+            comments.set("PERFORMER", vec![clean_tag_text(performers)]);
         }
     }
 
@@ -765,9 +803,10 @@ pub fn apply_flac_tags_with_options(
 
     if let Some(ref label) = metadata.label {
         if is_valid_tag_val(label) {
+            let label = clean_tag_text(label);
             comments.set("LABEL", vec![label.clone()]);
             comments.set("RECORDLABEL", vec![label.clone()]);
-            comments.set("ORGANIZATION", vec![label.clone()]);
+            comments.set("ORGANIZATION", vec![label]);
         }
     }
 
@@ -838,6 +877,19 @@ pub fn apply_flac_tags_with_options(
     if let Some(ref date) = metadata.release_date {
         if !date.trim().is_empty() {
             comments.set("RELEASEDATE", vec![date.clone()]);
+        }
+    }
+
+    // `DATE` es la fecha estándar de Vorbis; `YEAR` y `RELEASEDATE` solo los lee
+    // parte de los reproductores.
+    if let Some(date) = metadata.vorbis_date() {
+        // Un año suelto no rebaja la fecha completa que el fichero ya tenga.
+        let more_precise = comments
+            .get("DATE")
+            .and_then(|values| values.first())
+            .is_some_and(|current| current.starts_with(date));
+        if !more_precise {
+            comments.set("DATE", vec![date.to_string()]);
         }
     }
 
@@ -2111,7 +2163,7 @@ pub fn verify_flac_tags(
             if let Some(exp) = expected_val {
                 if !exp.trim().is_empty() {
                     let actual = actual_val.unwrap_or_default();
-                    if actual != exp {
+                    if actual != exp && actual != clean_tag_text(exp) {
                         mismatches.push((key.to_string(), exp.to_string(), actual));
                     }
                 }
@@ -2194,8 +2246,11 @@ pub fn verify_flac_tags(
             read_val("COMPOSER"),
         );
         // #851: la cadena de créditos se escribe repartida por rol, no cruda.
-        let expected_credits = expected
+        let expected_performers = expected
             .performers
+            .as_deref()
+            .map(syncify_core_domain::credits_without_business_roles);
+        let expected_credits = expected_performers
             .as_deref()
             .filter(|p| is_valid_tag_val(p))
             .map(syncify_core_domain::credit_tags_from_string)
@@ -2204,7 +2259,7 @@ pub fn verify_flac_tags(
             check_field(
                 &mut mismatches,
                 "PERFORMER",
-                expected.performers.as_deref(),
+                expected_performers.as_deref(),
                 read_val("PERFORMER"),
             );
         } else {
@@ -2450,6 +2505,12 @@ pub fn verify_flac_tags(
             "RELEASEDATE",
             expected.release_date.as_deref(),
             read_val("RELEASEDATE"),
+        );
+        check_field(
+            &mut mismatches,
+            "DATE",
+            expected.release_date.as_deref().map(str::trim),
+            read_val("DATE"),
         );
         if let Some(bpm) = expected.bpm {
             check_field(
@@ -3221,135 +3282,6 @@ pub fn finalize_flac_streaminfo_after_remux(
 /// Sufijo de los ficheros temporales del recorte de silencio. Un crash durante
 /// el recorte los deja huérfanos junto al FLAC final (#848).
 pub const SILENCE_TRIM_TMP_SUFFIX: &str = ".silencetrim.tmp.flac";
-
-/// Performs a lossless FLAC lead-in/lead-out trim via stream-copy remux (TASK-76).
-///
-/// Copies the FLAC frames covering `[start_seconds, end_seconds)` verbatim into a
-/// sibling temp file: no decode/re-encode occurs, so the retained audio is bit-identical
-/// to the source. Boundary accuracy is FLAC frame granular (~4096 samples); callers keep
-/// an edge guard (see services::silence_trimmer) so real audio is never clipped.
-///
-/// Metadata blocks are intentionally NOT copied (`-map_metadata -1`): callers must
-/// restore them with `restore_flac_metadata_blocks` and then fix the stale STREAMINFO
-/// with `finalize_flac_streaminfo_after_remux`. Returns the temp file path; the caller
-/// is responsible for promoting (rename) or removing it.
-pub fn trim_flac_stream_copy(
-    input_path: &Path,
-    start_seconds: Option<f64>,
-    end_seconds: Option<f64>,
-) -> Result<std::path::PathBuf, String> {
-    let parent = input_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("FLAC trim input has no parent directory: {:?}", input_path))?;
-    let file_stem = input_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("FLAC trim input has invalid file name: {:?}", input_path))?;
-
-    let tmp_path = parent.join(format!("{}{}", file_stem, SILENCE_TRIM_TMP_SUFFIX));
-    let _ = std::fs::remove_file(&tmp_path);
-
-    let mut cmd = hidden_std_command("ffmpeg");
-    cmd.args(["-v", "error", "-y", "-i"]).arg(input_path);
-    if let Some(ss) = start_seconds {
-        cmd.args(["-ss", &format!("{:.6}", ss.max(0.0))]);
-    }
-    if let Some(to) = end_seconds {
-        cmd.args(["-to", &format!("{:.6}", to.max(0.0))]);
-    }
-    cmd.args([
-        "-map",
-        "0:a:0",
-        "-c",
-        "copy",
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "-1",
-        "-f",
-        "flac",
-    ]);
-    cmd.arg(&tmp_path);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to spawn ffmpeg for FLAC stream-copy trim: {}", e))?;
-
-    if !output.status.success() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!(
-            "ffmpeg FLAC stream-copy trim failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-
-    let tmp_size = std::fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
-    if tmp_size == 0 {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err("ffmpeg FLAC stream-copy trim produced an empty file".to_string());
-    }
-
-    debug!(
-        input = %input_path.display(),
-        tmp = %tmp_path.display(),
-        start = ?start_seconds,
-        end = ?end_seconds,
-        "FLAC stream-copy trim remux completed"
-    );
-    Ok(tmp_path)
-}
-
-/// Restores VorbisComment / PICTURE / other metadata blocks from a source FLAC onto a
-/// remuxed (trimmed) FLAC, preserving the trimmed file's fresh STREAMINFO (TASK-76).
-///
-/// Restored: VORBIS_COMMENT (all tags written by the download pipeline), PICTURE
-/// (CoverFront animated WebP 0x03 and friends), APPLICATION and UNKNOWN blocks.
-/// Dropped: the source STREAMINFO (stale sample count/MD5 — the remuxed one is kept),
-/// SEEKTABLE (frame offsets of the untrimmed stream), PADDING (rewritten) and CUESHEET
-/// (absolute sample positions invalidated by the trim).
-///
-/// Returns the number of restored metadata blocks.
-pub fn restore_flac_metadata_blocks(
-    trimmed_path: &Path,
-    source_path: &Path,
-) -> Result<usize, String> {
-    let source_tag = metaflac::Tag::read_from_path(source_path)
-        .map_err(|e| format!("Failed to read source FLAC metadata for restore: {}", e))?;
-    let mut target_tag = metaflac::Tag::read_from_path(trimmed_path)
-        .map_err(|e| format!("Failed to read trimmed FLAC metadata for restore: {}", e))?;
-
-    // Drop the remuxer's own (vendor-only) VorbisComment and any picture blocks so the
-    // restored ones are the only instances — `vorbis_comments()` / `pictures()` read the
-    // FIRST matching block.
-    target_tag.remove_blocks(metaflac::block::BlockType::VorbisComment);
-    target_tag.remove_blocks(metaflac::block::BlockType::Picture);
-
-    let mut restored = 0usize;
-    for block in source_tag.blocks() {
-        match block {
-            metaflac::Block::VorbisComment(_)
-            | metaflac::Block::Picture(_)
-            | metaflac::Block::Application(_)
-            | metaflac::Block::Unknown(_) => {
-                target_tag.push_block(block.clone());
-                restored += 1;
-            }
-            metaflac::Block::StreamInfo(_)
-            | metaflac::Block::SeekTable(_)
-            | metaflac::Block::Padding(_)
-            | metaflac::Block::CueSheet(_) => {
-                // Intentionally not restored (see doc comment).
-            }
-        }
-    }
-
-    target_tag
-        .save()
-        .map_err(|e| format!("Failed to write restored FLAC metadata: {}", e))?;
-    Ok(restored)
-}
 
 /// Reads FLAC tags and StreamInfo from an audio file into a structured `FlacMetadata`.
 /// F-01/F-02: Local library scanning and metadata extraction.
