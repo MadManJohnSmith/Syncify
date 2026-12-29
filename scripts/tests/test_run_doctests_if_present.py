@@ -44,6 +44,13 @@ class RunDoctestsIfPresentTests(unittest.TestCase):
             "edition2021",
             "rust, edition2024, no_run",
             "standalone_crate",
+            # rustdoc runs all of these; unknown tags must not skip Cargo.
+            "rust,foo",
+            "text,rust",
+            "compile_fail,E0277",
+            "ignore-windows",
+            "rust,ignore-linux",
+            "unknown_tag",
         ]
         for info in executable:
             with self.subTest(executable=info):
@@ -53,8 +60,6 @@ class RunDoctestsIfPresentTests(unittest.TestCase):
             "text",
             "ignore",
             "rust,ignore",
-            "ignore-windows",
-            "rust,ignore-linux",
             "bash",
             "sh",
             "sql",
@@ -113,6 +118,12 @@ class RunDoctestsIfPresentTests(unittest.TestCase):
                 "block doc comment",
                 "/**\n * ```rust\n * assert!(true);\n * ```\n */\npub fn f() {}\n",
             ),
+            (
+                "fence in a list item",
+                "/// 1. Step\n///     ```\n///     assert!(true);\n///     ```\npub fn f() {}\n",
+            ),
+            ("quoted fence", "/// > ```\n/// > assert!(true);\n/// > ```\npub fn f() {}\n"),
+            ("doc attribute", '#![doc = include_str!("../README.md")]\npub fn f() {}\n'),
         ]
         for label, source in cases:
             with self.subTest(case=label):

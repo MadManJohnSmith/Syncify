@@ -4,13 +4,14 @@
 Scans every workspace member listed in ``Cargo.toml`` under its ``src/`` tree
 for rustdoc code blocks that ``cargo test --doc`` would compile or execute:
 
-- Fenced code blocks (```` ``` ```` or ``~~~``) with an empty info string or
-  only executable Rust/rustdoc attributes (``rust``, ``should_panic``,
-  ``no_run``, ``compile_fail``, ``edition2015``..``edition2024``,
-  ``standalone_crate``, ``test_harness``), excluding ``ignore`` / ``ignore-*``
-  and non-Rust language tags such as ``text``, ``sql``, ``bash``, or ``json``.
+- Fenced code blocks (```` ``` ```` or ``~~~``), including those nested in lists
+  or quotes, unless their info string is ``ignore`` or names only languages in
+  ``NON_RUST_LANGUAGES``. Any tag this script does not know runs Cargo: a
+  needless run costs minutes, a skipped doctest hides a failure.
 - Indented rustdoc code blocks (4+ spaces or a leading tab after a blank doc
   line or at the start of a doc comment block).
+- ``#[doc = ...]`` attributes, whose text (for example ``include_str!``) this
+  script does not expand.
 
 When zero executable doctests are found, prints a summary and exits 0 without
 invoking Cargo. When one or more executable doctests are found, executes::
@@ -43,9 +44,8 @@ CARGO_DOCTEST_CMD: tuple[str, ...] = (
     "syncify-tauri/test-helpers",
 )
 
-# Tokens recognized by rustdoc as Rust doctest language/behavior attributes.
-# Any other token (e.g. ``text``, ``bash``, ``json``, ``sql``) causes rustdoc
-# to treat the fenced block as non-Rust documentation rather than a doctest.
+# Tags that make rustdoc treat a fenced block as Rust even next to other tags
+# (``rust,foo`` still runs).
 RUSTDOC_EXECUTABLE_TOKENS: frozenset[str] = frozenset(
     {
         "rust",
@@ -61,7 +61,42 @@ RUSTDOC_EXECUTABLE_TOKENS: frozenset[str] = frozenset(
     }
 )
 
-_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+# Only a block tagged exclusively with these is known not to be a doctest.
+NON_RUST_LANGUAGES: frozenset[str] = frozenset(
+    {
+        "bash",
+        "console",
+        "css",
+        "html",
+        "http",
+        "ini",
+        "javascript",
+        "js",
+        "json",
+        "markdown",
+        "md",
+        "mermaid",
+        "plain",
+        "plaintext",
+        "python",
+        "sh",
+        "shell",
+        "sql",
+        "text",
+        "toml",
+        "ts",
+        "txt",
+        "typescript",
+        "vue",
+        "xml",
+        "yaml",
+        "yml",
+    }
+)
+
+# Fences may sit inside list items or block quotes.
+_FENCE_OPEN_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$")
+_DOC_ATTRIBUTE_RE = re.compile(r"#!?\[\s*(?:cfg_attr\b[^\]]*,\s*)?doc\s*=")
 _TOKEN_SPLIT_RE = re.compile(r"[\s,]+")
 
 
@@ -71,7 +106,7 @@ class DoctestMatch:
 
     path: Path
     line: int
-    kind: str  # "fenced" or "indented"
+    kind: str  # "fenced", "indented" or "attribute"
 
 
 @dataclass(frozen=True)
@@ -101,10 +136,12 @@ def is_executable_rustdoc_fence(info_string: str) -> bool:
     tokens = [tok.lower() for tok in _TOKEN_SPLIT_RE.split(stripped) if tok]
     if not tokens:
         return True
-    for token in tokens:
-        if token == "ignore" or token.startswith("ignore-"):
-            return False
-    return all(token in RUSTDOC_EXECUTABLE_TOKENS for token in tokens)
+    # `ignore-<target>` only skips that target, so it is not `ignore`.
+    if "ignore" in tokens:
+        return False
+    if any(token in RUSTDOC_EXECUTABLE_TOKENS for token in tokens):
+        return True
+    return not all(token in NON_RUST_LANGUAGES for token in tokens)
 
 
 def _strip_common_doc_indent(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
@@ -201,7 +238,10 @@ def _extract_doc_blocks(source: str) -> Iterable[list[tuple[int, str]]]:
 
 def scan_rust_source(source: str, path: Path) -> list[DoctestMatch]:
     """Return executable doctest matches found in a single Rust source string."""
-    matches: list[DoctestMatch] = []
+    matches: list[DoctestMatch] = [
+        DoctestMatch(path=path, line=source.count("\n", 0, found.start()) + 1, kind="attribute")
+        for found in _DOC_ATTRIBUTE_RE.finditer(source)
+    ]
     for raw_block in _extract_doc_blocks(source):
         block = _strip_common_doc_indent(raw_block)
         in_fence = False
@@ -212,11 +252,9 @@ def scan_rust_source(source: str, path: Path) -> list[DoctestMatch]:
 
         for lineno, text in block:
             if in_fence:
-                close_stripped = text.lstrip(" ")
-                leading_spaces = len(text) - len(close_stripped)
+                close_stripped = text.lstrip(" \t>")
                 if (
-                    leading_spaces <= 3
-                    and close_stripped.startswith(fence_char * fence_len)
+                    close_stripped.startswith(fence_char * fence_len)
                     and close_stripped.strip(fence_char).strip() == ""
                 ):
                     in_fence = False

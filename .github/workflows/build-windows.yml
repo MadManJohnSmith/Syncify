@@ -131,7 +131,7 @@ jobs:
       # (../python/**) y los pasos de packaging de abajo.
       - id: pip-cache
         name: Restaurar caché de pip
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Equivale a %LOCALAPPDATA%\pip\Cache (actions/cache expande ~ vía os.homedir()).
           path: '~\AppData\Local\pip\Cache'
@@ -149,7 +149,7 @@ jobs:
 
       - name: Guardar caché de pip (solo main)
         if: github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: '~\AppData\Local\pip\Cache'
           key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
