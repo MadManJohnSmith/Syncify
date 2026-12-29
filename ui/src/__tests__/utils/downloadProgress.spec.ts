@@ -4,7 +4,8 @@
 import { describe, it, expect } from 'vitest'
 import { formatEta, trackEtaSeconds, toDownloadRow, type EnrichedQueueItem } from '@/utils/downloadRow'
 import { CAUSE_GUIDE, describeFailure, FAILURE_CAUSES } from '@/utils/downloadFailure'
-import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
+import { getQualityStyle } from '@/utils/serviceBadges'
+import { getServiceInitial, getServiceSolidBadgeClass } from '@/utils/serviceMetadata'
 
 const item = (extra: Partial<EnrichedQueueItem> = {}): EnrichedQueueItem => ({
   id: 1,
@@ -85,10 +86,10 @@ describe('CAUSE_GUIDE', () => {
 
 describe('serviceBadges (compartidas con Biblioteca)', () => {
   it('estilo e inicial salen del mismo nombre canónico', () => {
-    expect(getServiceIcon('apple')).toBe('AM')
-    expect(getServiceIcon('qobuz')).toBe('Q')
-    expect(getServiceStyle('Qobuz')).toContain('#1a8fe3')
-    expect(getServiceStyle('desconocido')).toBe('bg-gray-500 text-white')
+    expect(getServiceInitial('apple')).toBe('AM')
+    expect(getServiceInitial('qobuz')).toBe('Q')
+    expect(getServiceSolidBadgeClass('Qobuz')).toContain('bg-provider-qobuz')
+    expect(getServiceSolidBadgeClass('desconocido')).toBe('bg-gray-500 text-white')
   })
 
   it('la calidad entregada de Descargas recibe el mismo color que la de Biblioteca', () => {

@@ -394,6 +394,7 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
     # Files whose size cannot be read are kept rather than silently dropped.
     audio_files: list[tuple[Path, int | None]] = []
     skipped_small_files = 0
+    errors: list[dict[str, str]] = []
     enforce_min_size = bool(min_size_bytes and min_size_bytes > 0)
     pending: list[Path] = [dir_path]
 
@@ -436,7 +437,10 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
                         continue
 
                     audio_files.append((Path(entry.path), file_size))
-        except OSError:
+        except OSError as e:
+            # Undecodable bytes in a name would break the UTF-8 envelope.
+            shown = str(current_dir).encode("utf-8", "backslashreplace").decode("utf-8")
+            errors.append({"file": shown, "error": str(e)})
             continue
 
     # Apply limit
@@ -445,7 +449,6 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
 
     # Extract metadata
     tracks = []
-    errors = []
 
     for file, file_size in audio_files:
         try:

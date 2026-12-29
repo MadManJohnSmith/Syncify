@@ -92,4 +92,30 @@ describe('SmartPlaylistBuilder', () => {
         expect(nested.rules).toEqual([{ field: 'genre', operator: 'contains', value: '' }])
         expect(updated.limit).toBe(10_000)
     })
+
+    it('renders preview errors with role="alert"', async () => {
+        const doc: SmartPlaylistRulesDocument = {
+            version: 2,
+            match: 'all',
+            rules: [{ field: 'genre', operator: 'contains', value: 'Rock' }],
+            sort: null,
+            limit: null,
+        }
+        mockInvoke((cmd) => {
+            if (cmd === 'preview_smart_playlist') {
+                return Promise.reject(new Error('Invalid rule syntax'))
+            }
+            return null
+        })
+
+        const wrapper = mountBuilder(doc)
+        await wrapper.find('[data-testid="smart-preview-refresh"]').trigger('click')
+        await flushPromises()
+        await nextTick()
+
+        const errorEl = wrapper.find('[data-testid="smart-preview-error"]')
+        expect(errorEl.exists()).toBe(true)
+        expect(errorEl.attributes('role')).toBe('alert')
+        expect(errorEl.text()).toContain('Invalid rule syntax')
+    })
 })

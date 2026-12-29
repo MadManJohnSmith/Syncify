@@ -19,6 +19,7 @@ import type {
     SmartPlaylistSortDirection,
     SmartPlaylistSortField,
 } from '@/api/types';
+import { formatServiceName } from '@/utils/serviceMetadata';
 
 export const SMART_PLAYLIST_MIN_LIMIT = 1;
 export const SMART_PLAYLIST_MAX_LIMIT = 10_000;
@@ -64,14 +65,10 @@ export const SMART_FIELD_OPTIONS: readonly SmartFieldOption[] = [
     { value: 'title', label: 'Title', operators: TEXT_OPERATORS, input: 'text' },
     {
         value: 'service', label: 'Service', operators: TEXT_OPERATORS, input: 'text',
-        choices: [
-            { value: 'qobuz', label: 'Qobuz' },
-            { value: 'tidal', label: 'Tidal' },
-            { value: 'spotify', label: 'Spotify' },
-            { value: 'deezer', label: 'Deezer' },
-            { value: 'soundcloud', label: 'SoundCloud' },
-            { value: 'apple_music', label: 'Apple Music' },
-        ],
+        choices: (['qobuz', 'tidal', 'spotify', 'deezer', 'soundcloud', 'apple_music'] as const).map((value) => ({
+            value,
+            label: formatServiceName(value),
+        })),
     },
     { value: 'year', label: 'Release year', operators: ORDERED_OPERATORS, input: 'number' },
     { value: 'duration', label: 'Duration (seconds)', operators: ORDERED_OPERATORS, input: 'number' },

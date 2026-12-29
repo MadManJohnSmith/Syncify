@@ -1,4 +1,4 @@
-import { formatServiceName } from '@/composables/useGlobalTasks';
+import { formatServiceName } from '@/utils/serviceMetadata';
 import type { Playlist } from '@/api/types';
 
 export interface PlaylistMosaicTile {
@@ -89,15 +89,6 @@ export interface PlaylistCatalog {
     smart: PlaylistListItem[];
 }
 
-const SERVICE_NAMES: Record<string, string> = {
-    spotify: 'Spotify',
-    qobuz: 'Qobuz',
-    tidal: 'Tidal',
-    deezer: 'Deezer',
-    apple_music: 'Apple Music',
-    soundcloud: 'SoundCloud',
-};
-
 function normalizeService(value: string | null | undefined): string | null {
     const normalized = value?.trim().toLowerCase().replace(/[\s-]+/g, '_');
     return normalized && normalized !== 'local' ? normalized : null;
@@ -108,7 +99,7 @@ export function getPlaylistServiceKey(playlist: Playlist): string | null {
 }
 
 export function formatPlaylistServiceName(key: string): string {
-    return SERVICE_NAMES[key] ?? formatServiceName(key);
+    return formatServiceName(key);
 }
 
 export function aggregatePlaylists(

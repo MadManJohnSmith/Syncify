@@ -128,12 +128,34 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         mountModal('bug')
         await flushPromises()
 
+        const bugArea = document.querySelector('[data-testid="user-reports-bug-message"]') as HTMLTextAreaElement
+        expect(bugArea.getAttribute('aria-invalid')).toBeNull()
+        expect(bugArea.getAttribute('aria-describedby')).toBeNull()
+
         clickByText('Submit report')
         await flushPromises()
 
         expect(saveUserReport).not.toHaveBeenCalled()
         expect(bodyText()).toContain('Describe the bug before saving the report.')
         expect(bodyText()).not.toContain('Bug report saved')
+
+        const errorEl = document.querySelector('[data-testid="user-reports-error"]') as HTMLElement
+        expect(errorEl).not.toBeNull()
+        expect(errorEl.getAttribute('role')).toBe('alert')
+        expect(errorEl.id).toBe('user-reports-error')
+        expect(bugArea.getAttribute('aria-invalid')).toBe('true')
+        expect(bugArea.getAttribute('aria-describedby')).toBe('user-reports-error')
+
+        // Switching to feedback clears error and links feedback textarea on empty submit.
+        clickByText('Feedback')
+        await flushPromises()
+        const feedbackArea = document.querySelector('[data-testid="user-reports-feedback-message"]') as HTMLTextAreaElement
+        expect(feedbackArea.getAttribute('aria-invalid')).toBeNull()
+
+        clickByText('Send feedback')
+        await flushPromises()
+        expect(feedbackArea.getAttribute('aria-invalid')).toBe('true')
+        expect(feedbackArea.getAttribute('aria-describedby')).toBe('user-reports-error')
     })
 
     it('keeps the error visible and re-enables the submit button for a retry', async () => {

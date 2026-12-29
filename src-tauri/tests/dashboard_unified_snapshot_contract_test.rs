@@ -155,6 +155,7 @@ async fn test_dashboard_snapshot_unified_payload_matches_separate_reads() {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     });
 
     let payload = get_dashboard_snapshot(app.state::<AppState>(), 30)
@@ -272,6 +273,7 @@ async fn test_dashboard_snapshot_upserts_todays_row() {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     });
 
     let first = get_dashboard_snapshot(app.state::<AppState>(), 30)

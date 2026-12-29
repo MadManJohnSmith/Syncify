@@ -9,7 +9,11 @@ import { mockInvoke } from '../setup'
 
 vi.mock('@/composables/useToast', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/composables/useToast')>()
-  return { ...actual, confirm: vi.fn(async () => true) }
+  return {
+    ...actual,
+    confirm: vi.fn(async () => true),
+    alert: vi.fn(async () => undefined),
+  }
 })
 
 describe('SettingsAdvanced busy states', () => {
@@ -80,6 +84,32 @@ describe('SettingsAdvanced busy states', () => {
 
     await wrapper.get('[data-testid="advanced-open-uuid-revert"]').trigger('click')
     expect(wrapper.get('[data-testid="modal-uuid"]').attributes('data-open')).toBe('true')
+
+    wrapper.unmount()
+  })
+
+  it('renders Reset current tab and isolates Reset Database inside Danger Zone', async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+    mockInvoke((cmd, args) => {
+      calls.push({ cmd, args })
+      if (cmd === 'reset_database') return 'Library reset'
+      return null
+    })
+    const wrapper = mount(SettingsAdvanced)
+    await flushPromises()
+
+    const resetTabBtn = wrapper.get('[data-testid="reset-advanced-settings"]')
+    expect(resetTabBtn.text()).toBe('Reset current tab')
+    await resetTabBtn.trigger('click')
+    await flushPromises()
+    expect(calls.some(c => c.cmd === 'reset_to_defaults' && c.args?.settingsType === 'advanced')).toBe(true)
+
+    const dangerZone = wrapper.get('[data-testid="advanced-danger-zone"]')
+    const resetDbBtn = dangerZone.get('[data-testid="reset-database"]')
+    expect(resetDbBtn.text()).toBe('Reset Database')
+    await resetDbBtn.trigger('click')
+    await flushPromises()
+    expect(calls.some(c => c.cmd === 'reset_database')).toBe(true)
 
     wrapper.unmount()
   })

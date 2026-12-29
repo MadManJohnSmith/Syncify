@@ -154,18 +154,11 @@ export function useEntityActions() {
     }
 
     async function artistTracks(artistId: number, artistName: string): Promise<PlayerTrack[]> {
-        const out: PlayerTrack[] = []
-        let offset = 0
-        for (;;) {
-            const page = await libraryApi.queryLibraryArtistTracks({ artistId, offset, limit: 500 })
-            out.push(...page.tracks.map(t => toPlayerTrack(t, {
-                artist: artistName,
-                artistId,
-            })))
-            if (!page.hasMore || page.tracks.length === 0) break
-            offset += page.tracks.length
-        }
-        return out
+        const rows = await libraryApi.getArtistQueueTracks(artistId)
+        return rows.map(t => toPlayerTrack(t, {
+            artist: artistName,
+            artistId,
+        }))
     }
 
     async function playTracks(load: () => Promise<PlayerTrack[]>, mode: 'play' | 'shuffle' | 'queue') {
@@ -176,7 +169,7 @@ export function useEntityActions() {
                 return
             }
             if (mode === 'queue') {
-                for (const t of tracks) await player.enqueue?.(t)
+                await player.enqueueMany?.(tracks)
                 toast.success('Added to Play Queue', `${tracks.length} tracks`)
                 return
             }
@@ -186,14 +179,14 @@ export function useEntityActions() {
         }
     }
 
-    async function downloadTracks(load: () => Promise<PlayerTrack[]>, jobKind: 'album' | 'artist') {
+    async function downloadTracks(loadIds: () => Promise<number[]>, jobKind: 'album' | 'artist') {
         try {
-            const tracks = await load()
-            if (tracks.length === 0) return
-            const res = await enqueueDownloads({ target: 'tracks', trackIds: tracks.map(t => t.id), qualityPreference: await defaultDownloadQuality(), allowFallback: true, jobKind })
+            const trackIds = await loadIds()
+            if (trackIds.length === 0) return
+            const res = await enqueueDownloads({ target: 'tracks', trackIds, qualityPreference: await defaultDownloadQuality(), allowFallback: true, jobKind })
             const refusal = enqueueRefusal(res)
             if (refusal) toast.warning('Nothing queued', refusal)
-            else toast.success('Queued for download', `${res.enqueued} of ${tracks.length} tracks`)
+            else toast.success('Queued for download', `${res.enqueued} of ${trackIds.length} tracks`)
         } catch (err) {
             toast.error('Could not queue the download', formatUserError(err))
         }
@@ -206,7 +199,7 @@ export function useEntityActions() {
             play: () => playTracks(load, 'play'),
             shuffle: () => playTracks(load, 'shuffle'),
             addToPlayQueue: () => playTracks(load, 'queue'),
-            download: () => downloadTracks(load, 'album'),
+            download: () => downloadTracks(async () => (await load()).map(t => t.id), 'album'),
             open: () => router.push({ name: 'AlbumDetail', params: { id: String(album.id) } }),
             goToArtist: album.artistId ? () => router.push({ name: 'ArtistDetail', params: { id: String(album.artistId) } }) : undefined,
             isFavorite: favoriteState('album', album.id),
@@ -220,7 +213,7 @@ export function useEntityActions() {
         return {
             play: () => playTracks(load, 'play'),
             shuffle: () => playTracks(load, 'shuffle'),
-            download: () => downloadTracks(load, 'artist'),
+            download: () => downloadTracks(() => libraryApi.getArtistTrackIds(artist.id), 'artist'),
             open: () => router.push({ name: 'ArtistDetail', params: { id: String(artist.id) } }),
             isFavorite: favoriteState('artist', artist.id),
             toggleFavorite: () => favorites.toggle('artist', artist.id, artist.name),

@@ -140,7 +140,6 @@ describe('App skip link and keyboard focus transfer', () => {
           CommandPalette: true,
           KeyboardShortcuts: true,
           SearchView: true,
-          OnboardingWizard: true,
         },
       },
     })
@@ -197,7 +196,6 @@ describe('App global contextmenu policy', () => {
           CommandPalette: true,
           KeyboardShortcuts: true,
           SearchView: true,
-          OnboardingWizard: true,
         },
       },
     })
@@ -241,7 +239,7 @@ describe('App Escape on a narrow window', () => {
         stubs: {
           SplashScreen: true, StatusBar: true, AppHeader: true, AppSidebar: true,
           ToastNotifications: true, CommandPalette: true, KeyboardShortcuts: true,
-          SearchView: true, OnboardingWizard: true,
+          SearchView: true,
         },
       },
     })
