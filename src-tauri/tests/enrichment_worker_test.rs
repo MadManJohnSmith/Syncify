@@ -4,9 +4,6 @@
 //! pause/resume lifecycle and persistence across restarts.
 
 use sqlx::sqlite::SqlitePool;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
-use tokio::sync::Notify;
 
 async fn create_test_db() -> SqlitePool {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
@@ -32,55 +29,6 @@ async fn create_test_db() -> SqlitePool {
         .unwrap();
 
     pool
-}
-
-/// Simulated Enrichment State
-#[derive(Clone)]
-#[allow(dead_code)]
-struct TestEnrichmentState {
-    paused: Arc<AtomicBool>,
-    stopped: Arc<AtomicBool>,
-    active_count: Arc<AtomicUsize>,
-    unpause_notify: Arc<Notify>,
-}
-
-impl TestEnrichmentState {
-    #[allow(dead_code)] // restos de helpers tras la purga
-    fn new() -> Self {
-        Self {
-            paused: Arc::new(AtomicBool::new(false)),
-            stopped: Arc::new(AtomicBool::new(false)),
-            active_count: Arc::new(AtomicUsize::new(0)),
-            unpause_notify: Arc::new(Notify::new()),
-        }
-    }
-
-    #[allow(dead_code)] // restos de helpers tras la purga
-    fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
-    }
-
-    #[allow(dead_code)] // restos de helpers tras la purga
-    fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
-    }
-
-    #[allow(dead_code)] // restos de helpers tras la purga
-    fn pause(&self) {
-        self.paused.store(true, Ordering::SeqCst);
-    }
-
-    #[allow(dead_code)] // restos de helpers tras la purga
-    fn resume(&self) {
-        self.paused.store(false, Ordering::SeqCst);
-        self.unpause_notify.notify_waiters();
-    }
-
-    #[allow(dead_code)] // restos de helpers tras la purga
-    fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.unpause_notify.notify_waiters();
-    }
 }
 
 #[tokio::test]

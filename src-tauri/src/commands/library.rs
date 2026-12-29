@@ -1,7 +1,5 @@
 use super::*;
 use crate::services::track_duplicates::not_merged_sql;
-#[allow(unused_imports)]
-use sqlx::Row;
 
 // Library Commands - submodule of crate::commands
 //

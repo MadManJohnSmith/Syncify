@@ -2052,13 +2052,17 @@ where
     );
 
     // --- Track enrichment result accumulators (used in manifest_entry) ---
-    #[allow(unused_assignments)]
     let mut cover_result_str = "None".to_string();
-    #[allow(unused_assignments)]
     let mut lyrics_result_str = "None".to_string();
-    #[allow(unused_assignments)]
+    #[expect(
+        unused_assignments,
+        reason = "default sentinel overwritten in every downstream branch before manifest recording"
+    )]
     let mut enrichment_result_str = "None".to_string();
-    #[allow(unused_assignments)]
+    #[expect(
+        unused_assignments,
+        reason = "default sentinel overwritten in every downstream branch before manifest recording"
+    )]
     let mut tagging_result_str = "None".to_string();
     let mut staged_lrc_info: Option<(String, String, String, bool)> = None;
     // #761: lyric to record when `storage_format` asks for no `.lrc`.

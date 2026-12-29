@@ -1,6 +1,4 @@
 use super::*;
-#[allow(unused_imports)]
-use sqlx::Row;
 
 // Playlist Commands - submodule of crate::commands
 // Manages playlist CRUD, reordering, and multi-service synchronization

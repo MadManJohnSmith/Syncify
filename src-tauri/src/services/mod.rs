@@ -90,7 +90,6 @@ pub mod user_reports;
 pub mod uuid_rename_revert;
 
 pub use apple_music::AppleMusicClient;
-#[allow(unused_imports)]
 pub use concurrency_manager::{
     get_global_concurrency_manager, ConcurrencyError, ConcurrencyGuard, ConcurrencyManager,
     MultiConcurrencyGuard,

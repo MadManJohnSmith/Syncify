@@ -1,6 +1,5 @@
-#[allow(unused_imports)]
-use super::*;
-
+use serde::{Deserialize, Serialize};
+use tauri::Emitter;
 // Notification system commands and push helpers
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

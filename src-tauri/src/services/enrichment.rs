@@ -6,7 +6,6 @@
 use crate::services::musicbrainz::{MusicBrainzClient, MusicBrainzRecording};
 use std::sync::atomic::{AtomicU64, Ordering};
 use syncify_core_domain::quality::{classify_audio_tier, AudioTier};
-#[allow(unused_imports)]
 pub use syncify_metadata_domain::{
     chrono_now_iso, normalize_title, AudioAnalysisMetrics, EnrichedMetadata,
     EnrichmentCompleteness, FieldResolution, FieldValidator, GenreContext,
