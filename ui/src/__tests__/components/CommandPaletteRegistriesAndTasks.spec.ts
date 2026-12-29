@@ -178,6 +178,14 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       expect(settingRows[0].textContent).toContain('Audio Processing')
       wrapper.unmount()
     })
+
+    it.each(['>mbdump', '>offline catalog'])('matches Metadata & Tags when searching %s', async (query) => {
+      const wrapper = await openPaletteWith(query)
+      const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
+      expect(settingRows).toHaveLength(1)
+      expect(settingRows[0].textContent).toContain('Metadata & Tags')
+      wrapper.unmount()
+    })
   })
 
   describe('Dynamic service sync listing', () => {

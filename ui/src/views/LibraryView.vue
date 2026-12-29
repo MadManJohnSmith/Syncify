@@ -236,19 +236,14 @@
 
       <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
 
-      <!-- Cola: resumen compacto; el detalle (estado, hilos, conciliación)
-           se abre debajo de la barra. -->
+      <!-- Cola: pastilla de estado compacta que abre /downloads -->
       <button
         type="button"
-        @click="showQueueDetails = !showQueueDetails"
-        :aria-expanded="showQueueDetails"
-        aria-controls="library-queue-panel"
-        data-testid="library-queue-toggle"
-        :class="[
-          'h-8 shrink-0 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-          showQueueDetails ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line-control text-ink-2 hover:text-ink'
-        ]"
-        title="Toggle queue reconciliation and telemetry details"
+        @click="router.push('/downloads')"
+        :aria-label="`Downloads queue: ${queueActiveCount} active, ${queueStats?.queued ?? 0} queued. Open Downloads`"
+        data-testid="library-queue-pill"
+        class="h-8 shrink-0 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap bg-elevated border-line-control text-ink-2 hover:text-ink hover:border-line-strong"
+        title="Open Downloads queue"
       >
         <span
           :class="['material-symbols-outlined text-[16px]', queueActiveCount > 0 ? 'text-accent animate-spin-slow' : 'text-ink-3']"
@@ -317,18 +312,6 @@
           <span v-else>Starting...</span>
         </button>
 
-        <!-- MB Dump Catalog Button (#264 punto 1): importación local del mbdump -->
-        <button
-          type="button"
-          @click="toggleMbDumpPanel(); showMoreMenu = false"
-          :aria-pressed="mbDumpPanelOpen"
-          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
-          title="Import a local MusicBrainz mbdump catalog"
-        >
-          <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">storage</span>
-          <span>MB Catalog</span>
-        </button>
-
         <!-- Download Favorites Button -->
         <button
           type="button"
@@ -350,18 +333,6 @@
         >
           <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">download</span>
           <span>Download whole library</span>
-        </button>
-
-        <!-- MF-BULK-15: no complete account/playlist inventory or safe preview API is exposed yet. -->
-        <button
-          type="button"
-          disabled
-          aria-label="Download complete library including playlists unavailable"
-          title="Unavailable: requires a complete paginated per-account playlist inventory, dry-run preview, confirmation and resumable idempotent batches"
-          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink-3 disabled:opacity-60 cursor-not-allowed"
-        >
-          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_download</span>
-          <span>Download complete library (unavailable)</span>
         </button>
 
         <div class="my-1 h-px bg-line" aria-hidden="true"></div>
@@ -425,104 +396,6 @@
     </div>
 
 
-    <!-- Collapsible Queue Details Panel (estado, hilos y conciliación) -->
-    <div
-      v-show="showQueueDetails"
-      id="library-queue-panel"
-      class="rounded-[12px] bg-surface border border-line px-3 py-2.5 flex flex-col gap-2.5"
-    >
-      <div class="flex items-center gap-2 flex-wrap text-xs">
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Active downloads">
-          <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">sync</span>
-          Active: <strong class="text-ink tabular-nums">{{ queueActiveCount }}</strong>
-        </span>
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Queued tracks">
-          <span class="material-symbols-outlined text-[14px] text-warn" aria-hidden="true">schedule</span>
-          Queued: <strong class="text-ink tabular-nums">{{ queueStats?.queued ?? 0 }}</strong>
-        </span>
-        <button
-          type="button"
-          @click="toggleFilter('downloaded')"
-          class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line-control text-ink-2 hover:text-ink cursor-pointer target-min"
-          title="Completed downloads (click to filter)"
-        >
-          <span class="material-symbols-outlined text-[14px] text-ok" aria-hidden="true">check_circle</span>
-          Completed: <strong class="text-ink tabular-nums">{{ queueStats?.completed ?? 0 }}</strong>
-        </button>
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Failed downloads">
-          <span class="material-symbols-outlined text-[14px] text-error" aria-hidden="true">cancel</span>
-          Failed: <strong class="text-ink tabular-nums">{{ queueStats?.failed ?? 0 }}</strong>
-        </span>
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Selected tracks">
-          <span class="material-symbols-outlined text-[14px] text-ink-3" aria-hidden="true">checklist</span>
-          Selected: <strong class="text-ink tabular-nums">{{ selectedCount }}</strong>
-        </span>
-
-        <!-- Concurrency Selector -->
-        <div class="flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-elevated border border-line ml-auto" title="Concurrent download threads">
-          <span class="material-symbols-outlined text-[14px] text-accent mr-0.5" aria-hidden="true">bolt</span>
-          <span class="text-[11px] font-semibold text-ink-2 mr-1">{{ currentConcurrency }} Threads</span>
-          <button
-            v-for="t in [1, 2, 3, 4, 5, 6, 8, 10]"
-            :key="t"
-            type="button"
-            @click="setConcurrency(t)"
-            :aria-pressed="currentConcurrency === t"
-            :title="`Set ${t} concurrent download thread${t > 1 ? 's' : ''}`"
-            :class="[
-              'w-8 h-8 rounded-[4px] text-xs font-bold transition-colors flex items-center justify-center cursor-pointer',
-              currentConcurrency === t ? 'bg-accent text-on-accent' : 'text-ink-2 hover:bg-surface'
-            ]"
-          >
-            {{ t }}
-          </button>
-        </div>
-      </div>
-
-      <div class="reconciliation-strip flex items-center gap-3 flex-wrap text-[11px] text-ink-2 border-t border-line pt-2">
-        <span class="flex items-center gap-2 font-semibold text-ink-3 uppercase tracking-wider text-[10px]">
-          <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">analytics</span>
-          Queue Reconciliation:
-        </span>
-        <span title="Tracks requested across download jobs">Selected: <strong class="text-ink">{{ queueStats?.job_selected ?? selectedCount }}</strong></span>
-        <span title="Requested tracks that entered the queue">Eligible: <strong class="text-ink">{{ queueStats?.job_eligible ?? selectedCount }}</strong></span>
-        <span title="Excluded before queuing due to preflight filter">Excluded Preflight: <strong class="text-warn">{{ (queueStats?.job_selected ?? 0) - (queueStats?.job_eligible ?? 0) }}</strong></span>
-        <span title="Tracks currently in queued state">Pending: <strong class="text-warn">{{ queueStats?.queued ?? 0 }}</strong></span>
-        <span title="Tracks currently downloading concurrently">Active: <strong class="text-accent">{{ queueActiveCount }}</strong></span>
-        <span title="Finished downloads in queue">Completed: <strong class="text-ok">{{ queueStats?.completed ?? 0 }}</strong></span>
-        <span title="Failed downloads in queue">Failed: <strong class="text-error">{{ queueStats?.failed ?? 0 }}</strong></span>
-        <span title="Cancelled downloads in queue">Cancelled: <strong class="text-ink">{{ queueStats?.cancelled ?? 0 }}</strong></span>
-      </div>
-    </div>
-    </div>
-
-    <!-- MB dump catalog import (#264 punto 1): panel mínimo colapsable -->
-    <div v-if="mbDumpPanelOpen" class="page-gutter pt-(--lp-gap)">
-      <div class="p-3 bg-surface border border-line rounded-[12px] space-y-2.5">
-        <div class="flex items-center gap-2 flex-wrap">
-          <input
-            v-model="mbDumpPath"
-            type="text"
-            aria-label="Path to the MusicBrainz mbdump"
-            placeholder="Path to the MusicBrainz mbdump (tar with recording/isrc/artist/artist_credit_name)"
-            class="flex-1 min-w-[220px] h-8 px-3 bg-elevated border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus-visible:focus-ring transition-all"
-            :disabled="mbDumpImporting"
-          >
-          <button
-            @click="startMbDumpImport"
-            :disabled="mbDumpImporting || !mbDumpPath.trim()"
-            class="h-8 flex items-center gap-2 px-3 rounded-[8px] text-xs font-semibold bg-accent text-on-accent hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span :class="['material-symbols-outlined text-[16px]', mbDumpImporting && 'animate-spin']" aria-hidden="true">{{ mbDumpImporting ? 'progress_activity' : 'upload_file' }}</span>
-            <span>{{ mbDumpImporting ? 'Importing…' : 'Import catalog' }}</span>
-          </button>
-        </div>
-        <p v-if="mbDumpProgressLine" class="text-xs text-ink-2" role="status">{{ mbDumpProgressLine }}</p>
-        <p v-if="mbDumpMessage" :class="['text-xs', mbDumpError ? 'text-error' : 'text-ok']">{{ mbDumpMessage }}</p>
-        <p v-if="!mbDumpMessage && mbDumpState" class="select-text text-xs text-ink-2">
-          Last import: {{ mbDumpState.status }} · {{ mbDumpState.recording_rows }} recordings · {{ mbDumpState.artist_credit_name_rows }} artist credits · {{ mbDumpState.isrc_rows }} isrcs<template v-if="mbDumpState.error"> · {{ mbDumpState.error }}</template>
-        </p>
-      </div>
     </div>
 
     <!-- Active Filters Bar -->
@@ -1762,7 +1635,7 @@ import { favoriteState } from '@/composables/favoriteState'
 import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
-import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
+import { libraryApi, queryLibrary, reconcileQueue, type TrackDetail, type TrackDetailError }  from '@/api/library'
 import type {
   LibraryQuery,
   LibraryQueryCounts,
@@ -1786,7 +1659,7 @@ import type { JobQuality } from '@/utils/downloadQuality'
 import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
-import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
+import type { LibraryTrack, Playlist, LyricsType, QueueStats, EffectiveDownloadPreferences } from '@/api/types'
 import { useToast, confirm as askConfirm, prompt } from '@/composables/useToast'
 import { formatActionError, reportActionError } from '@/composables/useActionError'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
@@ -3052,46 +2925,16 @@ const SCROLL_THROTTLE_MS = 120
 const END_OF_LIST_FOOTER_PX = 48
 
 // ==============================================
-// DOWNLOAD QUEUE STATS & CONCURRENCY (L-12)
-// Réplica del panel de la cola de DownloadsView; la ventana virtual de esa
-// vista ya no se duplica: vive en el kernel useVirtualWindow (ADR-0025).
+// DOWNLOAD QUEUE STATS (compact toolbar status pill)
+// Queue concurrency and reconciliation live in DownloadsView.vue.
 // ==============================================
 const queueStats = ref<QueueStats>({ total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 })
 const queueActiveCount = computed(() => queueStats.value?.active ?? queueStats.value?.downloading ?? 0)
-const workerStatus = ref<WorkerStatus>({ running: true, paused: false, active_downloads: 0, max_concurrent: 3 })
-const showQueueDetails = ref(false)
-
-const currentConcurrency = computed(() => {
-  return workerStatus.value?.max_concurrent ?? 3
-})
-
-async function setConcurrency(threads: number) {
-  try {
-    // El backend expone `set_max_concurrent_downloads(max: usize)`; el wrapper
-    // de la API es la unica via (el nombre anterior, `set_max_concurrency`, no
-    // existia en Rust y el fallo se tragaba en el catch).
-    await settingsApi.setMaxConcurrentDownloads(threads)
-    workerStatus.value.max_concurrent = threads
-    toast.success('Concurrency Updated', `Max concurrent downloads set to ${threads}`)
-  } catch (err) {
-    reportActionError({
-      title: 'Could not update download concurrency',
-      error: err,
-      context: 'Failed to set worker live concurrency:',
-      logLevel: 'warn',
-      retry: () => setConcurrency(threads),
-    })
-  }
-}
 
 async function fetchQueueStats() {
   try {
-    const [stats, worker] = await Promise.all([
-      queueApi.getQueueStats().catch(() => null),
-      queueApi.getWorkerStatus().catch(() => null),
-    ])
+    const stats = await queueApi.getQueueStats().catch(() => null)
     if (stats) queueStats.value = stats
-    if (worker) workerStatus.value = worker
   } catch {
     // Non-blocking in Library
   }
@@ -4857,44 +4700,6 @@ async function confirmDeleteAudio(track: Track): Promise<boolean> {
 // Lifecycle
 let queueStatsInterval: ReturnType<typeof setInterval> | null = null
 
-// MB dump catalog import (#264 punto 1)
-const mbDumpPanelOpen = ref(false)
-const mbDumpPath = ref('')
-const mbDumpImporting = ref(false)
-const mbDumpProgressLine = ref('')
-const mbDumpMessage = ref('')
-const mbDumpError = ref(false)
-const mbDumpState = ref<MbDumpImportState | null>(null)
-
-function toggleMbDumpPanel() {
-  mbDumpPanelOpen.value = !mbDumpPanelOpen.value
-  if (mbDumpPanelOpen.value) {
-    getMbDumpImportState()
-      .then((s) => { mbDumpState.value = s })
-      .catch(() => { mbDumpState.value = null })
-  }
-}
-
-async function startMbDumpImport() {
-  if (mbDumpImporting.value || !mbDumpPath.value.trim()) return
-  mbDumpImporting.value = true
-  mbDumpError.value = false
-  mbDumpMessage.value = ''
-  mbDumpProgressLine.value = ''
-  try {
-    const counts = await importMbDump(mbDumpPath.value.trim())
-    mbDumpMessage.value = `Catalog imported: ${counts.recording} recordings · ${counts.artist_credit_name} artist credits · ${counts.isrc} isrcs · ${counts.artist} artists`
-  } catch (e) {
-    mbDumpError.value = true
-    mbDumpMessage.value = `Import failed: ${formatActionError(e)}`
-  } finally {
-    mbDumpImporting.value = false
-    getMbDumpImportState()
-      .then((s) => { mbDumpState.value = s })
-      .catch(() => { mbDumpState.value = null })
-  }
-}
-
 onMounted(async () => {
   document.addEventListener('click', closeContextMenu)
   document.addEventListener('click', closeMenusOnOutsideClick)
@@ -4938,9 +4743,6 @@ onMounted(async () => {
   })
   eventBus.on(TauriEvents.SYNC_COMPLETE, async () => {
     refreshDetailIfOpen()
-  })
-  eventBus.on(TauriEvents.MB_DUMP_PROGRESS, (progress: MbDumpProgress) => {
-    mbDumpProgressLine.value = `${progress.table}: ${progress.rows}/${progress.expected} rows`
   })
   // Un tick de bytes no cambia los contadores; el sondeo de 4 s cubre el
   // avance en vivo. Oculta, ni eso: onActivated relee.
