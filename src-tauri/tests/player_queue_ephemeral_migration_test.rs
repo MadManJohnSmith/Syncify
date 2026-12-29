@@ -5,38 +5,16 @@
 //! bajo el esquema anterior y después aplica 0119. Comprueba además el XOR de
 //! identidad, la FK de proveedor, los índices y la conversión de una efímera.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const NEW_VERSION: i64 = 119;
 
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
-
 async fn setup_pre_upgrade_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("FK activas");
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    pool
+    syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), true).await
 }
 
 async fn apply_new_migration(pool: &Pool<Sqlite>) {
-    let migration = MIGRATOR
+    let migration = syncify_tauri_lib::db::test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0119 está en el árbol");
@@ -44,10 +22,7 @@ async fn apply_new_migration(pool: &Pool<Sqlite>) {
         migration.description, "player queue ephemeral entries",
         "0119 describe la identidad efímera de la cola"
     );
-    sqlx::raw_sql(&migration.sql)
-        .execute(pool)
-        .await
-        .expect("0119 aplica sobre la base 0118");
+    syncify_tauri_lib::db::run_test_migrations_through(pool, Some(NEW_VERSION)).await;
 }
 
 async fn seed_legacy_queue(pool: &Pool<Sqlite>) -> (i64, i64) {

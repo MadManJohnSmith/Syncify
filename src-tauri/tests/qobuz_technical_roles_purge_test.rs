@@ -11,7 +11,6 @@
 //!    strictly reject inserting or updating artists with technical role prefixes.
 //! 4. Qobuz import gate sanitizes and rejects technical role strings before DB persistence.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::metadata::{
     has_technical_role_prefix, is_technical_role, parse_credit_role_and_name, parse_credits_string,
     sanitize_artist_name,
@@ -136,24 +135,8 @@ fn test_domain_technical_role_credit_separation_and_sanitization() {
 
 #[tokio::test]
 async fn test_migration_0082_purges_technical_role_artists_and_preserves_legitimate() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
     // 1. Run migrations 0001 through 0081
-    let migrator = sqlx::migrate!("./migrations");
-    for m in migrator.iter() {
-        if m.version < 82 {
-            // Apply migrations up to 0081
-            let sql = &m.sql;
-            sqlx::raw_sql(sql)
-                .execute(&pool)
-                .await
-                .unwrap_or_else(|e| panic!("Failed to apply migration {:?}: {}", m.version, e));
-        }
-    }
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(81), false).await;
 
     // 2. Seed test data:
     // Existing canonical artist
@@ -281,11 +264,7 @@ async fn test_migration_0082_purges_technical_role_artists_and_preserves_legitim
         .unwrap();
 
     // 3. Apply Migration 0082
-    let migration_0082_sql = include_str!("../migrations/0082_purge_technical_role_artists.sql");
-    sqlx::raw_sql(migration_0082_sql)
-        .execute(&pool)
-        .await
-        .expect("Migration 0082 must execute cleanly");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(82)).await;
 
     // 4. Assert contaminated artists are gone
     let (contaminated_count,): (i64,) = sqlx::query_as(

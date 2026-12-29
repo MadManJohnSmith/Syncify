@@ -3,17 +3,15 @@
 //! condición del ticket: los conteos no escriben, el preflight devuelve el
 //! motivo y la página no materializa el universo.
 
-use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite, SqlitePool};
 
 use syncify_tauri_lib::commands::migration::{
     cancel_migration_preview, preview_migration_page, start_migration,
 };
+use syncify_tauri_lib::db::{test_memory_pool_through, test_migrated_memory_pool};
 use syncify_tauri_lib::models::MigrationOptions;
 use syncify_tauri_lib::services::migration_preview::{
     count_migration_source_collections, parse_preview_collections, preflight_migration,
@@ -25,36 +23,12 @@ use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
 use tauri::Manager;
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory database");
-    MIGRATOR.run(&pool).await.expect("Failed to run migrations");
-    pool
+    test_migrated_memory_pool().await
 }
 
 async fn setup_db_through(max_version: i64) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migrations through 0112");
-    pool
+    test_memory_pool_through(Some(max_version), false).await
 }
 
 fn test_app(pool: SqlitePool) -> tauri::App<tauri::test::MockRuntime> {

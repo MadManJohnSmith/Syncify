@@ -9,24 +9,11 @@
 //! normalizador único que fijó #382, para que la migración no sea una segunda
 //! definición divergente.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
+use syncify_tauri_lib::db::{run_test_migrations_through, test_memory_pool_through, test_migrator};
 use syncify_tauri_lib::services::track_identity::normalize_isrc;
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 const NEW_VERSION: i64 = 130;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 async fn seed_legacy_isrcs(pool: &Pool<Sqlite>) {
     // Tracks: canónico con gemelo crudo (gana el canónico), dos crudos sin
@@ -96,23 +83,13 @@ async fn isrcs(pool: &Pool<Sqlite>) -> Vec<(i64, Option<String>)> {
 
 #[tokio::test]
 async fn el_upgrade_a_0130_sanea_los_isrc_crudos_y_resuelve_colisiones() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("FK activas");
-
     // 1. Base vigente: migraciones reales hasta 0129 (0130 aún no existe).
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = test_memory_pool_through(Some(NEW_VERSION - 1), true).await;
     seed_legacy_isrcs(&pool).await;
 
     // 2. El upgrade: el fichero real de la migración nueva, sin editar las
     //    aplicadas ni reutilizar números.
-    let new_migration = MIGRATOR
+    let new_migration = test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0130 está en el árbol");
@@ -120,10 +97,7 @@ async fn el_upgrade_a_0130_sanea_los_isrc_crudos_y_resuelve_colisiones() {
         new_migration.description, "isrc raw sanitization",
         "el número 0130 es nuevo y describe el saneo de ISRCs crudos"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0130 aplica sobre la base 0129");
+    run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // 3. Forma canónica: el mismo resultado que el normalizador único de #382.
     for (raw, expected_id) in [

@@ -2,40 +2,16 @@
 //! migraciones sobre `:memory:` y, para el upgrade, el migrador truncado en
 //! 0121 con datos ya escritos antes de aplicar 0122.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
+use crate::db::{run_test_migrations_through, test_memory_pool_through, test_migrated_memory_pool};
 use crate::services::library_membership::{record_membership, MembershipWrite};
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migraciones reales");
-    pool
-}
-
 async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
+    test_migrated_memory_pool().await
 }
 
 async fn seed_account(pool: &Pool<Sqlite>, label: &str) -> i64 {
@@ -557,7 +533,7 @@ async fn a_mark_points_to_exactly_one_entity() {
 /// los checksums): todo sigue visible y la tabla nace vacía.
 #[tokio::test]
 async fn upgrade_from_0121_keeps_everything_visible() {
-    let pool = pool_through(Some(121)).await;
+    let pool = test_memory_pool_through(Some(121), false).await;
     let account = seed_account(&pool, "a").await;
     let fav = seed_track(&pool, "fav").await;
     let listed = seed_track(&pool, "listed").await;
@@ -565,7 +541,7 @@ async fn upgrade_from_0121_keeps_everything_visible() {
     let playlist = seed_remote_playlist(&pool, account, "pl", &[listed]).await;
     let before = catalog_snapshot(&pool).await;
 
-    MIGRATOR.run(&pool).await.expect("upgrade a 0122");
+    run_test_migrations_through(&pool, None).await;
 
     let applied: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 122 AND success = 1",
@@ -677,7 +653,7 @@ async fn los_planes_de_consulta_usan_los_indices_de_0132() {
 /// escritas y la conciliación sigue dando lo mismo.
 #[tokio::test]
 async fn la_migracion_0132_se_aplica_sobre_datos_de_0131() {
-    let pool = pool_through(Some(131)).await;
+    let pool = test_memory_pool_through(Some(131), false).await;
     let account = seed_account(&pool, "upgrade-0132").await;
     let kept = seed_track(&pool, "kept").await;
     let dropped = seed_track(&pool, "dropped").await;
@@ -702,7 +678,7 @@ async fn la_migracion_0132_se_aplica_sobre_datos_de_0131() {
         .expect("pertenencia previa a 0132");
     }
 
-    MIGRATOR.run(&pool).await.expect("upgrade a 0132");
+    run_test_migrations_through(&pool, None).await;
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'index' \
          AND name IN ('idx_library_memberships_collection_track', 'idx_sync_run_errors_run') \

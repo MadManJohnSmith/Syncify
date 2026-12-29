@@ -12,7 +12,6 @@
 //!    - Verification of database triggers ensuring future inserts are sanitized
 //!    - Foreign key and integrity checks pass with 0 errors
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::Row;
 use syncify_core_domain::metadata::{sanitize_album_title, sanitize_track_title};
 
@@ -47,39 +46,8 @@ fn test_sanitize_album_and_track_titles() {
 
 #[tokio::test]
 async fn test_sqlite_whitespace_sanitization_and_deduplication() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    // Enable foreign keys
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
     // 1. Apply all migrations through 0067 first to set up pre-migration dirty state
-    let migrator = sqlx::migrate!("./migrations");
-    let migrations: Vec<_> = migrator.iter().collect();
-
-    // Migrate up to 0067
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrations
-                .iter()
-                .filter(|m| m.version <= 67)
-                .map(|m| (*m).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Run migrations 0001..=0067");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(67), true).await;
 
     // 2. Seed an artist
     let artist_id: i64 =
@@ -147,10 +115,7 @@ async fn test_sqlite_whitespace_sanitization_and_deduplication() {
     .expect("Insert track 3");
 
     // 5. Now run complete migrator to apply 0068
-    migrator
-        .run(&pool)
-        .await
-        .expect("Run all migrations including 0068");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 6. Assertions after migration 0068:
     // (a) Loser album should be deleted/merged

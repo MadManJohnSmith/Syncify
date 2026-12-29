@@ -9,23 +9,12 @@
 //! cuenta activa queda habilitada. Las migraciones aplicadas nunca se editan
 //! ni se reutilizan números.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+use syncify_tauri_lib::db::{
+    run_test_migrations_through, test_memory_pool_through, test_migrated_memory_pool, test_migrator,
+};
 
 const NEW_VERSION: i64 = 108;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 /// Siembra el esquema vigente antes del upgrade: dos cuentas de Qobuz
 /// (una activa, una hermana inactiva, esta última además con credencial
@@ -58,14 +47,8 @@ async fn seed_accounts(pool: &Pool<Sqlite>) -> (i64, i64) {
 
 #[tokio::test]
 async fn el_upgrade_a_0108_deja_la_cuenta_activa_como_habilitada() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
     // 1. Base vigente: migraciones reales 0001–0107, sin columna `state`.
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
     let (active_id, inactive_id) = seed_accounts(&pool).await;
     let column_before: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name = 'state'",
@@ -76,7 +59,7 @@ async fn el_upgrade_a_0108_deja_la_cuenta_activa_como_habilitada() {
     assert_eq!(column_before, 0, "0106 no conoce el ciclo de vida");
 
     // 2. El upgrade: el fichero real de la migración nueva.
-    let new_migration = MIGRATOR
+    let new_migration = test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0108 está en el árbol");
@@ -84,10 +67,7 @@ async fn el_upgrade_a_0108_deja_la_cuenta_activa_como_habilitada() {
         new_migration.description, "account lifecycle states",
         "el número 0108 es nuevo y describe los estados de ciclo de vida"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0108 aplica sobre la base 0106");
+    run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // 3. Criterio del issue: la cuenta activa conservada como habilitada.
     let active_state: String = sqlx::query_scalar("SELECT state FROM accounts WHERE id = ?")
@@ -145,13 +125,5 @@ async fn el_upgrade_a_0108_deja_la_cuenta_activa_como_habilitada() {
 
     // 6. Y el esquema completo con la migración nueva también migra desde
     //    cero (la puerta de integridad de sqlx sigue aplicando).
-    let fresh = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("segunda BD en memoria");
-    MIGRATOR
-        .run(&fresh)
-        .await
-        .expect("migración completa desde cero con 0108 incluida");
+    let _fresh = test_migrated_memory_pool().await;
 }

@@ -1,28 +1,11 @@
 //! ADR-0027 §6: álbumes vacíos con UPC en Reviews, sobre una BD que sube desde
 //! 0165.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
+use syncify_tauri_lib::db::run_test_migrations_through;
 use syncify_tauri_lib::services::empty_upc_albums::{decide, list, undo, AlbumReviewDecision};
 use syncify_tauri_lib::services::library_dedup::UpcTwinClass;
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-fn migrator_through(max_version: i64) -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    }
-}
 
 async fn album(pool: &SqlitePool, title: &str, upc: Option<&str>, tracks: usize) -> i64 {
     let id: i64 = sqlx::query_scalar("INSERT INTO albums (title, upc) VALUES (?, ?) RETURNING id")
@@ -62,7 +45,7 @@ async fn upgraded_database_classifies_decides_and_undoes_without_deleting() {
         )
         .await
         .expect("pool");
-    migrator_through(165).run(&pool).await.expect("0165");
+    run_test_migrations_through(&pool, Some(165)).await;
 
     let twin = album(&pool, "Twin", Some("00111"), 2).await;
     let linkable = album(&pool, "Linkable", Some("111"), 0).await;
@@ -101,7 +84,7 @@ async fn upgraded_database_classifies_decides_and_undoes_without_deleting() {
         .await
         .expect("count");
 
-    MIGRATOR.run(&pool).await.expect("0166 over existing data");
+    run_test_migrations_through(&pool, None).await;
 
     let queue = list(&pool, false, None).await.expect("list");
     let classes: Vec<(i64, UpcTwinClass)> = queue

@@ -1,11 +1,8 @@
 //! #664 — un fallo permanente deja en la fila de cola la ruta intentada, y la
 //! migración 0147 que la guarda aplica sobre el esquema anterior.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::worker::{AttemptedRoute, DownloadWorker, DownloadWorkerState};
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const NEW_VERSION: i64 = 147;
 
 type Route = (
@@ -94,17 +91,7 @@ async fn a_permanent_failure_keeps_the_attempted_route_on_the_row() {
 /// Mina de AGENTS: una BD recién migrada no demuestra el upgrade.
 #[tokio::test]
 async fn upgrading_adds_the_release_columns_and_keeps_the_row() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    for m in MIGRATOR.iter().filter(|m| m.version < NEW_VERSION) {
-        sqlx::raw_sql(&m.sql)
-            .execute(&pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {e}", m.version));
-    }
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
     assert!(
         sqlx::query("SELECT effective_release_id FROM download_queue")
             .fetch_optional(&pool)
@@ -114,14 +101,7 @@ async fn upgrading_adds_the_release_columns_and_keeps_the_row() {
     );
     let queue_id = downloading_row(&pool).await;
 
-    let migration = MIGRATOR
-        .iter()
-        .find(|m| m.version == NEW_VERSION)
-        .expect("la migración 0147 existe");
-    sqlx::raw_sql(&migration.sql)
-        .execute(&pool)
-        .await
-        .expect("0147 aplica sobre el esquema anterior");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     let row = route_of(&pool, queue_id).await;
     assert_eq!(row.0, "downloading");

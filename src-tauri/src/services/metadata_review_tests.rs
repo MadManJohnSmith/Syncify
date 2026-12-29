@@ -2,42 +2,16 @@
 //! todas las migraciones sobre `:memory:` y, para el upgrade, el migrador
 //! truncado en 0125 con un catálogo ya escrito antes de aplicar 0126.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("foreign keys");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migraciones reales");
-    pool
-}
+use crate::db::{
+    run_test_migrations_through, test_memory_pool_through,
+    test_migrated_memory_pool_with_foreign_keys,
+};
 
 async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
+    test_migrated_memory_pool_with_foreign_keys().await
 }
 
 async fn service_id(pool: &Pool<Sqlite>, name: &str) -> i64 {
@@ -169,12 +143,12 @@ async fn review_count(pool: &Pool<Sqlite>) -> i64 {
 
 #[tokio::test]
 async fn upgrade_desde_0125_con_datos_crea_la_cola_vacia_sin_tocar_el_catalogo() {
-    let pool = pool_through(Some(125)).await;
+    let pool = test_memory_pool_through(Some(125), true).await;
     let track_id = seed_track(&pool, "antes").await;
     seed_account(&pool, "deezer", "dz").await;
     let before = catalog_snapshot(&pool).await;
 
-    MIGRATOR.run(&pool).await.expect("0126 sobre datos");
+    run_test_migrations_through(&pool, None).await;
 
     assert_eq!(catalog_snapshot(&pool).await, before);
     assert_eq!(review_count(&pool).await, 0);

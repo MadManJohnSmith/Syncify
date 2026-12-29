@@ -12,7 +12,6 @@
 //!    - Future `UPDATE` with composite genre automatically normalizes to the clean primary genre.
 //! 4. `enrichment::clean_primary_genre` utility properly isolates the primary genre token.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::Row;
 use std::path::PathBuf;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
@@ -142,37 +141,8 @@ fn test_clean_primary_genre_function() {
 
 #[tokio::test]
 async fn test_migration_0074_batch_normalization_and_triggers() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
     // 1. Apply migrations 0001 through 0073
-    let migrator = sqlx::migrate!("./migrations");
-    let migrations: Vec<_> = migrator.iter().collect();
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrations
-                .iter()
-                .filter(|m| m.version <= 73)
-                .map(|m| (*m).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Run migrations through 0073");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(73), true).await;
 
     // 2. Seed tracks with multi-value genre strings with ';' and '/'
     sqlx::query(
@@ -214,11 +184,7 @@ async fn test_migration_0074_batch_normalization_and_triggers() {
     );
 
     // 3. Apply full migrations including 0074
-    let full_migrator = sqlx::migrate!("./migrations");
-    full_migrator
-        .run(&pool)
-        .await
-        .expect("Run all migrations through 0074");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 4. Verify post-migration state: exactly 0 tracks with ';' or '/'
     let post_semicolon_count: i64 =

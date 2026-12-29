@@ -2,43 +2,18 @@
 //! todas las migraciones sobre `:memory:` y, para el upgrade, el migrador
 //! truncado en 0126 con cuentas ya escritas antes de aplicar 0127.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
 use crate::commands::accounts::get_service_fallback_account_ids;
+use crate::db::{run_test_migrations_through, test_memory_pool_through, test_migrated_memory_pool};
 use crate::download::{resolve_download_plan, DownloadIntent, ResolutionExclusions};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 const PAST: &str = "2000-01-01T00:00:00Z";
 const FUTURE: &str = "2999-01-01T00:00:00Z";
 
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migraciones reales");
-    pool
-}
-
 async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
+    test_migrated_memory_pool().await
 }
 
 async fn seed_account(pool: &Pool<Sqlite>, service: &str, label: &str) -> i64 {
@@ -64,11 +39,11 @@ async fn fallback(pool: &Pool<Sqlite>, service: &str) -> Vec<i64> {
 
 #[tokio::test]
 async fn el_upgrade_desde_0126_deja_las_cuentas_en_unknown_y_enrutando() {
-    let pool = pool_through(Some(126)).await;
+    let pool = test_memory_pool_through(Some(126), false).await;
     let first = seed_account(&pool, "qobuz", "antes-uno").await;
     let second = seed_account(&pool, "qobuz", "antes-dos").await;
 
-    MIGRATOR.run(&pool).await.expect("upgrade a 0127");
+    run_test_migrations_through(&pool, None).await;
 
     for id in [first, second] {
         let validity = subscription_validity(&pool, id)

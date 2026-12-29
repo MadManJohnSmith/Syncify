@@ -7,37 +7,14 @@
 //! `display_title` idéntico a `TRIM(title) || ' (' || <MBID o centinela> || ')'`.
 //! `file_disambiguator`, `downloads` y el disco no se tocan.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+use syncify_tauri_lib::db::{run_test_migrations_through, test_memory_pool_through};
 
 const BASE_VERSION: i64 = 134;
 const NEW_VERSION: i64 = 137;
 
 const MBID: &str = "5441c29d-3602-4898-b1a1-b77fa23b8e50";
 const OTHER_MBID: &str = "0f3c7b4e-2a1d-4c8e-9b6f-1d2e3f4a5b6c";
-
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
-
-async fn apply_migration(pool: &Pool<Sqlite>, version: i64) {
-    let migration = MIGRATOR
-        .iter()
-        .find(|m| m.version == version)
-        .unwrap_or_else(|| panic!("la migración {version} no existe"));
-    sqlx::raw_sql(&migration.sql)
-        .execute(pool)
-        .await
-        .unwrap_or_else(|e| panic!("migración {} falló: {}", version, e));
-}
 
 async fn display_title(pool: &Pool<Sqlite>, id: i64) -> Option<String> {
     sqlx::query_scalar("SELECT display_title FROM tracks WHERE id = ?")
@@ -49,12 +26,7 @@ async fn display_title(pool: &Pool<Sqlite>, id: i64) -> Option<String> {
 
 #[tokio::test]
 async fn el_upgrade_limpia_solo_el_display_title_derivado_del_mbid() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    apply_migrations_through(&pool, BASE_VERSION).await;
+    let pool = test_memory_pool_through(Some(BASE_VERSION), false).await;
 
     // Malas: el MBID vigente o un centinela como sufijo exacto.
     // Legítimas: versión real, sin sufijo, MBID que ya no es el de la pista,
@@ -77,7 +49,7 @@ async fn el_upgrade_limpia_solo_el_display_title_derivado_del_mbid() {
     .await
     .expect("sembrar pistas");
 
-    apply_migration(&pool, NEW_VERSION).await;
+    run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     assert_eq!(
         display_title(&pool, 1).await,

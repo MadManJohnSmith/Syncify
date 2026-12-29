@@ -13,23 +13,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::upsert_playlist_and_source;
 
 async fn setup_fresh_test_db() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite");
-
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to apply all migrations");
-
-    pool
+    syncify_tauri_lib::db::test_memory_pool_through(None, true).await
 }
 
 static MIGRATED_TEMPLATE: tokio::sync::OnceCell<tempfile::TempDir> =
@@ -55,10 +39,7 @@ async fn setup_migrated_db_copy() -> (sqlx::SqlitePool, tempfile::TempDir) {
         .get_or_init(|| async {
             let dir = tempfile::TempDir::new().expect("template dir");
             let pool = open_sqlite_file(&dir.path().join("template.sqlite")).await;
-            sqlx::migrate!("./migrations")
-                .run(&pool)
-                .await
-                .expect("Failed to apply all migrations");
+            syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
             pool.close().await;
             dir
         })
@@ -304,37 +285,8 @@ async fn test_empty_service_playlist_id_falls_back_to_name_matching() {
 
 #[tokio::test]
 async fn test_migration_0075_decoupling_and_triggers() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite");
-
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
     // 1. Run migrations 0001 through 0074
-    let migrator = sqlx::migrate!("./migrations");
-    let migrations: Vec<_> = migrator.iter().collect();
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrations
-                .iter()
-                .filter(|m| m.version <= 74)
-                .map(|m| (*m).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Run migrations through 0074");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(74), true).await;
 
     // 2. Create service and account
     let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
@@ -408,11 +360,7 @@ async fn test_migration_0075_decoupling_and_triggers() {
     );
 
     // 4. Run migration 0075 (full migrator)
-    let full_migrator = sqlx::migrate!("./migrations");
-    full_migrator
-        .run(&pool)
-        .await
-        .expect("Run migration 0075 cleanly");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 5. Post-migration verification:
     // a) No playlist_id in playlist_sources has more than 1 source
