@@ -10,15 +10,18 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
+#[cfg(unix)]
+use syncify_tauri_lib::commands::{
+    dashboard::run_diagnostics_with_probes, queue::run_health_check_with_probes,
+};
 use syncify_tauri_lib::{
     cmd_utils::{probe_tool_output, probe_tool_status},
     commands::{
         dashboard::{
             get_dashboard_stats, get_health_checks, perform_batch_health_check, run_diagnostics,
-            run_diagnostics_with_probes,
         },
         get_python_executable,
-        queue::{run_health_check, run_health_check_with_probes},
+        queue::run_health_check,
     },
     worker::DownloadWorkerState,
     AppState, EnrichmentWorkerState,
