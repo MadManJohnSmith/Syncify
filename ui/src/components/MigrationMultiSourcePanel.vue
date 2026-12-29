@@ -590,7 +590,7 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
                       ? 'border-accent bg-accent text-on-accent'
                       : dryRuns[sourceKey(account)].unmatched > 0
                         ? 'border-warn/40 bg-warn/10 text-warn hover:bg-warn/20'
-                        : 'border-line bg-surface text-ink-2 hover:bg-elevated hover:text-ink'"
+                        : 'border-line-control bg-surface text-ink-2 hover:bg-elevated hover:text-ink'"
                     :aria-expanded="openReviewKey === sourceKey(account)"
                     :data-testid="`multi-review-${account.id}`"
                     @click="toggleReview(sourceKey(account))"
