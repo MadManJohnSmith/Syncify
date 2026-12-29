@@ -3400,6 +3400,16 @@ async function selectedPlaylistRows(): Promise<any[]> {
   if (!hasMoreTracks.value) return playlistTracks.value
   const playlistId = selectedPlaylist.value?.id
   if (typeof playlistId !== 'number') return playlistTracks.value
+  // The queue commands return the saved order; a view sort has to be paged.
+  if (activeTrackSort.value) {
+    const sorted: any[] = []
+    let page: LibraryPage
+    do {
+      page = await fetchPlaylistPage(playlistId, sorted.length, PLAYLIST_COMPARE_SIZE)
+      sorted.push(...page.tracks.map((track, index) => mapToTrack(track, sorted.length + index)))
+    } while (page.has_more && page.tracks.length)
+    return sorted
+  }
   const tracks = playlistId === FAVORITES_PLAYLIST_ID
     ? await getFavoriteQueueTracks()
     : await libraryApi.getPlaylistQueueTracks(playlistId)

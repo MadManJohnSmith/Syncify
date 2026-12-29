@@ -150,6 +150,16 @@ class TestAcoustIDMatcherIdentify(unittest.TestCase):
         self.assertTrue(all(r.acoustid for r in results))
         self.assertTrue(all(r.artist_mbid for r in results))
         self.assertEqual(results[0].recording_id, "recording-mbid-1")
+    def test_failed_lookup_never_logs_the_api_key(self):
+        matcher = AcoustIDMatcher(api_key="secret-key", verbose=True)
+        error = RuntimeError("429 for url: https://api.acoustid.org/v2/lookup?client=secret-key")
+        stderr = io.StringIO()
+        with patch.object(AcoustIDMatcher, "_get_session") as session, contextlib.redirect_stderr(stderr):
+            session.return_value.get.side_effect = error
+            self.assertEqual(matcher.identify_with_fingerprint("AQAA", 200), [])
+        self.assertIn("RuntimeError", stderr.getvalue())
+        self.assertNotIn("secret-key", stderr.getvalue())
+
 
 class _FakeMatcher:
     """AcoustIDMatcher stand-in that records how the bridge drove it."""
