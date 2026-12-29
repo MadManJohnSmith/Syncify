@@ -3829,8 +3829,19 @@ pub(crate) fn write_flac_lyrics_tags(
         }
     }
 
-    tag.write_to_path(path)
-        .map_err(|e| format!("Failed to save FLAC tags to {}: {}", file_path, e))?;
+    // Sobre una copia que sustituye al original: un corte o un disco lleno lo
+    // dejan como estaba.
+    let comments = std::mem::take(tag.vorbis_comments_mut());
+    crate::services::enriched_file_tags::replace_atomically_checking(
+        path,
+        crate::services::repair_guardrail::extract_audio_content_hash_from_bytes,
+        |copy| {
+            let failed = |e| format!("Failed to save FLAC tags to {}: {}", file_path, e);
+            let mut tag = metaflac::Tag::read_from_path(copy).map_err(failed)?;
+            *tag.vorbis_comments_mut() = comments;
+            tag.write_to_path(copy).map_err(failed)
+        },
+    )?;
 
     // Re-read verification
     let verified = metaflac::Tag::read_from_path(path)
@@ -6629,25 +6640,30 @@ pub(crate) fn s202_animated_cover_marker_fresh(dir: &std::path::Path) -> bool {
     }
 }
 
-/// Deduplicate (artist, album) pairs from downloaded tracks, keeping the first
-/// valid parent directory per album. Pure helper — unit tested below.
-fn s202_collect_album_dirs(
-    rows: Vec<(String, String, String)>,
-) -> Vec<(String, String, std::path::PathBuf)> {
-    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for (artist, album, file_path) in rows {
+/// Agrupa los ficheros descargados por (artista, álbum), en el orden de llegada.
+fn s202_group_by_album(
+    rows: Vec<(
+        String,
+        String,
+        crate::services::animated_cover::AlbumDownload,
+    )>,
+) -> Vec<(
+    String,
+    String,
+    Vec<crate::services::animated_cover::AlbumDownload>,
+)> {
+    let mut index = std::collections::HashMap::new();
+    let mut out: Vec<(String, String, Vec<_>)> = Vec::new();
+    for (artist, album, download) in rows {
         let key = (artist.trim().to_lowercase(), album.trim().to_lowercase());
-        if artist.trim().is_empty() || album.trim().is_empty() || !seen.insert(key) {
+        if key.0.is_empty() || key.1.is_empty() {
             continue;
         }
-        let Some(parent) = std::path::Path::new(&file_path).parent() else {
-            continue;
-        };
-        if parent.as_os_str().is_empty() {
-            continue;
-        }
-        out.push((artist, album, parent.to_path_buf()));
+        let at = *index.entry(key).or_insert_with(|| {
+            out.push((artist, album, Vec::new()));
+            out.len() - 1
+        });
+        out[at].2.push(download);
     }
     out
 }
@@ -6700,17 +6716,25 @@ pub async fn sweep_animated_covers(
     let limit = limit.unwrap_or(2_000).clamp(1, 10_000);
 
     let run = async {
-        let rows: Vec<(Option<String>, Option<String>, String)> = sqlx::query_as(
+        type SweepRow = (
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+            i64,
+            String,
+            Option<String>,
+        );
+        let rows: Vec<SweepRow> = sqlx::query_as(
             r#"
             SELECT COALESCE((SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                              WHERE ta.track_id = t.id AND ta.role = 'primary' LIMIT 1),
                             (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta
                              JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id)),
-                   al.title,
-                   (SELECT d.file_path FROM downloads d WHERE d.track_id = t.id ORDER BY d.id LIMIT 1)
-            FROM tracks t
+                   al.title, d.id, t.id, al.id, d.file_path, d.effective_service
+            FROM downloads d
+            JOIN tracks t ON t.id = d.track_id
             JOIN albums al ON al.id = t.album_id
-            WHERE EXISTS (SELECT 1 FROM downloads dw WHERE dw.track_id = t.id)
             ORDER BY t.id
             "#,
         )
@@ -6718,11 +6742,22 @@ pub async fn sweep_animated_covers(
         .await
         .map_err(|e| e.to_string())?;
 
-        let triplets = rows
+        let files = rows
             .into_iter()
-            .filter_map(|(artist, album, path)| Some((artist?, album?, path)))
+            .filter_map(
+                |(artist, album, download_id, track_id, album_id, path, service)| {
+                    let download = crate::services::animated_cover::AlbumDownload {
+                        download_id,
+                        track_id,
+                        album_id,
+                        path: std::path::PathBuf::from(path),
+                        external: service.is_some_and(|s| s.trim().eq_ignore_ascii_case("local")),
+                    };
+                    Some((artist?, album?, download))
+                },
+            )
             .collect::<Vec<_>>();
-        let mut albums = s202_collect_album_dirs(triplets);
+        let mut albums = s202_group_by_album(files);
         albums.truncate(limit as usize);
         let total = albums.len() as u64;
 
@@ -6762,7 +6797,7 @@ pub async fn sweep_animated_covers(
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false);
 
-        for (idx, (artist, album, dir)) in albums.iter().enumerate() {
+        for (idx, (artist, album, downloads)) in albums.iter().enumerate() {
             if S202_COVER_SWEEP_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
                 result.cancelled = true;
                 break;
@@ -6771,26 +6806,47 @@ pub async fn sweep_animated_covers(
             result.scanned_albums += 1;
             let label = format!("{} - {}", artist, album);
 
+            let dirs = crate::services::animated_cover::download_dirs(downloads);
+            let target =
+                match crate::services::animated_cover::CoverTarget::of(&state.db, &dirs, downloads)
+                    .await
+                {
+                    Ok(target) => target,
+                    Err(error) => {
+                        result.failed += 1;
+                        s202_emit_sweep_progress(&window, "failed", current, total, &label, &error);
+                        continue;
+                    }
+                };
+
             // Blocking small-file IO off the runtime, mirroring probe_track_lyrics.
-            let check_dir = dir.clone();
-            let fresh = tauri::async_runtime::spawn_blocking(move || {
-                s202_animated_cover_marker_fresh(&check_dir)
-            })
-            .await
-            .unwrap_or(false);
+            // En una carpeta compartida el `cover.webp` puede ser de otro álbum.
+            let fresh = match &target {
+                crate::services::animated_cover::CoverTarget::AlbumDir(dir) => {
+                    let dir = dir.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        s202_animated_cover_marker_fresh(&dir)
+                    })
+                    .await
+                    .unwrap_or(false)
+                }
+                // Sin incrustar no hay nada que hacer en una carpeta compartida.
+                crate::services::animated_cover::CoverTarget::Scratch(_) => !embed_animated_cover,
+            };
             if !force && fresh {
                 // ADR-0032: even when `cover.webp` is already on disk, apply the
                 // current coexistence setting to already-downloaded FLACs and
                 // `cover.jpg` when animated cover embedding is enabled.
                 if embed_animated_cover {
-                    let existing_webp = dir.join("cover.webp");
-                    if existing_webp.is_file() {
+                    let existing_webp = target.path().join("cover.webp");
+                    for dir in &dirs {
                         if let Err(err) =
                             crate::services::animated_cover::apply_animated_cover_to_album_dir(
                                 &state.db,
                                 dir,
                                 &existing_webp,
                                 true,
+                                downloads,
                             )
                             .await
                         {
@@ -6828,31 +6884,48 @@ pub async fn sweep_animated_covers(
                 .await;
 
             // Always bypass cached NotFound in sweep so any stale/false "no" is re-checked.
+            let in_flight = crate::services::animated_cover::album_has_download_in_flight(
+                &state.db, artist, album,
+            )
+            .await;
             match crate::services::animated_cover::resolve_and_download_animated_cover_with_options(
-                client, artist, album, dir, true,
+                client,
+                artist,
+                album,
+                target.path(),
+                true,
             )
             .await
             {
                 crate::services::animated_cover::AnimatedCoverStatus::Success(webp_path) => {
-                    if let Err(err) =
-                        crate::services::animated_cover::apply_animated_cover_to_album_dir(
-                            &state.db,
-                            dir,
-                            &webp_path,
-                            embed_animated_cover,
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            album = %label,
-                            error = %err,
-                            "[S202] Animated cover sidecars/FLAC embedding partially failed"
-                        );
+                    let mut applied = true;
+                    for dir in &dirs {
+                        if let Err(err) =
+                            crate::services::animated_cover::apply_animated_cover_to_album_dir(
+                                &state.db,
+                                dir,
+                                &webp_path,
+                                embed_animated_cover,
+                                downloads,
+                            )
+                            .await
+                        {
+                            applied = false;
+                            tracing::warn!(
+                                album = %label,
+                                error = %err,
+                                "[S202] Animated cover sidecars/FLAC embedding partially failed"
+                            );
+                        }
                     }
-                    crate::services::animated_cover::clear_pending_animated_cover(
-                        &state.db, artist, album,
-                    )
-                    .await;
+                    // Con una pista en camino o un fichero sin escribir, el
+                    // pendiente se queda para que el worker termine el álbum.
+                    if applied && matches!(in_flight, Ok(false)) {
+                        crate::services::animated_cover::clear_pending_animated_cover(
+                            &state.db, artist, album,
+                        )
+                        .await;
+                    }
                     result.downloaded += 1;
                     s202_emit_sweep_progress(
                         &window,

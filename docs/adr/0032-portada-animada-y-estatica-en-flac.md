@@ -51,3 +51,14 @@ Se introduce el ajuste KV `dl_animated_cover_coexistence` (clave de usuario en
 - **Aplicación bajo demanda:** `sweep_animated_covers` aplica el modo vigente a
   los álbumes ya descargados que tengan portada animada (incluso si `cover.webp`
   ya existía en disco).
+- **Solo los ficheros del álbum:** se reescriben los que `downloads` anota para
+  ese álbum, nunca el resto de la carpeta. Los importados (`local`) solo con
+  `write_enriched_tags_to_external`.
+- **Ninguna portada estática se pierde:** se quita de un FLAC solo si los mismos
+  bytes quedan dentro de él o en un `cover.jpg`/`cover.png` de su carpeta. Si ya
+  hay un `cover.jpg` distinto, o no se permite crearlo, el fichero se deja como
+  está.
+- **Carpetas compartidas:** si la carpeta guarda música de varios álbumes, no
+  recibe `cover.webp`, `cover.jpg` ni asociación en la base.
+- **Escritura:** sobre una copia en la misma carpeta, con el audio comprobado,
+  que sustituye al original.
