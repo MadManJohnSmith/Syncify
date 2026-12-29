@@ -204,4 +204,202 @@ describe('SearchView', () => {
         expect(sent).toEqual([{ entityType: 'track', entityId: 501, isFavorite: true }]);
         expect(mockPlayerPlay).not.toHaveBeenCalled();
     });
+
+    const mockArtistsResult = {
+        artists: [
+            { artistId: 11, name: 'Miles Davis', imageUrl: null, trackCount: 48, albumCount: 14, collaborationCount: 0, accounts: [], services: [], dateAdded: null },
+            { artistId: 12, name: 'Miles Davis Quintet', imageUrl: null, trackCount: 20, albumCount: 6, collaborationCount: 0, accounts: [], services: [], dateAdded: null },
+        ],
+        total: 2,
+        offset: 0,
+        limit: 6,
+        hasMore: false,
+    };
+
+    const mockAlbumsResult = {
+        albums: [
+            { albumId: 21, title: 'Kind of Blue', artistName: 'Miles Davis', releaseYear: 1959, trackCount: 5, downloadedCount: 5, queuedCount: 0, downloadingCount: 0, failedCount: 0, notDownloadedCount: 0, coverage: 1, accounts: [], services: [], dateAdded: null, coverArtUrl: null },
+            { albumId: 22, title: 'Bitches Brew', artistName: 'Miles Davis', releaseYear: 1970, trackCount: 6, downloadedCount: 6, queuedCount: 0, downloadingCount: 0, failedCount: 0, notDownloadedCount: 0, coverage: 1, accounts: [], services: [], dateAdded: null, coverArtUrl: null },
+        ],
+        total: 2,
+        offset: 0,
+        limit: 6,
+        hasMore: false,
+    };
+
+    it('renders grouped local Artists, Albums, and Tracks and hides empty sections', async () => {
+        const seenQueries: Record<string, unknown> = {};
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library_artists') {
+                seenQueries.artists = args;
+                return mockArtistsResult;
+            }
+            if (cmd === 'query_library_albums') {
+                seenQueries.albums = args;
+                return { albums: [], total: 0, offset: 0, limit: 6, hasMore: false };
+            }
+            if (cmd === 'search_tracks') {
+                seenQueries.tracks = args;
+                return mockSearchResults;
+            }
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Miles');
+
+        expect(seenQueries.artists).toMatchObject({ query: { text: 'Miles', offset: 0, limit: 6 } });
+        expect(seenQueries.albums).toMatchObject({ query: { text: 'Miles', offset: 0, limit: 6 } });
+        expect(modal().querySelectorAll('[data-testid="search-artist-chip"]')).toHaveLength(2);
+        expect(modal().querySelector('[data-testid="search-section-albums"]')).toBeNull();
+        expect(modal().querySelectorAll('[data-testid="search-result-row"]')).toHaveLength(1);
+        wrapper.unmount();
+    });
+
+    it('navigates to ArtistDetail and AlbumDetail on click and closes the modal', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') return mockArtistsResult;
+            if (cmd === 'query_library_albums') return mockAlbumsResult;
+            if (cmd === 'search_tracks') return mockSearchResults;
+            return null;
+        });
+
+        const wrapper1 = await openWithQuery('Miles');
+        (modal().querySelector('[data-testid="search-artist-chip"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        expect(mockCloseFullscreen).toHaveBeenCalled();
+        expect(mockPush).toHaveBeenCalledWith({ name: 'ArtistDetail', params: { id: '11' } });
+        expect(wrapper1.emitted('close')).toHaveLength(1);
+        wrapper1.unmount();
+
+        vi.clearAllMocks();
+        const wrapper2 = await openWithQuery('Miles');
+        (modal().querySelector('[data-testid="search-album-card"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        expect(mockCloseFullscreen).toHaveBeenCalled();
+        expect(mockPush).toHaveBeenCalledWith({ name: 'AlbumDetail', params: { id: '21' } });
+        expect(wrapper2.emitted('close')).toHaveLength(1);
+        wrapper2.unmount();
+    });
+
+    it('navigates uniformly across Artists, Albums, and Tracks with arrow keys, Enter, and Shift+Enter', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') return { ...mockArtistsResult, artists: [mockArtistsResult.artists[0]], total: 1 };
+            if (cmd === 'query_library_albums') return { ...mockAlbumsResult, albums: [mockAlbumsResult.albums[0]], total: 1 };
+            if (cmd === 'search_tracks') return mockSearchResults;
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Miles');
+
+        // Index 0 = first artist
+        const artistChip = modal().querySelector('[data-testid="search-artist-chip"]') as HTMLElement;
+        expect(artistChip.getAttribute('aria-selected')).toBe('true');
+
+        // Enter on artist opens ArtistDetail
+        press('Enter');
+        await flushPromises();
+        expect(mockPush).toHaveBeenCalledWith({ name: 'ArtistDetail', params: { id: '11' } });
+        expect(wrapper.emitted('close')).toHaveLength(1);
+
+        // ArrowDown moves to index 1 = first album
+        vi.clearAllMocks();
+        press('ArrowDown');
+        await flushPromises();
+        const albumCard = modal().querySelector('[data-testid="search-album-card"]') as HTMLElement;
+        expect(albumCard.getAttribute('aria-selected')).toBe('true');
+
+        press('Enter');
+        await flushPromises();
+        expect(mockPush).toHaveBeenCalledWith({ name: 'AlbumDetail', params: { id: '21' } });
+
+        // ArrowDown moves to index 2 = first track
+        vi.clearAllMocks();
+        press('ArrowDown');
+        await flushPromises();
+        expect(currentRow()).toBe(0);
+
+        press('Enter', { shiftKey: true });
+        await flushPromises();
+        expect(mockPush).toHaveBeenCalledWith({ path: '/library', query: { track: '501' } });
+        expect(mockPlayerPlay).not.toHaveBeenCalled();
+
+        press('Enter');
+        await flushPromises();
+        expect(mockPlayerPlay).toHaveBeenCalledWith(expect.objectContaining({ id: 501 }));
+        wrapper.unmount();
+    });
+
+    it('keeps successful entity sections visible with an inline notice when one section fails', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') throw new Error('Artists FTS timeout');
+            if (cmd === 'query_library_albums') return mockAlbumsResult;
+            if (cmd === 'search_tracks') return mockSearchResults;
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Miles');
+
+        expect(modal().querySelector('[data-testid="search-modal-error"]')).toBeNull();
+        expect(modal().querySelector('[data-testid="search-artists-error"]')).not.toBeNull();
+        expect(modal().querySelectorAll('[data-testid="search-album-card"]')).toHaveLength(2);
+        expect(modal().querySelectorAll('[data-testid="search-result-row"]')).toHaveLength(1);
+        wrapper.unmount();
+    });
+
+    it('ignores stale responses from an earlier parallel search query', async () => {
+        let resolveSlowArtists!: (value: unknown) => void;
+        let resolveSlowAlbums!: (value: unknown) => void;
+        let resolveSlowTracks!: (value: unknown) => void;
+        let callIndex = 0;
+
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') {
+                callIndex += 1;
+                if (callIndex === 1) return new Promise((resolve) => { resolveSlowArtists = resolve; });
+                return { ...mockArtistsResult, artists: [{ ...mockArtistsResult.artists[0], artistId: 99, name: 'Fresh Artist' }], total: 1 };
+            }
+            if (cmd === 'query_library_albums') {
+                if (!resolveSlowAlbums) return new Promise((resolve) => { resolveSlowAlbums = resolve; });
+                return { albums: [], total: 0, offset: 0, limit: 6, hasMore: false };
+            }
+            if (cmd === 'search_tracks') {
+                if (!resolveSlowTracks) return new Promise((resolve) => { resolveSlowTracks = resolve; });
+                return { tracks: [], total: 0, offset: 0, limit: 50, has_more: false };
+            }
+            return null;
+        });
+
+        const wrapper = mount(SearchView);
+        await flushPromises();
+        const input = modal().querySelector('input[type="text"]') as HTMLInputElement;
+
+        vi.useFakeTimers();
+        try {
+            input.value = 'Old Query';
+            input.dispatchEvent(new Event('input'));
+            await vi.advanceTimersByTimeAsync(600);
+
+            input.value = 'Fresh Query';
+            input.dispatchEvent(new Event('input'));
+            await vi.advanceTimersByTimeAsync(600);
+        } finally {
+            vi.useRealTimers();
+        }
+        await flushPromises();
+
+        // Now resolve the slower first query; it must NOT overwrite the newer results.
+        resolveSlowArtists(mockArtistsResult);
+        resolveSlowAlbums(mockAlbumsResult);
+        resolveSlowTracks(mockSearchResults);
+        await flushPromises();
+
+        const chips = modal().querySelectorAll('[data-testid="search-artist-chip"]');
+        expect(chips).toHaveLength(1);
+        expect(chips[0]?.textContent?.includes('Fresh Artist')).toBe(true);
+        expect(modal().querySelector('[data-testid="search-section-albums"]')).toBeNull();
+        expect(modal().querySelector('[data-testid="search-section-tracks"]')).toBeNull();
+        wrapper.unmount();
+    });
 });

@@ -67,7 +67,7 @@
           >
             <!-- Initial state -->
             <EmptyState
-              v-if="!searchQuery && tracks.length === 0"
+              v-if="!searchQuery && !hasAnyLocalResults"
               compact
               :icon="ICONS.library.search"
               title="Find what you're looking for"
@@ -75,16 +75,16 @@
             />
 
             <!-- Loading state -->
-            <div v-else-if="isLoading && tracks.length === 0" class="py-10 text-center text-ink-2">
+            <div v-else-if="isLoading && !hasAnyLocalResults" class="py-10 text-center text-ink-2">
               <AppIcon :name="ICONS.status.loading" size="xl" class="animate-spin text-accent" />
               <p class="mt-3 text-sm">Searching for "{{ searchQuery }}"...</p>
             </div>
 
             <!-- Error: a failed search is not "no results" -->
-            <div v-else-if="searchError" class="py-10 text-center text-ink-2" data-testid="search-modal-error">
+            <div v-else-if="localSearchError" class="py-10 text-center text-ink-2" data-testid="search-modal-error">
               <AppIcon :name="ICONS.sync.offline" size="xl" class="text-error" />
               <h3 class="text-title-lg text-ink mt-3 mb-1">Search failed</h3>
-              <p class="select-text text-sm mb-4">{{ searchError }}</p>
+              <p class="select-text text-sm mb-4">{{ localSearchError }}</p>
               <button
                 v-if="searchQuery"
                 type="button"
@@ -97,7 +97,7 @@
 
             <!-- No results -->
             <EmptyState
-              v-else-if="!isLoading && searchQuery && tracks.length === 0"
+              v-else-if="!isLoading && searchQuery && !hasAnyLocalResults"
               compact
               kind="filtered"
               :icon="ICONS.library.noResults"
@@ -105,105 +105,206 @@
               :hint="`We couldn't find anything matching &quot;${searchQuery}&quot;.`"
             />
 
-            <!-- Results list -->
-            <div v-else class="space-y-2 pb-2">
-              <div class="flex items-center justify-between">
-                <h2 class="text-title-md text-ink" data-testid="search-tracks-count">
-                  Tracks ({{ tracks.length < tracksTotal ? `${tracks.length} of ${tracksTotal}` : tracks.length }})
-                </h2>
-              </div>
-
+            <!-- Grouped results list -->
+            <div v-else class="space-y-4 pb-2">
               <div
                 v-if="combobox.isExpanded.value"
                 v-bind="combobox.listboxAttrs.value"
-                aria-label="Track search results"
+                aria-label="Search results"
                 class="sr-only"
               ></div>
 
-              <div class="rounded-lg border border-line bg-surface overflow-hidden">
-                <div
-                  v-for="(track, index) in tracks"
-                  :key="track.id"
-                  :class="[
-                    'row-height relative flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
-                    density === 'compact' ? 'py-0.5' : 'py-2',
-                    { 'bg-accent-tint': index === selectedIndex },
-                  ]"
-                  data-testid="search-result-row"
-                  @click="playTrack(track)"
-                  @contextmenu.prevent="openSearchTrackMenu($event, track)"
+              <!-- Artists -->
+              <section
+                v-if="artists.length > 0 || artistsError"
+                class="space-y-2"
+                data-testid="search-section-artists"
+              >
+                <div class="flex items-center justify-between">
+                  <h2 class="text-title-md text-ink" data-testid="search-artists-count">
+                    Artists<template v-if="artists.length > 0"> ({{ artists.length < artistsTotal ? `${artists.length} of ${artistsTotal}` : artists.length }})</template>
+                  </h2>
+                </div>
+                <ShellBanner
+                  v-if="artistsError"
+                  tone="warn"
+                  data-testid="search-artists-error"
                 >
-                  <div
-                    v-bind="combobox.optionAttrs(index)"
-                    class="flex items-center gap-4 flex-1 min-w-0"
-                  >
-                    <!-- Index / Play icon -->
-                    <div class="w-8 flex justify-center shrink-0">
-                      <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ index + 1 }}</span>
-                      <AppIcon :name="ICONS.media.play" size="lg" class="text-accent hidden group-hover:block" />
-                    </div>
-
-                    <!-- Art -->
-                    <TrackCover
-                      :src="track.cover_art_url"
-                      :item-id="track.id"
-                      :alt="track.album_name || track.title"
-                      :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
-                    />
-
-                    <!-- Info -->
-                    <div class="flex-1 min-w-0">
-                      <div class="flex items-center gap-1 min-w-0">
-                        <p class="font-medium text-ink truncate">{{ track.title }}</p>
-                        <ExplicitBadge :explicit="track.explicit" />
-                      </div>
-                      <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
-                        <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
-                        <span>•</span>
-                        <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <FavoriteButton :id="track.id" :name="track.title" size="sm" class="relative z-10" />
-
-                  <!-- Duration -->
-                  <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
-
+                  Could not search artists: {{ artistsError }}
+                </ShellBanner>
+                <div v-if="artists.length > 0" class="flex flex-wrap gap-2">
                   <button
+                    v-for="(artist, index) in artists"
+                    :key="artist.artistId"
                     type="button"
-                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                    title="Show in Library"
-                    aria-label="Show in Library"
-                    data-testid="search-show-in-library"
-                    @click.stop="showInLibrary(track)"
+                    v-bind="combobox.optionAttrs(artistOptionIndex(index))"
+                    :class="[
+                      'flex items-center gap-2 rounded-full border pl-1 pr-3 py-1 transition-colors target-min text-left',
+                      artistOptionIndex(index) === selectedIndex
+                        ? 'bg-accent-tint border-accent'
+                        : 'bg-surface border-line-control hover:border-line-hover hover:bg-elevated',
+                    ]"
+                    data-testid="search-artist-chip"
+                    @click="openLocalArtist(artist)"
                   >
-                    <AppIcon :name="ICONS.nav.library" size="md" />
-                  </button>
-
-                  <!-- Download button -->
-                  <button
-                    type="button"
-                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                    title="Download Track"
-                    aria-label="Download Track"
-                    @click.stop="downloadTrack(track)"
-                  >
-                    <AppIcon :name="ICONS.nav.downloads" size="md" />
+                    <TrackCover :src="artist.imageUrl" :alt="artist.name" size-class="w-8 h-8" rounded="rounded-full" icon="person" />
+                    <span class="text-sm font-medium text-ink truncate">{{ artist.name }}</span>
+                    <span class="text-label-md text-ink-2 shrink-0">
+                      {{ artist.albumCount }} {{ artist.albumCount === 1 ? 'album' : 'albums' }}
+                    </span>
                   </button>
                 </div>
-              </div>
-              <div v-if="tracks.length < tracksTotal" class="flex justify-center pt-2">
-                <button
-                  type="button"
-                  class="btn btn--secondary btn--compact target-min"
-                  data-testid="search-load-more"
-                  :disabled="isLoadingMore"
-                  @click="loadMoreTracks"
+              </section>
+
+              <!-- Albums -->
+              <section
+                v-if="albums.length > 0 || albumsError"
+                class="space-y-2"
+                data-testid="search-section-albums"
+              >
+                <div class="flex items-center justify-between">
+                  <h2 class="text-title-md text-ink" data-testid="search-albums-count">
+                    Albums<template v-if="albums.length > 0"> ({{ albums.length < albumsTotal ? `${albums.length} of ${albumsTotal}` : albums.length }})</template>
+                  </h2>
+                </div>
+                <ShellBanner
+                  v-if="albumsError"
+                  tone="warn"
+                  data-testid="search-albums-error"
                 >
-                  {{ isLoadingMore ? 'Loading…' : `Load more (${tracksTotal - tracks.length} left)` }}
-                </button>
-              </div>
+                  Could not search albums: {{ albumsError }}
+                </ShellBanner>
+                <div v-if="albums.length > 0" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    v-for="(album, index) in albums"
+                    :key="album.albumId"
+                    type="button"
+                    v-bind="combobox.optionAttrs(albumOptionIndex(index))"
+                    :class="[
+                      'flex items-center gap-3 rounded-lg border p-2 text-left transition-colors',
+                      albumOptionIndex(index) === selectedIndex
+                        ? 'bg-accent-tint border-accent'
+                        : 'bg-surface border-line-control hover:border-line-hover hover:bg-elevated',
+                    ]"
+                    data-testid="search-album-card"
+                    @click="openLocalAlbum(album)"
+                  >
+                    <TrackCover :src="album.coverArtUrl" :alt="album.title" size-class="w-12 h-12" />
+                    <span class="min-w-0 flex-1">
+                      <span class="block text-sm font-medium text-ink truncate">{{ album.title }}</span>
+                      <span class="block text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown Artist' }}</span>
+                      <span class="block text-label-md text-ink-2">
+                        {{ album.trackCount }} {{ album.trackCount === 1 ? 'track' : 'tracks' }}
+                      </span>
+                    </span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- Tracks -->
+              <section
+                v-if="tracks.length > 0 || tracksError"
+                class="space-y-2"
+                data-testid="search-section-tracks"
+              >
+                <div class="flex items-center justify-between">
+                  <h2 class="text-title-md text-ink" data-testid="search-tracks-count">
+                    Tracks<template v-if="tracks.length > 0"> ({{ tracks.length < tracksTotal ? `${tracks.length} of ${tracksTotal}` : tracks.length }})</template>
+                  </h2>
+                </div>
+                <ShellBanner
+                  v-if="tracksError"
+                  tone="warn"
+                  data-testid="search-tracks-error"
+                >
+                  Could not search tracks: {{ tracksError }}
+                </ShellBanner>
+
+                <div v-if="tracks.length > 0" class="rounded-lg border border-line bg-surface overflow-hidden">
+                  <div
+                    v-for="(track, index) in tracks"
+                    :key="track.id"
+                    :class="[
+                      'row-height relative flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
+                      density === 'compact' ? 'py-0.5' : 'py-2',
+                      { 'bg-accent-tint': trackOptionIndex(index) === selectedIndex },
+                    ]"
+                    data-testid="search-result-row"
+                    @click="playTrack(track)"
+                    @contextmenu.prevent="openSearchTrackMenu($event, track)"
+                  >
+                    <div
+                      v-bind="combobox.optionAttrs(trackOptionIndex(index))"
+                      class="flex items-center gap-4 flex-1 min-w-0"
+                    >
+                      <!-- Index / Play icon -->
+                      <div class="w-8 flex justify-center shrink-0">
+                        <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ index + 1 }}</span>
+                        <AppIcon :name="ICONS.media.play" size="lg" class="text-accent hidden group-hover:block" />
+                      </div>
+
+                      <!-- Art -->
+                      <TrackCover
+                        :src="track.cover_art_url"
+                        :item-id="track.id"
+                        :alt="track.album_name || track.title"
+                        :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
+                      />
+
+                      <!-- Info -->
+                      <div class="flex-1 min-w-0">
+                        <div class="flex items-center gap-1 min-w-0">
+                          <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                          <ExplicitBadge :explicit="track.explicit" />
+                        </div>
+                        <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
+                          <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
+                          <span>•</span>
+                          <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <FavoriteButton :id="track.id" :name="track.title" size="sm" class="relative z-10" />
+
+                    <!-- Duration -->
+                    <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
+
+                    <button
+                      type="button"
+                      class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                      title="Show in Library"
+                      aria-label="Show in Library"
+                      data-testid="search-show-in-library"
+                      @click.stop="showInLibrary(track)"
+                    >
+                      <AppIcon :name="ICONS.nav.library" size="md" />
+                    </button>
+
+                    <!-- Download button -->
+                    <button
+                      type="button"
+                      class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                      title="Download Track"
+                      aria-label="Download Track"
+                      @click.stop="downloadTrack(track)"
+                    >
+                      <AppIcon :name="ICONS.nav.downloads" size="md" />
+                    </button>
+                  </div>
+                </div>
+                <div v-if="tracks.length < tracksTotal" class="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--compact target-min"
+                    data-testid="search-load-more"
+                    :disabled="isLoadingMore"
+                    @click="loadMoreTracks"
+                  >
+                    {{ isLoadingMore ? 'Loading…' : `Load more (${tracksTotal - tracks.length} left)` }}
+                  </button>
+                </div>
+              </section>
             </div>
           </div>
 
@@ -275,6 +376,7 @@
               :loading="catalogLoading"
               :error="catalogError"
               :query="searchQuery"
+              :account-labels="accountLabels"
               @play="playCatalogTrack"
               @queue="queueCatalogTrack"
               @download="downloadCatalogTrack"
@@ -288,7 +390,7 @@
 
         <!-- Keyboard hints footer -->
         <div class="page-gutter py-2 bg-shell border-t border-line flex items-center justify-between text-xs text-ink-2 shrink-0">
-          <span v-if="activeTab === 'library'">↑↓ to select · Enter to play · Shift+Enter to show in Library</span>
+          <span v-if="activeTab === 'library'">↑↓ to select · Enter to open or play · Shift+Enter to show in Library</span>
           <span v-else>Click artist or album to browse</span>
           <span>Esc to close</span>
         </div>
@@ -313,7 +415,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { searchTracks } from '@/api/library'
+import { queryLibraryAlbums, queryLibraryArtists, searchTracks } from '@/api/library'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { catalogAlbumTracks, catalogArtistAlbums, catalogSearchProviders } from '@/api/catalogSearch'
@@ -348,7 +450,7 @@ import type {
   CatalogSection,
   CatalogTrack,
 } from '@/api/types/catalogSearch'
-import type { Account, LibraryTrack } from '@/api/types'
+import type { Account, LibraryAlbumRow, LibraryArtistRow, LibraryTrack } from '@/api/types'
 
 /** D-27: consulta con la que se abre el buscador. */
 const props = defineProps<{ initialQuery?: string; initialTab?: 'library' | 'providers' }>()
@@ -416,12 +518,30 @@ type CatalogDetail =
 
 const activeTab = ref<SearchTab>('library')
 const searchQuery = ref('')
+const artists = ref<LibraryArtistRow[]>([])
+const artistsTotal = ref(0)
+const artistsError = ref<string | null>(null)
+const albums = ref<LibraryAlbumRow[]>([])
+const albumsTotal = ref(0)
+const albumsError = ref<string | null>(null)
 const tracks = ref<LibraryTrack[]>([])
+const tracksError = ref<string | null>(null)
 const isLoading = ref(false)
-/** Last search failure; separates "no results" from "could not search". */
-const searchError = ref<string | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+const hasAnyLocalResults = computed(() =>
+  artists.value.length > 0 || albums.value.length > 0 || tracks.value.length > 0,
+)
+
+/** Combined failure when no local section returned results; separates error from "no results". */
+const localSearchError = computed<string | null>(() => {
+  if (hasAnyLocalResults.value) return null
+  const errors = [tracksError.value, albumsError.value, artistsError.value].filter(
+    (msg): msg is string => Boolean(msg),
+  )
+  return errors.length > 0 ? errors[0] : null
+})
 
 const catalogResponse = ref<CatalogSearchResponse | null>(null)
 const catalogLoading = ref(false)
@@ -453,6 +573,15 @@ const catalogDownloadBusy = ref(false)
 const accounts = ref<Account[]>([])
 let accountsRequest: Promise<void> | null = null
 
+const accountLabels = computed<Record<number, string>>(() => {
+  const labels: Record<number, string> = {}
+  for (const account of accounts.value) {
+    const label = account.display_name?.trim() || account.email?.trim()
+    if (label) labels[account.id] = label
+  }
+  return labels
+})
+
 function close() {
   emit('close')
 }
@@ -477,12 +606,13 @@ function switchTab(tab: SearchTab) {
   if (activeTab.value === tab) return
   activeTab.value = tab
   resetCatalogDetail()
+  if (tab === 'providers') void ensureAccountsLoaded()
 
   const query = searchQuery.value.trim()
   if (!query) return
   if (tab === 'library') {
     // X-04: se vuelve a buscar si los resultados son de otra consulta.
-    if (tracks.value.length === 0 || resultsQuery.value !== query) void performSearch(query)
+    if (!hasAnyLocalResults.value || resultsQuery.value !== query) void performSearch(query)
   } else if (!catalogResponse.value || catalogResponse.value.query !== query) {
     void performCatalogSearch(query)
   }
@@ -701,12 +831,13 @@ async function ensureAccountsLoaded(): Promise<void> {
   if (accountsRequest) return accountsRequest
   accountsRequest = getAccounts()
     .then((list) => {
-      accounts.value = list
+      accounts.value = Array.isArray(list) ? list : []
     })
     .catch(() => {
       // Sin cuentas cargadas no se bloquea por suposición: el backend aplica
       // el derecho real y devuelve un error tipado si no hay.
       accounts.value = []
+      accountsRequest = null
     })
   return accountsRequest
 }
@@ -887,16 +1018,26 @@ function queueDetailTrack(track: CatalogTrack) {
   void queueCatalogTrack(track, detail.provider, detail.album)
 }
 
+function resetLocalResults() {
+  artists.value = []
+  artistsTotal.value = 0
+  artistsError.value = null
+  albums.value = []
+  albumsTotal.value = 0
+  albumsError.value = null
+  tracks.value = []
+  tracksTotal.value = 0
+  tracksError.value = null
+}
+
 function clearSearch() {
   // X-04: el temporizador pendiente traía de vuelta los resultados viejos.
   if (debounceTimer) clearTimeout(debounceTimer)
   libraryRequestId += 1
   isLoading.value = false
   resultsQuery.value = ''
-  tracksTotal.value = 0
   searchQuery.value = ''
-  tracks.value = []
-  searchError.value = null
+  resetLocalResults()
   resetProviderSearch()
   searchInput.value?.focus()
 }
@@ -905,14 +1046,15 @@ function handleInput() {
   if (debounceTimer) clearTimeout(debounceTimer)
 
   const query = searchQuery.value.trim()
-  searchError.value = null
+  artistsError.value = null
+  albumsError.value = null
+  tracksError.value = null
   catalogError.value = null
   catalogDownloadError.value = null
 
   if (!query) {
     libraryRequestId += 1
-    tracks.value = []
-    tracksTotal.value = 0
+    resetLocalResults()
     resultsQuery.value = ''
     isLoading.value = false
     resetProviderSearch()
@@ -940,10 +1082,36 @@ function handleInput() {
 // nueva. Los resultados recuerdan su consulta y traen el total para «Load
 // more» en vez de cortar en 50 sin decirlo.
 const SEARCH_PAGE = 50
+const LOCAL_ENTITY_LIMIT = 6
 let libraryRequestId = 0
 const resultsQuery = ref('')
 const tracksTotal = ref(0)
 const isLoadingMore = ref(false)
+
+function localArtistQuery(query: string) {
+  return {
+    text: query,
+    serviceIds: [],
+    accountIds: [],
+    sort: 'name' as const,
+    direction: 'asc' as const,
+    offset: 0,
+    limit: LOCAL_ENTITY_LIMIT,
+  }
+}
+
+function localAlbumQuery(query: string) {
+  return {
+    text: query,
+    serviceIds: [],
+    accountIds: [],
+    coverage: [],
+    sort: 'title' as const,
+    direction: 'asc' as const,
+    offset: 0,
+    limit: LOCAL_ENTITY_LIMIT,
+  }
+}
 
 async function performSearch(rawQuery: string) {
   // Results are tagged with the trimmed query, which is what Enter compares.
@@ -951,20 +1119,49 @@ async function performSearch(rawQuery: string) {
   if (!query) return
   const requestId = ++libraryRequestId
   isLoading.value = true
-  searchError.value = null
+  artistsError.value = null
+  albumsError.value = null
+  tracksError.value = null
   try {
-    const result = await searchTracks(query, 0, SEARCH_PAGE)
+    const [tracksRes, albumsRes, artistsRes] = await Promise.allSettled([
+      searchTracks(query, 0, SEARCH_PAGE),
+      queryLibraryAlbums(localAlbumQuery(query)),
+      queryLibraryArtists(localArtistQuery(query)),
+    ])
     if (requestId !== libraryRequestId) return
-    tracks.value = result?.tracks ?? []
-    tracksTotal.value = Math.max(result?.total ?? 0, tracks.value.length)
+
+    if (artistsRes.status === 'fulfilled') {
+      artists.value = artistsRes.value?.artists ?? []
+      artistsTotal.value = Math.max(artistsRes.value?.total ?? 0, artists.value.length)
+    } else {
+      console.error('Artist search failed:', artistsRes.reason)
+      artists.value = []
+      artistsTotal.value = 0
+      artistsError.value = String(artistsRes.reason)
+    }
+
+    if (albumsRes.status === 'fulfilled') {
+      albums.value = albumsRes.value?.albums ?? []
+      albumsTotal.value = Math.max(albumsRes.value?.total ?? 0, albums.value.length)
+    } else {
+      console.error('Album search failed:', albumsRes.reason)
+      albums.value = []
+      albumsTotal.value = 0
+      albumsError.value = String(albumsRes.reason)
+    }
+
+    if (tracksRes.status === 'fulfilled') {
+      tracks.value = tracksRes.value?.tracks ?? []
+      tracksTotal.value = Math.max(tracksRes.value?.total ?? 0, tracks.value.length)
+    } else {
+      console.error('Search failed:', tracksRes.reason)
+      tracks.value = []
+      tracksTotal.value = 0
+      tracksError.value = String(tracksRes.reason)
+    }
+
     resultsQuery.value = query
-    selectedIndex.value = 0
-  } catch (error) {
-    if (requestId !== libraryRequestId) return
-    console.error('Search failed:', error)
-    tracks.value = []
-    tracksTotal.value = 0
-    searchError.value = String(error)
+    selectedIndex.value = localOptions.value.length > 0 ? 0 : -1
   } finally {
     if (requestId === libraryRequestId) isLoading.value = false
   }
@@ -982,7 +1179,7 @@ async function loadMoreTracks() {
     tracks.value = [...tracks.value, ...(result?.tracks ?? []).filter(t => !seen.has(t.id))]
     if ((result?.tracks ?? []).length === 0) tracksTotal.value = tracks.value.length
   } catch (error) {
-    if (requestId === libraryRequestId) searchError.value = String(error)
+    if (requestId === libraryRequestId) tracksError.value = String(error)
   } finally {
     isLoadingMore.value = false
   }
@@ -1009,6 +1206,16 @@ function showInLibrary(track: LibraryTrack) {
   router.push({ path: '/library', query: { track: String(track.id) } })
 }
 
+function openLocalArtist(artist: LibraryArtistRow) {
+  leaveSearch()
+  router.push({ name: 'ArtistDetail', params: { id: artist.artistId.toString() } })
+}
+
+function openLocalAlbum(album: LibraryAlbumRow) {
+  leaveSearch()
+  router.push({ name: 'AlbumDetail', params: { id: album.albumId.toString() } })
+}
+
 function goToArtist(track: LibraryTrack) {
   if (!track.artist_id) return
   leaveSearch()
@@ -1021,30 +1228,54 @@ function goToAlbum(track: LibraryTrack) {
   router.push({ name: 'AlbumDetail', params: { id: track.album_id.toString() } })
 }
 
+type LocalSearchOption =
+  | { kind: 'artist'; key: string; artist: LibraryArtistRow }
+  | { kind: 'album'; key: string; album: LibraryAlbumRow }
+  | { kind: 'track'; key: string; track: LibraryTrack }
+
+const localOptions = computed<LocalSearchOption[]>(() => [
+  ...artists.value.map((artist): LocalSearchOption => ({ kind: 'artist', key: `artist:${artist.artistId}`, artist })),
+  ...albums.value.map((album): LocalSearchOption => ({ kind: 'album', key: `album:${album.albumId}`, album })),
+  ...tracks.value.map((track): LocalSearchOption => ({ kind: 'track', key: `track:${track.id}`, track })),
+])
+
+function artistOptionIndex(index: number): number {
+  return index
+}
+
+function albumOptionIndex(index: number): number {
+  return artists.value.length + index
+}
+
+function trackOptionIndex(index: number): number {
+  return artists.value.length + albums.value.length + index
+}
+
 // X-05: the selection moves with the arrows while the focus stays in the box.
 const selectedIndex = ref(0)
 
 function clampSelection(index: number) {
-  selectedIndex.value = tracks.value.length === 0 ? -1 : Math.max(0, Math.min(index, tracks.value.length - 1))
+  selectedIndex.value = localOptions.value.length === 0 ? -1 : Math.max(0, Math.min(index, localOptions.value.length - 1))
 }
 
-function scrollSelectedRowIntoView() {
+function scrollSelectedOptionIntoView() {
   void nextTick(() => {
-    const rows = document.querySelectorAll('[data-testid="search-result-row"]')
-    rows[selectedIndex.value]?.scrollIntoView?.({ block: 'nearest' })
+    const optionId = combobox.activeDescendant.value
+    const el = optionId ? document.getElementById(optionId) : null
+    el?.scrollIntoView?.({ block: 'nearest' })
   })
 }
 
 const combobox = useCombobox({
-  count: () => (activeTab.value === 'library' ? tracks.value.length : 0),
-  expanded: () => activeTab.value === 'library' && tracks.value.length > 0,
+  count: () => (activeTab.value === 'library' ? localOptions.value.length : 0),
+  expanded: () => activeTab.value === 'library' && localOptions.value.length > 0,
   activeIndex: selectedIndex,
   idPrefix: 'search-modal',
   loop: false,
   onBeforeMoveDown: (current) => {
-    if (current >= tracks.value.length - 1) void loadMoreTracks()
+    if (tracks.value.length > 0 && current >= localOptions.value.length - 1) void loadMoreTracks()
   },
-  onMove: scrollSelectedRowIntoView,
+  onMove: scrollSelectedOptionIntoView,
 })
 
 function onResultsKeydown(event: KeyboardEvent) {
@@ -1064,10 +1295,17 @@ function onResultsKeydown(event: KeyboardEvent) {
       void performSearch(query)
       return
     }
-    const track = tracks.value[selectedIndex.value]
-    if (!track) return
-    if (event.shiftKey) showInLibrary(track)
-    else void playTrack(track)
+    const option = localOptions.value[selectedIndex.value]
+    if (!option) return
+    if (option.kind === 'artist') {
+      openLocalArtist(option.artist)
+    } else if (option.kind === 'album') {
+      openLocalAlbum(option.album)
+    } else if (event.shiftKey) {
+      showInLibrary(option.track)
+    } else {
+      void playTrack(option.track)
+    }
   }
 }
 
@@ -1083,19 +1321,37 @@ async function refreshResults() {
   const query = resultsQuery.value
   if (!query || query !== searchQuery.value.trim() || isLoading.value) return
   const requestId = ++libraryRequestId
-  try {
-    const result = await searchTracks(query, 0, Math.max(SEARCH_PAGE, tracks.value.length))
-    if (requestId !== libraryRequestId) return
-    const selectedId = tracks.value[selectedIndex.value]?.id
-    tracks.value = result?.tracks ?? []
-    tracksTotal.value = Math.max(result?.total ?? 0, tracks.value.length)
-    const kept = tracks.value.findIndex(t => t.id === selectedId)
-    // A background re-read must not move what the user is looking at.
-    clampSelection(kept >= 0 ? kept : selectedIndex.value)
-  } catch (error) {
-    // The list on screen is still usable; the next search reports a failure.
-    console.error('Search refresh failed:', error)
+  const selectedKey = localOptions.value[selectedIndex.value]?.key
+  const [tracksRes, albumsRes, artistsRes] = await Promise.allSettled([
+    searchTracks(query, 0, Math.max(SEARCH_PAGE, tracks.value.length)),
+    queryLibraryAlbums(localAlbumQuery(query)),
+    queryLibraryArtists(localArtistQuery(query)),
+  ])
+  if (requestId !== libraryRequestId) return
+
+  if (artistsRes.status === 'fulfilled') {
+    artists.value = artistsRes.value?.artists ?? []
+    artistsTotal.value = Math.max(artistsRes.value?.total ?? 0, artists.value.length)
+  } else {
+    console.error('Artist search refresh failed:', artistsRes.reason)
   }
+  if (albumsRes.status === 'fulfilled') {
+    albums.value = albumsRes.value?.albums ?? []
+    albumsTotal.value = Math.max(albumsRes.value?.total ?? 0, albums.value.length)
+  } else {
+    console.error('Album search refresh failed:', albumsRes.reason)
+  }
+  if (tracksRes.status === 'fulfilled') {
+    tracks.value = tracksRes.value?.tracks ?? []
+    tracksTotal.value = Math.max(tracksRes.value?.total ?? 0, tracks.value.length)
+  } else {
+    // The list on screen is still usable; the next search reports a failure.
+    console.error('Search refresh failed:', tracksRes.reason)
+  }
+
+  const kept = selectedKey ? localOptions.value.findIndex(opt => opt.key === selectedKey) : -1
+  // A background re-read must not move what the user is looking at.
+  clampSelection(kept >= 0 ? kept : selectedIndex.value)
 }
 
 const stopWatchingLibrary = onLibraryPagesInvalidated(() => void refreshResults())
@@ -1112,6 +1368,7 @@ function onKeydown(event: KeyboardEvent) {
 
 onMounted(async () => {
   document.addEventListener('keydown', onKeydown)
+  void ensureAccountsLoaded()
   const query = props.initialQuery?.trim()
   if (query) {
     searchQuery.value = query
