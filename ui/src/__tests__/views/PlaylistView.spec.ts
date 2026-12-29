@@ -192,7 +192,7 @@ describe('PlaylistView', () => {
         await wrapper.findAll('button').find((el) => el.text() === 'Play All')!.trigger('click');
         await flushPromises();
 
-        expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks').at(-1)?.args)
+        expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks').pop()?.args)
             .toMatchObject({ limit: 500, sortBy: 'title', direction: 'asc' });
         expect(invokeCalls.some(c => c.cmd === 'get_playlist_queue_tracks')).toBe(false);
     });
