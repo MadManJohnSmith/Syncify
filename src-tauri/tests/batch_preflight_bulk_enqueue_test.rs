@@ -594,9 +594,87 @@ async fn perform_enqueue_tracks_uses_single_transaction_and_deduplicates_in_batc
     assert_eq!(outcomes.len(), 2);
     let first = outcomes[0].as_ref().unwrap();
     let second = outcomes[1].as_ref().unwrap();
-    assert!(!first.deduplicated_in_batch);
-    assert!(second.deduplicated_in_batch);
+    // Two editions may share an ISRC: only the concrete track deduplicates.
+    assert!(!first.already_queued);
+    assert!(!second.already_queued);
+    assert_ne!(first.queue_id, second.queue_id);
+}
+
+#[tokio::test]
+async fn overlapping_batches_reuse_the_active_row_and_keep_the_catalog_isrc() {
+    let db = create_test_db().await;
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc) VALUES ('Sin artista', 'USABC1234567') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let item = BulkQueueEnqueueItem {
+        track_id,
+        priority: None,
+        quality_preference: None,
+        service_id: 2,
+        service_name: "qobuz".to_string(),
+        service_track_id: "qb_overlap".to_string(),
+        service_album_id: None,
+        target_title: Some("Sin artista".to_string()),
+        target_artist: None,
+        target_album: None,
+        target_isrc: None,
+        smart_studio_origin: None,
+        allow_fallback: None,
+        job_id: None,
+    };
+
+    // Both requests passed their preflight before either one inserted.
+    let first = perform_add_to_queue_batch(&db, std::slice::from_ref(&item)).await;
+    let second = perform_add_to_queue_batch(&db, &[item]).await;
+    let first = first.unwrap()[0].clone().unwrap();
+    let second = second.unwrap()[0].clone().unwrap();
+
+    assert!(!first.already_queued);
+    assert!(second.already_queued);
     assert_eq!(first.queue_id, second.queue_id);
+    let rows: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT target_isrc FROM download_queue WHERE track_id = ?")
+            .bind(track_id)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![Some("USABC1234567".to_string())]);
+}
+
+#[tokio::test]
+async fn loose_title_match_treats_accented_capitals_like_the_single_track_preflight() {
+    let db = create_test_db().await;
+    let wanted: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES (' ÉXITO ') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let other: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Éxito') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id, available) \
+         VALUES (?, 2, 'qb_exito', 1)",
+    )
+    .bind(other)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let single = evaluate_track_preflight(&db, wanted, None, None, false, true)
+        .await
+        .unwrap();
+    let batch = evaluate_tracks_preflight_batch(&db, &[wanted], None, None, false, true)
+        .await
+        .unwrap();
+
+    assert_eq!(single.status, DownloadPreflightStatus::AmbiguousSource);
+    assert_eq!(batch[0].status, single.status);
+    assert_eq!(batch[0].reason, single.reason);
 }
 
 #[tokio::test]

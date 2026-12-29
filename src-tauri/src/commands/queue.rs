@@ -1004,16 +1004,18 @@ pub struct BulkQueueEnqueueItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BulkQueueEnqueueOutcome {
     pub queue_id: i64,
-    pub deduplicated_in_batch: bool,
+    pub already_queued: bool,
 }
 
 /// Inserts a batch of preflight-eligible tracks into `download_queue` inside a
 /// single `BEGIN IMMEDIATE` transaction.
 ///
 /// Reads `COALESCE(MAX(position), 0)` once, increments `position` sequentially
-/// per inserted row, skips redundant per-track `check_queue_guardrail_for_quality`
-/// SQL calls, and deduplicates intra-batch `track_id`s and normalized ISRCs in
-/// memory.
+/// per inserted row and skips the per-track `check_queue_guardrail_for_quality`
+/// SQL calls. Active rows are read again inside the transaction: the preflight
+/// may have waited on catalogue searches, and an overlapping request can have
+/// queued the same tracks meanwhile. Only the concrete track deduplicates; two
+/// editions may share an ISRC.
 pub async fn perform_add_to_queue_batch(
     db: &crate::DbPool,
     items: &[BulkQueueEnqueueItem],
@@ -1040,32 +1042,32 @@ pub async fn perform_add_to_queue_batch(
     let mut next_pos = max_pos.map(|(p,)| p + 1).unwrap_or(0);
 
     let mut seen_track_ids = std::collections::HashMap::<i64, i64>::with_capacity(items.len());
-    let mut seen_isrcs = std::collections::HashMap::<String, i64>::new();
+    for chunk in items.chunks(PREFLIGHT_SQL_CHUNK_SIZE) {
+        let mut qb = sqlx::QueryBuilder::new(
+            "SELECT track_id, MAX(id) FROM download_queue \
+             WHERE status NOT IN ('cancelled', 'failed', 'complete') AND track_id IN (",
+        );
+        let mut sep = qb.separated(", ");
+        for item in chunk {
+            sep.push_bind(item.track_id);
+        }
+        qb.push(") GROUP BY track_id");
+        let active: Vec<(i64, i64)> = qb
+            .build_query_as()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        seen_track_ids.extend(active);
+    }
     let mut outcomes = Vec::with_capacity(items.len());
 
     for item in items {
         if let Some(&existing_queue_id) = seen_track_ids.get(&item.track_id) {
             outcomes.push(Ok(BulkQueueEnqueueOutcome {
                 queue_id: existing_queue_id,
-                deduplicated_in_batch: true,
+                already_queued: true,
             }));
             continue;
-        }
-
-        let norm_isrc = item
-            .target_isrc
-            .as_deref()
-            .map(|s| s.trim().to_ascii_uppercase().replace('-', ""))
-            .filter(|s| !s.is_empty());
-
-        if let Some(ref isrc_key) = norm_isrc {
-            if let Some(&existing_queue_id) = seen_isrcs.get(isrc_key) {
-                outcomes.push(Ok(BulkQueueEnqueueOutcome {
-                    queue_id: existing_queue_id,
-                    deduplicated_in_batch: true,
-                }));
-                continue;
-            }
         }
 
         let eff_quality = normalize_quality_preference(item.quality_preference.as_deref());
@@ -1079,7 +1081,9 @@ pub async fn perform_add_to_queue_batch(
                 smart_studio_origin, allow_fallback, job_id,
                 created_at
                )
-               VALUES (?, ?, ?, 'queued', 0.0, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) RETURNING id"#
+               VALUES (?1, ?2, ?3, 'queued', 0.0, 0, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                       COALESCE(?12, CASE WHEN ?10 IS NULL THEN (SELECT isrc FROM tracks WHERE id = ?1) END),
+                       ?13, ?14, ?15, CURRENT_TIMESTAMP) RETURNING id"#
         )
         .bind(item.track_id)
         .bind(item.priority.unwrap_or(50))
@@ -1104,12 +1108,9 @@ pub async fn perform_add_to_queue_batch(
             Ok(queue_id) => {
                 next_pos += 1;
                 seen_track_ids.insert(item.track_id, queue_id);
-                if let Some(isrc_key) = norm_isrc {
-                    seen_isrcs.insert(isrc_key, queue_id);
-                }
                 outcomes.push(Ok(BulkQueueEnqueueOutcome {
                     queue_id,
-                    deduplicated_in_batch: false,
+                    already_queued: false,
                 }));
             }
             Err(error) => {
@@ -1123,6 +1124,12 @@ pub async fn perform_add_to_queue_batch(
     }
 
     Ok(outcomes)
+}
+
+/// `LOWER(TRIM(x))` as SQLite computes it: ASCII case only, spaces only. Folding
+/// more here would miss titles such as "ÉXITO", which SQLite leaves accented.
+fn sqlite_lower_trim(value: &str) -> String {
+    value.trim_matches(' ').to_ascii_lowercase()
 }
 
 /// Chunk size for SQLite `IN (...)` batch queries (well below SQLite's bind limit).
@@ -2107,13 +2114,22 @@ pub async fn evaluate_tracks_preflight_batch(
             .collect()
     };
 
-    let resolver_ctx = crate::download::resolver::BatchResolverContext::load(
+    // Without the resolver the preflight still proposes the best ranked source,
+    // as `evaluate_track_preflight` does; the worker resolves again anyway.
+    let resolver_ctx = match crate::download::resolver::BatchResolverContext::load(
         db,
         &unique_ids,
         disabled.clone(),
         PREFLIGHT_SQL_CHUNK_SIZE,
     )
-    .await?;
+    .await
+    {
+        Ok(ctx) => Some(ctx),
+        Err(error) => {
+            tracing::warn!("[preflight] batch resolver unavailable: {error}");
+            None
+        }
+    };
 
     // 2. Chunked batch snapshots of tracks, downloads, queue state, and track_sources.
     #[derive(sqlx::FromRow, Clone)]
@@ -2480,12 +2496,9 @@ pub async fn evaluate_tracks_preflight_batch(
             })
             .collect();
 
-        let resolver_primary = resolver_ctx.select_primary_candidate(
-            tid,
-            &resolver_inputs,
-            eff_svc_ref,
-            allow_fallback,
-        );
+        let resolver_primary = resolver_ctx.as_ref().and_then(|ctx| {
+            ctx.select_primary_candidate(tid, &resolver_inputs, eff_svc_ref, allow_fallback)
+        });
 
         let chosen = match resolver_primary.as_ref().and_then(|(s_id, st_id)| {
             sorted_active
@@ -3292,7 +3305,7 @@ pub async fn evaluate_tracks_preflight_batch(
         let mut unique_norm_titles: Vec<String> = Vec::new();
         let mut seen_titles: HashSet<String> = HashSet::new();
         for &tid in &unresolved_ids {
-            let norm_title = meta_by_id[&tid].title.trim().to_lowercase();
+            let norm_title = sqlite_lower_trim(&meta_by_id[&tid].title);
             if seen_titles.insert(norm_title.clone()) {
                 unique_norm_titles.push(norm_title);
             }
@@ -3329,7 +3342,7 @@ pub async fn evaluate_tracks_preflight_batch(
         let mut still_unresolved = Vec::with_capacity(unresolved_ids.len());
         for tid in unresolved_ids {
             let meta = &meta_by_id[&tid];
-            let norm_title = meta.title.trim().to_lowercase();
+            let norm_title = sqlite_lower_trim(&meta.title);
             if loose_title_hits.contains(&norm_title) {
                 results_by_id.insert(
                     tid,
