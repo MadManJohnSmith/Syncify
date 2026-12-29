@@ -1553,11 +1553,20 @@ pub async fn insert_migration_artist_item(
     .map_err(|e| format!("Failed to insert migration artist item: {}", e))
 }
 
+/// Durable `migration_items.id` values collected during [`preinsert_migration_items`]
+/// in exact input order for each collection phase.
+struct PreinsertedMigrationItemIds {
+    tracks: Vec<i64>,
+    albums: Vec<i64>,
+    artists: Vec<i64>,
+}
+
 /// Materialize the complete source snapshot before the first remote write.
 ///
 /// A running job must never depend on re-reading a mutable provider mirror to
-/// discover a collection that had not started yet. The per-phase runners reuse
-/// these rows by the same identity key instead of inserting them again.
+/// discover a collection that had not started yet. Returns the durable row IDs
+/// in exact input order so the per-phase runners reuse them in memory without
+/// repeating per-item write/lookup transactions.
 async fn preinsert_migration_items(
     db: &sqlx::SqlitePool,
     job_id: &str,
@@ -1565,13 +1574,14 @@ async fn preinsert_migration_items(
     albums: &[MigrationSourceAlbum],
     artists: &[MigrationSourceArtist],
     total_items: i64,
-) -> Result<(), String> {
+) -> Result<PreinsertedMigrationItemIds, String> {
     let mut tx = db
         .begin()
         .await
         .map_err(|e| format!("Failed to begin migration snapshot: {}", e))?;
+    let mut track_ids = Vec::with_capacity(tracks.len());
     for track in tracks {
-        sqlx::query(
+        let item_id: Option<i64> = sqlx::query_scalar(
             r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
                                           source_track_artist, source_track_album,
                                           source_playlist_id, source_playlist_name, status)
@@ -1580,7 +1590,8 @@ async fn preinsert_migration_items(
                    SELECT 1 FROM migration_items
                    WHERE job_id = ? AND kind = 'track' AND source_track_id = ?
                      AND source_playlist_id IS ?
-               )"#,
+               )
+               RETURNING id"#,
         )
         .bind(job_id)
         .bind(&track.external_id)
@@ -1592,12 +1603,26 @@ async fn preinsert_migration_items(
         .bind(job_id)
         .bind(&track.external_id)
         .bind(&track.playlist_id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| format!("Failed to snapshot migration track: {}", e))?;
+        let item_id = match item_id {
+            Some(item_id) => item_id,
+            None => sqlx::query_scalar(
+                "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'track' AND source_track_id = ? AND source_playlist_id IS ? ORDER BY id LIMIT 1",
+            )
+            .bind(job_id)
+            .bind(&track.external_id)
+            .bind(&track.playlist_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to resolve migration track item: {}", e))?,
+        };
+        track_ids.push(item_id);
     }
+    let mut album_ids = Vec::with_capacity(albums.len());
     for album in albums {
-        sqlx::query(
+        let item_id: Option<i64> = sqlx::query_scalar(
             r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
                                           source_track_artist, status)
                SELECT ?, 'album', ?, ?, ?, 'pending'
@@ -1605,7 +1630,8 @@ async fn preinsert_migration_items(
                    SELECT 1 FROM migration_items
                    WHERE job_id = ? AND kind = 'album' AND source_track_id = ?
                      AND source_playlist_id IS NULL
-               )"#,
+               )
+               RETURNING id"#,
         )
         .bind(job_id)
         .bind(&album.external_id)
@@ -1613,12 +1639,25 @@ async fn preinsert_migration_items(
         .bind(&album.artist)
         .bind(job_id)
         .bind(&album.external_id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| format!("Failed to snapshot migration album: {}", e))?;
+        let item_id = match item_id {
+            Some(item_id) => item_id,
+            None => sqlx::query_scalar(
+                "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'album' AND source_track_id = ? AND source_playlist_id IS NULL ORDER BY id LIMIT 1",
+            )
+            .bind(job_id)
+            .bind(&album.external_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to resolve migration album item: {}", e))?,
+        };
+        album_ids.push(item_id);
     }
+    let mut artist_ids = Vec::with_capacity(artists.len());
     for artist in artists {
-        sqlx::query(
+        let item_id: Option<i64> = sqlx::query_scalar(
             r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
                                           source_track_artist, status)
                SELECT ?, 'artist', ?, ?, ?, 'pending'
@@ -1626,7 +1665,8 @@ async fn preinsert_migration_items(
                    SELECT 1 FROM migration_items
                    WHERE job_id = ? AND kind = 'artist' AND source_track_id = ?
                      AND source_playlist_id IS NULL
-               )"#,
+               )
+               RETURNING id"#,
         )
         .bind(job_id)
         .bind(&artist.external_id)
@@ -1634,9 +1674,21 @@ async fn preinsert_migration_items(
         .bind(&artist.name)
         .bind(job_id)
         .bind(&artist.external_id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| format!("Failed to snapshot migration artist: {}", e))?;
+        let item_id = match item_id {
+            Some(item_id) => item_id,
+            None => sqlx::query_scalar(
+                "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'artist' AND source_track_id = ? AND source_playlist_id IS NULL ORDER BY id LIMIT 1",
+            )
+            .bind(job_id)
+            .bind(&artist.external_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to resolve migration artist item: {}", e))?,
+        };
+        artist_ids.push(item_id);
     }
     let snapshot_items: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM migration_items WHERE job_id = ?")
@@ -1667,7 +1719,12 @@ async fn preinsert_migration_items(
     }
     tx.commit()
         .await
-        .map_err(|e| format!("Failed to commit migration snapshot: {}", e))
+        .map_err(|e| format!("Failed to commit migration snapshot: {}", e))?;
+    Ok(PreinsertedMigrationItemIds {
+        tracks: track_ids,
+        albums: album_ids,
+        artists: artist_ids,
+    })
 }
 
 /// Collections the migration engine can transfer into a destination, in the
@@ -4500,6 +4557,21 @@ pub async fn run_track_collection<G: TrackTransferGateway, R: tauri::Runtime>(
     .await
 }
 
+/// Shared execution context for the internal collection runners so callers with
+/// pre-resolved durable row IDs can skip the redundant startup upsert pass.
+struct CollectionRunContext<'a, R: tauri::Runtime> {
+    db: &'a sqlx::SqlitePool,
+    app: &'a tauri::AppHandle<R>,
+    job_id: &'a str,
+    destination_service: &'a str,
+    destination_account_id: Option<i64>,
+    options: &'a MigrationOptions,
+    base_index: i64,
+    total_items: i64,
+    started_at: std::time::Instant,
+    policy: &'a BatchPolicy,
+}
+
 /// Batch runner behind [`run_track_collection`]; the policy is explicit so a
 /// fake-gateway test can shrink the batches and the backoff.
 #[allow(clippy::too_many_arguments)]
@@ -4518,56 +4590,100 @@ pub async fn run_track_collection_with_policy<G: TrackTransferGateway, R: tauri:
     started_at: std::time::Instant,
     policy: &BatchPolicy,
 ) -> Result<bool, String> {
-    let mut item_ids: Vec<i64> = Vec::with_capacity(tracks.len());
-    {
-        let mut tx = db
-            .begin()
-            .await
-            .map_err(|e| format!("Failed to begin track item transaction: {}", e))?;
-        for track in tracks {
-            let item_id = sqlx::query_scalar(
-                r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
-                                              source_track_artist, source_track_album,
-                                              source_playlist_id, source_playlist_name, status)
-                   SELECT ?, 'track', ?, ?, ?, ?, ?, ?, 'pending'
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM migration_items
-                       WHERE job_id = ? AND kind = 'track' AND source_track_id = ?
-                         AND source_playlist_id IS ?
-                   )
-                   RETURNING id"#,
-            )
-            .bind(job_id)
-            .bind(&track.external_id)
-            .bind(&track.title)
-            .bind(&track.artist)
-            .bind(&track.album)
-            .bind(&track.playlist_id)
-            .bind(&track.playlist_name)
-            .bind(job_id)
-            .bind(&track.external_id)
-            .bind(&track.playlist_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| format!("Failed to insert migration track item: {}", e))?;
-            let item_id = match item_id {
-                Some(item_id) => item_id,
-                None => sqlx::query_scalar(
-                    "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'track' AND source_track_id = ? AND source_playlist_id IS ? ORDER BY id LIMIT 1",
+    let run_ctx = CollectionRunContext {
+        db,
+        app,
+        job_id,
+        destination_service,
+        destination_account_id,
+        options,
+        base_index,
+        total_items,
+        started_at,
+        policy,
+    };
+    run_track_collection_inner(&run_ctx, tracks, None, gateway, counters).await
+}
+
+async fn run_track_collection_inner<G: TrackTransferGateway, R: tauri::Runtime>(
+    run_ctx: &CollectionRunContext<'_, R>,
+    tracks: &[MigrationSourceTrack],
+    preinserted_item_ids: Option<&[i64]>,
+    gateway: &G,
+    counters: &mut MigrationCounters,
+) -> Result<bool, String> {
+    let db = run_ctx.db;
+    let app = run_ctx.app;
+    let job_id = run_ctx.job_id;
+    let destination_service = run_ctx.destination_service;
+    let destination_account_id = run_ctx.destination_account_id;
+    let options = run_ctx.options;
+    let base_index = run_ctx.base_index;
+    let total_items = run_ctx.total_items;
+    let started_at = run_ctx.started_at;
+    let policy = run_ctx.policy;
+
+    let item_ids: std::borrow::Cow<'_, [i64]> = match preinserted_item_ids {
+        Some(ids) if ids.len() == tracks.len() => std::borrow::Cow::Borrowed(ids),
+        Some(ids) => {
+            return Err(format!(
+                "Preinserted track item IDs count ({}) does not match tracks count ({})",
+                ids.len(),
+                tracks.len()
+            ));
+        }
+        None => {
+            let mut resolved_ids: Vec<i64> = Vec::with_capacity(tracks.len());
+            let mut tx = db
+                .begin()
+                .await
+                .map_err(|e| format!("Failed to begin track item transaction: {}", e))?;
+            for track in tracks {
+                let item_id = sqlx::query_scalar(
+                    r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
+                                                  source_track_artist, source_track_album,
+                                                  source_playlist_id, source_playlist_name, status)
+                       SELECT ?, 'track', ?, ?, ?, ?, ?, ?, 'pending'
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM migration_items
+                           WHERE job_id = ? AND kind = 'track' AND source_track_id = ?
+                             AND source_playlist_id IS ?
+                       )
+                       RETURNING id"#,
                 )
                 .bind(job_id)
                 .bind(&track.external_id)
+                .bind(&track.title)
+                .bind(&track.artist)
+                .bind(&track.album)
                 .bind(&track.playlist_id)
-                .fetch_one(&mut *tx)
+                .bind(&track.playlist_name)
+                .bind(job_id)
+                .bind(&track.external_id)
+                .bind(&track.playlist_id)
+                .fetch_optional(&mut *tx)
                 .await
-                .map_err(|e| format!("Failed to resolve migration track item: {}", e))?,
-            };
-            item_ids.push(item_id);
+                .map_err(|e| format!("Failed to insert migration track item: {}", e))?;
+                let item_id = match item_id {
+                    Some(item_id) => item_id,
+                    None => sqlx::query_scalar(
+                        "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'track' AND source_track_id = ? AND source_playlist_id IS ? ORDER BY id LIMIT 1",
+                    )
+                    .bind(job_id)
+                    .bind(&track.external_id)
+                    .bind(&track.playlist_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| format!("Failed to resolve migration track item: {}", e))?,
+                };
+                resolved_ids.push(item_id);
+            }
+            tx.commit()
+                .await
+                .map_err(|e| format!("Failed to commit migration track items: {}", e))?;
+            std::borrow::Cow::Owned(resolved_ids)
         }
-        tx.commit()
-            .await
-            .map_err(|e| format!("Failed to commit migration track items: {}", e))?;
-    }
+    };
 
     let isrc_map = prefetch_isrc_map(db, tracks).await;
     let local_dest_matches =
@@ -4865,53 +4981,98 @@ pub async fn run_album_collection_with_policy<G: AlbumTransferGateway, R: tauri:
     started_at: std::time::Instant,
     policy: &BatchPolicy,
 ) -> Result<bool, String> {
+    let run_ctx = CollectionRunContext {
+        db,
+        app,
+        job_id,
+        destination_service,
+        destination_account_id,
+        options,
+        base_index,
+        total_items,
+        started_at,
+        policy,
+    };
+    run_album_collection_inner(&run_ctx, source_service, albums, None, gateway, counters).await
+}
+
+async fn run_album_collection_inner<G: AlbumTransferGateway, R: tauri::Runtime>(
+    run_ctx: &CollectionRunContext<'_, R>,
+    source_service: &str,
+    albums: &[MigrationSourceAlbum],
+    preinserted_item_ids: Option<&[i64]>,
+    gateway: &G,
+    counters: &mut MigrationCounters,
+) -> Result<bool, String> {
+    let db = run_ctx.db;
+    let app = run_ctx.app;
+    let job_id = run_ctx.job_id;
+    let destination_service = run_ctx.destination_service;
+    let destination_account_id = run_ctx.destination_account_id;
+    let options = run_ctx.options;
+    let base_index = run_ctx.base_index;
+    let total_items = run_ctx.total_items;
+    let started_at = run_ctx.started_at;
+    let policy = run_ctx.policy;
+
     // Pending items first, one row per album, same transaction shape as the
     // track phase: the rows are what cancellation and progress address, and
     // `kind` is what makes them album items (0113).
-    let mut item_ids: Vec<i64> = Vec::with_capacity(albums.len());
-    {
-        let mut tx = db
-            .begin()
-            .await
-            .map_err(|e| format!("Failed to begin album item transaction: {}", e))?;
-        for album in albums {
-            let item_id = sqlx::query_scalar(
-                r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
-                                              source_track_artist, status)
-                   SELECT ?, 'album', ?, ?, ?, 'pending'
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM migration_items
-                       WHERE job_id = ? AND kind = 'album' AND source_track_id = ?
-                         AND source_playlist_id IS NULL
-                   )
-                   RETURNING id"#,
-            )
-            .bind(job_id)
-            .bind(&album.external_id)
-            .bind(&album.title)
-            .bind(&album.artist)
-            .bind(job_id)
-            .bind(&album.external_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| format!("Failed to insert migration album item: {}", e))?;
-            let item_id = match item_id {
-                Some(item_id) => item_id,
-                None => sqlx::query_scalar(
-                    "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'album' AND source_track_id = ? AND source_playlist_id IS NULL ORDER BY id LIMIT 1",
+    let item_ids: std::borrow::Cow<'_, [i64]> = match preinserted_item_ids {
+        Some(ids) if ids.len() == albums.len() => std::borrow::Cow::Borrowed(ids),
+        Some(ids) => {
+            return Err(format!(
+                "Preinserted album item IDs count ({}) does not match albums count ({})",
+                ids.len(),
+                albums.len()
+            ));
+        }
+        None => {
+            let mut resolved_ids: Vec<i64> = Vec::with_capacity(albums.len());
+            let mut tx = db
+                .begin()
+                .await
+                .map_err(|e| format!("Failed to begin album item transaction: {}", e))?;
+            for album in albums {
+                let item_id = sqlx::query_scalar(
+                    r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
+                                                  source_track_artist, status)
+                       SELECT ?, 'album', ?, ?, ?, 'pending'
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM migration_items
+                           WHERE job_id = ? AND kind = 'album' AND source_track_id = ?
+                             AND source_playlist_id IS NULL
+                       )
+                       RETURNING id"#,
                 )
                 .bind(job_id)
                 .bind(&album.external_id)
-                .fetch_one(&mut *tx)
+                .bind(&album.title)
+                .bind(&album.artist)
+                .bind(job_id)
+                .bind(&album.external_id)
+                .fetch_optional(&mut *tx)
                 .await
-                .map_err(|e| format!("Failed to resolve migration album item: {}", e))?,
-            };
-            item_ids.push(item_id);
+                .map_err(|e| format!("Failed to insert migration album item: {}", e))?;
+                let item_id = match item_id {
+                    Some(item_id) => item_id,
+                    None => sqlx::query_scalar(
+                        "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'album' AND source_track_id = ? AND source_playlist_id IS NULL ORDER BY id LIMIT 1",
+                    )
+                    .bind(job_id)
+                    .bind(&album.external_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| format!("Failed to resolve migration album item: {}", e))?,
+                };
+                resolved_ids.push(item_id);
+            }
+            tx.commit()
+                .await
+                .map_err(|e| format!("Failed to commit migration album items: {}", e))?;
+            std::borrow::Cow::Owned(resolved_ids)
         }
-        tx.commit()
-            .await
-            .map_err(|e| format!("Failed to commit migration album items: {}", e))?;
-    }
+    };
 
     // Albums the destination side already has in the local mirror: matched
     // without any network call, before the gateway's own pass.
@@ -5201,53 +5362,98 @@ pub async fn run_artist_collection_with_policy<G: ArtistTransferGateway, R: taur
     started_at: std::time::Instant,
     policy: &BatchPolicy,
 ) -> Result<bool, String> {
+    let run_ctx = CollectionRunContext {
+        db,
+        app,
+        job_id,
+        destination_service,
+        destination_account_id,
+        options,
+        base_index,
+        total_items,
+        started_at,
+        policy,
+    };
+    run_artist_collection_inner(&run_ctx, source_service, artists, None, gateway, counters).await
+}
+
+async fn run_artist_collection_inner<G: ArtistTransferGateway, R: tauri::Runtime>(
+    run_ctx: &CollectionRunContext<'_, R>,
+    source_service: &str,
+    artists: &[MigrationSourceArtist],
+    preinserted_item_ids: Option<&[i64]>,
+    gateway: &G,
+    counters: &mut MigrationCounters,
+) -> Result<bool, String> {
+    let db = run_ctx.db;
+    let app = run_ctx.app;
+    let job_id = run_ctx.job_id;
+    let destination_service = run_ctx.destination_service;
+    let destination_account_id = run_ctx.destination_account_id;
+    let options = run_ctx.options;
+    let base_index = run_ctx.base_index;
+    let total_items = run_ctx.total_items;
+    let started_at = run_ctx.started_at;
+    let policy = run_ctx.policy;
+
     // Pending items first, one row per artist, same transaction shape as the
     // other collection phases: the rows are what cancellation and progress
     // address, and `kind` is what makes them artist items (0113).
-    let mut item_ids: Vec<i64> = Vec::with_capacity(artists.len());
-    {
-        let mut tx = db
-            .begin()
-            .await
-            .map_err(|e| format!("Failed to begin artist item transaction: {}", e))?;
-        for artist in artists {
-            let item_id = sqlx::query_scalar(
-                r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
-                                              source_track_artist, status)
-                   SELECT ?, 'artist', ?, ?, ?, 'pending'
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM migration_items
-                       WHERE job_id = ? AND kind = 'artist' AND source_track_id = ?
-                         AND source_playlist_id IS NULL
-                   )
-                   RETURNING id"#,
-            )
-            .bind(job_id)
-            .bind(&artist.external_id)
-            .bind(&artist.name)
-            .bind(&artist.name)
-            .bind(job_id)
-            .bind(&artist.external_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| format!("Failed to insert migration artist item: {}", e))?;
-            let item_id = match item_id {
-                Some(item_id) => item_id,
-                None => sqlx::query_scalar(
-                    "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'artist' AND source_track_id = ? AND source_playlist_id IS NULL ORDER BY id LIMIT 1",
+    let item_ids: std::borrow::Cow<'_, [i64]> = match preinserted_item_ids {
+        Some(ids) if ids.len() == artists.len() => std::borrow::Cow::Borrowed(ids),
+        Some(ids) => {
+            return Err(format!(
+                "Preinserted artist item IDs count ({}) does not match artists count ({})",
+                ids.len(),
+                artists.len()
+            ));
+        }
+        None => {
+            let mut resolved_ids: Vec<i64> = Vec::with_capacity(artists.len());
+            let mut tx = db
+                .begin()
+                .await
+                .map_err(|e| format!("Failed to begin artist item transaction: {}", e))?;
+            for artist in artists {
+                let item_id = sqlx::query_scalar(
+                    r#"INSERT INTO migration_items (job_id, kind, source_track_id, source_track_title,
+                                                  source_track_artist, status)
+                       SELECT ?, 'artist', ?, ?, ?, 'pending'
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM migration_items
+                           WHERE job_id = ? AND kind = 'artist' AND source_track_id = ?
+                             AND source_playlist_id IS NULL
+                       )
+                       RETURNING id"#,
                 )
                 .bind(job_id)
                 .bind(&artist.external_id)
-                .fetch_one(&mut *tx)
+                .bind(&artist.name)
+                .bind(&artist.name)
+                .bind(job_id)
+                .bind(&artist.external_id)
+                .fetch_optional(&mut *tx)
                 .await
-                .map_err(|e| format!("Failed to resolve migration artist item: {}", e))?,
-            };
-            item_ids.push(item_id);
+                .map_err(|e| format!("Failed to insert migration artist item: {}", e))?;
+                let item_id = match item_id {
+                    Some(item_id) => item_id,
+                    None => sqlx::query_scalar(
+                        "SELECT id FROM migration_items WHERE job_id = ? AND kind = 'artist' AND source_track_id = ? AND source_playlist_id IS NULL ORDER BY id LIMIT 1",
+                    )
+                    .bind(job_id)
+                    .bind(&artist.external_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| format!("Failed to resolve migration artist item: {}", e))?,
+                };
+                resolved_ids.push(item_id);
+            }
+            tx.commit()
+                .await
+                .map_err(|e| format!("Failed to commit migration artist items: {}", e))?;
+            std::borrow::Cow::Owned(resolved_ids)
         }
-        tx.commit()
-            .await
-            .map_err(|e| format!("Failed to commit migration artist items: {}", e))?;
-    }
+    };
 
     // Artists the destination side already has in the local mirror: matched
     // without any network call, before the gateway's own pass.
@@ -6108,12 +6314,15 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     // exit before this commit leaves no running job with a partial snapshot;
     // after it, startup can recover every source row without re-reading a
     // mutable provider mirror.
-    if let Err(error) =
-        preinsert_migration_items(db, &job_id, &tracks, &albums, &artists, total_items).await
-    {
-        fail_migration_job(db, &job_id, &error).await;
-        return Err(error);
-    }
+    let preinserted_ids =
+        match preinsert_migration_items(db, &job_id, &tracks, &albums, &artists, total_items).await
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                fail_migration_job(db, &job_id, &error).await;
+                return Err(error);
+            }
+        };
 
     // The job id reaches the UI (and becomes cancellable) only once its complete
     // durable snapshot is visible.
@@ -6148,24 +6357,31 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     }
 
     // The counters are the job's running totals across every collection phase
-    // (tracks, then albums, then artists). Each phase reuses durable item rows.
+    // (tracks, then albums, then artists). Each phase reuses the preinserted
+    // durable row IDs in memory without re-querying SQLite.
+    let policy = BatchPolicy::for_destination(&destination_service);
     let mut counters = MigrationCounters::default();
     let cancelled = if tracks.is_empty() {
         false
     } else {
-        match run_track_collection(
+        let run_ctx = CollectionRunContext {
             db,
             app,
-            &job_id,
-            &destination_service,
-            effective_destination,
-            &tracks,
-            &clients,
-            &options,
-            &mut counters,
-            0,
+            job_id: &job_id,
+            destination_service: &destination_service,
+            destination_account_id: effective_destination,
+            options: &options,
+            base_index: 0,
             total_items,
             started_at,
+            policy: &policy,
+        };
+        match run_track_collection_inner(
+            &run_ctx,
+            &tracks,
+            Some(&preinserted_ids.tracks),
+            &clients,
+            &mut counters,
         )
         .await
         {
@@ -6183,20 +6399,25 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     // pending rows remain in the durable snapshot for a future resume.
     let mut album_cancelled = false;
     if albums_requested && !albums.is_empty() && !cancelled {
-        album_cancelled = match run_album_collection(
+        let run_ctx = CollectionRunContext {
             db,
             app,
-            &job_id,
-            &source_service,
-            &destination_service,
-            effective_destination,
-            &albums,
-            &clients,
-            &options,
-            &mut counters,
-            tracks.len() as i64,
+            job_id: &job_id,
+            destination_service: &destination_service,
+            destination_account_id: effective_destination,
+            options: &options,
+            base_index: tracks.len() as i64,
             total_items,
             started_at,
+            policy: &policy,
+        };
+        album_cancelled = match run_album_collection_inner(
+            &run_ctx,
+            &source_service,
+            &albums,
+            Some(&preinserted_ids.albums),
+            &clients,
+            &mut counters,
         )
         .await
         {
@@ -6213,20 +6434,25 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     // does not process it, but its durable pending rows are retained.
     let mut artist_cancelled = false;
     if artists_requested && !artists.is_empty() && !cancelled && !album_cancelled {
-        artist_cancelled = match run_artist_collection(
+        let run_ctx = CollectionRunContext {
             db,
             app,
-            &job_id,
-            &source_service,
-            &destination_service,
-            effective_destination,
-            &artists,
-            &clients,
-            &options,
-            &mut counters,
-            (tracks.len() + albums.len()) as i64,
+            job_id: &job_id,
+            destination_service: &destination_service,
+            destination_account_id: effective_destination,
+            options: &options,
+            base_index: (tracks.len() + albums.len()) as i64,
             total_items,
             started_at,
+            policy: &policy,
+        };
+        artist_cancelled = match run_artist_collection_inner(
+            &run_ctx,
+            &source_service,
+            &artists,
+            Some(&preinserted_ids.artists),
+            &clients,
+            &mut counters,
         )
         .await
         {
@@ -7103,29 +7329,41 @@ async fn resume_migration_job_inner<
             .await
             .map_err(|e| format!("Failed to load durable migration items: {}", e))?;
     let mut tracks = Vec::new();
+    let mut track_ids = Vec::new();
     let mut albums = Vec::new();
+    let mut album_ids = Vec::new();
     let mut artists = Vec::new();
+    let mut artist_ids = Vec::new();
     for item in &items {
         match item.kind.as_str() {
-            "track" => tracks.push(MigrationSourceTrack {
-                external_id: item.source_track_id.clone(),
-                title: item.source_track_title.clone(),
-                artist: item.source_track_artist.clone(),
-                album: item.source_track_album.clone(),
-                playlist_id: item.source_playlist_id.clone(),
-                playlist_name: item.source_playlist_name.clone(),
-            }),
-            "album" => albums.push(MigrationSourceAlbum {
-                external_id: item.source_track_id.clone(),
-                title: item.source_track_title.clone(),
-                artist: item.source_track_artist.clone(),
-                upc: None,
-                total_tracks: None,
-            }),
-            "artist" => artists.push(MigrationSourceArtist {
-                external_id: item.source_track_id.clone(),
-                name: item.source_track_title.clone(),
-            }),
+            "track" => {
+                tracks.push(MigrationSourceTrack {
+                    external_id: item.source_track_id.clone(),
+                    title: item.source_track_title.clone(),
+                    artist: item.source_track_artist.clone(),
+                    album: item.source_track_album.clone(),
+                    playlist_id: item.source_playlist_id.clone(),
+                    playlist_name: item.source_playlist_name.clone(),
+                });
+                track_ids.push(item.id);
+            }
+            "album" => {
+                albums.push(MigrationSourceAlbum {
+                    external_id: item.source_track_id.clone(),
+                    title: item.source_track_title.clone(),
+                    artist: item.source_track_artist.clone(),
+                    upc: None,
+                    total_tracks: None,
+                });
+                album_ids.push(item.id);
+            }
+            "artist" => {
+                artists.push(MigrationSourceArtist {
+                    external_id: item.source_track_id.clone(),
+                    name: item.source_track_title.clone(),
+                });
+                artist_ids.push(item.id);
+            }
             // Playlist items are written terminal by the playlist phase (#873),
             // after the favorites; there is nothing to re-run for them.
             "playlist" => {}
@@ -7156,57 +7394,68 @@ async fn resume_migration_job_inner<
         );
     }
     let started_at = std::time::Instant::now();
+    let policy = BatchPolicy::for_destination(&job.destination_service);
     let mut cancelled = false;
     if !tracks.is_empty() {
-        cancelled |= run_track_collection(
+        let run_ctx = CollectionRunContext {
             db,
             app,
             job_id,
-            &job.destination_service,
-            job.destination_account_id,
-            &tracks,
-            gateway,
-            &options,
-            &mut counters,
-            0,
+            destination_service: &job.destination_service,
+            destination_account_id: job.destination_account_id,
+            options: &options,
+            base_index: 0,
             total_items,
             started_at,
-        )
-        .await?;
+            policy: &policy,
+        };
+        cancelled |=
+            run_track_collection_inner(&run_ctx, &tracks, Some(&track_ids), gateway, &mut counters)
+                .await?;
     }
     if !albums.is_empty() && !cancelled {
-        cancelled |= run_album_collection(
+        let run_ctx = CollectionRunContext {
             db,
             app,
             job_id,
-            &job.source_service,
-            &job.destination_service,
-            job.destination_account_id,
-            &albums,
-            gateway,
-            &options,
-            &mut counters,
-            tracks.len() as i64,
+            destination_service: &job.destination_service,
+            destination_account_id: job.destination_account_id,
+            options: &options,
+            base_index: tracks.len() as i64,
             total_items,
             started_at,
+            policy: &policy,
+        };
+        cancelled |= run_album_collection_inner(
+            &run_ctx,
+            &job.source_service,
+            &albums,
+            Some(&album_ids),
+            gateway,
+            &mut counters,
         )
         .await?;
     }
     if !artists.is_empty() && !cancelled {
-        cancelled |= run_artist_collection(
+        let run_ctx = CollectionRunContext {
             db,
             app,
             job_id,
-            &job.source_service,
-            &job.destination_service,
-            job.destination_account_id,
-            &artists,
-            gateway,
-            &options,
-            &mut counters,
-            (tracks.len() + albums.len()) as i64,
+            destination_service: &job.destination_service,
+            destination_account_id: job.destination_account_id,
+            options: &options,
+            base_index: (tracks.len() + albums.len()) as i64,
             total_items,
             started_at,
+            policy: &policy,
+        };
+        cancelled |= run_artist_collection_inner(
+            &run_ctx,
+            &job.source_service,
+            &artists,
+            Some(&artist_ids),
+            gateway,
+            &mut counters,
         )
         .await?;
     }
@@ -10126,6 +10375,120 @@ mod migration_tests {
         assert_eq!(
             clients.match_album(&by_track_count).await.unwrap(),
             Some(("qb-14".to_string(), REMOTE_NAME_MATCH_CONFIDENCE, "search"))
+        );
+    }
+
+    #[tokio::test]
+    async fn preinsert_migration_items_returns_distinct_ids_for_playlist_duplicates_in_order() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("connect in-memory sqlite");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations");
+
+        sqlx::query(
+            r#"INSERT INTO migration_jobs
+                   (id, source_service, destination_service, options, status, total_items, collections)
+               VALUES ('job-preinsert', 'spotify', 'qobuz', '{}', 'pending', 5, '["tracks","albums","artists"]')"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("insert job");
+
+        let tracks = vec![
+            MigrationSourceTrack {
+                external_id: "sp-dup".to_string(),
+                title: "Shared Track".to_string(),
+                artist: "Artist".to_string(),
+                album: Some("Album".to_string()),
+                playlist_id: None,
+                playlist_name: None,
+            },
+            MigrationSourceTrack {
+                external_id: "sp-dup".to_string(),
+                title: "Shared Track".to_string(),
+                artist: "Artist".to_string(),
+                album: Some("Album".to_string()),
+                playlist_id: Some("pl-a".to_string()),
+                playlist_name: Some("Playlist A".to_string()),
+            },
+            MigrationSourceTrack {
+                external_id: "sp-dup".to_string(),
+                title: "Shared Track".to_string(),
+                artist: "Artist".to_string(),
+                album: Some("Album".to_string()),
+                playlist_id: Some("pl-b".to_string()),
+                playlist_name: Some("Playlist B".to_string()),
+            },
+        ];
+        let albums = vec![MigrationSourceAlbum {
+            external_id: "sp-alb-1".to_string(),
+            title: "Album 1".to_string(),
+            artist: "Artist".to_string(),
+            upc: None,
+            total_tracks: None,
+        }];
+        let artists = vec![MigrationSourceArtist {
+            external_id: "sp-art-1".to_string(),
+            name: "Artist 1".to_string(),
+        }];
+
+        let ids = preinsert_migration_items(&pool, "job-preinsert", &tracks, &albums, &artists, 5)
+            .await
+            .expect("preinsert must succeed");
+
+        assert_eq!(ids.tracks.len(), 3);
+        assert_eq!(ids.albums.len(), 1);
+        assert_eq!(ids.artists.len(), 1);
+        assert_ne!(ids.tracks[0], ids.tracks[1]);
+        assert_ne!(ids.tracks[1], ids.tracks[2]);
+        assert_ne!(ids.tracks[0], ids.tracks[2]);
+
+        let db_rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, kind, source_track_id, source_playlist_id FROM migration_items WHERE job_id = 'job-preinsert' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("query inserted rows");
+
+        assert_eq!(
+            db_rows,
+            vec![
+                (
+                    ids.tracks[0],
+                    "track".to_string(),
+                    "sp-dup".to_string(),
+                    None
+                ),
+                (
+                    ids.tracks[1],
+                    "track".to_string(),
+                    "sp-dup".to_string(),
+                    Some("pl-a".to_string())
+                ),
+                (
+                    ids.tracks[2],
+                    "track".to_string(),
+                    "sp-dup".to_string(),
+                    Some("pl-b".to_string())
+                ),
+                (
+                    ids.albums[0],
+                    "album".to_string(),
+                    "sp-alb-1".to_string(),
+                    None
+                ),
+                (
+                    ids.artists[0],
+                    "artist".to_string(),
+                    "sp-art-1".to_string(),
+                    None
+                ),
+            ]
         );
     }
 }
