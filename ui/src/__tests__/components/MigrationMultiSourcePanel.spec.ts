@@ -252,4 +252,206 @@ describe('MigrationMultiSourcePanel (Stitch 07)', () => {
     expect(wrapper.find('[data-testid="multi-dry-run"]').attributes('disabled')).toBeDefined()
     expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
   })
+
+  it('muestra estado de carga de preflight y bloquea Dry run all sources hasta que pase', async () => {
+    let resolvePreflight: (value: Record<string, unknown>) => void = () => {}
+    mockInvoke((cmd) => {
+      if (cmd === 'preflight_migration') {
+        return new Promise((resolve) => { resolvePreflight = resolve })
+      }
+      return []
+    })
+    const { wrapper } = mountPanel()
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+
+    expect(wrapper.find('[data-testid="multi-preflight-loading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-dry-run"]').attributes('disabled')).toBeDefined()
+
+    resolvePreflight(readyReport())
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="multi-preflight-loading"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="multi-preflight-ok"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-dry-run"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('muestra MigrationPreviewIndicator en vivo durante el dry run y cancela desde su botón', async () => {
+    const calls: Call[] = []
+    let rejectPreview: (reason: unknown) => void = () => {}
+    mockInvoke((cmd, args) => {
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> })
+      if (cmd === 'preflight_migration') return readyReport()
+      if (cmd === 'preview_migration') return new Promise((_resolve, reject) => { rejectPreview = reject })
+      return []
+    })
+    const { wrapper, migration } = mountPanel()
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+    await set(wrapper, 'multi-source-2')
+
+    await wrapper.find('[data-testid="multi-dry-run"]').trigger('click')
+    await flushPromises()
+
+    migration.previewProgress.value = {
+      compared: 45,
+      total: 100,
+      percent: 45,
+      eta_seconds: 30,
+    }
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="multi-dry-progress"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-dry-active"]').text()).toMatch(/Dry run 1 of 2:.*one@spotify\.example/)
+    expect(wrapper.find('[data-testid="preview-loading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="preview-progress-text"]').text()).toMatch(/45 \/ 100/)
+    expect(wrapper.find('[data-testid="preview-progress-eta"]').text()).toMatch(/30 s left/)
+
+    await wrapper.find('[data-testid="cancel-comparison"]').trigger('click')
+    await flushPromises()
+    rejectPreview('Preview cancelled')
+    await flushPromises()
+
+    expect(calls.filter(c => c.cmd === 'preview_migration')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="multi-dry-progress"]').exists()).toBe(false)
+  })
+
+  it('abre MigrationReviewPanel para un solo par a la vez y aplica @decided a sus conteos', async () => {
+    const calls: Call[] = []
+    mockInvoke((cmd, args) => {
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> })
+      if (cmd === 'preflight_migration') return readyReport()
+      if (cmd === 'preview_migration') return { total_tracks: 10, matched_tracks: 8, unmatched_tracks: 2, playlists: [] }
+      if (cmd === 'review_migration_candidates') {
+        return {
+          total: 10,
+          scanned: 10,
+          next_offset: null,
+          items: [
+            {
+              source_external_id: `trk-${(args as Record<string, unknown>).sourceAccountId}`,
+              title: 'Midnight City',
+              artist: 'M83',
+              album: 'Hurry Up',
+              playlist_name: null,
+              match_confidence: 0.78,
+              suggested_destination_track_id: 'dest-99',
+              decision_action: null,
+              decision_destination_track_id: null,
+            },
+          ],
+        }
+      }
+      if (cmd === 'decide_migration_review_item') return null
+      return []
+    })
+    const { wrapper } = mountPanel()
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+    await set(wrapper, 'multi-source-2')
+    await wrapper.find('[data-testid="multi-dry-run"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="multi-review-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="migration-review-panel"]')).toHaveLength(1)
+    const reviewCall1 = calls.find(c => c.cmd === 'review_migration_candidates')!.args
+    expect(reviewCall1.sourceAccountId).toBe(1)
+    expect(reviewCall1.destinationAccountId).toBe(3)
+
+    // Aceptar sugerencia actualiza el conteo del primer origen (8 -> 9 matched, 2 -> 1 unmatched).
+    await wrapper.find('[data-testid="review-use-suggestion"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="multi-dry-1"]').text()).toMatch(/9 matched · 1 unmatched of 10/)
+
+    // Abrir el segundo origen reemplaza el panel abierto (solo uno a la vez).
+    await wrapper.find('[data-testid="multi-review-2"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="migration-review-panel"]')).toHaveLength(1)
+    const reviewCalls = calls.filter(c => c.cmd === 'review_migration_candidates')
+    expect(reviewCalls[reviewCalls.length - 1].args.sourceAccountId).toBe(2)
+
+    // Cambiar colección cierra el panel y limpia los dry runs.
+    await wrapper.find('[data-testid="multi-content-1-favorites"]').trigger('change')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-review-panel"]').exists()).toBe(false)
+  })
+
+  it('muestra aviso y resumen de finalización con View failed items y limpia al editar selección', async () => {
+    install([])
+    const { wrapper, migration } = mountPanel()
+    let callIndex = 0
+    migration.start = (async () => {
+      callIndex++
+      if (callIndex === 1) {
+        migration.progress.status = 'completed'
+        migration.progress.total_items = 15
+        migration.progress.completed_count = 10
+        migration.progress.preexisting_count = 2
+        migration.progress.skipped_count = 1
+        migration.progress.failed_count = 2
+        return 'job-partial-1'
+      }
+      migration.progress.status = 'completed'
+      migration.progress.total_items = 8
+      migration.progress.completed_count = 7
+      migration.progress.preexisting_count = 1
+      migration.progress.skipped_count = 0
+      migration.progress.failed_count = 0
+      return 'job-clean-2'
+    }) as typeof migration.start
+
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+    await set(wrapper, 'multi-source-2')
+    await wrapper.find('[data-testid="multi-dry-run"]').trigger('click')
+    await flushPromises()
+    await set(wrapper, 'multi-confirm')
+    await wrapper.find('[data-testid="multi-run"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="multi-run-1"]').text()).toBe('Done with failures')
+    expect(wrapper.find('[data-testid="multi-run-warning"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-completion-summary"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-summary-status"]').text()).toBe('Done with failures')
+    expect(wrapper.find('[data-testid="multi-summary-row-1"]').text()).toMatch(/10 added · 2 already there · 1 skipped · 2 failed/)
+    expect(wrapper.find('[data-testid="multi-summary-row-2"]').text()).toMatch(/7 added · 1 already there · 0 skipped · 0 failed/)
+
+    await wrapper.find('[data-testid="multi-view-failed-1"]').trigger('click')
+    await wrapper.find('[data-testid="multi-view-details-2"]').trigger('click')
+
+    const emitted = wrapper.emitted('view-details')
+    expect(emitted).toHaveLength(2)
+    expect(emitted?.[0][0]).toEqual({
+      jobId: 'job-partial-1',
+      source: 'spotify',
+      sourceAccountId: 1,
+      dest: 'qobuz',
+      destinationAccountId: 3,
+      totalCount: 15,
+      successCount: 10,
+      failedCount: 2,
+      skippedCount: 1,
+      status: 'completed',
+      expandFailed: true,
+    })
+    expect(emitted?.[1][0]).toEqual({
+      jobId: 'job-clean-2',
+      source: 'spotify',
+      sourceAccountId: 2,
+      dest: 'qobuz',
+      destinationAccountId: 3,
+      totalCount: 8,
+      successCount: 7,
+      failedCount: 0,
+      skippedCount: 0,
+      status: 'completed',
+      expandFailed: false,
+    })
+
+    // Editar selección limpia el resumen previo.
+    await set(wrapper, 'multi-source-2', false)
+    expect(wrapper.find('[data-testid="multi-completion-summary"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="multi-run-warning"]').exists()).toBe(false)
+  })
 })

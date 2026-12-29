@@ -204,6 +204,7 @@
               :migration="migration"
               :supported-destinations="migration.supportedDestinations.value"
               @completed="migration.loadHistory()"
+              @view-details="openMultiSourceDetails"
             />
           </div>
           <div v-else v-bind="modeTabs.getPanelAttrs(assistantMode)" class="wizard-content p-8">
@@ -1612,7 +1613,7 @@ import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.v
 import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
-import MigrationMultiSourcePanel from '../components/MigrationMultiSourcePanel.vue'
+import MigrationMultiSourcePanel, { type MultiSourceDetailsPayload } from '../components/MigrationMultiSourcePanel.vue'
 import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, MigrationOptions, MigrationTemplate, Playlist, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
@@ -2072,19 +2073,40 @@ async function handleUndoMigration(): Promise<void> {
   }
 }
 
-function openMigrationDetails(mig: MigrationDetailsCard) {
+function openMigrationDetails(mig: MigrationDetailsCard, options?: { expandFailed?: boolean }) {
+  const expandFailed = options?.expandFailed ?? false
   detailsLimit.value = DETAILS_PAGE
   selectedMigration.value = mig
   showDetailsModal.value = true
-  showFailedTracks.value = false
+  showFailedTracks.value = expandFailed
   showSkippedTracks.value = false
   showRecentDropdown.value = false
   migrationJournal.value = []
   undoReport.value = null
   if (mig.id) {
-    migration.loadJobDetails(String(mig.id))
+    migration.loadJobDetails(String(mig.id), { expandFailed })
     void loadMigrationJournal(String(mig.id))
   }
+}
+
+function openMultiSourceDetails(payload: MultiSourceDetailsPayload): void {
+  const historyJob = migration.history.value.find(h => String(h.id) === String(payload.jobId))
+  openMigrationDetails(
+    {
+      id: payload.jobId,
+      source: payload.source,
+      dest: payload.dest,
+      source_account_id: payload.sourceAccountId,
+      destination_account_id: payload.destinationAccountId,
+      date: new Date().toLocaleString(),
+      totalCount: payload.totalCount,
+      successCount: payload.successCount,
+      failedCount: payload.failedCount,
+      skippedCount: payload.skippedCount,
+      status: historyJob?.status ?? payload.status,
+    },
+    { expandFailed: payload.expandFailed },
+  )
 }
 
 /** Open the details modal for the migration that just finished in the wizard. */
