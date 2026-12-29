@@ -2472,6 +2472,80 @@ pub(crate) fn search_visible_sql() -> String {
     )
 }
 
+/// Lean SQL projection for `search_tracks_inner`. Paginates matching
+/// FTS/visibility rows first, then joins only the per-page fields consumed by
+/// `SearchView`, `CommandPalette`, `AddTracksDialog`, `toPlayerTrack`, and
+/// `verify_page_files`. Omitted optional `LibraryTrack` fields default to
+/// `None` via `#[sqlx(default)]`.
+fn search_tracks_sql(matches_sql: &str) -> String {
+    format!(
+        r#"
+        WITH page AS (
+            SELECT
+                t.id,
+                fr.fts_rank,
+                t.title,
+                t.display_title,
+                t.album_id,
+                t.duration_ms,
+                t.explicit
+            FROM tracks t
+            -- X-03: orden por relevancia (bm25, como Library), no alfabético.
+            LEFT JOIN (
+                SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
+                FROM library_fts WHERE library_fts MATCH ?
+            ) fr ON fr.fts_id = t.id
+            WHERE {matches_sql}
+            ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
+            LIMIT ? OFFSET ?
+        )
+        SELECT
+            p.id,
+            p.title,
+            -- Only get primary artist name (avoid duplicates from featured artists)
+            (SELECT a2.name FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = p.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_name,
+            (SELECT a2.id FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = p.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_id,
+            al.title as album_name,
+            al.id as album_id,
+            p.duration_ms,
+            GROUP_CONCAT(DISTINCT s.name) as services,
+            COALESCE(d.file_format, MAX(ts.format)) as quality,
+            -- FE-10: same classification as get_audio_quality_distribution so the
+            -- /library?filter=quality&quality=<label> deep-link matches the
+            -- dashboard's quality card counts exactly.
+            CASE
+                WHEN d.track_id IS NULL THEN NULL
+                WHEN COALESCE(d.bit_depth, 0) >= 24 OR COALESCE(d.sample_rate, 0) > 48000 THEN 'Hi-Res (24-bit+)'
+                WHEN d.file_format IN ('FLAC', 'ALAC', 'WAV') THEN 'CD Quality'
+                ELSE 'Lossy'
+            END as quality_bucket,
+            CASE
+                WHEN d.file_path IS NOT NULL THEN 'downloaded'
+                WHEN MAX(CASE WHEN dq.status IN ('queued', 'downloading') THEN 1 ELSE 0 END) = 1 THEN 'queued'
+                ELSE 'not_downloaded'
+            END as download_status,
+            al.cover_art_url as cover_art_url,
+            p.explicit,
+            d.file_path,
+            p.display_title
+        FROM page p
+        LEFT JOIN albums al ON al.id = p.album_id
+        LEFT JOIN track_sources ts ON ts.track_id = p.id
+        LEFT JOIN services s ON s.id = ts.service_id
+        LEFT JOIN downloads d ON d.track_id = p.id AND d.missing_since IS NULL
+        LEFT JOIN download_queue dq ON dq.track_id = p.id AND dq.status IN ('queued', 'downloading')
+        GROUP BY p.id
+        ORDER BY CASE WHEN p.fts_rank IS NULL THEN 1 ELSE 0 END, p.fts_rank, p.title ASC
+        "#,
+    )
+}
+
 /// Shared body of `search_tracks` so the FTS rows can be exercised without a
 /// full Tauri `AppState` (same pattern as `query_favorite_tracks`).
 async fn search_tracks_inner(
@@ -2516,93 +2590,7 @@ async fn search_tracks_inner(
     .await
     .map_err(|e| format!("Search count error: {}", e))?;
 
-    let sql = with_computed_columns(
-        db,
-        r#"
-        SELECT
-            t.id,
-            t.title,
-            -- Only get primary artist name (avoid duplicates from featured artists)
-            (SELECT a2.name FROM track_artists ta2
-             JOIN artists a2 ON a2.id = ta2.artist_id
-             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
-             LIMIT 1) as artist_name,
-            (SELECT a2.id FROM track_artists ta2
-             JOIN artists a2 ON a2.id = ta2.artist_id
-             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
-             LIMIT 1) as artist_id,
-            al.title as album_name,
-            al.id as album_id,
-            t.duration_ms,
-            t.isrc,
-            GROUP_CONCAT(DISTINCT s.name) as services,
-            (SELECT GROUP_CONCAT(DISTINCT s_imp.name)
-             FROM library_entries le
-             JOIN accounts acc ON acc.id = le.account_id
-             JOIN services s_imp ON s_imp.id = acc.service_id
-             WHERE le.track_id = t.id) as imported_from,
-            COALESCE(d.effective_service, (SELECT s_dl.name FROM services s_dl WHERE s_dl.id = d.source_service_id)) as downloaded_from,
-            (SELECT GROUP_CONCAT(DISTINCT s_avail.name)
-             FROM track_sources ts_avail
-             JOIN services s_avail ON s_avail.id = ts_avail.service_id
-             WHERE ts_avail.track_id = t.id AND ts_avail.availability_status = 'available') as available_services,
-            (SELECT GROUP_CONCAT(s_all.name || ':' || COALESCE(ts_all.availability_status, 'unknown_unchecked'), ', ')
-             FROM track_sources ts_all
-             JOIN services s_all ON s_all.id = ts_all.service_id
-             WHERE ts_all.track_id = t.id) as availability_summary,
-            COALESCE(d.file_format, ts.format) as quality,
-            -- FE-10: same classification as get_audio_quality_distribution so the
-            -- /library?filter=quality&quality=<label> deep-link matches the
-            -- dashboard's quality card counts exactly.
-            CASE
-                WHEN d.track_id IS NULL THEN NULL
-                WHEN COALESCE(d.bit_depth, 0) >= 24 OR COALESCE(d.sample_rate, 0) > 48000 THEN 'Hi-Res (24-bit+)'
-                WHEN d.file_format IN ('FLAC', 'ALAC', 'WAV') THEN 'CD Quality'
-                ELSE 'Lossy'
-            END as quality_bucket,
-            CASE
-                WHEN d.file_path IS NOT NULL THEN 'downloaded'
-                WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
-                ELSE 'not_downloaded'
-            END as download_status,
-            -- Metadata score: 100 points total
-            {metadata_score} as metadata_score,
-            -- Lyrics type based on sync level
-            {lyrics_type} as lyrics_type,
-            al.cover_art_url as cover_art_url,
-            ts_spot.service_track_id as spotify_track_id,
-            -- Extended metadata fields
-            t.track_number,
-            t.disc_number,
-            t.genre,
-            t.bpm,
-            t.musical_key,
-            t.release_year,
-            t.explicit,
-            t.is_favorite,
-            t.favorite_at,
-            d.file_path,
-            t.display_title,
-            COALESCE(t.source_title, t.title) as source_title,
-            COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator
-        FROM tracks t
-        LEFT JOIN albums al ON al.id = t.album_id
-        LEFT JOIN track_sources ts ON ts.track_id = t.id
-        LEFT JOIN services s ON s.id = ts.service_id
-        LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
-        LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
-        -- X-03: orden por relevancia (bm25, como Library), no alfabético.
-        LEFT JOIN (SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
-                   FROM library_fts WHERE library_fts MATCH ?) fr ON fr.fts_id = t.id
-        WHERE {matches}
-        GROUP BY t.id
-        ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
-        LIMIT ? OFFSET ?
-        "#,
-    )
-    .await
-    .replace("{matches}", &matches_sql);
+    let sql = search_tracks_sql(&matches_sql);
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(&fts_query)
         .bind(&fts_query)
@@ -4165,6 +4153,370 @@ mod library_tests {
                 .clone();
             assert_eq!(favorite_bucket.as_deref(), expected, "favorites: {title}");
         }
+    }
+
+    #[tokio::test]
+    async fn search_tracks_lean_projection_preserves_bm25_fields_and_verify_page_files() {
+        let pool = setup_test_db().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let present_file = dir.path().join("present.flac");
+        std::fs::write(&present_file, b"flac").unwrap();
+        let missing_file = dir.path().join("missing.flac");
+
+        sqlx::query(
+            "INSERT INTO artists (id, name) VALUES (1, 'Primary Artist'), (2, 'Featured Artist')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO albums (id, title, cover_art_url) VALUES (1, 'Midnight Album', 'https://img.example/cover.jpg')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Track 1 has exact single-token title match ("Nova") so bm25 ranks it ahead of Track 2.
+        sqlx::query(
+            "INSERT INTO tracks (id, title, display_title, album_id, duration_ms, explicit, isrc, genre) VALUES \
+             (1, 'Nova', 'Nova (Remastered)', 1, 215000, 1, 'USRC10000001', 'Electronic'), \
+             (2, 'Nova Extended Ambient Suite Over The Horizon', NULL, 1, 310000, 0, 'USRC10000002', 'Ambient')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES \
+             (1, 1, 'primary'), (1, 2, 'featured'), (2, 1, 'primary')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id, format, availability_status) VALUES \
+             (1, (SELECT id FROM services WHERE name = 'tidal'), 'tid-1', 'FLAC', 'available'), \
+             (1, (SELECT id FROM services WHERE name = 'spotify'), 'spot-1', 'OGG', 'available'), \
+             (2, (SELECT id FROM services WHERE name = 'qobuz'), 'qob-2', 'FLAC', 'available')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES \
+             (1, ?, 'FLAC', 24, 96000), \
+             (2, ?, 'FLAC', 16, 44100)",
+        )
+        .bind(present_file.to_string_lossy().as_ref())
+        .bind(missing_file.to_string_lossy().as_ref())
+        .execute(&pool)
+        .await
+        .unwrap();
+        seed_library_entries(&pool).await;
+
+        let res = search_tracks_inner(&pool, "Nova", None, Some(0), Some(50))
+            .await
+            .unwrap();
+        assert_eq!(res.total, 2);
+        assert_eq!(res.tracks.len(), 2);
+
+        // Exact bm25 relevance ordering: shorter exact title ranks first.
+        assert_eq!(res.tracks[0].id, 1);
+        assert_eq!(res.tracks[1].id, 2);
+
+        let first = &res.tracks[0];
+        assert_eq!(first.title, "Nova");
+        assert_eq!(first.display_title.as_deref(), Some("Nova (Remastered)"));
+        assert_eq!(first.artist_name.as_deref(), Some("Primary Artist"));
+        assert_eq!(first.artist_id, Some(1));
+        assert_eq!(first.album_name.as_deref(), Some("Midnight Album"));
+        assert_eq!(first.album_id, Some(1));
+        assert_eq!(first.duration_ms, Some(215000));
+        assert_eq!(
+            first.cover_art_url.as_deref(),
+            Some("https://img.example/cover.jpg")
+        );
+        assert_eq!(first.explicit, Some(true));
+        assert_eq!(first.quality.as_deref(), Some("FLAC"));
+        assert_eq!(first.quality_bucket.as_deref(), Some("Hi-Res (24-bit+)"));
+        assert_eq!(first.download_status.as_deref(), Some("downloaded"));
+        let services = first.services.as_deref().unwrap_or("");
+        assert!(services.contains("tidal") && services.contains("spotify"));
+
+        // Unused correlated-subquery and extended fields default to None.
+        assert!(first.imported_from.is_none());
+        assert!(first.downloaded_from.is_none());
+        assert!(first.available_services.is_none());
+        assert!(first.availability_summary.is_none());
+        assert!(first.metadata_score.is_none());
+        assert!(first.lyrics_type.is_none());
+        assert!(first.spotify_track_id.is_none());
+        assert!(first.isrc.is_none());
+        assert!(first.genre.is_none());
+
+        // verify_page_files flips missing file's status to not_downloaded.
+        assert_eq!(
+            res.tracks[1].download_status.as_deref(),
+            Some("not_downloaded")
+        );
+    }
+
+    #[tokio::test]
+    async fn search_tracks_5000_track_benchmark_and_explain_plan() {
+        let pool = setup_test_db().await;
+
+        let mut tx = pool.begin().await.unwrap();
+        let account_id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active) \
+             VALUES ((SELECT id FROM services WHERE name = 'tidal'), 'bench-acct', 1) \
+             RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let tidal_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let spotify_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'spotify'")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+
+        sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Benchmark Artist')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO albums (id, title, cover_art_url) VALUES (1, 'Benchmark Album', 'https://img.example/bench.jpg')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
+        for i in 1..=5_000_i64 {
+            let title = if i % 2 == 0 {
+                format!("Horizon Pulse Track {i}")
+            } else {
+                format!("Other Song {i}")
+            };
+            sqlx::query(
+                "INSERT INTO tracks (id, title, album_id, duration_ms, isrc, genre) \
+                 VALUES (?, ?, 1, 200000, ?, 'Electronic')",
+            )
+            .bind(i)
+            .bind(&title)
+            .bind(format!("USBNCH{i:06}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')",
+            )
+            .bind(i)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO library_entries (account_id, track_id) VALUES (?, ?)")
+                .bind(account_id)
+                .bind(i)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO track_sources (track_id, service_id, service_track_id, format, availability_status) \
+                 VALUES (?, ?, ?, 'FLAC', 'available'), (?, ?, ?, 'OGG', 'available')",
+            )
+            .bind(i)
+            .bind(tidal_id)
+            .bind(format!("tid-{i}"))
+            .bind(i)
+            .bind(spotify_id)
+            .bind(format!("spot-{i}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        let query = "Horizon";
+        let fts_query = crate::commands::library_query::build_fts_match_query(query).unwrap();
+        let pattern = Some(like_contains(query));
+        let matches_sql = format!(
+            "(t.id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) \
+              OR t.display_title LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\') AND {}",
+            search_visible_sql()
+        );
+
+        let lean_sql = search_tracks_sql(&matches_sql);
+        let explain_rows: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {lean_sql}"))
+                .bind(&fts_query)
+                .bind(&fts_query)
+                .bind(&pattern)
+                .bind(&pattern)
+                .bind(50_i64)
+                .bind(0_i64)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let plan_text = explain_rows
+            .iter()
+            .map(|(_, _, _, detail)| detail.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Confirm omitted correlated subqueries and redundant joins are absent from the query plan.
+        assert!(
+            !plan_text.contains("lyrics_versions"),
+            "unexpected lyrics_versions in plan:\n{plan_text}"
+        );
+        assert!(
+            !plan_text.contains("lyrics "),
+            "unexpected lyrics in plan:\n{plan_text}"
+        );
+        assert!(
+            !plan_text.contains("accounts"),
+            "unexpected accounts in plan:\n{plan_text}"
+        );
+        assert!(
+            !plan_text.contains("ts_spot"),
+            "unexpected ts_spot in plan:\n{plan_text}"
+        );
+        assert!(
+            plan_text.contains("MATERIALIZE page") || plan_text.contains("CO-ROUTINE page"),
+            "expected page CTE in plan:\n{plan_text}"
+        );
+
+        // Compare execution latency and serialized JSON payload size against the legacy query.
+        let legacy_sql = with_computed_columns(
+            &pool,
+            r#"
+            SELECT
+                t.id,
+                t.title,
+                (SELECT a2.name FROM track_artists ta2
+                 JOIN artists a2 ON a2.id = ta2.artist_id
+                 WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+                 LIMIT 1) as artist_name,
+                (SELECT a2.id FROM track_artists ta2
+                 JOIN artists a2 ON a2.id = ta2.artist_id
+                 WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+                 LIMIT 1) as artist_id,
+                al.title as album_name,
+                al.id as album_id,
+                t.duration_ms,
+                t.isrc,
+                GROUP_CONCAT(DISTINCT s.name) as services,
+                (SELECT GROUP_CONCAT(DISTINCT s_imp.name)
+                 FROM library_entries le
+                 JOIN accounts acc ON acc.id = le.account_id
+                 JOIN services s_imp ON s_imp.id = acc.service_id
+                 WHERE le.track_id = t.id) as imported_from,
+                COALESCE(d.effective_service, (SELECT s_dl.name FROM services s_dl WHERE s_dl.id = d.source_service_id)) as downloaded_from,
+                (SELECT GROUP_CONCAT(DISTINCT s_avail.name)
+                 FROM track_sources ts_avail
+                 JOIN services s_avail ON s_avail.id = ts_avail.service_id
+                 WHERE ts_avail.track_id = t.id AND ts_avail.availability_status = 'available') as available_services,
+                (SELECT GROUP_CONCAT(s_all.name || ':' || COALESCE(ts_all.availability_status, 'unknown_unchecked'), ', ')
+                 FROM track_sources ts_all
+                 JOIN services s_all ON s_all.id = ts_all.service_id
+                 WHERE ts_all.track_id = t.id) as availability_summary,
+                COALESCE(d.file_format, ts.format) as quality,
+                CASE
+                    WHEN d.track_id IS NULL THEN NULL
+                    WHEN COALESCE(d.bit_depth, 0) >= 24 OR COALESCE(d.sample_rate, 0) > 48000 THEN 'Hi-Res (24-bit+)'
+                    WHEN d.file_format IN ('FLAC', 'ALAC', 'WAV') THEN 'CD Quality'
+                    ELSE 'Lossy'
+                END as quality_bucket,
+                CASE
+                    WHEN d.file_path IS NOT NULL THEN 'downloaded'
+                    WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
+                    ELSE 'not_downloaded'
+                END as download_status,
+                {metadata_score} as metadata_score,
+                {lyrics_type} as lyrics_type,
+                al.cover_art_url as cover_art_url,
+                ts_spot.service_track_id as spotify_track_id,
+                t.track_number,
+                t.disc_number,
+                t.genre,
+                t.bpm,
+                t.musical_key,
+                t.release_year,
+                t.explicit,
+                t.is_favorite,
+                t.favorite_at,
+                d.file_path,
+                t.display_title,
+                COALESCE(t.source_title, t.title) as source_title,
+                COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator
+            FROM tracks t
+            LEFT JOIN albums al ON al.id = t.album_id
+            LEFT JOIN track_sources ts ON ts.track_id = t.id
+            LEFT JOIN services s ON s.id = ts.service_id
+            LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
+            LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
+            LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
+            LEFT JOIN (SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
+                       FROM library_fts WHERE library_fts MATCH ?) fr ON fr.fts_id = t.id
+            WHERE {matches}
+            GROUP BY t.id
+            ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
+            LIMIT ? OFFSET ?
+            "#,
+        )
+        .await
+        .replace("{matches}", &matches_sql);
+
+        let legacy_start = std::time::Instant::now();
+        let legacy_tracks = sqlx::query_as::<_, LibraryTrack>(&legacy_sql)
+            .bind(&fts_query)
+            .bind(&fts_query)
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(50_i64)
+            .bind(0_i64)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let legacy_elapsed = legacy_start.elapsed();
+
+        let lean_sql_start = std::time::Instant::now();
+        let lean_sql_tracks = sqlx::query_as::<_, LibraryTrack>(&lean_sql)
+            .bind(&fts_query)
+            .bind(&fts_query)
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(50_i64)
+            .bind(0_i64)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let lean_sql_elapsed = lean_sql_start.elapsed();
+
+        let lean_res = search_tracks_inner(&pool, query, None, Some(0), Some(50))
+            .await
+            .unwrap();
+
+        assert_eq!(lean_res.total, 2_500);
+        assert_eq!(lean_res.tracks.len(), 50);
+        assert_eq!(lean_sql_tracks.len(), 50);
+        assert_eq!(
+            lean_res.tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            legacy_tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            "lean projection must preserve exact bm25 ordering"
+        );
+
+        let legacy_bytes = serde_json::to_vec(&legacy_tracks).unwrap().len();
+        let lean_bytes = serde_json::to_vec(&lean_res.tracks).unwrap().len();
+        eprintln!(
+            "[search_tracks 5k benchmark] legacy_sql={:?} ({legacy_bytes}B), lean_sql={:?} ({lean_bytes}B)\nEXPLAIN QUERY PLAN:\n{plan_text}",
+            legacy_elapsed, lean_sql_elapsed
+        );
+        assert!(
+            lean_bytes < legacy_bytes,
+            "expected lean payload ({lean_bytes}B) < legacy payload ({legacy_bytes}B)"
+        );
+        assert!(
+            lean_sql_elapsed < legacy_elapsed,
+            "expected lean query ({lean_sql_elapsed:?}) < legacy query ({legacy_elapsed:?})"
+        );
     }
 
     #[sqlx::test]
