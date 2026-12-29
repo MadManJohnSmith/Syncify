@@ -189,7 +189,7 @@ describe('PlaylistView', () => {
         await flushPromises();
         await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
         await flushPromises();
-        await wrapper.findAll('button').find((el) => el.text() === 'Play All')!.trigger('click');
+        await wrapper.findAll('button').find((el) => el.text().includes('Play All'))!.trigger('click');
         await flushPromises();
 
         expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks').pop()?.args)
