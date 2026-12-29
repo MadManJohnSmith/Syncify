@@ -133,13 +133,13 @@ jobs:
     # la misma tabla que consumen los builds de release.
     - name: Configurar Python 3.11 (host CI para el proveedor de pines)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
-      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.11'
     - id: extbin-cache
       name: Restaurar caché de binarios externos (bin/)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: bin
         key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
@@ -150,7 +150,7 @@ jobs:
       run: python scripts/dependency_manager.py place-external --triple x86_64-pc-windows-msvc
     - name: Guardar caché de binarios externos (solo main)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows' && github.ref == 'refs/heads/main' && steps.extbin-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: bin
         key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
@@ -435,7 +435,7 @@ jobs:
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
     - name: Configurar Python
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
-      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         # La misma 3.11.x que empaquetan los builds de release: lo que CI
         # testea debe ser el runtime que se publica. Flotante dentro de 3.11:
@@ -509,7 +509,7 @@ jobs:
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
     - name: Configurar Python 3.11
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.11'
         cache: pip
