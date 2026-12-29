@@ -234,7 +234,7 @@ pub(crate) use crate::services::{
     qobuz::QOBUZ_APP_ID, ImportResult, QobuzClient, SpotifyClient, SPOTIFY_SCOPES,
 };
 pub(crate) use crate::AppState;
-pub(crate) use futures_util::StreamExt;
+pub(crate) use futures::StreamExt;
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use syncify_core_domain::quality::{classify_audio_tier, AudioTier};
 pub(crate) use tauri::{Emitter, State};

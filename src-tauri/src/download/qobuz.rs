@@ -1978,7 +1978,7 @@ impl QobuzDownloader {
             let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
             let mut downloaded: u64 = 0;
             let mut stream = response.bytes_stream();
-            use futures_util::StreamExt;
+            use futures::StreamExt;
             let mut stream_failed: Option<String> = None;
 
             while let Some(chunk_res) = stream.next().await {

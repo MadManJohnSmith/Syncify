@@ -7896,7 +7896,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         .await;
                     }
                     let client_ref = &client;
-                    let mut expand_stream = futures_util::stream::iter(
+                    let mut expand_stream = futures::stream::iter(
                         page.albums.items.into_iter().map(|album_meta| async move {
                             let has_tracks = album_meta
                                 .tracks
@@ -8207,7 +8207,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                     }
                     arm.album_expansion_metrics.albums_received += items_len as u64;
                     let client_ref = &client;
-                    let mut expand_stream = futures_util::stream::iter(
+                    let mut expand_stream = futures::stream::iter(
                         page.albums.items.into_iter().map(|purchase| async move {
                             let has_tracks = purchase
                                 .tracks

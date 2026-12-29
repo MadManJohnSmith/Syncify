@@ -734,7 +734,7 @@ where
     Fut: std::future::Future<Output = TrackMatch>,
     OnProgress: FnMut(i64, i64),
 {
-    use futures_util::StreamExt;
+    use futures::StreamExt;
 
     let preview_total = tracks.len() as i64;
     let mut matched_tracks = 0i64;
@@ -823,7 +823,7 @@ where
         let retry_policy = &policy.retry;
         let search_ref = &search_match;
         let is_cancelled_ref = &is_cancelled;
-        let mut stream = futures_util::stream::iter(uncached_groups.into_iter().map(
+        let mut stream = futures::stream::iter(uncached_groups.into_iter().map(
             move |(key, playlist_indices)| async move {
                 if is_cancelled_ref() {
                     return Err(PREVIEW_CANCELLED.to_string());

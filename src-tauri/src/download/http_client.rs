@@ -330,7 +330,7 @@ where
     let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
     let mut downloaded: u64 = 0;
     let mut stream = response.bytes_stream();
-    use futures_util::StreamExt;
+    use futures::StreamExt;
 
     loop {
         if let Some(token) = cancel_token {

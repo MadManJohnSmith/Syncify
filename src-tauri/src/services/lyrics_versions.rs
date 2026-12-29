@@ -1419,7 +1419,7 @@ fn classify_lrc_batch(batch: Vec<(i64, String)>) -> (Vec<i64>, Vec<i64>) {
 ///   streaming LRC rows in bounded batches and classifying them inside
 ///   `tokio::task::spawn_blocking` so concurrent IPC commands stay responsive.
 pub async fn compute_lyrics_quality_report(db: &SqlitePool) -> Result<LyricsQualityReport, String> {
-    use futures_util::TryStreamExt;
+    use futures::TryStreamExt;
     use std::collections::BTreeSet;
 
     let not_embedded_rows: Vec<(i64,)> = sqlx::query_as(
