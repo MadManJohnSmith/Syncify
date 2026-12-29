@@ -291,7 +291,7 @@ async fn test_physical_batch_benchmark_20_tracks_comparison() {
             sidecar: sidecar_lrc,
             ..
         } = lyrics_service
-            .resolve_lyrics_and_sidecar(&artist_b, &title, Some(&album_b), 200.0)
+            .resolve_lyrics_and_sidecar(&artist_b, &title, Some(album_b.as_str()), 200.0)
             .await
             .unwrap();
         let lyrics_dur = lyrics_start.elapsed();
