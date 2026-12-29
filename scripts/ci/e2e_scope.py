@@ -39,21 +39,19 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import sys
+
+_CI_DIR = str(Path(__file__).resolve().parent)
+if _CI_DIR not in sys.path:
+    sys.path.insert(0, _CI_DIR)
+
+from _gh_helpers import emit_github_output as emit, parse_filter_bool as detected
 
 E2E = "e2e"
 TRUNK = "main"
 
 FALLBACK_NOTICE = "::notice::El filtro de rutas de E2E no dijo nada; se ejecuta E2E."
-
-
-def detected(raw_value: str | None) -> bool:
-    """True solo cuando el filtro dijo explicitamente "true".
-
-    Comparacion exacta, nunca truthy: el string "false" no detecta nada (esa
-    era la trampa que costo 5 commits en ci.yml).
-    """
-    return (raw_value or "").strip().lower() == "true"
 
 
 def resolve_areas(event_name: str | None, filter_app: str | None) -> tuple[list[str], bool]:
@@ -83,16 +81,6 @@ def run_windows(event_name: str | None, base_ref: str | None, ref: str | None = 
     if event_name != "pull_request":
         return True
     return base_ref == TRUNK
-
-
-def emit(key: str, value: str) -> None:
-    """Escribe un output y lo deja tambien en el log."""
-    line = f"{key}={value}"
-    output_path = os.environ.get("GITHUB_OUTPUT")
-    if output_path:
-        with open(output_path, "a", encoding="utf-8") as output_file:
-            output_file.write(line + "\n")
-    print(line, flush=True)
 
 
 def emit_areas(areas: list[str], notice: bool) -> None:
