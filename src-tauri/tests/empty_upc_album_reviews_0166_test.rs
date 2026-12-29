@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::services::empty_upc_albums::{decide, list, undo, AlbumReviewDecision};
 use syncify_tauri_lib::services::library_dedup::UpcTwinClass;
@@ -55,11 +55,9 @@ async fn log(pool: &SqlitePool) -> Vec<(String, i64)> {
 async fn upgraded_database_classifies_decides_and_undoes_without_deleting() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = SqlitePoolOptions::new()
-        .connect_with(
-            SqliteConnectOptions::new()
-                .filename(dir.path().join("upgrade.db"))
-                .create_if_missing(true),
-        )
+        .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(
+            &dir.path().join("upgrade.db"),
+        ))
         .await
         .expect("pool");
     migrator_through(165).run(&pool).await.expect("0165");

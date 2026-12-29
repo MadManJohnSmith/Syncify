@@ -180,7 +180,10 @@ fn build_pilot_metadata(
 
 /// Record of an executed track download with telemetry
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "telemetry record fields retained for pilot batch Debug reporting"
+)]
 struct TrackExecutionMetric {
     track_id: i64,
     title: String,

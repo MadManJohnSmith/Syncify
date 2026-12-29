@@ -559,3 +559,320 @@ fn test_every_state_a_command_asks_for_is_managed() {
         "State<T> requested but never registered with .manage() in main.rs: {missing:?}"
     );
 }
+
+const FORBIDDEN_UNUSED_ALLOW_LINTS: &[&str] = &[
+    "dead_code",
+    "unused_imports",
+    "unused_mut",
+    "unused_assignments",
+];
+
+/// Narrow opt-outs for `#![allow(dead_code)]` in shared integration-test helper
+/// modules (each test binary compiles the helper module independently and uses a
+/// different subset of functions, so `#[expect(dead_code)]` cannot hold across all
+/// targets) or `#[cfg(...)]`-dependent items where `#[expect(...)]` cannot hold
+/// across all feature/target combinations.
+const ALLOWED_INNER_TEST_HELPER_FILES: &[&str] = &[
+    "src-tauri/tests/common/mod.rs",
+    "src-tauri/tests/synthetic_media/mod.rs",
+];
+
+/// Masks Rust comments (`//`, nested `/* */`), string literals (`"..."`, `r#"..."#`,
+/// `br#"..."#`), and char literals with spaces while preserving newlines so line
+/// numbers stay exact.
+fn mask_rust_comments_and_strings(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let n = bytes.len();
+    let mut i = 0;
+
+    let blank = |buf: &mut [u8], start: usize, end: usize| {
+        for b in &mut buf[start..end] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    };
+
+    while i < n {
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            let start = i;
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            blank(&mut out, start, i);
+            continue;
+        }
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let start = i;
+            let mut depth = 1usize;
+            i += 2;
+            while i < n && depth > 0 {
+                if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < n && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            blank(&mut out, start, i);
+            continue;
+        }
+        // Raw string literals: r"...", r#"..."#, br#"..."#, rb#"..."#
+        let prev_is_ident = i > 0 && is_ident_byte(bytes[i - 1]);
+        if !prev_is_ident && (bytes[i] == b'r' || bytes[i] == b'b') {
+            let mut j = i;
+            if bytes[j] == b'b' && j + 1 < n && bytes[j + 1] == b'r' {
+                j += 2;
+            } else if bytes[j] == b'r' && j + 1 < n && bytes[j + 1] == b'b' {
+                j += 2;
+            } else if bytes[j] == b'r' {
+                j += 1;
+            } else {
+                j = n;
+            }
+            if j < n {
+                let hash_start = j;
+                while j < n && bytes[j] == b'#' {
+                    j += 1;
+                }
+                let hashes = j - hash_start;
+                if j < n && bytes[j] == b'"' {
+                    let start = i;
+                    j += 1;
+                    while j < n {
+                        if bytes[j] == b'"' {
+                            let mut matched = 0;
+                            while matched < hashes
+                                && j + 1 + matched < n
+                                && bytes[j + 1 + matched] == b'#'
+                            {
+                                matched += 1;
+                            }
+                            if matched == hashes {
+                                j = j + 1 + hashes;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    blank(&mut out, start, j.min(n));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < n && bytes[i] != b'"' {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < n {
+                i += 1;
+            }
+            blank(&mut out, start, i.min(n));
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            // Skip char literals like `'"'` or `'#'` without confusing lifetimes (`'a`).
+            if i + 2 < n && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                blank(&mut out, i, i + 3);
+                i += 3;
+                continue;
+            }
+            if i + 3 < n && bytes[i + 1] == b'\\' {
+                let start = i;
+                let mut j = i + 2;
+                while j < n && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'\'' {
+                    blank(&mut out, start, j + 1);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    String::from_utf8(out).expect("masked Rust source remains valid UTF-8")
+}
+
+/// Scans Rust source for `#[allow(...)]` or `#![allow(...)]` attributes that
+/// suppress any lint in `FORBIDDEN_UNUSED_ALLOW_LINTS`.
+/// Returns `(line_number, is_inner_attr, lint_name)`.
+fn find_forbidden_unused_allows(source: &str) -> Vec<(usize, bool, String)> {
+    let masked = mask_rust_comments_and_strings(source);
+    let bytes = masked.as_bytes();
+    let n = bytes.len();
+    let mut violations = Vec::new();
+    let mut i = 0;
+
+    while i < n {
+        if bytes[i] != b'#' {
+            i += 1;
+            continue;
+        }
+        let attr_start = i;
+        let mut j = i + 1;
+        while j < n && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        let is_inner = j < n && bytes[j] == b'!';
+        if is_inner {
+            j += 1;
+            while j < n && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+        }
+        if j >= n || bytes[j] != b'[' {
+            i += 1;
+            continue;
+        }
+        let content_start = j + 1;
+        let mut depth = 1usize;
+        j = content_start;
+        while j < n && depth > 0 {
+            match bytes[j] {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth != 0 {
+            break;
+        }
+        let content = masked[content_start..j - 1].trim();
+        if let Some(rest) = content.strip_prefix("allow") {
+            let rest = rest.trim_start();
+            if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                let line_number = masked[..attr_start].bytes().filter(|&b| b == b'\n').count() + 1;
+                for item in inner.split(',') {
+                    let lint = item.trim();
+                    if FORBIDDEN_UNUSED_ALLOW_LINTS.contains(&lint) {
+                        violations.push((line_number, is_inner, lint.to_string()));
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+
+    violations
+}
+
+#[test]
+fn test_no_forbidden_unused_allow_attributes_in_workspace() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.parent().expect("repo root");
+
+    let mut scan_roots = vec![manifest_dir.join("src"), manifest_dir.join("tests")];
+    let crates_dir = repo_root.join("crates");
+    if let Ok(entries) = fs::read_dir(&crates_dir) {
+        for entry in entries.flatten() {
+            let src_dir = entry.path().join("src");
+            if src_dir.is_dir() {
+                scan_roots.push(src_dir);
+            }
+        }
+    }
+
+    let mut violations = Vec::new();
+    for root in scan_roots {
+        for entry in walkdir::WalkDir::new(&root)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.path().is_file()
+                    && e.path().extension().and_then(|ext| ext.to_str()) == Some("rs")
+            })
+        {
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(repo_root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let source = fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {}", path.display(), e));
+            for (line, is_inner, lint) in find_forbidden_unused_allows(&source) {
+                if is_inner
+                    && lint == "dead_code"
+                    && ALLOWED_INNER_TEST_HELPER_FILES.contains(&rel.as_str())
+                {
+                    continue;
+                }
+                let attr_kind = if is_inner { "#![allow(" } else { "#[allow(" };
+                violations.push(format!("{rel}:{line}: {attr_kind}{lint})"));
+            }
+        }
+    }
+    violations.sort();
+
+    assert!(
+        violations.is_empty(),
+        "Forbidden #[allow(dead_code|unused_imports|unused_mut|unused_assignments)] attributes found.\n\
+         Remove the dead code/unused import, or convert intentional suppressions to \
+         #[expect(<lint>, reason = \"...\")] so `unfulfilled_lint_expectations` flags stale attributes in CI.\n\
+         Violations:\n  {}",
+        violations.join("\n  ")
+    );
+}
+
+#[test]
+fn test_forbidden_unused_allow_scanner_detects_fixtures_and_allows_expect() {
+    let bad_fixture = r#"
+#[allow(dead_code)]
+fn unused_helper() {}
+
+#[allow(unused_imports)]
+use super::*;
+
+#[allow(clippy::too_many_arguments, unused_mut)]
+fn multi_attr() {}
+
+#[allow(unused_assignments)]
+fn assign() {}
+"#;
+    let found = find_forbidden_unused_allows(bad_fixture);
+    let lints: Vec<&str> = found.iter().map(|(_, _, l)| l.as_str()).collect();
+    assert_eq!(
+        lints,
+        vec![
+            "dead_code",
+            "unused_imports",
+            "unused_mut",
+            "unused_assignments"
+        ]
+    );
+
+    let good_fixture = r##"
+// #[allow(dead_code)] in a line comment must be ignored
+/* #[allow(unused_imports)] in a block comment must be ignored */
+const DOC: &str = "#[allow(unused_mut)]";
+const RAW: &str = r#"#[allow(unused_assignments)]"#;
+
+#[expect(dead_code, reason = "serde wire field")]
+struct Wire {
+    id: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unrelated_clippy_allow() {}
+"##;
+    assert!(
+        find_forbidden_unused_allows(good_fixture).is_empty(),
+        "valid #[expect(...)] attributes, comments, and strings must not be flagged"
+    );
+}

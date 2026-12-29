@@ -71,19 +71,7 @@ fn create_test_flac_file() -> TestFlacFile {
 /// archivo. El directorio se borra al soltarlo.
 async fn create_test_db() -> (tempfile::TempDir, sqlx::Pool<sqlx::Sqlite>) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            SqliteConnectOptions::new()
-                .filename(dir.path().join("purge.db"))
-                .create_if_missing(true),
-        )
-        .await
-        .expect("Connect to file DB");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrate file DB");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&dir.path().join("purge.db")).await;
     (dir, pool)
 }
 
@@ -540,20 +528,7 @@ async fn test_python_purge_script_execution() {
     let backup_dir = temp_dir.join("backups");
     let _ = std::fs::create_dir_all(&backup_dir);
 
-    let connect_opts = SqliteConnectOptions::new()
-        .filename(&db_path)
-        .create_if_missing(true);
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(connect_opts)
-        .await
-        .expect("Connect to file DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrate file DB");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     // Insert artist, album with tracks, orphan album, stub album
     let artist_id: i64 =

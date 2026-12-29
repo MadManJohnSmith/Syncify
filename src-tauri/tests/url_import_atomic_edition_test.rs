@@ -1,7 +1,5 @@
 //! Offline URL import atomicity and preservation of independent provider items.
-use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
-use std::str::FromStr;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::url_import::perform_import_from_url;
 use syncify_tauri_lib::download::{orchestrator::DownloadOrchestrator, songlink::SongLinkClient};
@@ -95,16 +93,16 @@ async fn concurrent_imports_reuse_one_source_and_queue_after_restart() {
     // the runner defining an isolated TMPDIR.
     let fixture = tempfile::tempdir().expect("isolated test directory");
     let path = fixture.path().join("url-import.sqlite");
-    let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))
-        .unwrap()
-        .create_if_missing(true)
+    syncify_tauri_lib::db::populate_migrated_file_db(&path)
+        .await
+        .expect("populate migrated template");
+    let options = syncify_tauri_lib::db::test_fast_file_connect_options(&path)
         .busy_timeout(std::time::Duration::from_secs(10));
     let db = SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(options.clone())
         .await
         .unwrap();
-    sqlx::migrate!("./migrations").run(&db).await.unwrap();
     let url = "https://tidal.com/browse/track/50505";
     let (a, b) = tokio::join!(
         async { perform_import_from_url(&db, Some(&offline_orchestrator()), url).await },

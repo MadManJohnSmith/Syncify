@@ -2417,17 +2417,7 @@ mod stub_album_link_tests {
     }
 
     async fn file_db(dir: &std::path::Path) -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(dir.join("library.db"))
-                    .create_if_missing(true),
-            )
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-        pool
+        crate::db::test_migrated_file_pool(&dir.join("library.db")).await
     }
 
     async fn run(db: &sqlx::SqlitePool, sql: &str) {

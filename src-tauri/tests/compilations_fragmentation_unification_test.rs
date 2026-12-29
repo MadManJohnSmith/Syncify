@@ -358,26 +358,12 @@ async fn test_python_unification_script_full_flow() {
     let db_path = temp_dir.path().join("syncify_test_unify.db");
     let db_path_str = db_path.to_str().expect("DB path to str").to_string();
 
-    let connect_opts = SqliteConnectOptions::new()
-        .filename(&db_path)
-        .create_if_missing(true);
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(connect_opts)
-        .await
-        .expect("Connect to temp file SQLite DB");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     sqlx::query("PRAGMA foreign_keys = ON;")
         .execute(&pool)
         .await
         .expect("Enable foreign keys");
-
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&pool)
-        .await
-        .expect("Apply migrations to temp DB");
 
     // Ensure Various Artists exists
     let va_id = get_or_create_canonical_various_artists(&pool)

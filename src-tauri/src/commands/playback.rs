@@ -1,6 +1,4 @@
-#[allow(unused_imports)]
-use super::*;
-
+use crate::db::DbPool;
 // Escucha local de pistas ya descargadas (estadisticas de reproduccion).
 //
 // La ruta de audio por protocolo `syncify-media://` que vivia en este modulo fue

@@ -1,4 +1,3 @@
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use syncify_tauri_lib::commands::validate_safe_mb_dump_path_with_bases;
 #[cfg(unix)]
 use syncify_tauri_lib::services::mb_dump_import::import_state;
@@ -13,11 +12,7 @@ fn unbounded(
 
 async fn pool() -> (sqlx::SqlitePool, TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let opts = SqliteConnectOptions::new()
-        .filename(dir.path().join("test.db"))
-        .create_if_missing(true);
-    let db = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
-    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+    let db = syncify_tauri_lib::db::test_migrated_file_pool(&dir.path().join("test.db")).await;
     (db, dir)
 }
 

@@ -1251,15 +1251,7 @@ mod tests {
         delay: Duration,
     }
 
-    #[allow(dead_code)] // métodos sin uso tras la purga de tests
     impl FakeProvider {
-        fn with_delay(delay: Duration) -> Arc<Self> {
-            Arc::new(Self {
-                delay,
-                ..Self::default()
-            })
-        }
-
         fn calls(&self) -> Vec<(i64, String)> {
             self.calls.lock().expect("calls").clone()
         }
@@ -1280,19 +1272,6 @@ mod tests {
                 .lock()
                 .expect("fail messages")
                 .insert(account_id, message.to_string());
-        }
-
-        fn max_active(&self) -> usize {
-            self.max_active.load(Ordering::SeqCst)
-        }
-
-        fn max_active_for(&self, service: &str) -> usize {
-            self.max_active_by_service
-                .lock()
-                .expect("max active by service")
-                .get(service)
-                .copied()
-                .unwrap_or(0)
         }
 
         fn bump_service(&self, service: &str, delta: isize) {

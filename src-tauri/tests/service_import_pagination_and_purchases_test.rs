@@ -19,7 +19,10 @@ async fn setup_test_db() -> sqlx::SqlitePool {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "mock HTTP server records full request headers for Debug diagnostics"
+)]
 struct RecordedRequest {
     target: String,
     headers: Vec<(String, String)>,

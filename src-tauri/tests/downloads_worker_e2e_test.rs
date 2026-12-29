@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_tauri_lib::commands::accounts::perform_get_accounts_subscription_validity;
 use syncify_tauri_lib::commands::queue::perform_cancel_download;
 use syncify_tauri_lib::crypto;
@@ -220,12 +220,16 @@ impl Provider {
 // ── Biblioteca ───────────────────────────────────────────────────────────────
 
 async fn open_db(folder: &Path) -> SqlitePool {
+    let db_path = folder.join("syncify.db");
+    if !db_path.exists() {
+        syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+            .await
+            .expect("populate migrated template");
+    }
     SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(
-            SqliteConnectOptions::new()
-                .filename(folder.join("syncify.db"))
-                .create_if_missing(true)
+            syncify_tauri_lib::db::test_fast_file_connect_options(&db_path)
                 .busy_timeout(Duration::from_secs(10)),
         )
         .await
@@ -235,10 +239,6 @@ async fn open_db(folder: &Path) -> SqlitePool {
 /// Favoritas descargables, una canción que no lo es, y nada que salga a la
 /// red: letras y sidecars apagados, MusicBrainz y portada animada desde caché.
 async fn seed_library(db: &SqlitePool, music: &Path, favorites: i64, parallel: i64) {
-    sqlx::migrate!("./migrations")
-        .run(db)
-        .await
-        .expect("migrations");
     let qobuz: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
         .fetch_one(db)
         .await

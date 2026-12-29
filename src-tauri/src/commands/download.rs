@@ -1,6 +1,6 @@
-#[allow(unused_imports)]
-use super::*;
-
+use super::DownloadItem;
+use crate::AppState;
+use tauri::State;
 // Download Commands - submodule of crate::commands
 //
 // Download queue management

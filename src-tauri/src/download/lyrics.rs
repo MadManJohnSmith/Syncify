@@ -7,7 +7,6 @@ use futures::future::BoxFuture;
 use syncify_lyrics_engine::EngineHooks;
 
 // La superficie pública del motor viaja intacta para los consumidores del núcleo.
-#[allow(unused_imports)]
 pub use syncify_lyrics_engine::{
     clear_lyrics_cache, compete_with_native, generate_sidecar_lrc, is_valid_lyrics,
     parse_tidal_native_payload, set_cached_lyrics, validate_and_embed_flac_lyrics, LRCLibResponse,
@@ -17,7 +16,6 @@ pub use syncify_lyrics_engine::{
 };
 
 // El contrato de dominio sigue expuesto por la misma ruta que antes de la extracción.
-#[allow(unused_imports)]
 pub use syncify_lyrics_domain::{
     calculate_confidence_score, deduplicate_lines, detect_language_heuristic, detect_sync_type,
     ms_to_lrc_timestamp, parse_lrc_line, parse_time_str_to_ms, parse_ttml_to_elrc,

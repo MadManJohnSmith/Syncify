@@ -28,7 +28,6 @@ pub fn clear_lyrics_cache() {
 }
 
 /// Pre-seed lyrics cache (useful for testing)
-#[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`.
 pub fn set_cached_lyrics(
     artist: &str,
     title: &str,
