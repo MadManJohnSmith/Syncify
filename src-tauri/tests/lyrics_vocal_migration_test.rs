@@ -53,12 +53,15 @@ async fn upgrade_keeps_stored_lyrics_and_the_pin() {
          VALUES (1, 'plain', 'none', 'manual', 'Mine')",
     )
     .await;
+    let (pinned_hash, finer_hash) = ("a".repeat(64), "b".repeat(64));
     run(
         &pool,
-        "INSERT INTO lyrics_versions \
-             (id, track_id, provider_id, format, sync_level, content, content_hash, pinned_at) \
-         VALUES (7, 1, 'lrclib_synced', 'lrc', 'line', '[00:01.00]Pinned', 'h1', '2026-12-01'), \
-                (8, 1, 'lyricsplus', 'lrc', 'word', '[00:01.00]<00:01.00>Finer', 'h2', NULL)",
+        &format!(
+            "INSERT INTO lyrics_versions \
+                 (id, track_id, provider_id, format, sync_level, content, content_hash, pinned_at) \
+             VALUES (7, 1, 'lrclib_synced', 'lrc', 'line', '[00:01.00]Pinned', '{pinned_hash}', '2026-12-01'), \
+                    (8, 1, 'lyricsplus', 'lrc', 'word', '[00:01.00]<00:01.00>Finer', '{finer_hash}', NULL)"
+        ),
     )
     .await;
 
