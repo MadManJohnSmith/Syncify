@@ -4,7 +4,7 @@
 // El analisis de tipos completo sigue siendo de `vue-tsc --noEmit` (sin
 // `recommendedTypeChecked`); las reglas JS/TS sin violaciones previas corren
 // en `error` y las 2 con deuda historica en `warn` bajo el ratchet bidireccional
-// `WARNING_FLOOR = 729` de `ui/scripts/eslint-ratchet.mjs` (729 avisos JS/TS; 0 sleeps).
+// `WARNING_FLOOR = 673` de `ui/scripts/eslint-ratchet.mjs` (673 avisos JS/TS; 0 sleeps).
 import js from '@eslint/js'
 import pluginVue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
@@ -56,14 +56,14 @@ export default [
     languageOptions: { parser: tseslint.parser },
   },
   {
-    // Ratchet bidireccional de avisos JS/TS (`WARNING_FLOOR = 729` en
+    // Ratchet bidireccional de avisos JS/TS (`WARNING_FLOOR = 673` en
     // `ui/scripts/eslint-ratchet.mjs`, ejecutado por `npm run lint`): falla si
     // los avisos suben o si bajan sin rebajar el suelo en el mismo PR.
     // El resto de reglas de `@eslint/js`, `tseslint.configs.recommended` y
     // `eslint-plugin-vue` corren en `error`. Al limpiar deuda, bajar
     // `WARNING_FLOOR` y promover a `error` cuando llegue a 0.
-    // Baseline (729 JS/TS):
-    //   @typescript-eslint/no-explicit-any (431), @typescript-eslint/no-unused-vars (298).
+    // Baseline (673 JS/TS):
+    //   @typescript-eslint/no-explicit-any (380), @typescript-eslint/no-unused-vars (293).
     rules: {
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': 'warn',
