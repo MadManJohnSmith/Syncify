@@ -282,22 +282,30 @@ pub fn classify_album(album: Option<&str>) -> MetadataClassification {
 pub struct TidalTrack {
     pub id: i64,
     pub title: String,
+    #[serde(default)]
     pub version: Option<String>,
+    #[serde(default)]
     pub isrc: Option<String>,
     pub duration: i32,
-    #[serde(rename = "audioQuality")]
+    #[serde(rename = "audioQuality", default)]
     pub audio_quality: Option<String>,
+    #[serde(default)]
     pub album: Option<TidalAlbum>,
+    #[serde(default)]
     pub artist: Option<TidalArtist>,
+    #[serde(default)]
     pub artists: Option<Vec<TidalArtist>>,
-    #[serde(rename = "trackNumber")]
+    #[serde(rename = "trackNumber", default)]
     pub track_number: Option<i32>,
-    #[serde(rename = "volumeNumber")]
+    #[serde(rename = "volumeNumber", default)]
     pub volume_number: Option<i32>,
-    #[serde(rename = "mediaMetadata")]
+    #[serde(rename = "mediaMetadata", default)]
     pub media_metadata: Option<TidalMediaMetadata>,
+    #[serde(default)]
     pub bpm: Option<f64>,
+    #[serde(default)]
     pub copyright: Option<String>,
+    #[serde(default)]
     pub explicit: Option<bool>,
 }
 
@@ -331,22 +339,36 @@ impl TidalTrack {
     pub fn get_disc_number(&self) -> i32 {
         self.volume_number.unwrap_or(1)
     }
+
+    /// Returns true if Tidal's `mediaMetadata.tags` includes `"HIRES_LOSSLESS"`.
+    pub fn is_hires_lossless(&self) -> bool {
+        self.media_metadata
+            .as_ref()
+            .and_then(|m| m.tags.as_deref())
+            .is_some_and(|tags| tags.iter().any(|t| t == "HIRES_LOSSLESS"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TidalAlbum {
+    #[serde(default)]
     pub id: Option<i64>,
     pub title: String,
-    #[serde(rename = "releaseDate")]
+    #[serde(rename = "releaseDate", default)]
     pub release_date: Option<String>,
+    #[serde(default)]
     pub cover: Option<String>,
+    #[serde(default)]
     pub artist: Option<TidalArtist>,
+    #[serde(default)]
     pub artists: Option<Vec<TidalArtist>>,
-    #[serde(rename = "numberOfTracks")]
+    #[serde(rename = "numberOfTracks", default)]
     pub number_of_tracks: Option<u32>,
-    #[serde(rename = "numberOfVolumes")]
+    #[serde(rename = "numberOfVolumes", default)]
     pub number_of_volumes: Option<u32>,
+    #[serde(default)]
     pub copyright: Option<String>,
+    #[serde(default)]
     pub upc: Option<String>,
     /// Record label as returned by Tidal's album resource. The track payload
     /// may omit it; the album endpoint carries it.
@@ -382,11 +404,20 @@ impl TidalAlbum {
     }
 
     /// Returns true if this album represents a compilation or multi-artist release.
+    /// `album_type == "COMPILATION"` only counts if the album does not carry a single
+    /// named artist: a single-artist "Best Of" is not Various Artists (#488).
     pub fn is_compilation(&self) -> bool {
-        self.album_type
+        let single_named_artist = match (&self.artist, &self.artists) {
+            (_, Some(list)) if !list.is_empty() => list.len() == 1,
+            (Some(_), _) => true,
+            _ => false,
+        };
+        (self
+            .album_type
             .as_deref()
             .map(|t| t.eq_ignore_ascii_case("compilation"))
             .unwrap_or(false)
+            && !single_named_artist)
             || self
                 .artist
                 .as_ref()
@@ -406,34 +437,42 @@ impl TidalAlbum {
     }
 
     pub fn cover_url_with_dimensions(&self, width: u32, height: u32) -> Option<String> {
-        self.cover.as_ref().map(|c| {
-            if c.starts_with("http") {
-                c.clone()
-            } else {
-                format!(
-                    "https://resources.tidal.com/images/{}/{}x{}.jpg",
-                    c.replace('-', "/"),
-                    width,
-                    height
-                )
-            }
-        })
+        self.cover
+            .as_deref()
+            .map(|c| get_tidal_cover_url(c, width, height))
+    }
+}
+
+/// Helper to construct a high-resolution Tidal cover image URL from an image ID or direct URL.
+pub fn get_tidal_cover_url(cover_id_or_url: &str, width: u32, height: u32) -> String {
+    if cover_id_or_url.starts_with("http") {
+        cover_id_or_url.to_string()
+    } else {
+        format!(
+            "https://resources.tidal.com/images/{}/{}x{}.jpg",
+            cover_id_or_url.replace('-', "/"),
+            width,
+            height
+        )
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TidalArtist {
+    #[serde(default)]
     pub id: Option<i64>,
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TidalMediaMetadata {
+    #[serde(default)]
     pub tags: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct TidalSearchResponse {
+    #[serde(default)]
     pub tracks: Option<TidalSearchTracks>,
     #[serde(default)]
     pub items: Option<Vec<TidalTrack>>,
@@ -453,9 +492,11 @@ impl TidalSearchResponse {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct TidalSearchTracks {
     pub items: Vec<TidalTrack>,
+    #[serde(rename = "totalNumberOfItems", default)]
+    pub total: i32,
 }
 
 /// Canonical Album metadata structure with multidisc support.
@@ -3147,6 +3188,68 @@ mod tests {
         for album in compilations {
             assert!(album.is_compilation(), "{album:?}");
         }
+    }
+
+    #[test]
+    fn tidal_album_single_artist_compilation_is_not_various_artists() {
+        let plain = tidal_album_titled("Best of Bowie");
+
+        let via_artist = TidalAlbum {
+            album_type: Some("COMPILATION".to_string()),
+            artist: Some(tidal_artist("David Bowie")),
+            ..plain.clone()
+        };
+        assert!(!via_artist.is_compilation());
+
+        let via_artists = TidalAlbum {
+            album_type: Some("COMPILATION".to_string()),
+            artists: Some(vec![tidal_artist("David Bowie")]),
+            ..plain.clone()
+        };
+        assert!(!via_artists.is_compilation());
+
+        let va_compilation = TidalAlbum {
+            album_type: Some("COMPILATION".to_string()),
+            artist: Some(tidal_artist("Various Artists")),
+            ..plain.clone()
+        };
+        assert!(va_compilation.is_compilation());
+
+        let multi_artist_compilation = TidalAlbum {
+            album_type: Some("COMPILATION".to_string()),
+            artists: Some(vec![tidal_artist("David Bowie"), tidal_artist("Queen")]),
+            ..plain
+        };
+        assert!(multi_artist_compilation.is_compilation());
+    }
+
+    #[test]
+    fn tidal_track_is_hires_lossless_checks_media_metadata_tags() {
+        let lossless: TidalTrack = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "title": "Heroes",
+            "duration": 215,
+            "mediaMetadata": { "tags": ["LOSSLESS"] }
+        }))
+        .expect("TidalTrack");
+        assert!(!lossless.is_hires_lossless());
+
+        let hires: TidalTrack = serde_json::from_value(serde_json::json!({
+            "id": 2,
+            "title": "Heroes",
+            "duration": 215,
+            "mediaMetadata": { "tags": ["LOSSLESS", "HIRES_LOSSLESS"] }
+        }))
+        .expect("TidalTrack");
+        assert!(hires.is_hires_lossless());
+
+        let missing: TidalTrack = serde_json::from_value(serde_json::json!({
+            "id": 3,
+            "title": "Heroes",
+            "duration": 215
+        }))
+        .expect("TidalTrack");
+        assert!(!missing.is_hires_lossless());
     }
 
     /// `/v1/search?types=TRACKS` anida la lista en `tracks.items` y

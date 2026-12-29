@@ -6284,7 +6284,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                     .as_ref()
                                     .and_then(|a| a.artist.as_ref().map(|art| art.name.clone())),
                                 track_number: track.track_number.map(|tn| tn as u32),
-                                disc_number: track.disc_number.map(|dn| dn as u32),
+                                disc_number: track.volume_number.map(|dn| dn as u32),
                                 isrc: track.isrc.clone(),
                                 barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
                                 label: track.album.as_ref().and_then(|a| a.label.clone()),
@@ -6319,7 +6319,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                 .to_string(),
                             ),
                             cover_art_url: album_cover,
-                            duration_ms: Some(track.duration * 1000),
+                            duration_ms: Some(i64::from(track.duration) * 1000),
                             query_musicbrainz: false,
                             album_is_favorite: false,
                             album_provider_track_id: None,
@@ -6509,7 +6509,14 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             arm.favorite_tracks_total,
                         ));
 
-                        let album_tidal_id_str = album.tidal_id.to_string();
+                        let Some(album_tidal_id) = album.id else {
+                            tracing::warn!(
+                                title = %album.title,
+                                "[perform_sync_service/tidal] Skipping favorite album without provider id"
+                            );
+                            continue;
+                        };
+                        let album_tidal_id_str = album_tidal_id.to_string();
                         // #887: álbum guardado de esta cuenta con el id de Tidal; la
                         // migración por cuenta lee estas filas de `favorites`.
                         let _ = crate::db::write_or_log(
@@ -6572,7 +6579,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         )
                         .bind(&album.title)
                         .bind(&album.release_date)
-                        .bind(album.total_tracks)
+                        .bind(album.number_of_tracks.map(i64::from))
                         .bind(album.cover_url())
                         .bind(&album_tidal_id_str)
                         .bind(&album.label)
@@ -6603,15 +6610,15 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             {
                                 is_cached_unavailable = true;
                                 arm.albums_unavailable += 1;
-                                let exp_count = album.total_tracks.unwrap_or(1) as u64;
+                                let exp_count = album.number_of_tracks.unwrap_or(1) as u64;
                                 arm.tracks_unavailable += exp_count;
                                 arm.tracks_expansion_deferred += exp_count;
                                 arm.warnings.push(format!(
                                     "Tidal album '{}' ({}) skipped (cached as {:?}: {})",
-                                    album.title, album.tidal_id, cached_status, reason
+                                    album.title, album_tidal_id, cached_status, reason
                                 ));
                                 tracing::info!(
-                                    album_id = album.tidal_id,
+                                    album_id = album_tidal_id,
                                     title = %album.title,
                                     status = ?cached_status,
                                     "[perform_sync_service/tidal] Album expansion skipped due to active TTL cache"
@@ -6626,7 +6633,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         // 3. Expand album tracks from Tidal API
                         let t_exp = std::time::Instant::now();
                         let exp_res = client
-                            .get_album_tracks_expanded(album.tidal_id, 0, 100)
+                            .get_album_tracks_expanded(album_tidal_id, 0, 100)
                             .await;
                         arm.entity_expansion_ms += t_exp.elapsed().as_millis() as u64;
 
@@ -6653,7 +6660,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                     album: Some(album.title.clone()),
                                                     album_artist: album.artist.as_ref().map(|a| a.name.clone()),
                                                     track_number: track.track_number.map(|tn| tn as u32),
-                                                    disc_number: track.disc_number.map(|dn| dn as u32),
+                                                    disc_number: track.volume_number.map(|dn| dn as u32),
                                                     isrc: track.isrc.clone(),
                                                     barcode: album.upc.clone(),
                                                     label: album.label.clone(),
@@ -6683,7 +6690,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                     .to_string(),
                                                 ),
                                                 cover_art_url: album_cover,
-                                                duration_ms: Some(track.duration * 1000),
+                                                duration_ms: Some(i64::from(track.duration) * 1000),
                                                 query_musicbrainz: false,
                                                 album_is_favorite: true,
                                                 album_provider_track_id: None,
@@ -6739,14 +6746,14 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         ).await;
 
                                         arm.albums_unavailable += 1;
-                                        let exp_count = album.total_tracks.unwrap_or(1) as u64;
+                                        let exp_count = album.number_of_tracks.unwrap_or(1) as u64;
                                         arm.tracks_unavailable += exp_count;
                                         let warn_msg = format!(
                                             "Album '{}' ({}) is unavailable from Tidal ({:?}: {})",
-                                            album.title, album.tidal_id, res.status, res.reason.as_deref().unwrap_or("Asset not found")
+                                            album.title, album_tidal_id, res.status, res.reason.as_deref().unwrap_or("Asset not found")
                                         );
                                         tracing::warn!(
-                                            album_id = album.tidal_id,
+                                            album_id = album_tidal_id,
                                             title = %album.title,
                                             status = ?res.status,
                                             reason = ?res.reason,
@@ -6755,7 +6762,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         arm.warnings.push(warn_msg);
                                     }
                                     crate::services::tidal::TidalAlbumExpansionStatus::AuthFailed => {
-                                        let err_msg = format!("RequiresAuth: Tidal session unauthorized (401/403) while expanding album {}: {}", album.tidal_id, res.reason.unwrap_or_default());
+                                        let err_msg = format!("RequiresAuth: Tidal session unauthorized (401/403) while expanding album {}: {}", album_tidal_id, res.reason.unwrap_or_default());
                                         // FIX 2026-08-25: un 401 ya no condena la cuenta de inmediato. Se
                                         // intenta UN refresh forzado; si el proveedor emite token fresco, la
                                         // cuenta sigue válida (las descargas tampoco se bloquean) y el hueco
@@ -6764,7 +6771,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                             client.set_access_token(fresh_tok);
                                             arm.errors.push(format!(
                                                 "Tidal: session renewed mid-sync while expanding album {} — run sync again to complete it.",
-                                                album.tidal_id
+                                                album_tidal_id
                                             ));
                                             break;
                                         }
@@ -6786,20 +6793,20 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                     crate::services::tidal::TidalAlbumExpansionStatus::RateLimited
                                     | crate::services::tidal::TidalAlbumExpansionStatus::TemporarilyFailed
                                     | crate::services::tidal::TidalAlbumExpansionStatus::MalformedResponse => {
-                                        let exp_count = album.total_tracks.unwrap_or(1) as u64;
+                                        let exp_count = album.number_of_tracks.unwrap_or(1) as u64;
                                         arm.tracks_expansion_failed += exp_count;
-                                        let err_msg = format!("Failed to expand album tracks for {} ({}): {:?}", album.title, album.tidal_id, res.reason);
+                                        let err_msg = format!("Failed to expand album tracks for {} ({}): {:?}", album.title, album_tidal_id, res.reason);
                                         tracing::error!("[perform_sync_service/tidal] {}", err_msg);
                                         arm.errors.push(err_msg);
                                     }
                                 }
                             }
                             Err(e) => {
-                                let exp_count = album.total_tracks.unwrap_or(1) as u64;
+                                let exp_count = album.number_of_tracks.unwrap_or(1) as u64;
                                 arm.tracks_expansion_failed += exp_count;
                                 arm.errors.push(format!(
                                     "Failed to expand album tracks for {} ({}): {}",
-                                    album.title, album.tidal_id, e
+                                    album.title, album_tidal_id, e
                                 ));
                             }
                         }
@@ -7099,7 +7106,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                     album: album_title,
                                                     album_artist: track.album.as_ref().and_then(|a| a.artist.as_ref().map(|art| art.name.clone())),
                                                     track_number: track.track_number.map(|tn| tn as u32),
-                                                    disc_number: track.disc_number.map(|dn| dn as u32),
+                                                    disc_number: track.volume_number.map(|dn| dn as u32),
                                                     isrc: track.isrc.clone(),
                                                     barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
                                                     label: track.album.as_ref().and_then(|a| a.label.clone()),
@@ -7129,7 +7136,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                     .to_string(),
                                                 ),
                                                 cover_art_url: album_cover,
-                                                duration_ms: Some(track.duration * 1000),
+                                                duration_ms: Some(i64::from(track.duration) * 1000),
                                                 query_musicbrainz: false,
                                                 album_is_favorite: false,
                                                 album_provider_track_id: None,
@@ -7386,9 +7393,9 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         let art = &item.item;
                         let t_pers = std::time::Instant::now();
                         if let Ok(aid) = client.get_or_create_artist(db, &art.name).await {
-                            let tidal_id_str = art.id.to_string();
+                            let tidal_id_str = art.id.map(|id| id.to_string());
                             let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), tidal_id = COALESCE(tidal_id, ?) WHERE id = ?")
-                                .bind(&tidal_id_str)
+                                .bind(tidal_id_str.as_deref())
                                 .bind(aid)
                                 .execute(db)).await;
                             // L00 (#97): pertenencia de la colección artista
@@ -7399,22 +7406,24 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                     db,
                                     account_id,
                                     aid,
-                                    Some(&tidal_id_str),
+                                    tidal_id_str.as_deref(),
                                 ),
                             )
                             .await;
                             // #887: artista seguido de esta cuenta, para la migración.
-                            let _ = crate::db::write_or_log(
-                                "perform_sync_service_with_emitter_inner",
-                                crate::services::favorite_collections::record_favorite_artist(
-                                    db,
-                                    account_id,
-                                    tidal_service_id,
-                                    &tidal_id_str,
-                                    &art.name,
-                                ),
-                            )
-                            .await;
+                            if let Some(ref tid) = tidal_id_str {
+                                let _ = crate::db::write_or_log(
+                                    "perform_sync_service_with_emitter_inner",
+                                    crate::services::favorite_collections::record_favorite_artist(
+                                        db,
+                                        account_id,
+                                        tidal_service_id,
+                                        tid,
+                                        &art.name,
+                                    ),
+                                )
+                                .await;
+                            }
                         }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }

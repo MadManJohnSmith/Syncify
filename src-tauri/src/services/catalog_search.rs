@@ -1936,9 +1936,9 @@ fn parse_tidal_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchE
                 .isrc
                 .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                 .filter(|isrc| !isrc.is_empty()),
-            duration_ms: track.duration.saturating_mul(1000),
+            duration_ms: i64::from(track.duration).saturating_mul(1000),
             track_number: track.track_number,
-            disc_number: track.disc_number,
+            disc_number: track.volume_number,
             explicit: track.explicit,
         })
         .collect();
@@ -1981,7 +1981,7 @@ fn parse_tidal_track_page(
                     .isrc
                     .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                     .filter(|isrc| !isrc.is_empty()),
-                duration_ms: track.duration.saturating_mul(1000),
+                duration_ms: i64::from(track.duration).saturating_mul(1000),
                 bit_depth,
                 sample_rate,
             }
@@ -2026,10 +2026,10 @@ fn parse_tidal_album_page(
                 .and_then(release_date_timestamp);
             let cover_url = album.cover_url_with_dimensions(640, 640);
             CatalogAlbum {
-                id: album.tidal_id.to_string(),
+                id: album.id.map(|id| id.to_string()).unwrap_or_default(),
                 title: album.title,
                 artist,
-                track_count: album.total_tracks.map(i64::from),
+                track_count: album.number_of_tracks.map(i64::from),
                 released_at,
                 cover_url,
                 upc: album.upc.filter(|upc| !upc.trim().is_empty()),

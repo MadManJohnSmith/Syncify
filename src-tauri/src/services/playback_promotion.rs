@@ -316,14 +316,22 @@ fn tidal_identity(
             service_name: "tidal".into(),
             service_track_id: service_track_id.into(),
             isrc: track.isrc.clone(),
-            provider_album_id: track.album.as_ref().map(|album| album.tidal_id.to_string()),
-            provider_artist_id: track.artist.as_ref().map(|artist| artist.id.to_string()),
+            provider_album_id: track
+                .album
+                .as_ref()
+                .and_then(|album| album.id)
+                .map(|id| id.to_string()),
+            provider_artist_id: track
+                .artist
+                .as_ref()
+                .and_then(|artist| artist.id)
+                .map(|id| id.to_string()),
             title: Some(track.title.clone()),
             artist: track.artist.as_ref().map(|artist| artist.name.clone()),
             album: track.album.as_ref().map(|album| album.title.clone()),
-            duration_ms: Some(track.duration * 1000),
+            duration_ms: Some(i64::from(track.duration) * 1000),
             track_number: track.track_number,
-            disc_number: track.disc_number,
+            disc_number: track.volume_number,
             explicit: track.explicit,
         },
         account_id,
