@@ -371,6 +371,7 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, type EnrichmentStatus } from '../api/library'
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
 import { useLogs, type LogEntry } from '@/composables/useLogs'
+import { confirmDestructive } from '@/composables/useToast'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useToast } from '@/composables/useToast'
 import { formatActionError, reportActionError } from '@/composables/useActionError'
@@ -671,6 +672,14 @@ watch(() => [logs.value.length, logs.value[0]?.id], () => {
 })
 
 async function handleClear() {
+  const confirmed = await confirmDestructive(
+    'Clear displayed logs, saved session logs, and the backend log buffer? This cannot be undone.',
+    {
+      title: 'Clear logs',
+      confirmLabel: 'Clear logs',
+    },
+  )
+  if (confirmed !== true) return
   await clearLogs()
 }
 

@@ -21,6 +21,7 @@ vi.mock('@/composables/useToast', async (importOriginal) => {
   return {
     ...actual,
     confirm: (...args: unknown[]) => confirmMock(...(args as [])),
+    confirmDestructive: (...args: unknown[]) => confirmMock(...(args as [])),
   }
 })
 

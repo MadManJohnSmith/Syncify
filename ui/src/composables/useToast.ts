@@ -499,6 +499,10 @@ export interface DialogOptions {
     defaultValue?: string
 }
 
+export type DestructiveDialogOptions = Omit<DialogOptions, 'variant' | 'confirmLabel'> & {
+    confirmLabel: string
+}
+
 const dialogQueue = ref<DialogRequest[]>([])
 const dialogValue = ref('')
 const dialogResolvers = new Map<string, (value: string | null) => void>()
@@ -546,6 +550,18 @@ function confirmDialog(message: string, options?: DialogOptions): Promise<boolea
     return openDialog('confirm', message, options).then(value => value === 'confirm')
 }
 
+function confirmDestructiveDialog(message: string, options: DestructiveDialogOptions): Promise<boolean> {
+    const confirmLabel = options.confirmLabel.trim()
+    if (!confirmLabel) {
+        throw new Error('confirmDestructive requires a non-empty confirmLabel')
+    }
+    return openDialog('confirm', message, {
+        ...options,
+        confirmLabel,
+        variant: 'danger'
+    }).then(value => value === 'confirm')
+}
+
 function promptDialog(message: string, options?: DialogOptions): Promise<string | null> {
     return openDialog('prompt', message, options).then(value => (value === null ? null : value))
 }
@@ -559,6 +575,7 @@ export function useDialog() {
         resolveDialog,
         alert: alertDialog,
         confirm: confirmDialog,
+        confirmDestructive: confirmDestructiveDialog,
         prompt: promptDialog
     }
 }
@@ -568,6 +585,7 @@ export function useDialog() {
 // `import { confirm } from '@/composables/useToast'`.
 export const alert = alertDialog
 export const confirm = confirmDialog
+export const confirmDestructive = confirmDestructiveDialog
 export const prompt = promptDialog
 
 // Composable
@@ -669,6 +687,7 @@ export function useToast() {
         // Notices with a response: same channel as toasts, without leaving the app.
         alert: alertDialog,
         confirm: confirmDialog,
+        confirmDestructive: confirmDestructiveDialog,
         prompt: promptDialog
     }
 }
