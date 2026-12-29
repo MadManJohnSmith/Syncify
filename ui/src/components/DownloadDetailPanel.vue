@@ -34,7 +34,7 @@
           :key="action"
           type="button"
           :data-testid="`detail-action-${action}`"
-          :class="['min-h-8 rounded-lg border px-2.5 py-1 text-xs font-semibold', index === 0 ? 'border-transparent bg-accent text-on-accent hover:bg-accent-hover' : 'border-line text-ink-2 hover:bg-elevated hover:text-ink']"
+          :class="['min-h-8 rounded-lg border px-2.5 py-1 text-xs font-semibold', index === 0 ? 'border-transparent bg-accent text-on-accent hover:bg-accent-hover' : 'border-line-control text-ink-2 hover:bg-elevated hover:text-ink']"
           @click="$emit('action', action)"
         >
           {{ actionLabel(action, row) }}
@@ -70,20 +70,20 @@
     </section>
 
     <div class="mt-3 flex flex-wrap gap-2">
-      <button v-if="row.status === 'complete'" type="button" data-testid="detail-folder" :disabled="!row.trackId" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated disabled:opacity-50" @click="$emit('folder')">
+      <button v-if="row.status === 'complete'" type="button" data-testid="detail-folder" :disabled="!row.trackId" class="min-h-8 rounded-lg border border-line-control px-2.5 py-1 text-xs font-semibold hover:bg-elevated disabled:opacity-50" @click="$emit('folder')">
         Show in folder
       </button>
-      <button v-if="row.blocked === 'auth'" type="button" data-testid="detail-reconnect" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('action', 'accounts')">
+      <button v-if="row.blocked === 'auth'" type="button" data-testid="detail-reconnect" class="min-h-8 rounded-lg border border-line-control px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('action', 'accounts')">
         {{ actionLabel('accounts', row) }}
       </button>
-      <button v-if="row.status === 'cancelled'" type="button" data-testid="detail-requeue" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('requeue')">
+      <button v-if="row.status === 'cancelled'" type="button" data-testid="detail-requeue" class="min-h-8 rounded-lg border border-line-control px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('requeue')">
         Queue again
       </button>
       <!-- D-08: una descarga en curso se puede cancelar; el backend aborta la transferencia. -->
-      <button v-if="row.status === 'downloading'" type="button" data-testid="detail-cancel" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated hover:text-error" @click="$emit('cancel')">
+      <button v-if="row.status === 'downloading'" type="button" data-testid="detail-cancel" class="min-h-8 rounded-lg border border-line-control px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated hover:text-error" @click="$emit('cancel')">
         Cancel download
       </button>
-      <button v-if="row.status !== 'downloading'" type="button" data-testid="detail-remove" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated hover:text-error" @click="$emit('remove')">
+      <button v-if="row.status !== 'downloading'" type="button" data-testid="detail-remove" class="min-h-8 rounded-lg border border-line-control px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated hover:text-error" @click="$emit('remove')">
         Remove from list
       </button>
     </div>
@@ -133,7 +133,7 @@
         <span v-for="line in technical" :key="line" class="block">{{ line }}</span>
       </code>
     </details>
-    <button type="button" data-testid="detail-copy-report" class="mt-2 min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('copy')">
+    <button type="button" data-testid="detail-copy-report" class="mt-2 min-h-8 rounded-lg border border-line-control px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('copy')">
       Copy report
     </button>
   </aside>
@@ -142,7 +142,7 @@
 <script setup lang="ts">
 /** Panel lateral de Descargas (#766): qué pasó con la pista y qué se puede hacer. */
 import { computed } from 'vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { formatDownloadPhase, formatDurationMs } from '@/utils/downloadPhase'
 import type { FailureAction } from '@/utils/downloadFailure'
 import { actionLabel, attemptsLabel, type DownloadRow, type EnrichedQueueItem } from '@/utils/downloadRow'

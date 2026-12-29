@@ -107,7 +107,7 @@
            <button type="button" data-testid="run-diagnostics" :disabled="advancedSettings.isRunningDiagnostics.value" @click="advancedSettings.runDiagnostics()" class="btn btn--primary">{{ advancedSettings.isRunningDiagnostics.value ? 'Running diagnostics…' : 'Run Diagnostics' }}</button>
            <button type="button" @click="runBatchHealthCheck" :disabled="advancedSettings.isRunningBatchHealthCheck.value" class="btn btn--secondary">Batch Health Check</button>
            <button type="button" data-testid="vacuum-database" :disabled="advancedSettings.isVacuuming.value" @click="confirmVacuum" class="btn btn--secondary">{{ advancedSettings.isVacuuming.value ? 'Vacuuming…' : 'Vacuum Database' }}</button>
-           <button type="button" @click="confirmResetAdvanced" class="btn btn--danger">Reset Defaults</button>
+           <button type="button" data-testid="reset-advanced-settings" @click="confirmResetAdvanced" class="btn btn--danger">Reset current tab</button>
          </div>
        </section>
 
@@ -261,6 +261,33 @@
          Your review choices are saved on this device to improve suggestions.
          <button type="button" class="underline" data-testid="advanced-delete-decisions" @click="deleteDecisions">Delete</button>
        </p>
+
+       <!-- Danger Zone Section -->
+       <section
+         class="space-y-4 rounded-xl border border-error/30 bg-error/5 p-5"
+         data-testid="advanced-danger-zone"
+       >
+         <h3 class="text-lg font-semibold text-error pb-2 border-b border-error/20 flex items-center gap-2">
+           <span class="material-symbols-outlined text-error">warning</span> Danger Zone
+         </h3>
+         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+           <div>
+             <h4 class="text-sm font-medium text-ink">Reset Database</h4>
+             <p class="text-xs text-ink-2 mt-0.5">Delete all library data (tracks, albums, artists, playlists). Your service accounts and every settings value are kept. This cannot be undone.</p>
+           </div>
+           <button
+             type="button"
+             @click="confirmResetDatabase"
+             :disabled="resettingDatabase"
+             :aria-busy="resettingDatabase"
+             data-testid="reset-database"
+             class="btn btn--danger-solid shrink-0 disabled:cursor-progress"
+           >
+             <span v-if="resettingDatabase" class="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
+             {{ resettingDatabase ? 'Resetting…' : 'Reset Database' }}
+           </button>
+         </div>
+       </section>
     </template>
 
     <!-- Report / feedback forms. Kept in their own component so both entry
@@ -287,6 +314,7 @@ import { formatActionError } from '@/composables/useActionError'
 import { ref, watch, onMounted, computed } from 'vue'
 import { debugDeezerCookieProbe } from '@/api/accounts'
 import { deleteDecisionHistory } from '@/api/librarySignals'
+import { resetLibraryDatabase } from '@/api/library'
 // El compilador de plantillas no acepta `import.meta` en expresiones: se
 // materializa aquí. Coincide con `#[cfg(debug_assertions)]` del comando solo
 // en el par desarrollo (`tauri dev` = debug cargo + vite dev).
@@ -295,8 +323,8 @@ const deezerProbeReport = ref('')
 async function runDeezerCookieProbe() {
   deezerProbeReport.value = await debugDeezerCookieProbe()
 }
-// R13: unified confirm (previously native plugin-dialog, outside the window).
-import { confirm } from '@/composables/useToast'
+// R13: unified confirm/alert (previously native plugin-dialog, outside the window).
+import { confirm, alert } from '@/composables/useToast'
 import { useAdvancedSettings } from '@/composables/useAdvancedSettings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -383,12 +411,36 @@ async function confirmVacuum() {
 }
 
 async function confirmResetAdvanced() {
-  const confirmed = await confirm('Reset all advanced settings to their default values?', {
-    title: 'Reset Advanced Settings',
+  const confirmed = await confirm('Reset all Advanced tab settings to their default values? Other settings tabs will not be affected.', {
+    title: 'Reset current tab',
     variant: 'warning'
   })
   if (confirmed !== true) return
   await advancedSettings.resetToDefaults('advanced')
+}
+
+const resettingDatabase = ref(false)
+
+// Reset database with confirmation (R13: unified guard in the app)
+async function confirmResetDatabase() {
+  const confirmed = await confirm('Are you sure you want to reset your library? This will delete all tracks, albums, artists, and playlists. Your accounts and settings will be PRESERVED.', {
+    title: 'Reset Database',
+    variant: 'warning'
+  })
+
+  if (confirmed !== true) return
+
+  // #490: con ~20k pistas el borrado tarda; el botón muestra que sigue trabajando.
+  resettingDatabase.value = true
+  try {
+    const result = await resetLibraryDatabase()
+    await alert(result, { title: 'Database Reset', variant: 'info' })
+  } catch (err) {
+    console.error('Failed to reset database:', err)
+    await alert('Failed to reset database: ' + err, { title: 'Error', variant: 'danger' })
+  } finally {
+    resettingDatabase.value = false
+  }
 }
 
 onMounted(async () => {

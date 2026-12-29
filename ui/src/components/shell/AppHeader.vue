@@ -17,6 +17,7 @@
         :aria-expanded="navOpen"
         aria-controls="app-nav-drawer"
         icon="menu"
+        icon-size="lg"
         class="target-min w-9 h-9 -ml-1 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
         @click="emit('toggle-nav')"
       />
@@ -34,7 +35,7 @@
           :disabled="!canGoBack"
           label="Back"
           icon="chevron_left"
-          icon-class="text-[20px]"
+          icon-size="lg"
           @click="goBack"
         />
         <IconButton
@@ -43,7 +44,7 @@
           :disabled="!canGoForward"
           label="Forward"
           icon="chevron_right"
-          icon-class="text-[20px]"
+          icon-size="lg"
           @click="goForward"
         />
       </div>
@@ -55,7 +56,7 @@
         data-testid="header-breadcrumb"
       >
         <template v-for="(crumb, index) in crumbs" :key="`${index}-${crumb.label}`">
-          <AppIcon v-if="index > 0" name="chevron_right" class="text-[14px] text-ink-2 shrink-0" />
+          <AppIcon v-if="index > 0" name="chevron_right" size="xs" class="text-ink-2 shrink-0" />
           <span
             v-if="index === crumbs.length - 1"
             aria-current="page"
@@ -78,12 +79,12 @@
       <button
         type="button"
         data-testid="header-search"
-        class="flex items-center gap-2 h-9 md:w-64 lg:w-80 xl:w-96 px-3 md:pl-3 md:pr-2 rounded-lg bg-surface border border-line hover:border-line-strong text-ink-2 hover:text-ink transition-colors"
+        class="flex items-center gap-2 h-9 md:w-64 lg:w-80 xl:w-96 px-3 md:pl-3 md:pr-2 rounded-lg bg-surface border border-line-control hover:border-line-strong text-ink-2 hover:text-ink transition-colors"
         aria-label="Search"
         aria-keyshortcuts="Control+F Meta+F"
         @click="emit('open-search')"
       >
-        <AppIcon name="search" class="text-[20px]" />
+        <AppIcon name="search" size="lg" />
         <span class="hidden md:inline flex-1 text-left text-[13px] text-ink-2 truncate">Search tracks, artists, albums…</span>
         <kbd class="hidden md:inline px-2 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">{{ searchHint }}</kbd>
       </button>
@@ -119,6 +120,7 @@
           class="target-min notification-button notification-bell-btn relative w-9 h-9 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
           label="Notifications"
           icon="notifications"
+          icon-size="lg"
           :aria-expanded="showNotifications"
           aria-haspopup="true"
           @click="showNotifications = !showNotifications"
@@ -168,7 +170,7 @@
 
             <div class="max-h-80 overflow-y-auto custom-scrollbar">
               <div v-if="filteredNotifications.length === 0" class="p-6 text-center">
-                <AppIcon name="notifications_off" class="text-3xl text-ink-3 mb-1 block" />
+                <AppIcon name="notifications_off" size="xl" class="text-ink-3 mb-1 block mx-auto" />
                 <p class="text-xs text-ink-2">No notifications</p>
               </div>
 
@@ -192,7 +194,7 @@
                     ]"
                   >
                     <AppIcon
-                      class="text-[16px]"
+                      size="sm"
                       :name="notification.type === 'success' ? 'check_circle'
                         : notification.type === 'error' ? 'error'
                         : notification.type === 'warning' ? 'warning' : 'info'"
@@ -203,7 +205,12 @@
                     <p v-if="notification.description" class="text-[11px] text-ink-2 mt-0.5 line-clamp-2">{{ notification.description }}</p>
                     <p class="text-[10px] text-ink-2 mt-0.5">{{ notification.timestamp }}</p>
                   </div>
-                  <div v-if="!notification.read" class="w-1.5 h-1.5 bg-accent rounded-full shrink-0 mt-2"></div>
+                  <AppBadge
+                    v-if="!notification.read"
+                    tone="accent"
+                    class="shrink-0 mt-1"
+                    data-testid="notification-unread-badge"
+                  >Unread</AppBadge>
                 </div>
               </div>
             </div>
@@ -224,8 +231,9 @@
 </template>
 
 <script setup lang="ts">
+import AppBadge from '@/components/ui/AppBadge.vue'
 import BrandMark from '@/components/ui/BrandMark.vue'
-import AppIcon from '@/components/AppIcon.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'

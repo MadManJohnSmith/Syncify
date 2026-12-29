@@ -117,12 +117,23 @@ describe('MetadataView (fully wired tab)', () => {
 
                 const modalEl = document.body.querySelector('.comparison-modal');
                 expect(modalEl).not.toBeNull();
-                // Diff row shows both sides
+                // Diff row shows both sides and explicit Differs column
                 expect(modalEl!.textContent).toContain('File Title');
+                const headers = Array.from(modalEl!.querySelectorAll('thead th')).map(th => th.textContent?.trim());
+                expect(headers[3]).toBe('Differs');
+
+                const titleRow = modalEl!.querySelector('[data-testid="comparison-diff-row"][data-diff-field="Title"]') as HTMLTableRowElement;
+                const artistRow = modalEl!.querySelector('[data-testid="comparison-diff-row"][data-diff-field="Artist"]') as HTMLTableRowElement;
+                expect(titleRow.getAttribute('data-differs')).toBe('true');
+                expect(titleRow.querySelector('[data-testid="comparison-diff-cell"] .app-icon')?.textContent?.trim()).toBe('warning');
+                expect(titleRow.querySelector('[data-testid="comparison-diff-cell"]')?.textContent?.replace('warning', '').trim()).toBe('Differs');
+                expect(artistRow.getAttribute('data-differs')).toBe('false');
+                expect(artistRow.querySelector('[data-testid="comparison-diff-cell"] .app-icon')?.textContent?.trim()).toBe('check');
+                expect(artistRow.querySelector('[data-testid="comparison-diff-cell"]')?.textContent?.replace('check', '').trim()).toBe('Same');
+                expect(modalEl!.textContent).toMatch(/see the Differs column for mismatches/);
 
                 // Adopt the file value for Title (first differing row)
-                const diffRow = Array.from(modalEl!.querySelectorAll('tbody tr'))
-                    .find(tr => tr.textContent?.includes('Title')) as HTMLTableRowElement;
+                const diffRow = titleRow;
                 diffRow.click();
                 await flushPromises();
 

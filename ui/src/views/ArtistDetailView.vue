@@ -52,7 +52,7 @@
     </div>
 
     <!-- Main content -->
-    <main class="flex-1 min-h-0 flex flex-col">
+    <div class="flex-1 min-h-0 flex flex-col">
       <!-- Loading state -->
       <div v-if="isLoading" class="page-body" data-testid="artist-loading">
         <SkeletonRows :count="8" label="Loading artist…" />
@@ -132,6 +132,8 @@
                   class="btn btn--secondary target-min p-2"
                   :title="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
                   :aria-label="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+                  :aria-pressed="isFavorite"
+                  :disabled="busy"
                   @click="handleToggleFavorite"
                 >
                   <AppIcon
@@ -392,7 +394,7 @@
           </template>
         </section>
       </div>
-    </main>
+    </div>
     <ContextMenu
       :open="!!artistContextMenu"
       :x="artistContextMenu?.x ?? 0"
@@ -421,10 +423,9 @@ import {
   getArtistTrackIds,
   getFullArtistDiscography,
   queryLibraryArtistTracks,
-  setFavorite,
   type MissingRelease,
 } from '@/api/library'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
@@ -436,10 +437,12 @@ import { AppBadge, AppIcon, EmptyState, ErrorMessage, ExplicitBadge, SectionHead
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
+import { usePageTitle } from '@/composables/usePageTitle'
 import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
-import { favoriteState } from '@/composables/favoriteState'
+import { favoriteState, recordFavorite } from '@/composables/favoriteState'
+import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { ArtistDetail, ArtistTrackRow, QueueTrack } from '@/api/types'
 
@@ -457,9 +460,11 @@ const artist = ref<ArtistDetail | null>(null)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
 const activeTab = ref<'albums' | 'tracks' | 'appears'>('albums')
+const favorites = useFavoriteToggle()
 const isFavorite = ref(false)
 /** L-65: el corazón no llegó a ningún servicio. */
 const isLocalFavorite = ref(false)
+const busy = ref(false)
 
 /** Todas las pistas vivas cargadas hasta ahora (no todas de golpe). */
 const tracks = ref<ArtistTrackRow[]>([])
@@ -476,6 +481,13 @@ const hasMoreTracks = computed(() => tracks.value.length < tracksTotal.value)
 // sin `:key`, así que navegar de /artist/:id a otro /artist/:id REUTILIZA esta
 // instancia y `onMounted` no se repite (mismo registro de ruta = mismo componente).
 const artistId = computed(() => Number(route.params.id))
+
+usePageTitle(() => {
+  const current = artist.value
+  if (!current || current.id !== artistId.value) return null
+  const name = current.name?.trim()
+  return name ? `${name} - Artist` : null
+})
 
 const { density } = useDensity()
 const trackRowHeight = computed(() => DENSITY_ROW_HEIGHTS.artistTrack[density.value])
@@ -607,7 +619,6 @@ const artistContextMenuItems = computed<MenuItem[]>(() => {
     }
     return trackMenu(subject, {
       ...entityActions.trackHandlers(subject),
-      playNow: () => playAppearancesFrom(menu.index),
       playFromHere: () => playAppearancesFrom(menu.index),
       download: () => downloadTrack(t.id, t.title),
     })
@@ -627,7 +638,6 @@ const artistContextMenuItems = computed<MenuItem[]>(() => {
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playTracksFrom(menu.index),
     playFromHere: () => playTracksFrom(menu.index),
     download: () => downloadTrack(t.id, t.title),
   })
@@ -800,23 +810,28 @@ watch(() => favoriteState('artist', artistId.value), (value) => {
 })
 
 async function handleToggleFavorite() {
+  if (busy.value) return
+  const id = artistId.value
   const previousState = isFavorite.value
-  isFavorite.value = !previousState
+  const nextState = !previousState
+  const name = artist.value?.name || 'this artist'
+  busy.value = true
+  isFavorite.value = nextState
   try {
     // C-01 / L-65: se fija el estado pedido y se lleva a los servicios.
-    const result = await setFavorite('artist', artistId.value, !previousState)
-    isFavorite.value = result.isFavorite
-    isLocalFavorite.value = result.isFavorite && result.localOnly
-    if (result.failed.length > 0) {
-      toast.warning(
-        result.isFavorite ? 'Saved as a local favorite' : 'Removed here only',
-        result.failed.map(f => `${f.service}: ${f.message}`).join('\n'),
-      )
+    const result = await favorites.apply('artist', id, nextState, name)
+    if (id !== artistId.value) return
+    if (result) {
+      isFavorite.value = result.isFavorite
+      isLocalFavorite.value = result.isFavorite && result.localOnly
+      if (result.isFavorite !== nextState) {
+        recordFavorite('artist', id, result.isFavorite)
+      }
+    } else {
+      isFavorite.value = previousState
     }
-  } catch (err) {
-    isFavorite.value = previousState
-    console.error('Failed to toggle artist favorite:', err)
-    toast.error('Could not update the favorite', formatActionError(err))
+  } finally {
+    busy.value = false
   }
 }
 

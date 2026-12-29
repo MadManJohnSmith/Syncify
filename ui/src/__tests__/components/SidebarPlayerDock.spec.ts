@@ -10,8 +10,12 @@ import { mockInvoke } from '../setup'
 const positionSec = ref(30)
 const durationSec = ref(120)
 const isPlaying = ref(true)
+const playbackStatus = ref<'idle' | 'loading' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error' | 'unavailable'>('playing')
+const playbackStatusDetail = ref<string | null>(null)
 const seek = vi.fn()
 const toggle = vi.fn()
+const retryCurrent = vi.fn()
+const next = vi.fn()
 
 vi.mock('@/composables/usePlayer', () => ({
   usePlayer: () => ({
@@ -19,19 +23,21 @@ vi.mock('@/composables/usePlayer', () => ({
     durationSec,
     isPlaying,
     playbackRate: ref(1),
-    playbackStatus: ref('playing'),
-    playbackStatusDetail: ref(null),
+    playbackStatus,
+    playbackStatusDetail,
     toggle,
-    next: vi.fn(),
+    retryCurrent,
+    next,
     previous: vi.fn(),
     seek,
   }),
 }))
 
 const getLyrics = vi.fn()
+const resolveTrackLyrics = vi.fn()
 vi.mock('@/api/lyrics', () => ({
   getLyrics: (id: number) => getLyrics(id),
-  resolveTrackLyrics: async () => ({ status: 'not_found', provider: '', strategy: '' }),
+  resolveTrackLyrics: (args: unknown) => resolveTrackLyrics(args),
 }))
 
 import SidebarPlayerDock from '@/components/shell/SidebarPlayerDock.vue'
@@ -51,9 +57,16 @@ describe('SidebarPlayerDock', () => {
     vi.useFakeTimers()
     positionSec.value = 30
     durationSec.value = 120
+    playbackStatus.value = 'playing'
+    playbackStatusDetail.value = null
     seek.mockClear()
+    toggle.mockClear()
+    retryCurrent.mockClear()
+    next.mockClear()
     getLyrics.mockReset()
     getLyrics.mockResolvedValue(SYNCED)
+    resolveTrackLyrics.mockReset()
+    resolveTrackLyrics.mockResolvedValue({ status: 'not_found', provider: '', strategy: '' })
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -170,5 +183,72 @@ describe('SidebarPlayerDock', () => {
     await flushPromises()
     expect(sent).toEqual([{ entityType: 'track', entityId: 7, isFavorite: false }])
     expect(heart.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('renders an inline playback error strip with Retry and Skip when playbackStatus is error or unavailable', async () => {
+    playbackStatus.value = 'error'
+    playbackStatusDetail.value = 'Audio output device busy'
+    const wrapper = mountDock()
+
+    const strip = wrapper.find('[data-testid="sidebar-player-error"]')
+    expect(strip.exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sidebar-player-error-detail"]').text()).toBe('Audio output device busy')
+
+    await wrapper.find('[data-testid="sidebar-player-retry"]').trigger('click')
+    expect(retryCurrent).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('[data-testid="sidebar-player-skip"]').trigger('click')
+    expect(next).toHaveBeenCalledTimes(1)
+
+    playbackStatus.value = 'unavailable'
+    playbackStatusDetail.value = 'No playable source'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-player-error-detail"]').text()).toBe('No playable source')
+  })
+
+  it('keeps collapsed sidebar compact without rendering the expanded error strip', () => {
+    playbackStatus.value = 'error'
+    playbackStatusDetail.value = 'Audio output device busy'
+    const wrapper = mountDock({ collapsed: true })
+
+    expect(wrapper.find('[data-testid="sidebar-player-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sidebar-player-toggle-collapsed"]').exists()).toBe(true)
+  })
+
+  it('shows a lyrics lookup error with a working Retry button in SidebarLyricsPeek, distinct from empty lyrics', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const failingTrack = { id: 701, title: 'Failing Lyrics', artist: 'Artist', album: 'Album', coverUrl: null }
+    getLyrics.mockRejectedValueOnce(new Error('Provider network failure')).mockResolvedValueOnce(SYNCED)
+
+    const wrapper = mountDock({ track: failingTrack })
+    await wrapper.find('[data-testid="sidebar-player-lyrics"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="peek-lyrics-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="peek-lyrics-error-detail"]').text()).toContain('Provider network failure')
+    expect(wrapper.find('[data-testid="peek-lyrics-empty"]').exists()).toBe(false)
+
+    // Retry invokes ensureLyrics(track, true) -> getTrackMetadata + resolveTrackLyrics + getLyrics
+    mockInvoke((cmd) => {
+      if (cmd === 'get_track_metadata') {
+        return { track_id: 701, title: 'Failing Lyrics', artist_name: 'Artist', album_name: 'Album', duration_ms: 180_000, sources: [] }
+      }
+      return null
+    })
+    await wrapper.find('[data-testid="peek-lyrics-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(resolveTrackLyrics).toHaveBeenCalledWith(expect.objectContaining({ trackId: 701, force: true }))
+    expect(wrapper.find('[data-testid="peek-lyrics-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="lyrics-pane"]').exists()).toBe(true)
+
+    // A track whose lookup succeeds with null still renders the empty lyrics copy
+    const emptyTrack = { id: 702, title: 'No Lyrics Track', artist: 'Artist', album: 'Album', coverUrl: null }
+    getLyrics.mockResolvedValue(null)
+    await wrapper.setProps({ track: emptyTrack })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="peek-lyrics-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="peek-lyrics-empty"]').text()).toBe('No lyrics for this track')
   })
 })

@@ -117,6 +117,7 @@
             max="100"
             step="1"
             :value="tintPercent"
+            :aria-valuetext="formatPercentValuetext(tintPercent)"
             class="w-full mt-1 h-1 accent-accent cursor-pointer"
             aria-label="Chameleon tint intensity"
             @input="onTintInput"
@@ -151,7 +152,7 @@
           data-testid="toggle-dynamic-cover"
           aria-label="Dynamic cover color"
           :aria-checked="dynamicCoverEnabled"
-          class="target-min inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+          class="target-min inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full focus-visible:focus-ring"
           @click="setDynamicCover(!dynamicCoverEnabled)"
         >
           <span
@@ -245,6 +246,7 @@ import { SectionHeading } from '@/components/ui'
 import { useTheme } from '@/composables/useTheme'
 import { useDensity } from '@/composables/useDensity'
 import { tintIntensity, setTintIntensity } from '@/composables/useTint'
+import { formatPercentValuetext } from '@/utils/sliderValuetext'
 
 const PALETTE_TOKENS = [
   '--bg-base',

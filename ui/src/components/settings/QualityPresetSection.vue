@@ -13,7 +13,7 @@
             id="quality-preset-select"
             v-model="selectedQuality"
             data-testid="quality-preset-select"
-            class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none cursor-pointer"
+            class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent cursor-pointer"
           >
             <option value="inherit">Inherit the global ceiling</option>
             <option v-for="tier in QUALITY_TIER_OPTIONS" :key="tier.value" :value="tier.value">{{ tier.text }}</option>

@@ -108,10 +108,12 @@
         </div>
       </div>
 
-      <p v-if="previewError" class="mt-2 text-xs text-error" data-testid="smart-preview-error">{{ previewError }}</p>
+      <div aria-live="assertive" aria-atomic="true">
+        <p v-if="previewError" role="alert" class="mt-2 text-xs text-error" data-testid="smart-preview-error">{{ previewError }}</p>
+      </div>
 
       <ul
-        v-else-if="preview && preview.tracks.length"
+        v-if="!previewError && preview && preview.tracks.length"
         class="mt-2 max-h-40 overflow-y-auto custom-scrollbar divide-y divide-line"
         data-testid="smart-preview-tracks"
       >
@@ -127,7 +129,7 @@
         </li>
       </ul>
 
-      <p v-else-if="preview" class="mt-2 text-xs text-ink-2" data-testid="smart-preview-empty">
+      <p v-else-if="!previewError && preview" class="mt-2 text-xs text-ink-2" data-testid="smart-preview-empty">
         No tracks match these rules.
       </p>
 

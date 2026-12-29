@@ -12,7 +12,7 @@
     :disabled="disabled"
     :data-testid="testId"
     :class="[
-      'group/toggle w-full min-h-8 flex items-center justify-between py-1 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed'
+      'group/toggle w-full min-h-8 flex items-center justify-between py-1 text-left rounded-lg focus-visible:focus-ring cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed'
     ]"
     @click="!disabled && $emit('click')"
   >
@@ -43,14 +43,14 @@
     >
       <span
         :class="[
-          'absolute block w-5 h-5 rounded-full border-4 transition-all duration-200 ease-in',
-          checked ? 'right-0 bg-on-accent border-accent' : 'left-0 bg-surface border-line-strong'
+          'base-toggle__thumb absolute block w-5 h-5 rounded-full border-4 transition-all duration-200 ease-in',
+          checked ? 'right-0 bg-on-accent border-accent is-checked' : 'left-0 bg-surface border-line-strong'
         ]"
       />
       <span
         :class="[
-          'block overflow-hidden h-5 rounded-full transition-colors duration-200 ease-in',
-          checked ? 'bg-accent' : 'bg-elevated'
+          'base-toggle__track block overflow-hidden h-5 rounded-full transition-colors duration-200 ease-in',
+          checked ? 'bg-accent is-checked' : 'bg-elevated'
         ]"
       />
     </span>
@@ -87,3 +87,26 @@ const accessibleName = computed(() =>
   props.subtitle ? `${props.title}. ${props.subtitle}` : props.title
 )
 </script>
+<style scoped>
+@media (forced-colors: active) {
+  .base-toggle__track {
+    border: 1px solid ButtonText;
+    background-color: Canvas;
+  }
+
+  .base-toggle__track.is-checked {
+    border-color: Highlight;
+    background-color: Highlight;
+  }
+
+  .base-toggle__thumb {
+    border-color: ButtonText;
+    background-color: ButtonText;
+  }
+
+  .base-toggle__thumb.is-checked {
+    border-color: Highlight;
+    background-color: HighlightText;
+  }
+}
+</style>

@@ -60,6 +60,13 @@ function favoriteArtist(id: number, overrides: Partial<FavoriteArtistItem> = {})
     }
 }
 
+/** Filas cargadas en la lista virtual (vista de lista): alto del espaciador / alto de fila. */
+function loadedRowCount(wrapper: { find: (selector: string) => { element: Element } }, rowSelector: string): number {
+    const row = wrapper.find(rowSelector).element as HTMLElement
+    const spacer = row.parentElement!.parentElement as HTMLElement
+    return parseFloat(spacer.style.height) / parseFloat(row.style.height)
+}
+
 async function mountFavorites(path = '/favorites') {
     const router = createRouter({
         history: createMemoryHistory(),
@@ -106,16 +113,16 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => sizes.clientHeight })
         }
         const first = await mountFavorites('/favorites?tab=artists');
-        const main1 = first.wrapper.find('main').element as HTMLElement
+        const main1 = first.wrapper.find('[data-testid="favorites-scroller"]').element as HTMLElement
         spy(main1)
         main1.scrollTop = 1234
-        await first.wrapper.find('main').trigger('scroll')
+        await first.wrapper.find('[data-testid="favorites-scroller"]').trigger('scroll')
         // Abrir una ficha desmonta la vista.
         first.wrapper.unmount()
 
         const second = await mountFavorites('/favorites?tab=artists');
         // jsdom crea el elemento nuevo sin altura: se simula como el navegador.
-        const main2 = second.wrapper.find('main').element as HTMLElement
+        const main2 = second.wrapper.find('[data-testid="favorites-scroller"]').element as HTMLElement
         expect(second.router.currentRoute.value.query.tab).toBe('artists')
         spy(main2)
         // El contenido ya está cargado: restaurar tras el primer render usable.
@@ -125,7 +132,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
 
     it('no restaura nada si la pestaña no tenía scroll guardado', async () => {
         const { wrapper } = await mountFavorites();
-        expect((wrapper.find('main').element as HTMLElement).scrollTop).toBe(0)
+        expect((wrapper.find('[data-testid="favorites-scroller"]').element as HTMLElement).scrollTop).toBe(0)
     });
 
     it('recarga las rejillas cuando termina una sincronización de favoritos', async () => {
@@ -832,6 +839,186 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
     })
 
     it.each([
+        {
+            tab: 'tracks',
+            cmd: 'get_favorites_tracks',
+            rowSelector: '[data-testid="favorites-track-row"]',
+            moreSelector: '[data-testid="favorites-tracks-more"]',
+            fullErrorSelector: '[data-testid="favorites-tracks-error"]',
+            inlineErrorSelector: '[data-testid="favorites-tracks-load-more-error"]',
+            retrySelector: '[data-testid="favorites-tracks-retry-more"]',
+            makePage: (start: number, count: number) => Array.from({ length: count }, (_, i) => favoriteTrack(start + i)),
+        },
+        {
+            tab: 'albums',
+            cmd: 'get_favorites_albums',
+            rowSelector: '[data-testid="favorites-album-card"]',
+            moreSelector: '[data-testid="favorites-albums-more"]',
+            fullErrorSelector: '[data-testid="favorites-albums-error"]',
+            inlineErrorSelector: '[data-testid="favorites-albums-load-more-error"]',
+            retrySelector: '[data-testid="favorites-albums-retry-more"]',
+            makePage: (start: number, count: number) => Array.from({ length: count }, (_, i) => favoriteAlbum(start + i)),
+        },
+        {
+            tab: 'artists',
+            cmd: 'get_favorites_artists',
+            rowSelector: '[data-testid="favorites-artist-card"]',
+            moreSelector: '[data-testid="favorites-artists-more"]',
+            fullErrorSelector: '[data-testid="favorites-artists-error"]',
+            inlineErrorSelector: '[data-testid="favorites-artists-load-more-error"]',
+            retrySelector: '[data-testid="favorites-artists-retry-more"]',
+            makePage: (start: number, count: number) => Array.from({ length: count }, (_, i) => favoriteArtist(start + i)),
+        },
+    ])('preserves loaded rows and shows inline retry when $tab load(more) fails', async ({ tab, cmd, rowSelector, moreSelector, fullErrorSelector, inlineErrorSelector, retrySelector, makePage }) => {
+        let shouldFailSecondPage = true
+        mockInvoke((invokedCmd, args) => {
+            if (invokedCmd === cmd) {
+                if (args?.offset === 0) return makePage(1, 100)
+                if (shouldFailSecondPage) throw new Error('page timeout')
+                return makePage(101, 2)
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites(`/favorites?tab=${tab}`)
+        // Las pistas son siempre una lista; álbumes y artistas se miden en vista de lista.
+        if (tab !== 'tracks') await wrapper.find('[data-testid="favorites-view-list"]').trigger('click')
+        await flushPromises()
+        expect(loadedRowCount(wrapper, rowSelector)).toBe(100)
+
+        await wrapper.find(moreSelector).trigger('click')
+        await flushPromises()
+
+        // Existing rows remain rendered and full-tab ErrorMessage does not wipe the tab.
+        expect(loadedRowCount(wrapper, rowSelector)).toBe(100)
+        expect(wrapper.find(fullErrorSelector).exists()).toBe(false)
+        expect(wrapper.find(inlineErrorSelector).exists()).toBe(true)
+        expect(wrapper.find(inlineErrorSelector).text()).toMatch(/page timeout/)
+
+        // Clicking Retry recovers and appends the second page.
+        shouldFailSecondPage = false
+        await wrapper.find(retrySelector).trigger('click')
+        await flushPromises()
+
+        expect(wrapper.find(inlineErrorSelector).exists()).toBe(false)
+        expect(loadedRowCount(wrapper, rowSelector)).toBe(102)
+    })
+
+    it('keeps all three tabs populated and emits a warning toast when quiet refresh fails', async () => {
+        let failRefresh = false
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorite_ids') {
+                if (failRefresh) throw new Error('sync backend busy')
+                if (args?.entityType === 'track') return [1, 2]
+                if (args?.entityType === 'album') return [10]
+                if (args?.entityType === 'artist') return [20]
+                return []
+            }
+            if (cmd === 'get_favorites_tracks') {
+                if (failRefresh) throw new Error('sync backend busy')
+                return [favoriteTrack(1), favoriteTrack(2)]
+            }
+            if (cmd === 'get_favorites_albums') {
+                if (failRefresh) throw new Error('sync backend busy')
+                return [favoriteAlbum(10)]
+            }
+            if (cmd === 'get_favorites_artists') {
+                if (failRefresh) throw new Error('sync backend busy')
+                return [favoriteArtist(20)]
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites()
+        // Las pestañas inactivas se desmontan: cada una se comprueba al visitarla.
+        const tabs = [
+            { tab: 'tracks', row: 'favorites-track-row', count: 2 },
+            { tab: 'albums', row: 'favorites-album-card', count: 1 },
+            { tab: 'artists', row: 'favorites-artist-card', count: 1 },
+        ]
+        const expectTabsPopulated = async () => {
+            for (const { tab, row, count } of tabs) {
+                await wrapper.find(`[data-testid="favorites-tab-${tab}"]`).trigger('click')
+                await flushPromises()
+                expect(wrapper.findAll(`[data-testid="${row}"]`)).toHaveLength(count)
+                expect(wrapper.find(`[data-testid="favorites-${tab}-error"]`).exists()).toBe(false)
+            }
+        }
+        await expectTabsPopulated()
+
+        vi.useFakeTimers()
+        try {
+            failRefresh = true
+            emitMockEvent('syncify:favorites_sync_completed', { service: 'qobuz' })
+            await vi.advanceTimersByTimeAsync(400)
+        } finally {
+            vi.useRealTimers()
+        }
+        await flushPromises()
+
+        await expectTabsPopulated()
+        expect(useToast().toasts.value.some((t) => t.type === 'warning' && t.description?.includes('sync backend busy'))).toBe(true)
+    })
+
+    it('shows spinner and loading label on the active Play all or Shuffle button while the queue loads and stops cleanly on error', async () => {
+        let rejectQueue: ((err: Error) => void) | null = null
+        let resolveQueue: ((rows: FavoriteTrackItem[]) => void) | null = null
+        let queueCalls = 0
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_tracks') return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
+            if (cmd === 'get_favorite_queue_tracks') {
+                queueCalls += 1
+                return new Promise((resolve, reject) => {
+                    if (queueCalls === 1) rejectQueue = reject
+                    else resolveQueue = resolve
+                })
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites()
+        const playAllBtn = wrapper.find('[data-testid="favorites-tracks-play-all"]')
+        const shuffleBtn = wrapper.find('[data-testid="favorites-tracks-shuffle"]')
+
+        await playAllBtn.trigger('click')
+        await flushPromises()
+
+        expect(playAllBtn.attributes('disabled')).toBeDefined()
+        expect(shuffleBtn.attributes('disabled')).toBeDefined()
+        expect(playAllBtn.text()).toMatch(/Loading tracks…/)
+        expect(playAllBtn.find('.animate-spin').exists()).toBe(true)
+        expect(shuffleBtn.text()).toMatch(/Shuffle/)
+        expect(shuffleBtn.find('.animate-spin').exists()).toBe(false)
+
+        rejectQueue!(new Error('queue query failed'))
+        await flushPromises()
+
+        expect(playAllBtn.attributes('disabled')).toBeUndefined()
+        expect(playAllBtn.text()).toMatch(/Play all/)
+        expect(wrapper.find('[data-testid="favorites-tracks-error"]').exists()).toBe(false)
+        expect(useToast().toasts.value.some((t) => t.title === 'Could not play favorites')).toBe(true)
+        expect(mockPlayerReplaceQueue).not.toHaveBeenCalled()
+
+        // Shuffle mode shows spinner and loading label on Shuffle button while Play all stays idle.
+        await shuffleBtn.trigger('click')
+        await flushPromises()
+
+        expect(shuffleBtn.attributes('disabled')).toBeDefined()
+        expect(shuffleBtn.text()).toMatch(/Loading tracks…/)
+        expect(shuffleBtn.find('.animate-spin').exists()).toBe(true)
+        expect(playAllBtn.text()).toMatch(/Play all/)
+        expect(playAllBtn.find('.animate-spin').exists()).toBe(false)
+
+        resolveQueue!(Array.from({ length: 101 }, (_, i) => favoriteTrack(i + 1)))
+        await flushPromises()
+
+        expect(shuffleBtn.attributes('disabled')).toBeUndefined()
+        expect(shuffleBtn.text()).toMatch(/Shuffle/)
+        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1)
+        expect((mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>)).toHaveLength(101)
+    })
+
+    it.each([
         { outcome: 'started' as const, expectedTitle: 'Playing album', expectedDesc: 'Batch Album · 2 tracks queued' },
         { outcome: 'queued' as const, expectedTitle: 'Queued for playback', expectedDesc: 'Batch Album · 2 tracks' },
     ])('queueAlbum calls player.enqueueMany once and preserves toast for $outcome', async ({ outcome, expectedTitle, expectedDesc }) => {
@@ -904,10 +1091,10 @@ describe('FavoritesView — virtualización de pestañas y Play all desacoplado'
         expect(initialRows[0].find('span').text()).toBe('1')
 
         // Desplazar el contenedor actualiza la ventana y el índice visible (startIndex + index + 1).
-        const mainEl = wrapper.find('main').element as HTMLElement
+        const mainEl = wrapper.find('[data-testid="favorites-scroller"]').element as HTMLElement
         Object.defineProperty(mainEl, 'clientHeight', { configurable: true, get: () => 800 })
         mainEl.scrollTop = 56 * 200
-        await wrapper.find('main').trigger('scroll')
+        await wrapper.find('[data-testid="favorites-scroller"]').trigger('scroll')
         await flushPromises()
 
         const scrolledRows = wrapper.findAll('[data-testid="favorites-track-row"]')

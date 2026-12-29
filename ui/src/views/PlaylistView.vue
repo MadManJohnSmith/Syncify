@@ -369,7 +369,7 @@
                 v-model="editingName"
                 aria-label="Playlist name"
                 data-testid="playlist-name-input"
-                class="text-xl font-bold bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
+                class="text-xl font-bold bg-transparent text-ink border border-line-control focus-visible:focus-ring rounded px-1 min-w-0 flex-1"
                 @blur="saveName"
                 @keyup.enter="saveName"
                 @keyup.escape="cancelEditName"
@@ -448,7 +448,7 @@
               v-model="editingDescription"
               aria-label="Playlist description"
               rows="2"
-              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
+              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus-visible:focus-ring rounded px-1 resize-none"
               @blur="saveDescription"
               @keyup.escape="cancelEditDescription"
             ></textarea>
@@ -782,6 +782,8 @@
                 class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors shrink-0"
                 :class="activeTrackSort?.by === 'title' ? 'text-ink' : ''"
                 :disabled="isSortingPlaylist"
+                :aria-pressed="activeTrackSort?.by === 'title'"
+                :aria-label="trackSortAriaLabel('title', 'Title')"
                 data-testid="playlist-sort-title"
                 @click="sortSelectedPlaylistTracks('title')"
               >
@@ -798,6 +800,8 @@
                 class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors truncate"
                 :class="activeTrackSort?.by === 'artist' ? 'text-ink' : 'text-ink-3'"
                 :disabled="isSortingPlaylist"
+                :aria-pressed="activeTrackSort?.by === 'artist'"
+                :aria-label="trackSortAriaLabel('artist', 'Artist')"
                 data-testid="playlist-sort-artist"
                 @click="sortSelectedPlaylistTracks('artist')"
               >
@@ -818,6 +822,8 @@
               class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'album' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'album'"
+              :aria-label="trackSortAriaLabel('album', 'Album')"
               data-testid="playlist-sort-album"
               @click="sortSelectedPlaylistTracks('album')"
             >
@@ -837,6 +843,8 @@
               class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'added_at' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'added_at'"
+              :aria-label="trackSortAriaLabel('added_at', 'Added')"
               data-testid="playlist-sort-added"
               @click="sortSelectedPlaylistTracks('added_at')"
             >
@@ -858,6 +866,8 @@
               class="inline-flex items-center justify-end gap-1 uppercase tracking-wider hover:text-ink transition-colors ml-auto"
               :class="activeTrackSort?.by === 'duration' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'duration'"
+              :aria-label="trackSortAriaLabel('duration', 'Duration')"
               data-testid="playlist-sort-duration"
               @click="sortSelectedPlaylistTracks('duration')"
             >
@@ -932,7 +942,7 @@
                   :data-track-id="track.id"
                   :data-row-key="track.rowKey"
                   :style="{ height: playlistRowHeight + 'px' }"
-                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                   :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60', { 'is-now-playing': player.current?.value?.id === track.id }]"
                   :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   :aria-keyshortcuts="canMutateSelectedPlaylist ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
@@ -1290,12 +1300,13 @@
       :persistent="isMergingPlaylists"
     >
       <div class="space-y-4" data-testid="merge-playlists-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Merge mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'append' ? 'btn--primary' : 'btn--secondary'"
             :disabled="!canAppendToMergeAnchor"
+            :aria-pressed="mergeMode === 'append'"
             data-testid="merge-mode-append"
             @click="setMergeMode('append')"
           >
@@ -1305,6 +1316,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'join' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="mergeMode === 'join'"
             data-testid="merge-mode-join"
             @click="setMergeMode('join')"
           >
@@ -1324,10 +1336,10 @@
           >
         </div>
 
-        <div>
-          <label class="form-label">
+        <fieldset class="border-0 p-0 m-0 min-w-0">
+          <legend class="form-label p-0">
             {{ mergeMode === 'append' ? 'Select playlists to append' : 'Select playlists to join (at least 2)' }}
-          </label>
+          </legend>
           <div class="max-h-56 overflow-y-auto custom-scrollbar border border-line rounded-lg divide-y divide-line">
             <label
               v-for="pl in mergeCandidatePlaylists"
@@ -1348,7 +1360,7 @@
               No other playlists available.
             </div>
           </div>
-        </div>
+        </fieldset>
 
         <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
           <input
@@ -1383,11 +1395,12 @@
       :persistent="isSplittingPlaylist"
     >
       <div class="space-y-4" data-testid="split-playlist-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Split mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_part_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_part_count'"
             data-testid="split-mode-parts"
             @click="splitMode = 'by_part_count'"
           >
@@ -1397,6 +1410,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_track_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_track_count'"
             data-testid="split-mode-tracks"
             @click="splitMode = 'by_track_count'"
           >
@@ -1414,10 +1428,23 @@
             type="number"
             :min="splitMode === 'by_part_count' ? 2 : 1"
             :max="Math.max(2, splitTargetTrackCount)"
-            class="form-field"
+            aria-required="true"
+            :aria-invalid="splitValueField.ariaInvalid.value"
+            :aria-describedby="splitValueField.describedBy.value"
+            :class="['form-field', { 'border-error': splitValueField.isInvalid.value }]"
             data-testid="split-value"
           >
-          <p class="form-hint">{{ splitPreviewText }}</p>
+          <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="split-value-error-live">
+            <p
+              v-if="!canSubmitSplit"
+              :id="splitValueField.errorId.value"
+              class="form-hint text-error"
+              data-testid="split-value-error"
+            >
+              {{ splitPreviewText }}
+            </p>
+          </div>
+          <p v-if="canSubmitSplit" id="split-value-hint" class="form-hint">{{ splitPreviewText }}</p>
         </div>
 
         <div>
@@ -1501,6 +1528,7 @@
 <script setup lang="ts">
 import { getFavoriteQueueTracks } from '@/api/favorites'
 import { formatActionError } from '@/composables/useActionError'
+import { useFieldError } from '@/composables/useFieldError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -1603,7 +1631,7 @@ import {
 } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
     emptySmartPlaylistRules,
@@ -3224,7 +3252,7 @@ const playlistTrackMenu = computed<MenuItem[]>(() => {
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playFromTrack(row),
+    playNow: () => playTrackNow(row),
     playFromHere: () => playFromTrack(row),
     // P-07: la descarga de la fila usa downloadTrack (elige Tidal si es la
     // única fuente), que antes no se llamaba desde ningún sitio.
@@ -3753,14 +3781,24 @@ const canSubmitSplit = computed(() => {
   return val >= 1 && val < total
 })
 
+const splitValueField = useFieldError({
+  fieldId: 'split-value',
+  error: () => !canSubmitSplit.value,
+  describedBy: () => (canSubmitSplit.value ? 'split-value-hint' : undefined),
+})
+
 const splitPreviewText = computed(() => {
   const total = splitTargetTrackCount.value
   const val = Number(splitValue.value)
   if (total < 2) return 'This playlist needs at least 2 tracks to split.'
-  if (!Number.isInteger(val) || val < 1) return 'Enter a valid positive number.'
+  if (!Number.isInteger(val) || val < 1) {
+    return splitMode.value === 'by_part_count'
+      ? `Enter a whole number between 2 and ${total}.`
+      : `Enter a whole number between 1 and ${total - 1}.`
+  }
   if (splitMode.value === 'by_part_count') {
-    if (val < 2) return 'Choose at least 2 parts.'
-    if (val > total) return `Part count cannot exceed ${total} tracks.`
+    if (val < 2) return `Choose at least 2 parts (between 2 and ${total}).`
+    if (val > total) return `Part count cannot exceed ${total} tracks. Enter a number up to ${total}.`
     const perPart = Math.ceil(total / val)
     return `Creates ${val} playlists of up to ${perPart} tracks each.`
   }
@@ -3822,6 +3860,14 @@ async function cloneTargetPlaylist(playlist: Playlist | null) {
   }
 }
 
+function trackSortAriaLabel(by: Exclude<PlaylistTrackSortBy, 'shuffle'>, label: string): string {
+  if (activeTrackSort.value?.by !== by) {
+    return `Sort by ${label}`
+  }
+  const direction = activeTrackSort.value.direction === 'asc' ? 'ascending' : 'descending'
+  return `Sort by ${label}, ${direction}`
+}
+
 async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
   const playlist = selectedPlaylist.value
   if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
@@ -3836,8 +3882,10 @@ async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
       }
     }
     await playlistsApi.sortPlaylistTracks(playlist.id, sortBy, direction)
-    activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
     await selectPlaylist(playlist)
+    if (selectedPlaylist.value?.id === playlist.id) {
+      activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
+    }
     toast.success(sortBy === 'shuffle' ? 'Playlist tracks shuffled' : 'Playlist tracks sorted')
   } catch (error) {
     toast.error('Failed to sort playlist tracks', String(error))

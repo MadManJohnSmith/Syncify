@@ -223,9 +223,9 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       svcSource === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -271,10 +271,10 @@
                     :disabled="!isConnected(service.id) || (service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       svcDestination === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -544,9 +544,9 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       sourceService === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -587,8 +587,8 @@
                     :aria-pressed="selectedContent.includes(content.id)"
                     :class="[
                       'content-card relative fluid-panel-pad rounded-xl border-2 transition-all text-left',
-                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line' :
-                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent/50'
+                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line-control' :
+                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line-control hover:border-accent/50'
                     ]"
                   >
                     <div class="flex items-start gap-4">
@@ -628,10 +628,10 @@
                     :disabled="!isConnected(service.id) || (service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
                       destinationServices.includes(service.id) ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line hover:border-accent/50 hover:bg-elevated'
+                      'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
@@ -950,7 +950,7 @@
 
       <!-- Info Panel (Collapsible) -->
       <div class="w-full min-w-0 mt-8">
-        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-surface border border-line rounded-xl hover:bg-elevated transition-colors">
+        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-surface border border-line-control rounded-xl hover:bg-elevated transition-colors">
           <div class="flex items-center gap-3">
             <span class="material-symbols-outlined text-accent">help_outline</span>
             <span class="font-medium text-ink">How migration works</span>
@@ -995,69 +995,61 @@
             <p class="text-sm text-ink-2 max-w-md">Completed and pending migrations will appear here. Detailed logs of matched, transferred, and skipped tracks will be recorded after running a transfer.</p>
           </div>
 
-          <table v-else class="history-table w-full">
-            <thead>
-              <tr class="border-b border-line bg-lowest/60">
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Date</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Migration</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Content</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Status</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Success Rate</th>
-                <th class="px-4 py-3 text-right text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="mig in visibleHistory"
-                :key="mig.id"
-                class="border-b border-line last:border-0 hover:bg-elevated transition-colors"
-              >
-                <td class="px-4 py-3 text-sm text-ink-2">{{ mig.date }}</td>
-                <td class="px-4 py-3">
-                  <div class="flex items-center gap-2">
-                    <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceIcon(mig.source)" />
-                    <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-                    <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceIcon(mig.dest)" />
-                    <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
-                  </div>
-                </td>
-                <td class="px-4 py-3 text-sm text-ink-2">{{ mig.totalCount }} tracks</td>
-                <td class="px-4 py-3">
-                  <span :title="mig.errorMessage || undefined" data-testid="migration-status" :class="[
-                    'px-2 py-1 rounded-full text-xs font-medium', historyStatus(mig).tone
-                  ]">
-                    {{ historyStatus(mig).label }}
-                  </span>
-                </td>
-                <td class="px-4 py-3 text-sm text-ink-2">
-                  <span :class="mig.successRate >= 95 ? 'text-ok' : mig.successRate >= 80 ? 'text-warn' : 'text-error'">{{ mig.successRate }}%</span>
-                  <span class="text-ink-2 ml-1">({{ mig.successCount }} / {{ mig.totalCount }})</span>
-                </td>
-                <td class="px-4 py-3">
-                  <div class="flex items-center justify-end gap-1">
-                    <button @click="openMigrationDetails(mig)" class="btn btn--ghost btn--compact text-accent-ink">Details</button>
-                    <button
-                      data-testid="migration-retry"
-                      :disabled="!isTerminalMigration(mig.status) || retryingJobId !== null"
-                      :title="isTerminalMigration(mig.status) ? 'Retry the items that failed, on the same destination account' : 'Available when the migration finishes'"
-                      class="btn btn--ghost btn--compact"
-                      @click="handleRetryMigration(mig)"
-                    >{{ retryingJobId === String(mig.id) ? 'Retrying…' : 'Retry failed' }}</button>
-                    <button
-                      data-testid="migration-delete"
-                      :disabled="!isTerminalMigration(mig.status)"
-                      :title="isTerminalMigration(mig.status) ? 'Delete migration' : 'Cancel the migration before deleting it'"
-                      class="btn btn--ghost btn--icon hover:text-error"
-                      aria-label="Delete migration"
-                      @click="handleDeleteMigration(String(mig.id))"
-                    >
-                      <span class="material-symbols-outlined">delete</span>
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <DataTable
+            v-else
+            class="history-table"
+            caption="Migration history"
+            :columns="historyColumns"
+            :rows="visibleHistory"
+            :row-key="(mig) => mig.id"
+            header-row-class="border-b border-line bg-lowest/60"
+            header-cell-class="px-4 py-3 text-label-sm font-semibold text-ink-2 uppercase tracking-wider"
+            row-class="border-b border-line last:border-0 hover:bg-elevated transition-colors"
+          >
+            <template #cell-date="{ row: mig }">{{ mig.date }}</template>
+            <template #cell-migration="{ row: mig }">
+              <div class="flex items-center gap-2">
+                <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceMaterialIcon(mig.source, 'music_note')" />
+                <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
+                <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceMaterialIcon(mig.dest, 'music_note')" />
+                <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
+              </div>
+            </template>
+            <template #cell-content="{ row: mig }">{{ mig.totalCount }} tracks</template>
+            <template #cell-status="{ row: mig }">
+              <span :title="mig.errorMessage || undefined" data-testid="migration-status" :class="[
+                'px-2 py-1 rounded-full text-xs font-medium', historyStatus(mig).tone
+              ]">
+                {{ historyStatus(mig).label }}
+              </span>
+            </template>
+            <template #cell-successRate="{ row: mig }">
+              <span :class="mig.successRate >= 95 ? 'text-ok' : mig.successRate >= 80 ? 'text-warn' : 'text-error'">{{ mig.successRate }}%</span>
+              <span class="text-ink-2 ml-1">({{ mig.successCount }} / {{ mig.totalCount }})</span>
+            </template>
+            <template #cell-actions="{ row: mig }">
+              <div class="flex items-center justify-end gap-1">
+                <button @click="openMigrationDetails(mig)" class="btn btn--ghost btn--compact text-accent-ink">Details</button>
+                <button
+                  data-testid="migration-retry"
+                  :disabled="!isTerminalMigration(mig.status) || retryingJobId !== null"
+                  :title="isTerminalMigration(mig.status) ? 'Retry the items that failed, on the same destination account' : 'Available when the migration finishes'"
+                  class="btn btn--ghost btn--compact"
+                  @click="handleRetryMigration(mig)"
+                >{{ retryingJobId === String(mig.id) ? 'Retrying…' : 'Retry failed' }}</button>
+                <button
+                  data-testid="migration-delete"
+                  :disabled="!isTerminalMigration(mig.status)"
+                  :title="isTerminalMigration(mig.status) ? 'Delete migration' : 'Cancel the migration before deleting it'"
+                  class="btn btn--ghost btn--icon hover:text-error"
+                  aria-label="Delete migration"
+                  @click="handleDeleteMigration(String(mig.id))"
+                >
+                  <span class="material-symbols-outlined">delete</span>
+                </button>
+              </div>
+            </template>
+          </DataTable>
 
           <!-- Load More (paginates the real history client-side) -->
           <div v-if="combinedHistory.length > visibleHistoryCount" class="px-4 py-3 border-t border-line text-center">
@@ -1125,9 +1117,9 @@
             </div>
 
             <div class="flex items-center gap-2 mb-3 rounded-lg bg-lowest border border-line px-3 py-2">
-              <ServiceLogo :service="template.source_service" size="md" :fallback-icon="getServiceIcon(template.source_service)" />
+              <ServiceLogo :service="template.source_service" size="md" :fallback-icon="getServiceMaterialIcon(template.source_service, 'music_note')" />
               <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-              <ServiceLogo :service="template.destination_service" size="md" :fallback-icon="getServiceIcon(template.destination_service)" />
+              <ServiceLogo :service="template.destination_service" size="md" :fallback-icon="getServiceMaterialIcon(template.destination_service, 'music_note')" />
               <span class="text-xs text-ink-2 ml-1 truncate">{{ template.description || 'Migration preset' }}</span>
             </div>
 
@@ -1150,9 +1142,9 @@
     >
       <template #icon>
         <span class="flex shrink-0 items-center gap-1 text-accent" aria-hidden="true">
-          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.source" size="lg" :fallback-icon="getServiceIcon(selectedMigration.source)" />
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.source" size="lg" :fallback-icon="getServiceMaterialIcon(selectedMigration.source, 'music_note')" />
           <AppIcon :name="ICONS.nav.next" size="sm" class="text-ink-3" />
-          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.dest" size="lg" :fallback-icon="getServiceIcon(selectedMigration.dest)" />
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.dest" size="lg" :fallback-icon="getServiceMaterialIcon(selectedMigration.dest, 'music_note')" />
         </span>
       </template>
       <div>
@@ -1209,7 +1201,7 @@
 
         <!-- Skipped Tracks (real items of the job) -->
         <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracksCount > 0">
-          <button @click="toggleSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
+          <button @click="toggleSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line-control bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
             <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracksCount }})</span>
             <span :class="['material-symbols-outlined text-ink-3 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
@@ -1492,11 +1484,16 @@
 
 <script setup lang="ts">
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
-import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
+import {
+  getServiceBgClass,
+  getServiceMaterialIcon,
+  getServiceMetadata,
+} from '@/utils/serviceMetadata'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -1761,6 +1758,15 @@ const historyPageSize = 10
 const visibleHistoryCount = ref(historyPageSize)
 const visibleHistory = computed(() => combinedHistory.value.slice(0, visibleHistoryCount.value))
 
+const historyColumns: DataTableColumn<(typeof visibleHistory.value)[number]>[] = [
+  { key: 'date', label: 'Date', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink-2' },
+  { key: 'migration', label: 'Migration', align: 'left', cellClass: 'px-4 py-3' },
+  { key: 'content', label: 'Content', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink-2' },
+  { key: 'status', label: 'Status', align: 'left', cellClass: 'px-4 py-3' },
+  { key: 'successRate', label: 'Success Rate', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink-2' },
+  { key: 'actions', label: 'Actions', align: 'right', cellClass: 'px-4 py-3' },
+]
+
 // Recent migrations dropdown: real, most recent history entries
 const showRecentDropdown = ref(false)
 const recentMigrations = computed(() => backendHistory.value.slice(0, 5))
@@ -1772,11 +1778,6 @@ async function loadOlderMigrations(): Promise<void> {
 
 // Computed: Templates from backend (no mock fallback)
 const backendTemplates = computed(() => migration.templates.value)
-
-// Helper: Get service icon by name
-function getServiceIcon(serviceName: string): string {
-  return SERVICE_ICON_SYMBOLS[serviceName.toLowerCase()] || 'music_note'
-}
 
 // Handler: Open migration details modal (loads the real items of the job)
 interface MigrationDetailsCard {
@@ -2257,18 +2258,9 @@ const progressWidth = computed(() => {
   return `${(activeStepIndex.value / (activeSteps.value.length - 1)) * 100}%`
 })
 
-// Services: presentation metadata keyed by id; the grids themselves are
-// data-driven (sources come from the backend's service statuses, destinations
-// from the engine's supported-destination list intersected with connectivity).
-const SERVICE_META: Record<string, { name: string; icon: string; bgClass: string }> = {
-  spotify: { name: 'Spotify', icon: SERVICE_ICON_SYMBOLS.spotify, bgClass: 'bg-provider-spotify/10 text-provider-spotify' },
-  qobuz: { name: 'Qobuz', icon: SERVICE_ICON_SYMBOLS.qobuz, bgClass: 'bg-provider-qobuz/10 text-provider-qobuz' },
-  tidal: { name: 'Tidal', icon: SERVICE_ICON_SYMBOLS.tidal, bgClass: 'bg-provider-tidal/10 text-provider-tidal' },
-  deezer: { name: 'Deezer', icon: SERVICE_ICON_SYMBOLS.deezer, bgClass: 'bg-provider-deezer/10 text-provider-deezer' },
-  soundcloud: { name: 'SoundCloud', icon: SERVICE_ICON_SYMBOLS.soundcloud, bgClass: 'bg-provider-soundcloud/10 text-provider-soundcloud' },
-  apple_music: { name: 'Apple Music', icon: SERVICE_ICON_SYMBOLS.apple_music, bgClass: 'bg-provider-apple/10 text-provider-apple' },
-}
-
+// Services: presentation metadata comes from serviceMetadata.ts; the grids
+// themselves are data-driven (sources come from the backend's service statuses,
+// destinations from the engine's supported-destination list intersected with connectivity).
 interface ServiceCard {
   id: string
   name: string
@@ -2277,8 +2269,13 @@ interface ServiceCard {
 }
 
 function serviceCardMeta(serviceId: string): ServiceCard {
-  const meta = SERVICE_META[serviceId.toLowerCase()]
-  return meta ? { id: serviceId, ...meta } : { id: serviceId, name: serviceId, icon: 'music_note', bgClass: 'bg-elevated text-ink-2' }
+  const meta = getServiceMetadata(serviceId)
+  return {
+    id: serviceId,
+    name: meta ? meta.displayName : serviceId,
+    icon: getServiceMaterialIcon(serviceId, 'music_note'),
+    bgClass: getServiceBgClass(serviceId),
+  }
 }
 
 function getServiceName(serviceId: string): string {

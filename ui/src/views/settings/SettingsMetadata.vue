@@ -26,6 +26,132 @@
       />
     </section>
 
+    <!-- Offline MusicBrainz Catalog -->
+    <section class="space-y-4" data-testid="offline-mb-catalog">
+      <div class="flex items-center justify-between pb-2 border-b border-line">
+        <h3 class="text-lg font-semibold text-ink">
+          Offline MusicBrainz Catalog
+        </h3>
+        <span class="text-xs text-ink-2">Local archive</span>
+      </div>
+
+      <div class="p-4 bg-surface border border-line rounded-xl space-y-4">
+        <p class="text-xs text-ink-2">
+          Import a local MusicBrainz catalog archive (.tar, .tar.bz2, or .tar.xz) to speed up offline metadata enrichment without waiting on public API rate limits.
+        </p>
+
+        <div class="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            @click="chooseMbDumpArchive"
+            :disabled="mbDumpImporting || mbDumpBrowsing"
+            data-testid="mb-catalog-choose-archive"
+            class="min-h-8 px-4 py-2 bg-elevated border border-line-control hover:bg-shell text-ink rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0 cursor-pointer"
+          >
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">folder_open</span>
+            <span>{{ mbDumpBrowsing ? 'Selecting…' : 'Choose archive…' }}</span>
+          </button>
+
+          <span
+            v-if="mbDumpPath"
+            data-testid="mb-catalog-selected-file"
+            :title="mbDumpPath"
+            class="text-xs text-ink font-mono truncate max-w-md"
+          >
+            {{ mbDumpFileName }}
+          </span>
+          <span v-else class="text-xs text-ink-2">
+            No archive selected
+          </span>
+
+          <button
+            type="button"
+            @click="startMbDumpImport"
+            :disabled="mbDumpImporting || !mbDumpPath"
+            data-testid="mb-catalog-import"
+            class="btn btn--compact btn--primary ml-auto"
+          >
+            <span :class="['material-symbols-outlined text-[16px]', mbDumpImporting && 'animate-spin']" aria-hidden="true">
+              {{ mbDumpImporting ? 'progress_activity' : 'upload_file' }}
+            </span>
+            <span>{{ mbDumpImporting ? 'Importing…' : 'Import catalog' }}</span>
+          </button>
+        </div>
+
+        <!-- Live import progress -->
+        <div
+          v-if="mbDumpImporting || mbDumpProgress"
+          role="status"
+          aria-live="polite"
+          data-testid="mb-catalog-progress"
+          class="p-3 bg-shell border border-line rounded-lg space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2 text-xs text-ink">
+            <span class="font-medium">{{ mbDumpProgressSummary }}</span>
+            <span v-if="mbDumpProgressPercent !== null" class="text-accent-ink font-semibold tabular-nums">
+              {{ mbDumpProgressPercent }}%
+            </span>
+          </div>
+          <ProgressBar
+            v-if="mbDumpProgressPercent !== null"
+            :value="mbDumpProgressPercent"
+            label="Offline MusicBrainz catalog import progress"
+          />
+        </div>
+
+        <!-- Completion message -->
+        <div
+          v-if="mbDumpSuccessMessage"
+          role="status"
+          aria-live="polite"
+          data-testid="mb-catalog-success"
+          class="p-3 bg-ok/10 border border-ok/30 rounded-lg text-xs text-ink flex items-center gap-2"
+        >
+          <span class="material-symbols-outlined text-[18px] text-ok shrink-0" aria-hidden="true">check_circle</span>
+          <span>{{ mbDumpSuccessMessage }}</span>
+        </div>
+
+        <!-- Error message -->
+        <div
+          v-if="mbDumpErrorMessage"
+          role="alert"
+          data-testid="mb-catalog-error"
+          class="p-3 bg-error/10 border border-error/30 rounded-lg text-xs text-ink flex items-center gap-2"
+        >
+          <span class="material-symbols-outlined text-[18px] text-error shrink-0" aria-hidden="true">error</span>
+          <span class="break-words select-text">{{ mbDumpErrorMessage }}</span>
+        </div>
+
+        <!-- Plain-language summary of last import -->
+        <div
+          v-if="mbDumpState"
+          data-testid="mb-catalog-summary"
+          class="p-3 bg-shell border border-line rounded-lg space-y-2 text-xs"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-medium text-ink">
+              Catalog status:
+              <strong
+                data-testid="mb-catalog-status"
+                :class="mbDumpState.status === 'completed' ? 'text-ok' : mbDumpState.status === 'failed' ? 'text-error' : 'text-accent-ink'"
+              >
+                {{ mbDumpStatusLabel }}
+              </strong>
+            </span>
+            <span v-if="mbDumpLastImportTime" data-testid="mb-catalog-last-import" class="text-ink-2">
+              Last imported {{ mbDumpLastImportTime }}
+            </span>
+          </div>
+          <p data-testid="mb-catalog-counts" class="text-ink-2 tabular-nums">
+            {{ mbDumpState.recording_rows.toLocaleString() }} recordings · {{ mbDumpState.artist_credit_name_rows.toLocaleString() }} artist credits · {{ mbDumpState.isrc_rows.toLocaleString() }} ISRCs
+          </p>
+          <p v-if="mbDumpState.error" class="text-error break-words select-text">
+            {{ mbDumpState.error }}
+          </p>
+        </div>
+      </div>
+    </section>
+
     <!-- Cat B: Tagging Behavior -->
     <section class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Tagging Behavior</h3>
@@ -76,7 +202,7 @@
           aria-describedby="multi-value-separator-tip"
           v-model="metadataSettings.settings.multi_value_separator"
           @change="metadataSettings.saveSettings()"
-          class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none"
+          class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent"
         >
           <option value=";">Semicolon (;)</option>
           <option value="/">Forward slash (/)</option>
@@ -205,6 +331,7 @@
           label="Album Weight"
           v-model="metadataSettings.settings.weight_album"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for album presence"
           tooltip="Weight of the Album field. Higher weight penalizes songs with no album assigned."
         />
@@ -212,6 +339,7 @@
           label="ISRC Weight"
           v-model="metadataSettings.settings.weight_isrc"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for ISRC identifier code"
           tooltip="Weight of the international ISRC code. Essential for unambiguous canonical identification."
         />
@@ -219,6 +347,7 @@
           label="MusicBrainz ID Weight"
           v-model="metadataSettings.settings.weight_mb_id"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for MusicBrainz recording ID"
           tooltip="Weight of the MusicBrainz match. Key for audited, canonical metadata."
         />
@@ -226,6 +355,7 @@
           label="Cover Art Weight"
           v-model="metadataSettings.settings.weight_cover"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for cover art availability"
           tooltip="Weight of high-quality cover art availability."
         />
@@ -233,6 +363,7 @@
           label="Release Year Weight"
           v-model="metadataSettings.settings.weight_year"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for release year"
           tooltip="Weight of the original release year of the album or track."
         />
@@ -240,6 +371,7 @@
           label="Genre Weight"
           v-model="metadataSettings.settings.weight_genre"
           @update:modelValue="metadataSettings.saveDebounced()"
+          unit="of 10"
           subtitle="Weight for genre metadata"
           tooltip="Weight of the tagged music genre."
         />
@@ -422,25 +554,22 @@
           <div 
             v-for="item in enrichment.jobSummary.value.items.slice(0, 20)" 
             :key="item.trackId"
-            class="pt-2 flex items-center justify-between text-xs"
+            class="pt-2 flex items-center justify-between gap-2 text-xs"
+            data-testid="enrichment-item"
           >
-            <div class="flex items-center gap-2 truncate max-w-[280px]">
-              <span 
-                :class="[
-                  'w-2 h-2 rounded-full shrink-0',
-                  item.status === 'persisted' || item.status === 'partial' ? 'bg-ok' :
-                  item.status === 'skipped_complete' ? 'bg-info' :
-                  item.status === 'skipped_precedence' ? 'bg-warn' : 'bg-error'
-                ]"
+            <div class="flex items-center gap-2 min-w-0 flex-1">
+              <StatusIndicator
+                :tone="enrichmentStatusTone(item.status)"
+                :label="enrichmentStatusLabel(item.status)"
+                size="xs"
+                class="shrink-0"
+                data-testid="enrichment-item-status"
               />
               <span class="truncate text-ink">{{ item.artistName }} - {{ item.trackTitle }}</span>
             </div>
-            <div class="flex items-center gap-2 text-[11px]">
-              <span v-if="item.modifiedFields.length > 0" class="px-2 py-0.5 bg-ok/10 text-ok rounded text-[10px]">
+            <div v-if="item.modifiedFields.length > 0" class="flex items-center gap-2 text-[11px] shrink-0">
+              <span class="px-2 py-0.5 bg-ok/10 text-ok rounded text-[10px]">
                 +{{ item.modifiedFields.join(', ') }}
-              </span>
-              <span v-else class="text-ink-2 text-[10px]">
-                {{ item.status.replace(/_/g, ' ') }}
               </span>
             </div>
           </div>
@@ -484,6 +613,7 @@
           v-model="tempo.confidenceThreshold.value" 
           :min="10"
           :max="90"
+          unit="%"
           subtitle="Reject ambiguous rhythm or noise below this confidence (recommended: 40%)" 
         />
 
@@ -544,11 +674,22 @@
 
 <script setup lang="ts">
 import ProgressBar from '@/components/ui/ProgressBar.vue'
-import { computed, onMounted } from 'vue'
+import StatusIndicator, { type StatusTone } from '@/components/ui/StatusIndicator.vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { open } from '@tauri-apps/plugin-dialog'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { TauriEvents } from '@/api/tauri'
+import {
+  importMbDump,
+  getMbDumpImportState,
+  type MbDumpImportState,
+  type MbDumpProgress,
+} from '@/api/library'
+import { formatActionError } from '@/composables/useActionError'
 import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useIncrementalEnrichment } from '@/composables/useIncrementalEnrichment'
 import { useTempoAnalysis } from '@/composables/useTempoAnalysis'
-import type { EnrichmentMode } from '@/api/types'
+import type { EnrichmentMode, TrackEnrichmentStatus } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import AnalyzeBpmOnDownloadToggle from '@/components/settings/AnalyzeBpmOnDownloadToggle.vue'
 import SliderInput from './SliderInput.vue'
@@ -559,6 +700,186 @@ const separatorSelectId = nextFormId('settings-metadata-separator')
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()
 const tempo = useTempoAnalysis()
+
+function enrichmentStatusTone(status: TrackEnrichmentStatus): StatusTone {
+  if (status === 'persisted' || status === 'partial') return 'ok'
+  if (status === 'skipped_complete') return 'info'
+  if (status === 'skipped_precedence') return 'warn'
+  if (status === 'cancelled') return 'neutral'
+  if (status === 'queued' || status === 'resolving' || status === 'enriching') return 'info'
+  return 'error'
+}
+
+function enrichmentStatusLabel(status: TrackEnrichmentStatus): string {
+  switch (status) {
+    case 'persisted':
+      return 'Persisted'
+    case 'partial':
+      return 'Partial'
+    case 'skipped_complete':
+      return 'Skipped (complete)'
+    case 'skipped_precedence':
+      return 'Skipped (precedence)'
+    case 'failed':
+      return 'Failed'
+    case 'cancelled':
+      return 'Cancelled'
+    case 'queued':
+      return 'Queued'
+    case 'resolving':
+      return 'Resolving'
+    case 'enriching':
+      return 'Enriching'
+    default:
+      return String(status).replace(/_/g, ' ')
+  }
+}
+
+// Offline MusicBrainz Catalog (mbdump)
+const mbDumpPath = ref('')
+const mbDumpBrowsing = ref(false)
+const mbDumpImporting = ref(false)
+const mbDumpProgress = ref<MbDumpProgress | null>(null)
+const mbDumpSuccessMessage = ref('')
+const mbDumpErrorMessage = ref('')
+const mbDumpState = ref<MbDumpImportState | null>(null)
+
+let unlistenMbDumpProgress: UnlistenFn | null = null
+let unmounted = false
+
+const MB_TABLE_LABELS: Record<string, string> = {
+  recording: 'Recordings',
+  artist: 'Artists',
+  artist_credit_name: 'Artist credits',
+  isrc: 'ISRCs',
+}
+
+function isValidMbDumpState(value: unknown): value is MbDumpImportState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const candidate = value as Partial<MbDumpImportState>
+  return (
+    typeof candidate.status === 'string' &&
+    typeof candidate.recording_rows === 'number' &&
+    typeof candidate.artist_credit_name_rows === 'number' &&
+    typeof candidate.isrc_rows === 'number'
+  )
+}
+
+const mbDumpFileName = computed(() => {
+  if (!mbDumpPath.value) return ''
+  const parts = mbDumpPath.value.split(/[\\/]/)
+  return parts[parts.length - 1] || mbDumpPath.value
+})
+
+const mbDumpStatusLabel = computed(() => {
+  switch (mbDumpState.value?.status) {
+    case 'completed':
+      return 'Completed'
+    case 'importing':
+      return 'Importing'
+    case 'failed':
+      return 'Failed'
+    default:
+      return ''
+  }
+})
+
+const mbDumpLastImportTime = computed(() => {
+  const raw = mbDumpState.value?.imported_at || mbDumpState.value?.dump_timestamp
+  if (!raw) return ''
+  const parsed = new Date(raw)
+  return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString()
+})
+
+const mbDumpProgressSummary = computed(() => {
+  const p = mbDumpProgress.value
+  if (!p) return 'Preparing catalog import…'
+  const label = MB_TABLE_LABELS[p.table] ?? p.table.replace(/_/g, ' ')
+  if (p.expected > 0) {
+    return `Importing ${label}: ${p.rows.toLocaleString()} of ${p.expected.toLocaleString()} entries`
+  }
+  return `Importing ${label}: ${p.rows.toLocaleString()} entries`
+})
+
+const mbDumpProgressPercent = computed<number | null>(() => {
+  const p = mbDumpProgress.value
+  if (!p || p.expected <= 0) return null
+  return Math.min(100, Math.round((p.rows / p.expected) * 100))
+})
+
+async function refreshMbDumpState() {
+  try {
+    const state = await getMbDumpImportState()
+    mbDumpState.value = isValidMbDumpState(state) ? state : null
+  } catch {
+    mbDumpState.value = null
+  }
+}
+
+async function chooseMbDumpArchive() {
+  if (mbDumpBrowsing.value || mbDumpImporting.value) return
+  mbDumpBrowsing.value = true
+  try {
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      title: 'Select MusicBrainz catalog archive',
+      filters: [
+        { name: 'MusicBrainz Archive', extensions: ['tar', 'bz2', 'xz'] },
+      ],
+    })
+    if (typeof selected === 'string' && selected.trim()) {
+      mbDumpPath.value = selected.trim()
+      mbDumpErrorMessage.value = ''
+      mbDumpSuccessMessage.value = ''
+    }
+  } catch (err) {
+    mbDumpErrorMessage.value = `Could not open file picker: ${formatActionError(err)}`
+  } finally {
+    mbDumpBrowsing.value = false
+  }
+}
+
+async function startMbDumpImport() {
+  if (mbDumpImporting.value || !mbDumpPath.value.trim()) return
+  mbDumpImporting.value = true
+  mbDumpErrorMessage.value = ''
+  mbDumpSuccessMessage.value = ''
+  mbDumpProgress.value = null
+  try {
+    const counts = await importMbDump(mbDumpPath.value.trim())
+    mbDumpSuccessMessage.value = `Catalog imported: ${counts.recording.toLocaleString()} recordings, ${counts.artist_credit_name.toLocaleString()} artist credits, and ${counts.isrc.toLocaleString()} ISRCs.`
+  } catch (err) {
+    mbDumpErrorMessage.value = `Import failed: ${formatActionError(err)}`
+  } finally {
+    mbDumpImporting.value = false
+    mbDumpProgress.value = null
+    await refreshMbDumpState()
+  }
+}
+
+async function listenToMbDumpProgress() {
+  try {
+    const unlisten = await listen<MbDumpProgress>(
+      TauriEvents.MB_DUMP_PROGRESS,
+      (event) => {
+        if (event.payload) {
+          mbDumpProgress.value = event.payload
+        }
+      }
+    )
+    if (unmounted) unlisten()
+    else unlistenMbDumpProgress = unlisten
+  } catch {
+    // Non-blocking when Tauri event bridge is unavailable
+  }
+}
+
+onBeforeUnmount(() => {
+  unmounted = true
+  unlistenMbDumpProgress?.()
+  unlistenMbDumpProgress = null
+})
 
 // «Only missing» y «Force re-analyze» se contradicen: encender uno apaga el otro.
 function toggleTempoScope(toggled: { value: boolean }, other: { value: boolean }) {
@@ -584,6 +905,8 @@ async function changeEnrichmentMode(mode: EnrichmentMode) {
 }
 
 onMounted(async () => {
+  void listenToMbDumpProgress()
+  void refreshMbDumpState()
   try {
     await metadataSettings.loadSettings()
   } catch (err) {
