@@ -68,7 +68,7 @@ vi.mock('../../composables/useToast', () => ({
 import StatusBar from '../StatusBar.vue'
 import { useGlobalTasks, resetGlobalTasks } from '../../composables/useGlobalTasks'
 import { getServiceStatuses, syncService } from '../../api/accounts'
-import { emitMockEvent } from '../../__tests__/setup'
+import { emitMockEvent, mockInvoke } from '../../__tests__/setup'
 import { TauriEvents } from '../../api/tauri'
 
 const mockedGetServiceStatuses = vi.mocked(getServiceStatuses)
@@ -349,6 +349,126 @@ describe('StatusBar (Tinta frame footer)', () => {
     expect(results.violations).toEqual([])
     wrapper.unmount()
     drawer.remove()
+  })
+
+  it('hides the status bar FavoriteButton at lg and wider viewports to avoid duplicating the sidebar heart', async () => {
+    mockPlayerState.current.value = {
+      id: 42,
+      title: 'Midnight City',
+      artist: 'M83',
+      album: 'Hurry Up, We Are Dreaming',
+      durationSec: 243,
+    }
+    const wrapper = await mountStatusBar()
+    const favorite = wrapper.get('[data-testid="favorite-button"]')
+    expect(favorite.classes()).toContain('lg:hidden')
+  })
+
+  it('mounts AudioOutputDeviceSwitcher beside volume in StatusBar with upward statusbar popover, Escape focus return, and disconnected fallback', async () => {
+    const initialState = {
+      devices: [
+        { id: 'alsa:default', name: 'Built-in Speakers', is_default: true },
+        { id: 'alsa:usb-dac', name: 'Schiit Modi USB DAC', is_default: false },
+      ],
+      selected_device_id: null,
+      selected_device_name: null,
+      active_device_id: 'alsa:default',
+      active_device_name: 'Built-in Speakers',
+      using_default: true,
+      fallback_reason: null,
+    }
+    const switchedState = {
+      devices: initialState.devices,
+      selected_device_id: 'alsa:usb-dac',
+      selected_device_name: 'Schiit Modi USB DAC',
+      active_device_id: 'alsa:usb-dac',
+      active_device_name: 'Schiit Modi USB DAC',
+      using_default: false,
+      fallback_reason: null,
+    }
+    let listCalls = 0
+    const setCalls: Array<string | null> = []
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_favorite_ids') return []
+      if (cmd === 'player_list_output_devices') {
+        listCalls += 1
+        return initialState
+      }
+      if (cmd === 'player_set_output_device') {
+        setCalls.push((args as { deviceId: string | null }).deviceId)
+        return switchedState
+      }
+      return null
+    })
+
+    mockPlayerState.current.value = {
+      id: 7,
+      title: 'Midnight City',
+      artist: 'M83',
+      album: 'Hurry Up, We Are Dreaming',
+      durationSec: 243,
+    }
+    const wrapper = mount(StatusBar, { attachTo: document.body })
+    await flushPromises()
+
+    const trigger = wrapper.get('[data-testid="status-bar-output-device-trigger"]')
+    const volume = wrapper.get('[data-testid="status-bar-volume"]')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(trigger.classes()).toContain('target-min')
+    expect(trigger.element.compareDocumentPosition(volume.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    await trigger.trigger('click')
+    await flushPromises()
+
+    expect(listCalls).toBe(1)
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    const popover = wrapper.get('[data-testid="status-bar-output-device-popover"]')
+    expect(popover.attributes('role')).toBe('menu')
+    expect(popover.classes()).toContain('right-0')
+    expect(popover.get('[data-testid="output-option-alsa:usb-dac"]').text()).toContain('Schiit Modi USB DAC')
+
+    await popover.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="status-bar-output-device-popover"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(listCalls).toBe(2)
+
+    await wrapper.get('[data-testid="output-option-alsa:usb-dac"]').trigger('click')
+    await flushPromises()
+    expect(setCalls).toEqual(['alsa:usb-dac'])
+    expect(wrapper.find('[data-testid="status-bar-output-device-popover"]').exists()).toBe(false)
+    expect(trigger.attributes('aria-label')).toBe('Audio output: Schiit Modi USB DAC')
+
+    // Disconnected saved device renders friendly label + fallback banner without raw hardware ID
+    mockInvoke((cmd) => {
+      if (cmd === 'get_favorite_ids') return []
+      if (cmd === 'player_list_output_devices') {
+        return {
+          devices: [{ id: 'alsa:default', name: 'Built-in Speakers', is_default: true }],
+          selected_device_id: 'alsa:raw-hw-id-001',
+          selected_device_name: 'Schiit Modi USB DAC',
+          active_device_id: 'alsa:default',
+          active_device_name: 'Built-in Speakers',
+          using_default: true,
+          fallback_reason: 'Saved output device is unavailable; fell back to system default.',
+        }
+      }
+      return null
+    })
+    await trigger.trigger('click')
+    await flushPromises()
+
+    const disconnected = wrapper.get('[data-testid="output-option-disconnected"]')
+    expect(disconnected.text()).toContain('Schiit Modi USB DAC (disconnected)')
+    expect(disconnected.text()).not.toContain('alsa:raw-hw-id-001')
+    expect(wrapper.get('[data-testid="status-bar-output-device-fallback"]').text()).toBe(
+      'Saved output device is unavailable; fell back to system default.',
+    )
+
+    wrapper.unmount()
   })
 })
 
