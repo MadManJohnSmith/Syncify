@@ -618,122 +618,400 @@ pub async fn scan_local_library_with_progress(
     result
 }
 
-/// Batch enrich track metadata with progress
-#[tauri::command]
-pub async fn batch_enrich_metadata(
-    app_handle: tauri::AppHandle,
-    tracks: Vec<serde_json::Value>,
-) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    use tauri::Manager;
-    let state = app_handle.try_state::<crate::AppState>();
-    let batch_id = uuid::Uuid::new_v4().to_string();
-    let total = tracks.len() as u64;
+/// Maximum number of track IDs bound per SQLite `IN (...)` lookup chunk.
+/// Kept well below SQLite's bind-parameter limit so 10,000+ track batches work cleanly.
+const METADATA_BATCH_DB_CHUNK_SIZE: usize = 500;
 
-    emit_progress(&app_handle, ProgressEvent::new("enrich", &batch_id));
+/// Grace period to wait for the Python batch worker to exit after stdin EOF.
+const METADATA_BATCH_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-    let mut results = Vec::new();
-    let mut enriched = 0u64;
+#[derive(Debug, Clone)]
+struct ResolvedBatchTrack {
+    index: usize,
+    title: String,
+    artist: String,
+    isrc: Option<String>,
+    album: Option<String>,
+}
 
-    for (i, track) in tracks.iter().enumerate() {
-        let (title, artist, isrc): (String, String, Option<String>) = if let Some(id) =
-            track.as_i64().or_else(|| track.as_u64().map(|v| v as i64))
-        {
-            if let Some(ref state) = state {
-                match sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
-                        r#"SELECT t.title, t.isrc,
-                                  COALESCE((
-                                      SELECT a.name
-                                      FROM track_artists ta
-                                      JOIN artists a ON ta.artist_id = a.id
-                                      WHERE ta.track_id = t.id
-                                      ORDER BY CASE WHEN ta.role = 'primary' THEN 0 ELSE 1 END, ta.artist_id
-                                      LIMIT 1
-                                  ), '') as artist_name
-                           FROM tracks t
-                           WHERE t.id = $1"#,
-                    )
-                    .bind(id)
-                    .fetch_optional(&state.db)
-                    .await
-                    {
-                        Ok(Some((t, i, a))) => (t.unwrap_or_default(), a.unwrap_or_default(), i),
-                        Ok(None) => (String::new(), String::new(), None),
-                        Err(e) => {
-                            tracing::error!("Failed to fetch track {} for metadata enrichment: {}", id, e);
-                            (String::new(), String::new(), None)
-                        }
-                    }
-            } else {
-                (String::new(), String::new(), None)
-            }
-        } else {
-            let title = track
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let artist = track
-                .get("artist")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let isrc = track
-                .get("isrc")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            (title, artist, isrc)
-        };
+impl ResolvedBatchTrack {
+    fn is_blank(&self) -> bool {
+        self.title.trim().is_empty() && self.artist.trim().is_empty()
+    }
+}
 
-        if title.trim().is_empty() && artist.trim().is_empty() {
-            results.push(serde_json::json!({
-                "title": title,
-                "artist": artist,
-                "enriched": false
-            }));
-            continue;
-        }
+#[derive(Debug, Deserialize)]
+struct BatchEnrichWorkerResponse {
+    index: Option<usize>,
+    success: bool,
+    #[serde(default)]
+    data: Option<serde_json::Value>,
+    #[serde(default)]
+    error: Option<String>,
+}
 
-        emit_progress(
-            &app_handle,
-            ProgressEvent::new("enrich", &batch_id).progress(
-                i as u64,
-                total,
-                &format!("Enriching: {} - {}", artist, title),
-            ),
+/// Fetch `(title, primary_artist, isrc)` for `ids` in chunked `IN (...)` queries,
+/// preserving the primary-artist ordering predicate (`role = 'primary'` first, then `artist_id`).
+async fn fetch_tracks_for_batch_enrichment(
+    db: &DbPool,
+    ids: &[i64],
+) -> std::collections::HashMap<i64, (String, String, Option<String>)> {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    let unique_ids: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+
+    let mut resolved = std::collections::HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(METADATA_BATCH_DB_CHUNK_SIZE) {
+        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r#"SELECT t.id, t.title, t.isrc,
+                      COALESCE((
+                          SELECT a.name
+                          FROM track_artists ta
+                          JOIN artists a ON ta.artist_id = a.id
+                          WHERE ta.track_id = t.id
+                          ORDER BY CASE WHEN ta.role = 'primary' THEN 0 ELSE 1 END, ta.artist_id
+                          LIMIT 1
+                      ), '') as artist_name
+               FROM tracks t
+               WHERE t.id IN ("#,
         );
-
-        let mut args: Vec<&str> = vec!["enrich", &title, &artist];
-        if let Some(ref i) = isrc {
-            if !i.trim().is_empty() {
-                args.push("--isrc");
-                args.push(i.as_str());
+        {
+            let mut separated = qb.separated(", ");
+            for &id in chunk {
+                separated.push_bind(id);
             }
         }
+        qb.push(")");
 
-        let result = run_bridge::<serde_json::Value>("metadata_bridge.py", &args).await;
-
-        match result {
-            Ok(r) if r.success => {
-                enriched += 1;
-                results.push(serde_json::json!({
-                    "title": title,
-                    "artist": artist,
-                    "enriched": true,
-                    "data": r.data
-                }));
+        match qb
+            .build_query_as::<(i64, Option<String>, Option<String>, Option<String>)>()
+            .fetch_all(db)
+            .await
+        {
+            Ok(rows) => {
+                for (id, title, isrc, artist) in rows {
+                    resolved.insert(
+                        id,
+                        (title.unwrap_or_default(), artist.unwrap_or_default(), isrc),
+                    );
+                }
             }
-            _ => {
-                results.push(serde_json::json!({
-                    "title": title,
-                    "artist": artist,
-                    "enriched": false
-                }));
+            Err(e) => {
+                tracing::error!(
+                    "Failed to batch fetch {} tracks for metadata enrichment: {}",
+                    chunk.len(),
+                    e
+                );
             }
         }
     }
 
-    emit_progress(
-        &app_handle,
+    resolved
+}
+
+async fn resolve_batch_tracks(
+    db: Option<&DbPool>,
+    tracks: &[serde_json::Value],
+) -> Vec<ResolvedBatchTrack> {
+    let numeric_ids: Vec<i64> = tracks
+        .iter()
+        .filter_map(|track| track.as_i64().or_else(|| track.as_u64().map(|v| v as i64)))
+        .collect();
+
+    let db_lookup = match (db, numeric_ids.is_empty()) {
+        (Some(pool), false) => fetch_tracks_for_batch_enrichment(pool, &numeric_ids).await,
+        _ => std::collections::HashMap::new(),
+    };
+
+    tracks
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            if let Some(id) = track.as_i64().or_else(|| track.as_u64().map(|v| v as i64)) {
+                let (title, artist, isrc) = db_lookup
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| (String::new(), String::new(), None));
+                ResolvedBatchTrack {
+                    index,
+                    title,
+                    artist,
+                    isrc,
+                    album: None,
+                }
+            } else {
+                let title = track
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let artist = track
+                    .get("artist")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let isrc = track
+                    .get("isrc")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let album = track
+                    .get("album")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                ResolvedBatchTrack {
+                    index,
+                    title,
+                    artist,
+                    isrc,
+                    album,
+                }
+            }
+        })
+        .collect()
+}
+
+async fn batch_enrich_metadata_inner<F>(
+    db: Option<&DbPool>,
+    tracks: &[serde_json::Value],
+    python_cmd: &str,
+    scripts_dir: &std::path::Path,
+    project_root: &std::path::Path,
+    script_path: &std::path::Path,
+    per_track_timeout: std::time::Duration,
+    mut on_progress: F,
+) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String>
+where
+    F: FnMut(ProgressEvent),
+{
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let batch_id = uuid::Uuid::new_v4().to_string();
+    let total = tracks.len() as u64;
+
+    on_progress(ProgressEvent::new("enrich", &batch_id));
+
+    let resolved_tracks = resolve_batch_tracks(db, tracks).await;
+    let mut results: Vec<serde_json::Value> = resolved_tracks
+        .iter()
+        .map(|track| {
+            serde_json::json!({
+                "title": track.title,
+                "artist": track.artist,
+                "enriched": false
+            })
+        })
+        .collect();
+
+    let non_blank_tracks: Vec<&ResolvedBatchTrack> = resolved_tracks
+        .iter()
+        .filter(|track| !track.is_blank())
+        .collect();
+
+    let mut enriched = 0u64;
+
+    if !non_blank_tracks.is_empty() {
+        let mut cmd = crate::cmd_utils::create_python_tokio_command(python_cmd, Some(scripts_dir));
+        cmd.arg(script_path);
+        cmd.arg("enrich-batch");
+        cmd.current_dir(project_root);
+        cmd.kill_on_drop(true);
+        cmd.stdin(Stdio::piped());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let mut child_stdin = child.stdin.take();
+                let child_stdout = child.stdout.take();
+                let child_stderr = child.stderr.take();
+
+                let stderr_task = child_stderr.map(|mut stderr| {
+                    tokio::spawn(async move {
+                        let mut buf = String::new();
+                        let _ = stderr.read_to_string(&mut buf).await;
+                        buf
+                    })
+                });
+
+                if let (Some(mut stdin), Some(stdout)) = (child_stdin.take(), child_stdout) {
+                    let mut stdout_lines = BufReader::new(stdout).lines();
+                    let mut worker_aborted = false;
+
+                    for track in non_blank_tracks {
+                        let payload = serde_json::json!({
+                            "index": track.index,
+                            "title": track.title,
+                            "artist": track.artist,
+                            "isrc": track.isrc.as_deref().filter(|s| !s.trim().is_empty()),
+                            "album": track.album.as_deref().filter(|s| !s.trim().is_empty()),
+                        });
+                        let mut line = match serde_json::to_string(&payload) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Failed to serialize batch enrichment payload for index {}: {}",
+                                    track.index,
+                                    e
+                                );
+                                continue;
+                            }
+                        };
+                        line.push('\n');
+
+                        let write_res = tokio::time::timeout(
+                            crate::bridges::client::STDIN_WRITE_TIMEOUT,
+                            async {
+                                stdin.write_all(line.as_bytes()).await?;
+                                stdin.flush().await
+                            },
+                        )
+                        .await;
+
+                        match write_res {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                tracing::warn!(
+                                    "metadata_bridge enrich-batch stdin write failed at index {}: {}",
+                                    track.index,
+                                    e
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                            Err(_) => {
+                                tracing::warn!(
+                                    "metadata_bridge enrich-batch stdin write timed out at index {}",
+                                    track.index
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                        }
+
+                        match tokio::time::timeout(per_track_timeout, stdout_lines.next_line())
+                            .await
+                        {
+                            Ok(Ok(Some(response_line))) => {
+                                match serde_json::from_str::<BatchEnrichWorkerResponse>(
+                                    response_line.trim(),
+                                ) {
+                                    Ok(resp) => {
+                                        if let Some(resp_idx) = resp.index {
+                                            if resp_idx != track.index {
+                                                tracing::warn!(
+                                                    "metadata_bridge enrich-batch index mismatch: expected {}, got {}",
+                                                    track.index,
+                                                    resp_idx
+                                                );
+                                            }
+                                        }
+                                        if resp.success {
+                                            enriched += 1;
+                                            results[track.index] = serde_json::json!({
+                                                "title": track.title,
+                                                "artist": track.artist,
+                                                "enriched": true,
+                                                "data": resp.data
+                                            });
+                                        } else if let Some(err_msg) = resp.error {
+                                            tracing::debug!(
+                                                "metadata_bridge enrich-batch failed for track {}: {}",
+                                                track.index,
+                                                err_msg
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "Failed to parse metadata_bridge enrich-batch response at index {}: {}",
+                                            track.index,
+                                            e
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(Ok(None)) => {
+                                tracing::warn!(
+                                    "metadata_bridge enrich-batch exited unexpectedly before track {}",
+                                    track.index
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                            Ok(Err(e)) => {
+                                tracing::warn!(
+                                    "metadata_bridge enrich-batch stdout read error at track {}: {}",
+                                    track.index,
+                                    e
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                            Err(_) => {
+                                tracing::warn!(
+                                    "metadata_bridge enrich-batch timed out after {:?} on track {}",
+                                    per_track_timeout,
+                                    track.index
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                        }
+
+                        on_progress(ProgressEvent::new("enrich", &batch_id).progress(
+                            track.index as u64,
+                            total,
+                            &format!("Enriching: {} - {}", track.artist, track.title),
+                        ));
+                    }
+
+                    drop(stdin);
+
+                    if worker_aborted {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    } else if tokio::time::timeout(METADATA_BATCH_SHUTDOWN_TIMEOUT, child.wait())
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            "metadata_bridge enrich-batch did not exit cleanly after EOF; terminating"
+                        );
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    }
+                } else {
+                    tracing::error!(
+                        "metadata_bridge enrich-batch missing piped stdin/stdout handles"
+                    );
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+
+                if let Some(task) = stderr_task {
+                    if let Ok(Ok(stderr_output)) =
+                        tokio::time::timeout(METADATA_BATCH_SHUTDOWN_TIMEOUT, task).await
+                    {
+                        let trimmed = stderr_output.trim();
+                        if !trimmed.is_empty() {
+                            tracing::warn!(
+                                "Bridge metadata_bridge.py enrich-batch stderr: {}",
+                                trimmed
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    "Failed to spawn metadata_bridge.py enrich-batch worker: {}",
+                    e
+                );
+            }
+        }
+    }
+
+    on_progress(
         ProgressEvent::new("enrich", &batch_id)
             .completed(&format!("Enriched {} of {} tracks", enriched, total)),
     );
@@ -752,6 +1030,32 @@ pub async fn batch_enrich_metadata(
         })),
         error: None,
     })
+}
+
+/// Batch enrich track metadata with progress
+#[tauri::command]
+pub async fn batch_enrich_metadata(
+    app_handle: tauri::AppHandle,
+    tracks: Vec<serde_json::Value>,
+) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
+    use tauri::Manager;
+    let state = app_handle.try_state::<crate::AppState>();
+    let project_root = crate::commands::get_project_root();
+    let python_cmd = crate::commands::get_python_executable();
+    let scripts_dir = crate::cmd_utils::find_scripts_dir(&project_root);
+    let script_path = scripts_dir.join("metadata_bridge.py");
+
+    batch_enrich_metadata_inner(
+        state.as_ref().map(|s| &s.db),
+        &tracks,
+        &python_cmd,
+        &scripts_dir,
+        &project_root,
+        &script_path,
+        crate::cmd_utils::DEFAULT_BRIDGE_TIMEOUT,
+        |event| emit_progress(&app_handle, event),
+    )
+    .await
 }
 
 // ==============================================
@@ -1770,5 +2074,312 @@ mod playlist_read_path_tests {
         );
 
         std::fs::remove_dir_all(&allowed).unwrap();
+    }
+
+    async fn setup_batch_enrich_test_db() -> DbPool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        sqlx::query(
+            r#"
+            CREATE TABLE tracks (
+                id INTEGER PRIMARY KEY,
+                title TEXT,
+                isrc TEXT
+            );
+            CREATE TABLE artists (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE track_artists (
+                track_id INTEGER NOT NULL,
+                artist_id INTEGER NOT NULL,
+                role TEXT NOT NULL
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        pool
+    }
+
+    #[tokio::test]
+    async fn batch_enrich_metadata_resolves_chunked_ids_blanks_and_order() {
+        let pool = setup_batch_enrich_test_db().await;
+
+        // Insert > METADATA_BATCH_DB_CHUNK_SIZE (500) tracks to exercise multi-chunk IN queries.
+        // Track 1 has a featured artist with lower artist_id and a primary artist with higher artist_id
+        // to verify the primary-artist ordering predicate is preserved.
+        sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Featured Guest'), (2, 'Primary Star'), (3, 'Chunk Two Artist')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let total_db_tracks: i64 = (METADATA_BATCH_DB_CHUNK_SIZE as i64) + 5;
+        let mut tx = pool.begin().await.unwrap();
+        for id in 1..=total_db_tracks {
+            sqlx::query("INSERT INTO tracks (id, title, isrc) VALUES (?, ?, ?)")
+                .bind(id)
+                .bind(format!("Track {}", id))
+                .bind(format!("USRC{:08}", id))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (1, 1, 'featured'), (1, 2, 'primary'), (?, 3, 'primary')",
+        )
+        .bind(total_db_tracks)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let all_ids: Vec<i64> = (1..=total_db_tracks).collect();
+        let map = fetch_tracks_for_batch_enrichment(&pool, &all_ids).await;
+        assert_eq!(map.len(), total_db_tracks as usize);
+        assert_eq!(
+            map.get(&1),
+            Some(&(
+                "Track 1".to_string(),
+                "Primary Star".to_string(),
+                Some("USRC00000001".to_string())
+            ))
+        );
+        assert_eq!(
+            map.get(&total_db_tracks),
+            Some(&(
+                format!("Track {}", total_db_tracks),
+                "Chunk Two Artist".to_string(),
+                Some(format!("USRC{:08}", total_db_tracks))
+            ))
+        );
+
+        // Now exercise full batch_enrich_metadata_inner with a lightweight mock Python worker.
+        let test_dir = unique_test_dir("batch_enrich_worker");
+        let spawn_counter = test_dir.join("spawns.txt");
+        let mock_script = test_dir.join("mock_metadata_bridge.py");
+        std::fs::write(
+            &mock_script,
+            format!(
+                r#"import json, sys
+with open({counter:?}, "a", encoding="utf-8") as fh:
+    fh.write("spawn\n")
+assert sys.argv[1] == "enrich-batch"
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    item = json.loads(line)
+    if item["title"] == "FailMe":
+        out = {{"index": item["index"], "success": False, "error": "forced failure"}}
+    else:
+        out = {{
+            "index": item["index"],
+            "success": True,
+            "data": {{"country": "US", "echo_isrc": item.get("isrc")}}
+        }}
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+                counter = spawn_counter.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let input_tracks = vec![
+            serde_json::json!(total_db_tracks),
+            serde_json::json!({"title": "   ", "artist": ""}),
+            serde_json::json!(999_999), // Missing in DB -> blank
+            serde_json::json!({"title": "FailMe", "artist": "Some Artist"}),
+            serde_json::json!(1),
+        ];
+
+        let mut events = Vec::new();
+        let python_cmd = crate::commands::get_python_executable();
+        let envelope = batch_enrich_metadata_inner(
+            Some(&pool),
+            &input_tracks,
+            &python_cmd,
+            &test_dir,
+            &test_dir,
+            &mock_script,
+            std::time::Duration::from_secs(10),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert!(envelope.success);
+        let data = envelope.data.unwrap();
+        assert_eq!(data["total"], 5);
+        assert_eq!(data["enriched"], 2);
+        assert_eq!(data["failed"], 3);
+        assert_eq!(data["skipped"], 0);
+
+        let results = data["results"].as_array().unwrap();
+        assert_eq!(results.len(), 5);
+        // Index 0: track from second SQLite chunk
+        assert_eq!(results[0]["title"], format!("Track {}", total_db_tracks));
+        assert_eq!(results[0]["artist"], "Chunk Two Artist");
+        assert_eq!(results[0]["enriched"], true);
+        assert_eq!(results[0]["data"]["country"], "US");
+        // Index 1: blank object -> immediately enriched: false
+        assert_eq!(results[1]["enriched"], false);
+        // Index 2: missing ID -> blank -> enriched: false
+        assert_eq!(results[2]["enriched"], false);
+        // Index 3: worker-reported error -> enriched: false
+        assert_eq!(results[3]["title"], "FailMe");
+        assert_eq!(results[3]["enriched"], false);
+        // Index 4: track 1 with primary artist ordering preserved
+        assert_eq!(results[4]["title"], "Track 1");
+        assert_eq!(results[4]["artist"], "Primary Star");
+        assert_eq!(results[4]["enriched"], true);
+        assert_eq!(results[4]["data"]["echo_isrc"], "USRC00000001");
+
+        // Verify Python was spawned exactly once for the whole batch.
+        let spawns = std::fs::read_to_string(&spawn_counter).unwrap();
+        assert_eq!(spawns.lines().count(), 1);
+
+        // Started + 3 non-blank progress events + Completed
+        assert_eq!(events.first().unwrap().status, "started");
+        assert_eq!(events.last().unwrap().status, "completed");
+        assert_eq!(events.iter().filter(|e| e.status == "progress").count(), 3);
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_enrich_metadata_skips_spawn_for_empty_and_blank_batches() {
+        let test_dir = unique_test_dir("batch_enrich_no_spawn");
+        let marker = test_dir.join("should_not_exist.txt");
+        let mock_script = test_dir.join("fail_if_spawned.py");
+        std::fs::write(
+            &mock_script,
+            format!(
+                "open({marker:?}, 'w').write('spawned')\n",
+                marker = marker.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let python_cmd = crate::commands::get_python_executable();
+        for batch in [
+            vec![],
+            vec![serde_json::json!({"title": "", "artist": "  "})],
+        ] {
+            let env = batch_enrich_metadata_inner(
+                None,
+                &batch,
+                &python_cmd,
+                &test_dir,
+                &test_dir,
+                &mock_script,
+                std::time::Duration::from_secs(5),
+                |_| {},
+            )
+            .await
+            .unwrap();
+            let data = env.data.unwrap();
+            assert_eq!(data["total"], batch.len() as u64);
+            assert_eq!(data["enriched"], 0);
+            assert_eq!(data["failed"], batch.len() as u64);
+            assert!(
+                !marker.exists(),
+                "Python worker must not spawn for empty/blank batches"
+            );
+        }
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_enrich_metadata_handles_mid_batch_crash_and_timeout_cleanly() {
+        let test_dir = unique_test_dir("batch_enrich_crash_timeout");
+
+        // 1. Mid-batch crash after first track
+        let crash_script = test_dir.join("crash_worker.py");
+        std::fs::write(
+            &crash_script,
+            r#"import json, sys
+raw = sys.stdin.readline()
+item = json.loads(raw)
+sys.stdout.write(json.dumps({"index": item["index"], "success": True, "data": {"ok": True}}) + "\n")
+sys.stdout.flush()
+sys.exit(2)
+"#,
+        )
+        .unwrap();
+
+        let tracks = vec![
+            serde_json::json!({"title": "First", "artist": "A"}),
+            serde_json::json!({"title": "Second", "artist": "B"}),
+            serde_json::json!({"title": "Third", "artist": "C"}),
+        ];
+
+        let python_cmd = crate::commands::get_python_executable();
+        let crash_env = batch_enrich_metadata_inner(
+            None,
+            &tracks,
+            &python_cmd,
+            &test_dir,
+            &test_dir,
+            &crash_script,
+            std::time::Duration::from_secs(5),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        let crash_data = crash_env.data.unwrap();
+        assert_eq!(crash_data["enriched"], 1);
+        assert_eq!(crash_data["failed"], 2);
+        let crash_results = crash_data["results"].as_array().unwrap();
+        assert_eq!(crash_results[0]["enriched"], true);
+        assert_eq!(crash_results[1]["enriched"], false);
+        assert_eq!(crash_results[2]["enriched"], false);
+
+        // 2. Mid-batch timeout on second track
+        let hang_script = test_dir.join("hang_worker.py");
+        std::fs::write(
+            &hang_script,
+            r#"import json, sys, time
+for raw in sys.stdin:
+    item = json.loads(raw)
+    if item["index"] == 1:
+        time.sleep(30)
+    sys.stdout.write(json.dumps({"index": item["index"], "success": True, "data": {"ok": True}}) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+
+        let hang_env = batch_enrich_metadata_inner(
+            None,
+            &tracks,
+            &python_cmd,
+            &test_dir,
+            &test_dir,
+            &hang_script,
+            std::time::Duration::from_millis(300),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        let hang_data = hang_env.data.unwrap();
+        assert_eq!(hang_data["enriched"], 1);
+        assert_eq!(hang_data["failed"], 2);
+        let hang_results = hang_data["results"].as_array().unwrap();
+        assert_eq!(hang_results[0]["enriched"], true);
+        assert_eq!(hang_results[1]["enriched"], false);
+        assert_eq!(hang_results[2]["enriched"], false);
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
     }
 }

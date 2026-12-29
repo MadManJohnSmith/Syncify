@@ -80,7 +80,7 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::services::identity_duplicates::find_merge_groups;
+use crate::services::identity_duplicates::{find_merge_groups, IdentityDuplicatesCache};
 use crate::services::sync_quarantine::{self, QuarantineFilter};
 use crate::services::track_appearances;
 
@@ -283,10 +283,14 @@ pub enum DuplicatesFilter {
     Exclude,
 }
 
+fn default_include_duplicates() -> bool {
+    true
+}
+
 /// Consulta de biblioteca v2 (issue #98). AND entre dimensiones, OR dentro
 /// de cada lista. Cuenta y servicio se evalúan sobre la misma pertenencia
 /// cuando ambos vienen.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LibraryQuery {
     /// Texto libre (título, artista, álbum, género, ISRC). L02: FTS5 con
@@ -314,6 +318,11 @@ pub struct LibraryQuery {
     /// clave fuerte o tienen una fusión propuesta; `exclude` las quita. Misma
     /// definición que la vista.
     pub duplicates: Option<DuplicatesFilter>,
+    /// Cuando es `false` y `duplicates` es `None`, `build_counts` omite el
+    /// recuento de duplicados (y no ejecuta `find_merge_groups`), devolviendo
+    /// `duplicates: 0`. Por defecto `true` para mantener compatibilidad.
+    #[serde(default = "default_include_duplicates")]
+    pub include_duplicates: bool,
     /// Pistas con una fusión propuesta (#779). Las rellena el servidor
     /// ([`fill_identity_duplicates`]): SQL no puede evaluar la puerta.
     #[serde(skip)]
@@ -333,6 +342,32 @@ pub struct LibraryQuery {
     pub offset: i64,
     /// Por defecto 100, máximo 200.
     pub limit: Option<i64>,
+}
+
+impl Default for LibraryQuery {
+    fn default() -> Self {
+        Self {
+            text: None,
+            service_ids: Vec::new(),
+            account_ids: Vec::new(),
+            collections: Vec::new(),
+            favorites_only: false,
+            download_statuses: Vec::new(),
+            quality_buckets: Vec::new(),
+            in_playlists: None,
+            duplicates: None,
+            include_duplicates: true,
+            identity_duplicate_ids: Vec::new(),
+            quarantine: QuarantineMode::default(),
+            genre: Vec::new(),
+            metadata_issues: Vec::new(),
+            metadata_score_sql: None,
+            sort: LibrarySortKey::default(),
+            direction: SortDirection::default(),
+            offset: 0,
+            limit: None,
+        }
+    }
 }
 
 /// Contadores de cabecera (solo en la primera página: `offset == 0`).
@@ -963,8 +998,17 @@ pub(crate) async fn fill_identity_duplicates(
 
 async fn identity_duplicates_for(
     db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
     mut query: LibraryQuery,
 ) -> Result<LibraryQuery, String> {
+    if let Some(cache) = cache {
+        let ids = cache
+            .get_or_compute(db)
+            .await
+            .map_err(|e| format!("query_library: error buscando duplicados: {e}"))?;
+        query.identity_duplicate_ids = (*ids).clone();
+        return Ok(query);
+    }
     let mut conn = db
         .acquire()
         .await
@@ -1230,8 +1274,26 @@ pub async fn query_library(
     db: &SqlitePool,
     query: LibraryQuery,
 ) -> Result<LibraryQueryResult, String> {
+    query_library_inner(db, None, query).await
+}
+
+/// Variante con caché en memoria por epoch del catálogo, usada por el comando
+/// Tauri para evitar recomputar `find_merge_groups` entre lecturas consecutivas.
+pub async fn query_library_cached(
+    db: &SqlitePool,
+    cache: &IdentityDuplicatesCache,
+    query: LibraryQuery,
+) -> Result<LibraryQueryResult, String> {
+    query_library_inner(db, Some(cache), query).await
+}
+
+async fn query_library_inner(
+    db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
+    query: LibraryQuery,
+) -> Result<LibraryQueryResult, String> {
     let query = match query.duplicates {
-        Some(_) => identity_duplicates_for(db, query).await?,
+        Some(_) => identity_duplicates_for(db, cache, query).await?,
         None => query,
     };
     let offset = query.offset.max(0);
@@ -1344,15 +1406,33 @@ pub async fn query_library(
 /// contador y la cabecera no puedan divergir.
 pub async fn query_library_counts(
     db: &SqlitePool,
+    query: LibraryQuery,
+) -> Result<LibraryQueryCounts, String> {
+    query_library_counts_inner(db, None, query).await
+}
+
+/// Variante con caché en memoria por epoch del catálogo, usada por el comando
+/// Tauri para evitar recomputar `find_merge_groups` entre búsquedas y filtros.
+pub async fn query_library_counts_cached(
+    db: &SqlitePool,
+    cache: &IdentityDuplicatesCache,
+    query: LibraryQuery,
+) -> Result<LibraryQueryCounts, String> {
+    query_library_counts_inner(db, Some(cache), query).await
+}
+
+async fn query_library_counts_inner(
+    db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
     mut query: LibraryQuery,
 ) -> Result<LibraryQueryCounts, String> {
     if !query.metadata_issues.is_empty() {
         query.metadata_score_sql = Some(metadata_score_sql(db).await);
     }
     if query.duplicates.is_some() {
-        query = identity_duplicates_for(db, query).await?;
+        query = identity_duplicates_for(db, cache, query).await?;
     }
-    build_counts(db, &query).await
+    build_counts(db, cache, &query).await
 }
 
 /// Plan de la consulta de conteo (EXPLAIN QUERY PLAN) para la verificación
@@ -1522,7 +1602,11 @@ async fn count_by_account(
 
 /// Contadores de cabecera. Cada uno sobre el filtro SIN su propia dimensión,
 /// ejecutados en paralelo sobre el pool WAL.
-async fn build_counts(db: &SqlitePool, query: &LibraryQuery) -> Result<LibraryQueryCounts, String> {
+async fn build_counts(
+    db: &SqlitePool,
+    cache: Option<&IdentityDuplicatesCache>,
+    query: &LibraryQuery,
+) -> Result<LibraryQueryCounts, String> {
     let downloaded_condition = format!("{DOWNLOAD_STATUS_SQL} = 'downloaded'");
     let in_playlists_condition = live_playlist_sql("t");
 
@@ -1545,10 +1629,13 @@ async fn build_counts(db: &SqlitePool, query: &LibraryQuery) -> Result<LibraryQu
     let albums_fut = count_albums(db, query);
     let artists_fut = count_artists(db, query);
     let duplicates_fut = async {
+        if !query.include_duplicates && query.duplicates.is_none() {
+            return Ok(0);
+        }
         if query.duplicates.is_some() {
             count_matching(db, query, Dimension::Duplicates, &duplicate_sql(query)).await
         } else {
-            let dup_query = identity_duplicates_for(db, query.clone()).await?;
+            let dup_query = identity_duplicates_for(db, cache, query.clone()).await?;
             count_matching(
                 db,
                 &dup_query,

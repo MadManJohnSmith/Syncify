@@ -339,3 +339,190 @@ async fn test_saving_an_earlier_manual_text_again_makes_it_active() {
         .expect("historial");
     assert_eq!(versions.len(), 2, "no se duplica la observación");
 }
+
+#[tokio::test]
+async fn test_quality_report_scans_both_stores_beyond_5000_rows_and_checks_downloaded_not_embedded()
+{
+    use syncify_tauri_lib::services::lyrics_versions::compute_lyrics_quality_report;
+
+    let pool = setup_db().await;
+
+    // Seed 5,100 tracks in a single transaction so SQLite finishes in milliseconds:
+    // - Tracks 1..=2550: valid LRC in `lyrics_versions` (embedded_in_file = 1)
+    // - Tracks 2551..=5100: valid LRC in legacy `lyrics` (embedded_in_file = 1)
+    // Plus 6 issue tracks beyond row 5,000 across both tables.
+    let mut tx = pool.begin().await.expect("begin tx");
+
+    let valid_lrc = "[00:01.00]Line one\n[00:05.00]Line two";
+    for i in 1..=5100_i64 {
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (?, ?)")
+            .bind(i)
+            .bind(format!("Track {i}"))
+            .execute(&mut *tx)
+            .await
+            .expect("insert track");
+
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+            .bind(i)
+            .bind(format!("/music/track_{i}.flac"))
+            .execute(&mut *tx)
+            .await
+            .expect("insert download");
+
+        if i <= 2550 {
+            sqlx::query(
+                "INSERT INTO lyrics_versions \
+                 (track_id, provider_id, language, format, sync_level, content, content_hash, embedded_in_file) \
+                 VALUES (?, 'lrclib_synced', 'en', 'lrc', 'line', ?, ?, 1)",
+            )
+            .bind(i)
+            .bind(valid_lrc)
+            .bind(format!("{i:064x}"))
+            .execute(&mut *tx)
+            .await
+            .expect("insert lyrics_version");
+        } else {
+            sqlx::query(
+                "INSERT INTO lyrics \
+                 (track_id, format, sync_level, source, content, language, embedded_in_file) \
+                 VALUES (?, 'lrc', 'line', 'lrclib', ?, 'en', 1)",
+            )
+            .bind(i)
+            .bind(valid_lrc)
+            .execute(&mut *tx)
+            .await
+            .expect("insert legacy lyrics");
+        }
+    }
+
+    // Track 5101: invalid (backward) timestamp in lyrics_versions, downloaded & not embedded
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (5101, 'Invalid Version')")
+        .execute(&mut *tx)
+        .await
+        .expect("track 5101");
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (5101, '/music/5101.flac')")
+        .execute(&mut *tx)
+        .await
+        .expect("download 5101");
+    sqlx::query(
+        "INSERT INTO lyrics_versions \
+         (track_id, provider_id, language, format, sync_level, content, content_hash, embedded_in_file) \
+         VALUES (5101, 'lrclib_synced', 'en', 'lrc', 'line', '[00:10.00]A\n[00:05.00]B', '0000000000000000000000000000000000000000000000000000000000005101', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("version 5101");
+
+    // Track 5102: malformed bracket in legacy lyrics (also missing valid timestamps), NOT downloaded
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (5102, 'Malformed Legacy')")
+        .execute(&mut *tx)
+        .await
+        .expect("track 5102");
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (5102, 'LRC', 'line', 'lrclib', '[12:3]Broken only', 'en', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy 5102");
+
+    // Track 5103: plain text marked as lrc in lyrics_versions (missing timestamps), downloaded & not embedded
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (5103, 'Missing TS Version')")
+        .execute(&mut *tx)
+        .await
+        .expect("track 5103");
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (5103, '/music/5103.flac')")
+        .execute(&mut *tx)
+        .await
+        .expect("download 5103");
+    sqlx::query(
+        "INSERT INTO lyrics_versions \
+         (track_id, provider_id, language, format, sync_level, content, content_hash, embedded_in_file) \
+         VALUES (5103, 'lrclib_synced', 'en', 'lrc', 'line', 'No timestamps at all', '0000000000000000000000000000000000000000000000000000000000005103', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("version 5103");
+
+    // Track 5104: plain format (NOT lrc) in legacy lyrics, downloaded & not embedded -> only in not_embedded
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (5104, 'Plain Legacy')")
+        .execute(&mut *tx)
+        .await
+        .expect("track 5104");
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (5104, '/music/5104.flac')")
+        .execute(&mut *tx)
+        .await
+        .expect("download 5104");
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (5104, 'plain', 'none', 'genius', 'Just plain lyrics', 'en', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy 5104");
+
+    // Track 5105: valid LRC in legacy lyrics, downloaded & already embedded -> no issues
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (5105, 'Embedded Legacy')")
+        .execute(&mut *tx)
+        .await
+        .expect("track 5105");
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (5105, '/music/5105.flac')")
+        .execute(&mut *tx)
+        .await
+        .expect("download 5105");
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (5105, 'lrc', 'line', 'lrclib', '[00:01.00]Valid', 'en', 1)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy 5105");
+
+    // Track 5106: downloaded file marked missing on disk -> NOT counted as downloaded/not_embedded
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (5106, 'Missing File')")
+        .execute(&mut *tx)
+        .await
+        .expect("track 5106");
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, missing_since) \
+         VALUES (5106, '/music/5106.flac', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("download 5106");
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (5106, 'plain', 'none', 'genius', 'Missing file on disk', 'en', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy 5106");
+
+    // Legacy row with NULL track_id must be ignored without breaking LRC decoding.
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (NULL, 'lrc', 'line', 'lrclib', '[99:99.00]Orphan', 'en', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy null track_id");
+
+    // Track 5105 also has an unembedded duplicate legacy row; embedded_in_file=1 wins.
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (5105, 'plain', 'none', 'genius', 'Stale legacy duplicate', 'en', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy 5105 duplicate");
+
+    tx.commit().await.expect("commit tx");
+
+    let report = compute_lyrics_quality_report(&pool)
+        .await
+        .expect("quality report");
+
+    assert_eq!(report.invalid_timestamp_track_ids, vec![5101, 5102]);
+    assert_eq!(report.missing_timestamp_track_ids, vec![5102, 5103]);
+    assert_eq!(report.not_embedded_track_ids, vec![5101, 5103, 5104]);
+}

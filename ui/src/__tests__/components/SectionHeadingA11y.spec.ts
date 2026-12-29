@@ -335,31 +335,22 @@ describe('Remediated views and modals — axe-core heading-order & page-has-head
   it('FavoritesView renders monotonic headings across tracks/albums/artists and passes axe-core', async () => {
     mockInvoke((cmd) => {
       if (cmd === 'get_favorites_tracks') {
-        return {
-          items: [
-            {
-              id: 1,
-              title: 'Favorite Song',
-              artist: 'Artist',
-              album: 'Album',
-              duration_ms: 180000,
-              service: 'qobuz',
-            },
-          ],
-          total: 1,
-        }
+        return [
+          {
+            id: 1,
+            title: 'Favorite Song',
+            artist: 'Artist',
+            album: 'Album',
+            duration_ms: 180000,
+            service: 'qobuz',
+          },
+        ]
       }
       if (cmd === 'get_favorites_albums') {
-        return {
-          items: [{ id: 2, title: 'Favorite Album', artist: 'Artist', total_tracks: 10 }],
-          total: 1,
-        }
+        return [{ id: 2, title: 'Favorite Album', artist: 'Artist', total_tracks: 10 }]
       }
       if (cmd === 'get_favorites_artists') {
-        return {
-          items: [{ id: 3, name: 'Favorite Artist' }],
-          total: 1,
-        }
+        return [{ id: 3, name: 'Favorite Artist' }]
       }
       return []
     })
@@ -368,11 +359,17 @@ describe('Remediated views and modals — axe-core heading-order & page-has-head
     await flushPromises()
     await nextTick()
 
-    const levels = getHeadingLevels(wrapper.element)
-    expect(levels[0]).toBe(1)
-    expect(levels.every((l) => l === 1 || l === 2)).toBe(true)
-    expectMonotonicHeadings(levels)
-    await expectValidPageHeadings(wrapper.element)
+    for (const tabId of ['#favorites-tab-tracks', '#favorites-tab-albums', '#favorites-tab-artists']) {
+      await wrapper.find(tabId).trigger('click')
+      await flushPromises()
+      await nextTick()
+      const levels = getHeadingLevels(wrapper.element)
+      expect(levels[0]).toBe(1)
+      expect(levels).toContain(2)
+      expect(levels.every((l) => l === 1 || l === 2)).toBe(true)
+      expectMonotonicHeadings(levels)
+      await expectValidPageHeadings(wrapper.element)
+    }
     wrapper.unmount()
   })
 

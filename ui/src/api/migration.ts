@@ -6,6 +6,9 @@ import { asArray, asNumber, asRecord, asString, optionalNumber, optionalString }
 import type {
     MigrationJob,
     MigrationItem,
+    MigrationItemFilter,
+    MigrationItemsPage,
+    MigrationItemSummary,
     MigrationJournalEntry,
     MigrationUndoReport,
     MigrationTemplate,
@@ -47,10 +50,49 @@ export async function getMigrationDetails(jobId: string): Promise<MigrationJob> 
 
 export async function getMigrationItemsByStatus(
     jobId: string,
-    status?: string
+    status?: string,
+    limit?: number,
+    offset?: number
 ): Promise<MigrationItem[]> {
-    const raw = await invoke<unknown>('get_migration_items_by_status', { jobId, status });
+    const raw = await invoke<unknown>('get_migration_items_by_status', { jobId, status, limit, offset });
     return asArray<MigrationItem>(raw);
+}
+
+export async function getMigrationItemsPage(
+    jobId: string,
+    filter?: MigrationItemFilter,
+    limit?: number,
+    offset?: number
+): Promise<MigrationItemsPage> {
+    const raw = await invoke<unknown>('get_migration_items_page', { jobId, filter, limit, offset });
+    const rec = asRecord(raw);
+    return {
+        items: asArray<MigrationItem>(rec?.items),
+        total: asNumber(rec?.total),
+        has_more: rec?.has_more === true,
+    };
+}
+
+export async function getMigrationItemSummary(
+    jobId: string
+): Promise<MigrationItemSummary> {
+    const raw = await invoke<unknown>('get_migration_item_summary', { jobId });
+    const rec = asRecord(raw);
+    const kindRec = asRecord(rec?.transferred_by_kind);
+    const transferredByKind: Record<string, number> = {};
+    if (kindRec) {
+        for (const [kind, count] of Object.entries(kindRec)) {
+            transferredByKind[kind] = asNumber(count);
+        }
+    }
+    return {
+        total: asNumber(rec?.total),
+        matched: asNumber(rec?.matched),
+        failed: asNumber(rec?.failed),
+        skipped: asNumber(rec?.skipped),
+        manual_matched: asNumber(rec?.manual_matched),
+        transferred_by_kind: transferredByKind,
+    };
 }
 
 export interface MigrationUnmatchedExportResult {
@@ -654,6 +696,8 @@ export const migrationApi = {
     getMigrationHistory,
     getMigrationDetails,
     getMigrationItemsByStatus,
+    getMigrationItemsPage,
+    getMigrationItemSummary,
     exportMigrationUnmatchedCsv,
     deleteMigration,
     getMigrationDestinations,

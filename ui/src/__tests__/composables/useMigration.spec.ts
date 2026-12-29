@@ -200,4 +200,66 @@ describe('useMigration Composable (TASK-57)', () => {
         expect(report).toEqual(auditReport);
         expect(migration.migrationAudit.value).toEqual(auditReport);
     });
+
+    it('loadJobDetails fetches summary without unbounded item fetch and supports lazy section pagination', async () => {
+        const jobDetails = {
+            id: 'job-paginated',
+            source_service: 'spotify',
+            destination_service: 'qobuz',
+            source_account_id: 1,
+            destination_account_id: 2,
+            source_playlist_ids: null,
+            collections: null,
+            options: '{}',
+            status: 'completed',
+            total_items: 300,
+            completed_items: 195,
+            failed_items: 105,
+            skipped_items: 0,
+            started_at: null,
+            completed_at: null,
+            error_message: null,
+            created_at: '2026-01-01 00:00:00',
+        };
+        const getDetailsSpy = vi.spyOn(migrationApi, 'getMigrationDetails').mockResolvedValue(jobDetails);
+        const getSummarySpy = vi.spyOn(migrationApi, 'getMigrationItemSummary').mockResolvedValue({
+            total: 300,
+            matched: 195,
+            failed: 105,
+            skipped: 0,
+            manual_matched: 0,
+            transferred_by_kind: { track: 195 },
+        });
+        const getPageSpy = vi.spyOn(migrationApi, 'getMigrationItemsPage')
+            .mockResolvedValueOnce({
+                items: [{ id: 1, job_id: 'job-paginated', source_track_id: 's1', source_track_title: 'T1', source_track_artist: 'A1', source_track_album: null, source_playlist_id: null, source_playlist_name: null, kind: 'track', destination_track_id: null, match_confidence: null, match_method: null, status: 'failed', error_message: 'err', processed_at: null, created_at: '' }],
+                total: 105,
+                has_more: true,
+            })
+            .mockResolvedValueOnce({
+                items: [{ id: 2, job_id: 'job-paginated', source_track_id: 's2', source_track_title: 'T2', source_track_artist: 'A2', source_track_album: null, source_playlist_id: null, source_playlist_name: null, kind: 'track', destination_track_id: null, match_confidence: null, match_method: null, status: 'failed', error_message: 'err', processed_at: null, created_at: '' }],
+                total: 105,
+                has_more: false,
+            });
+        const legacySpy = vi.spyOn(migrationApi, 'getMigrationItemsByStatus');
+
+        const migration = useMigration();
+        await migration.loadJobDetails('job-paginated');
+
+        expect(getDetailsSpy).toHaveBeenCalledWith('job-paginated');
+        expect(getSummarySpy).toHaveBeenCalledWith('job-paginated');
+        expect(getPageSpy).not.toHaveBeenCalled();
+        expect(legacySpy).not.toHaveBeenCalled();
+        expect(migration.selectedJobSummary.value?.failed).toBe(105);
+        expect(migration.selectedJobFailedLoaded.value).toBe(false);
+
+        await migration.loadJobDetailsSection('job-paginated', 'failed', 100, 0, false);
+        expect(migration.selectedJobFailedItems.value).toHaveLength(1);
+        expect(migration.selectedJobFailedHasMore.value).toBe(true);
+        expect(migration.selectedJobFailedLoaded.value).toBe(true);
+
+        await migration.loadJobDetailsSection('job-paginated', 'failed', 100, 1, true);
+        expect(migration.selectedJobFailedItems.value).toHaveLength(2);
+        expect(migration.selectedJobFailedHasMore.value).toBe(false);
+    });
 });

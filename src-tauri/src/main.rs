@@ -460,6 +460,8 @@ fn main() {
                 worker_state,
                 enrichment_state,
                 concurrency_manager: concurrency_manager.clone(),
+                identity_duplicates_cache:
+                    services::identity_duplicates::IdentityDuplicatesCache::default(),
             });
             app.manage(import_lock);
             // Fase 1 del player: motor nativo (rodio + symphonia). El motor de
@@ -1263,6 +1265,8 @@ fn main() {
             // L08 (#105): pestaña de artistas y detalle paginado de pistas.
             commands::query_library_artists,
             commands::query_library_artist_tracks,
+            commands::get_artist_track_ids,
+            commands::get_artist_queue_tracks,
             // L05 (#102): vista previa y runner de acciones por lotes.
             commands::preview_library_action,
             commands::run_library_action,
@@ -1284,6 +1288,7 @@ fn main() {
             commands::delete_playlist,
             commands::remove_from_playlist,
             commands::reorder_playlist_tracks,
+            commands::move_playlist_track,
             commands::clone_playlist,
             commands::merge_playlists,
             commands::split_playlist,
@@ -1299,7 +1304,9 @@ fn main() {
             commands::toggle_favorite,
             commands::set_track_favorite,
             commands::get_favorite_tracks,
+            commands::get_favorite_track_ids,
             commands::get_favorites_tracks,
+            commands::get_favorite_queue_tracks,
             commands::get_favorites_albums,
             commands::get_favorites_artists,
             commands::sync_favorites,
@@ -1446,6 +1453,7 @@ fn main() {
             commands::pin_lyrics_version,
             commands::unpin_lyrics_version,
             commands::get_lyrics_stats,
+            commands::get_lyrics_quality_report,
             commands::save_lyrics,
             commands::import_lyrics_file,
             commands::probe_track_lyrics,
@@ -1468,6 +1476,7 @@ fn main() {
             commands::batch_fetch_lyrics_with_progress,
             commands::cancel_batch_fetch_lyrics,
             commands::fetch_missing_lyrics,
+            commands::get_missing_lyrics_track_ids,
             commands::embed_lyrics,
             commands::batch_embed_lyrics,
             // S202: karaoke refetch + animated covers
@@ -1548,6 +1557,8 @@ fn main() {
             commands::batch_enrich_metadata,
             // Playlist Commands
             commands::get_playlist_tracks,
+            commands::get_playlist_missing_download_track_ids,
+            commands::get_playlist_queue_tracks,
             commands::fetch_remote_playlist_tracks,
             commands::export_playlist,
             commands::match_playlist_to_service,
@@ -1714,6 +1725,8 @@ fn main() {
             commands::get_migration_history,
             commands::get_migration_details,
             commands::get_migration_items_by_status,
+            commands::get_migration_items_page,
+            commands::get_migration_item_summary,
             commands::export_migration_unmatched_csv,
             commands::preview_migration,
             commands::preflight_migration,

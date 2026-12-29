@@ -194,6 +194,14 @@ export async function fetchMissingLyrics(limit?: number): Promise<BatchLyricsRes
     return normalizeBatchResult(await invokeCommand<unknown>('fetch_missing_lyrics', { limit }));
 }
 
+/**
+ * Return all live track IDs missing active lyrics in a single query.
+ */
+export async function getMissingLyricsTrackIds(): Promise<number[]> {
+    const raw = await invokeCommand<unknown>('get_missing_lyrics_track_ids');
+    return asArray<number>(raw).filter((id): id is number => typeof id === 'number' && Number.isFinite(id));
+}
+
 // ==============================================
 // LYRICS MANAGEMENT
 // ==============================================
@@ -293,6 +301,31 @@ export async function getLyricsStats(): Promise<{
         syllable_tracks: asNumber(asRecord(raw)?.syllable_tracks),
         word_tracks: asNumber(asRecord(raw)?.word_tracks),
         line_tracks: asNumber(asRecord(raw)?.line_tracks),
+    };
+}
+
+export interface LyricsQualityReport {
+    invalid_timestamp_track_ids: number[];
+    missing_timestamp_track_ids: number[];
+    not_embedded_track_ids: number[];
+}
+
+function asNumberArray(raw: unknown): number[] {
+    return asArray<unknown>(raw).filter(
+        (value): value is number => typeof value === 'number' && Number.isFinite(value),
+    );
+}
+
+/**
+ * Compute library-wide lyrics quality issue track IDs in Rust without fetching
+ * full lyric bodies over IPC.
+ */
+export async function getLyricsQualityReport(): Promise<LyricsQualityReport> {
+    const raw = asRecord(await invokeCommand<unknown>('get_lyrics_quality_report'));
+    return {
+        invalid_timestamp_track_ids: asNumberArray(raw?.invalid_timestamp_track_ids),
+        missing_timestamp_track_ids: asNumberArray(raw?.missing_timestamp_track_ids),
+        not_embedded_track_ids: asNumberArray(raw?.not_embedded_track_ids),
     };
 }
 
@@ -546,6 +579,7 @@ export const lyricsApi = {
     embedLyrics,
     batchEmbedLyrics,
     getLyricsStats,
+    getLyricsQualityReport,
     probeTrackLyrics,
     harvestMissingLyrics,
     refetchKaraokeLyrics,

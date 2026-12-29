@@ -14,8 +14,9 @@ use crate::commands::migration_batch::{
     retry_track_match, BatchPolicy, DestinationLocks, MembershipSnapshot, RetryPolicy,
 };
 use crate::models::{
-    DestinationTrackMatch, MigrationItem, MigrationJob, MigrationOptions, MigrationPreviewProgress,
-    MigrationPreviewResult, MigrationProgress, MigrationReport, MigrationTemplate, PlaylistPreview,
+    DestinationTrackMatch, MigrationItem, MigrationItemSummary, MigrationItemsPage, MigrationJob,
+    MigrationOptions, MigrationPreviewProgress, MigrationPreviewResult, MigrationProgress,
+    MigrationReport, MigrationTemplate, PlaylistPreview,
 };
 use crate::services::migration_journal::{
     execute_undo, list_journal, record_journal_entry, JournalCollection, JournalEntry,
@@ -167,30 +168,181 @@ pub async fn get_migration_details(
         .ok_or_else(|| format!("Migration job {} not found", job_id))
 }
 
-/// Get migration items by status
+/// Default number of migration items returned per page.
+pub const DEFAULT_MIGRATION_ITEMS_PAGE_LIMIT: i64 = 100;
+/// Maximum number of migration items returned per page to prevent unbounded IPC payloads.
+pub const MAX_MIGRATION_ITEMS_PAGE_LIMIT: i64 = 500;
+
+/// Clamps pagination parameters so no caller can trigger an unbounded fetch.
+pub fn clamp_migration_items_page(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
+    let clamped_limit = limit
+        .unwrap_or(DEFAULT_MIGRATION_ITEMS_PAGE_LIMIT)
+        .clamp(1, MAX_MIGRATION_ITEMS_PAGE_LIMIT);
+    let clamped_offset = offset.unwrap_or(0).max(0);
+    (clamped_limit, clamped_offset)
+}
+
+/// Core implementation for paginated migration item queries with exact UI filter semantics.
+pub async fn get_migration_items_page_core(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+    filter: Option<&str>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<MigrationItemsPage, String> {
+    let (limit, offset) = clamp_migration_items_page(limit, offset);
+    let where_clause = match filter.unwrap_or("all") {
+        "all" => "job_id = ?",
+        "matched" => "job_id = ? AND (destination_track_id IS NOT NULL OR status IN ('transferred', 'matched'))",
+        "failed" => "job_id = ? AND status = 'failed'",
+        "skipped" => "job_id = ? AND status = 'skipped'",
+        "manual_matched" => "job_id = ? AND status = 'matched' AND match_method = 'manual'",
+        other => return Err(format!("Unsupported migration item filter: {}", other)),
+    };
+
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM migration_items WHERE {}",
+        where_clause
+    );
+    let (total,): (i64,) = sqlx::query_as(&count_sql)
+        .bind(job_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("Failed to count migration items: {}", e))?;
+
+    let items_sql = format!(
+        "SELECT * FROM migration_items WHERE {} ORDER BY id LIMIT ? OFFSET ?",
+        where_clause
+    );
+    let items = sqlx::query_as::<_, MigrationItem>(&items_sql)
+        .bind(job_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Failed to get migration items page: {}", e))?;
+
+    let has_more = offset.saturating_add(items.len() as i64) < total;
+
+    Ok(MigrationItemsPage {
+        items,
+        total,
+        has_more,
+    })
+}
+
+/// Get a bounded page of migration items for a job using exact UI filter predicates.
+#[tauri::command]
+pub async fn get_migration_items_page(
+    state: State<'_, AppState>,
+    job_id: String,
+    filter: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<MigrationItemsPage, String> {
+    get_migration_items_page_core(&state.db, &job_id, filter.as_deref(), limit, offset).await
+}
+
+/// Core implementation for lightweight SQLite aggregate counts of a migration job's items.
+pub async fn get_migration_item_summary_core(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<MigrationItemSummary, String> {
+    let (total, matched, failed, skipped, manual_matched): (i64, i64, i64, i64, i64) =
+        sqlx::query_as(
+            r#"SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN destination_track_id IS NOT NULL OR status IN ('transferred', 'matched') THEN 1 ELSE 0 END), 0) AS matched,
+                COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+                COALESCE(SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END), 0) AS skipped,
+                COALESCE(SUM(CASE WHEN status = 'matched' AND match_method = 'manual' THEN 1 ELSE 0 END), 0) AS manual_matched
+            FROM migration_items
+            WHERE job_id = ?"#,
+        )
+        .bind(job_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("Failed to summarize migration items: {}", e))?;
+
+    let kind_rows: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT COALESCE(kind, 'track') AS kind, COUNT(*) AS cnt
+        FROM migration_items
+        WHERE job_id = ? AND status = 'transferred'
+        GROUP BY COALESCE(kind, 'track')"#,
+    )
+    .bind(job_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| {
+        format!(
+            "Failed to summarize transferred migration items by kind: {}",
+            e
+        )
+    })?;
+
+    let transferred_by_kind = kind_rows.into_iter().collect();
+
+    Ok(MigrationItemSummary {
+        total,
+        matched,
+        failed,
+        skipped,
+        manual_matched,
+        transferred_by_kind,
+    })
+}
+
+/// Get SQLite aggregate counts for a migration job's items without fetching rows.
+#[tauri::command]
+pub async fn get_migration_item_summary(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<MigrationItemSummary, String> {
+    get_migration_item_summary_core(&state.db, &job_id).await
+}
+
+/// Core implementation for backward-compatible status-filtered migration item reads.
+pub async fn get_migration_items_by_status_core(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+    status: Option<&str>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<MigrationItem>, String> {
+    let (limit, offset) = clamp_migration_items_page(limit, offset);
+    let query = if let Some(s) = status {
+        sqlx::query_as::<_, MigrationItem>(
+            "SELECT * FROM migration_items WHERE job_id = ? AND status = ? ORDER BY id LIMIT ? OFFSET ?",
+        )
+        .bind(job_id)
+        .bind(s)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+    } else {
+        sqlx::query_as::<_, MigrationItem>(
+            "SELECT * FROM migration_items WHERE job_id = ? ORDER BY id LIMIT ? OFFSET ?",
+        )
+        .bind(job_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+    };
+    query.map_err(|e| format!("Failed to get migration items: {}", e))
+}
+
+/// Get migration items by status (bounded for backward compatibility).
 #[tauri::command]
 pub async fn get_migration_items_by_status(
     state: State<'_, AppState>,
     job_id: String,
     status: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<MigrationItem>, String> {
-    let query = if let Some(s) = status {
-        sqlx::query_as::<_, MigrationItem>(
-            "SELECT * FROM migration_items WHERE job_id = ? AND status = ? ORDER BY id",
-        )
-        .bind(&job_id)
-        .bind(&s)
-        .fetch_all(&state.db)
-        .await
-    } else {
-        sqlx::query_as::<_, MigrationItem>(
-            "SELECT * FROM migration_items WHERE job_id = ? ORDER BY id",
-        )
-        .bind(&job_id)
-        .fetch_all(&state.db)
-        .await
-    };
-    query.map_err(|e| format!("Failed to get migration items: {}", e))
+    get_migration_items_by_status_core(&state.db, &job_id, status.as_deref(), limit, offset).await
 }
 
 /// Allowed extensions for migration unmatched CSV reports.
@@ -9085,6 +9237,7 @@ mod migration_tests {
             worker_state: crate::worker::DownloadWorkerState::new(2),
             enrichment_state: crate::EnrichmentWorkerState::new(),
             concurrency_manager: std::sync::Arc::new(crate::services::ConcurrencyManager::new()),
+            identity_duplicates_cache: Default::default(),
         });
         app
     }

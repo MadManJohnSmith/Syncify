@@ -150,6 +150,12 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
         it('clicking "Shuffle Play" queues the artist tracks via replaceQueueAndPlay', async () => {
             mockInvoke((cmd) => {
                 if (cmd === 'get_artist') return mockArtist;
+                if (cmd === 'get_artist_queue_tracks') {
+                    return [
+                        { id: 201, title: 'Come Together', artist_name: 'The Beatles', album_name: 'Abbey Road', album_id: 10, cover_art_url: null, duration_ms: 259000 },
+                        { id: 202, title: 'Something', artist_name: 'The Beatles', album_name: 'Abbey Road', album_id: 10, cover_art_url: null, duration_ms: 182000 },
+                    ];
+                }
                 return null;
             });
 
