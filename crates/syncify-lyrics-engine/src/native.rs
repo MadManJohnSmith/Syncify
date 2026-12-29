@@ -165,14 +165,12 @@ pub fn parse_tidal_native_payload(payload: &Value) -> Option<LyricsResponse> {
 /// Parses an LRC payload into ordered lines plus whether it carries word-level
 /// timings. `None` when it has no parsable timestamped line.
 fn synced_lines(lrc: &str) -> Option<(Vec<LyricsLine>, bool)> {
-    let mut raw_lines: Vec<&str> = lrc.lines().collect();
-    raw_lines.sort_by_key(|line| parse_lrc_line(line).map_or(0, |l| l.start_time_ms));
-
-    let lines: Vec<LyricsLine> = raw_lines
-        .iter()
-        .filter_map(|line| parse_lrc_line(line))
+    let mut lines: Vec<LyricsLine> = lrc
+        .lines()
+        .filter_map(parse_lrc_line)
         .map(LyricsLine::from)
         .collect();
+    lines.sort_by_key(|line| line.start_time_ms);
     (!lines.is_empty()).then_some((lines, lrc.contains('<') && lrc.contains('>')))
 }
 
@@ -260,5 +258,77 @@ mod hostile_payload_tests {
             // El contrato de dominio tampoco debe entrar en pánico al convertir.
             let _ = resp.to_domain_resolution();
         }
+    }
+
+    #[test]
+    fn synced_lines_sorts_stably_and_filters_invalid_lines() {
+        let lrc = concat!(
+            "[ar:Some Artist]\n",
+            "not a lyric line\n",
+            "[00:05.00]Third\n",
+            "[00:02.00]Second A\n",
+            "[00:02.00]Second B\n",
+            "[00:01.00]<00:01.00>First <00:01.50>karaoke\n",
+        );
+
+        let (lines, has_word_timings) = synced_lines(lrc).expect("should parse valid lines");
+        assert!(has_word_timings);
+        let summary: Vec<(i64, &str)> = lines
+            .iter()
+            .map(|line| (line.start_time_ms, line.words.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1_000, "First karaoke"),
+                (2_000, "Second A"),
+                (2_000, "Second B"),
+                (5_000, "Third"),
+            ]
+        );
+    }
+
+    #[test]
+    fn synced_lines_returns_none_when_no_valid_timestamps() {
+        assert!(synced_lines("[ar:Artist]\n[ti:Title]\nplain text only\n").is_none());
+        assert!(synced_lines("").is_none());
+    }
+
+    #[test]
+    fn synced_lines_and_strip_handle_500_lines_100_iterations() {
+        let mut payload = String::new();
+        for i in (0..500).rev() {
+            let mins = i / 60;
+            let secs = i % 60;
+            let hundredths = (i * 17) % 100;
+            payload.push_str(&format!(
+                "[{mins:02}:{secs:02}.{hundredths:02}]<{mins:02}:{secs:02}.{hundredths:02}>Line {i} karaoke words here\n"
+            ));
+        }
+
+        let start = std::time::Instant::now();
+        let mut strip_checksum = 0usize;
+        for _ in 0..100 {
+            strip_checksum += syncify_lyrics_domain::strip_lrc_timestamps(&payload).len();
+        }
+        let strip_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+        let start = std::time::Instant::now();
+        let mut synced_checksum = 0usize;
+        for _ in 0..100 {
+            let (lines, has_word_timings) = synced_lines(&payload).expect("should parse lines");
+            assert!(has_word_timings);
+            assert_eq!(lines.len(), 500);
+            assert_eq!(lines[0].words, "Line 0 karaoke words here");
+            assert_eq!(lines[499].words, "Line 499 karaoke words here");
+            synced_checksum += lines.len();
+        }
+        let synced_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+        assert!(strip_checksum > 0 && synced_checksum > 0);
+        println!(
+            "BENCH_AFTER strip_lrc_timestamps={strip_ms:.2}ms synced_lines={synced_ms:.2}ms checksum={}",
+            strip_checksum + synced_checksum
+        );
     }
 }
