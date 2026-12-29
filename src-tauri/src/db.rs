@@ -2442,6 +2442,7 @@ impl SyncWriterLock {
             let f = std::fs::OpenOptions::new()
                 .create(true)
                 .write(true)
+                .truncate(false)
                 .open(&path)
                 .map_err(|e| format!("No pude abrir {}: {}", path.display(), e))?;
             match f.try_lock() {

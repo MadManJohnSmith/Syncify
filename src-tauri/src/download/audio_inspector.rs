@@ -132,21 +132,12 @@ pub fn classify_physical_audio_quality(
 /// Specifically prevents labeling a stream as "hires" if the physical audio is 16-bit/44.1kHz
 /// or <=16-bit and <=48kHz.
 pub fn enforce_post_download_quality_gate(
-    claimed_quality: Option<&str>,
+    _claimed_quality: Option<&str>,
     bit_depth: i32,
     sample_rate: i32,
     format: &str,
 ) -> &'static str {
-    let physical_q = classify_physical_audio_quality(bit_depth, sample_rate, format);
-    if claimed_quality
-        .map(|q| q.eq_ignore_ascii_case("hires"))
-        .unwrap_or(false)
-        && physical_q != "hires"
-    {
-        physical_q
-    } else {
-        physical_q
-    }
+    classify_physical_audio_quality(bit_depth, sample_rate, format)
 }
 
 fn read_header_prefix(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {

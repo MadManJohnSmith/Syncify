@@ -10126,10 +10126,10 @@ mod migration_tests {
                     let method = parts.next().unwrap_or("");
                     let target = parts.next().unwrap_or("");
 
-                    let body = if method == "GET" && target.starts_with("/users/1/favorites/albums")
+                    let body = if method == "GET"
+                        && (target.starts_with("/users/1/favorites/albums")
+                            || target.starts_with("/users/1/favorites/artists"))
                     {
-                        serde_json::json!({"items": [], "totalNumberOfItems": 0}).to_string()
-                    } else if method == "GET" && target.starts_with("/users/1/favorites/artists") {
                         serde_json::json!({"items": [], "totalNumberOfItems": 0}).to_string()
                     } else if method == "GET" && target.starts_with("/search/albums") {
                         serde_json::json!({
