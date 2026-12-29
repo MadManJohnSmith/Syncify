@@ -6,12 +6,12 @@
  * etiqueta de la barra lateral (decisión de diseño «titles match sidebar»).
  */
 
-import { ICONS } from '@/design/icons'
+import { ICONS, type IconName } from '@/design/icons'
 
 export interface NavItem {
   to: string
   label: string
-  icon: string
+  icon: IconName
   /** Canonical keyboard shortcut for this view (e.g. 'Ctrl+1', 'Ctrl+,'). */
   shortcut: string
   /** Prefijos de ruta que cuentan como esta sección (p. ej. /album/:id en Library). */

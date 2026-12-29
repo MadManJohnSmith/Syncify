@@ -6,7 +6,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import axe from 'axe-core'
-import AppIcon from '@/components/AppIcon.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { ICON_SIZES } from '@/design/icons'
 import IconButton from '@/components/IconButton.vue'
 import AppHeader from '@/components/shell/AppHeader.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
@@ -53,23 +54,34 @@ describe('AppIcon primitive', () => {
     expect(span.text()).toBe('library_music')
   })
 
-  it('supports slot content as an alternative to the name prop', () => {
+  it('exposes role="img" and aria-label while omitting aria-hidden when label is provided', () => {
     const wrapper = mount(AppIcon, {
-      slots: { default: 'restart_alt' },
-    })
-    expect(wrapper.get('span').text()).toBe('restart_alt')
-    expect(wrapper.get('span').attributes('aria-hidden')).toBe('true')
-  })
-
-  it('omits aria-hidden when decorative is false for standalone semantic icons', () => {
-    const wrapper = mount(AppIcon, {
-      props: { name: 'warning', decorative: false },
-      attrs: { role: 'img', 'aria-label': 'Warning' },
+      props: { name: 'warning', label: 'Warning' },
     })
     const span = wrapper.get('span')
     expect(span.attributes('aria-hidden')).toBeUndefined()
     expect(span.attributes('role')).toBe('img')
     expect(span.attributes('aria-label')).toBe('Warning')
+  })
+
+  it('applies ICON_SIZES token via inline fontSize for default and explicit size props', () => {
+    const defaultWrapper = mount(AppIcon, { props: { name: 'library_music' } })
+    expect(defaultWrapper.get('span').attributes('style')).toContain(`font-size: ${ICON_SIZES.sm}`)
+
+    const largeWrapper = mount(AppIcon, { props: { name: 'restart_alt', size: 'lg' } })
+    expect(largeWrapper.get('span').attributes('style')).toContain(`font-size: ${ICON_SIZES.lg}`)
+  })
+
+  it('toggles font-variation-settings fill and weight when active changes', async () => {
+    const wrapper = mount(AppIcon, {
+      props: { name: 'library_music', active: false },
+    })
+    expect(wrapper.get('span').attributes('style')).toContain("'FILL' 0")
+    expect(wrapper.get('span').attributes('style')).toContain('--icon-weight-default')
+
+    await wrapper.setProps({ active: true })
+    expect(wrapper.get('span').attributes('style')).toContain("'FILL' 1")
+    expect(wrapper.get('span').attributes('style')).toContain('--icon-weight-active')
   })
 })
 
@@ -84,7 +96,8 @@ describe('IconButton primitive', () => {
       props: {
         label: 'Dismiss notification',
         icon: 'close',
-        iconClass: 'text-sm',
+        iconSize: 'xs',
+        iconClass: 'text-ink-2',
         ariaExpanded: false,
         ariaHaspopup: 'true',
         ariaControls: 'panel-id',
@@ -106,7 +119,8 @@ describe('IconButton primitive', () => {
     const icon = button.get('.material-symbols-outlined')
     expect(icon.text()).toBe('close')
     expect(icon.attributes('aria-hidden')).toBe('true')
-    expect(icon.classes()).toContain('text-sm')
+    expect(icon.classes()).toContain('text-ink-2')
+    expect(icon.attributes('style')).toContain(`font-size: ${ICON_SIZES.xs}`)
 
     const violations = await runAxeRules(wrapper.element as HTMLElement, ['button-name'])
     expect(violations).toEqual([])

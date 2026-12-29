@@ -33,7 +33,7 @@
         :aria-expanded="!collapsed"
         :label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
         :icon="collapsed ? 'left_panel_open' : 'left_panel_close'"
-        icon-class="text-[20px]"
+        icon-size="lg"
         class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
         @click="emit('toggle')"
       />
@@ -78,8 +78,8 @@
             >
               <AppIcon
                 :name="item.icon"
-                :filled="isItemActive(item, routePath)"
-                class="text-[20px] leading-none shrink-0"
+                :active="isItemActive(item, routePath)"
+                size="lg"
                 :class="isItemActive(item, routePath) ? 'text-accent' : ''"
               />
               <span v-if="!collapsed" class="whitespace-nowrap">{{ item.label }}</span>
@@ -94,7 +94,7 @@
 </template>
 
 <script setup lang="ts">
-import AppIcon from '@/components/AppIcon.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 import SidebarPlayerDock from './SidebarPlayerDock.vue'
 import { NAV_GROUPS, isItemActive } from './navigation'

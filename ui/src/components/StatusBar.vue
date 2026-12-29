@@ -33,7 +33,7 @@
       aria-label="Background Processes"
     >
       <template v-if="syncState === 'syncing'">
-        <AppIcon name="sync" class="text-info text-sm animate-spin" />
+        <AppIcon name="sync" size="xs" class="text-info animate-spin" />
         <span class="sync-status__label text-info">
           <template v-if="backgroundTasks.length > 1">{{ backgroundTasks.length }} background processes</template>
           <template v-else>{{ syncService }}...</template>
@@ -42,17 +42,17 @@
       </template>
 
       <template v-else-if="syncState === 'idle'">
-        <AppIcon name="check_circle" class="text-ok text-sm" />
+        <AppIcon name="check_circle" size="xs" class="text-ok" />
         <span class="sync-status__label text-ink-2">Background Processes</span>
       </template>
 
       <template v-else-if="syncState === 'error'">
-        <AppIcon name="warning" class="text-error text-sm" />
+        <AppIcon name="warning" size="xs" class="text-error" />
         <span class="sync-status__label text-error">Background process failed</span>
       </template>
 
       <template v-else-if="syncState === 'paused'">
-        <AppIcon name="pause_circle" class="text-warn text-sm" />
+        <AppIcon name="pause_circle" size="xs" class="text-warn" />
         <span class="sync-status__label text-warn">Background process paused</span>
       </template>
     </button>
@@ -71,7 +71,8 @@
           <IconButton
             label="Close background processes"
             icon="close"
-            icon-class="text-ink-2 text-sm"
+            icon-size="xs"
+            icon-class="text-ink-2"
             class="icon-btn-target p-1 hover:bg-elevated rounded"
             @click="showSyncPopover = false"
           />
@@ -79,7 +80,7 @@
 
         <div v-if="syncState === 'syncing' && taskProgressRows.length > 0" class="space-y-2">
           <div class="flex items-center gap-2">
-            <AppIcon name="sync" class="text-info text-lg animate-spin" />
+            <AppIcon name="sync" size="md" class="text-info animate-spin" />
             <span class="text-ink-2">{{ syncService }}</span>
           </div>
           <div v-if="taskProgressRows.length > 1" class="text-xs text-ink-3">
@@ -213,7 +214,8 @@ Open Accounts to Sync
               <IconButton
                 label="Close network status"
                 icon="close"
-                icon-class="text-ink-2 text-sm"
+                icon-size="xs"
+                icon-class="text-ink-2"
                 class="icon-btn-target p-1 hover:bg-elevated rounded"
                 @click="showNetworkPopover = false"
               />
@@ -231,15 +233,15 @@ Open Accounts to Sync
                   <div v-for="service in services" :key="service.name" class="flex items-center justify-between">
                     <span class="text-ink-2">{{ formatServiceName(service.name) }}</span>
                     <span v-if="service.state === 'connected'" class="text-ok flex items-center gap-1">
-                      <AppIcon name="check" class="text-sm" />
+                      <AppIcon name="check" size="xs" />
                       {{ SERVICE_CONNECTION_LABELS.connected }}
                     </span>
                     <span v-else-if="service.state === 'reconnect'" class="text-warn flex items-center gap-1">
-                      <AppIcon name="key" class="text-sm" />
+                      <AppIcon name="key" size="xs" />
                       {{ SERVICE_CONNECTION_LABELS.reconnect }}
                     </span>
                     <span v-else class="text-error flex items-center gap-1">
-                      <AppIcon name="close" class="text-sm" />
+                      <AppIcon name="close" size="xs" />
                       {{ SERVICE_CONNECTION_LABELS.disconnected }}
                     </span>
                   </div>
@@ -294,7 +296,7 @@ Open Accounts to Sync
           class="absolute inset-0 bg-shell/80 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-ink"
           data-testid="cover-expand-hint"
         >
-          <AppIcon name="open_in_full" class="text-[14px]" />
+          <AppIcon name="open_in_full" size="xs" />
         </div>
       </button>
 
@@ -320,7 +322,7 @@ Open Accounts to Sync
           class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           label="Previous track"
           icon="skip_previous"
-          icon-class="text-[18px]"
+          icon-size="md"
           data-testid="status-bar-prev"
         />
         <button
@@ -339,9 +341,9 @@ Open Accounts to Sync
             aria-hidden="true"
           ></span>
           <AppIcon
-            v-else
-            :name="statusView.icon ?? undefined"
-            class="text-[20px]"
+            v-else-if="statusView.icon"
+            :name="statusView.icon"
+            size="lg"
             :class="{ 'text-warn': playbackStatus === 'error' || playbackStatus === 'unavailable' }"
             data-testid="status-bar-status-icon"
           />
@@ -351,7 +353,7 @@ Open Accounts to Sync
           class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           label="Next track"
           icon="skip_next"
-          icon-class="text-[18px]"
+          icon-size="md"
           data-testid="status-bar-next"
         />
       </div>
@@ -376,7 +378,7 @@ Open Accounts to Sync
         :aria-label="isSilent ? 'Restore sound' : 'Mute'"
         data-testid="status-bar-volume"
       >
-        <AppIcon :name="isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up'" class="text-[18px]" />
+        <AppIcon :name="isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up'" size="md" />
         <span class="status-bar-volume__label font-mono text-[10px] tabular-nums">{{ isSilent ? 'Muted' : `${volumePercent}%` }}</span>
       </button>
 
@@ -386,7 +388,7 @@ Open Accounts to Sync
         class="icon-btn-target status-bar-btn status-bar-expand target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
         label="Fullscreen"
         icon="open_in_full"
-        icon-class="text-[18px]"
+        icon-size="md"
         data-testid="status-bar-expand-btn"
       />
     </div>
@@ -418,7 +420,7 @@ Open Accounts to Sync
         ]"
         @click.prevent="goTo(item.to)"
       >
-        <AppIcon :name="item.icon" class="text-[14px] md:hidden" />
+        <AppIcon :name="item.icon" size="xs" class="md:hidden" />
         <span class="hidden md:inline">{{ item.label }}</span>
         <span class="md:hidden sr-only">{{ item.label }}</span>
       </a>
@@ -435,7 +437,7 @@ Open Accounts to Sync
       :aria-expanded="showStoragePopover"
       data-testid="status-bar-storage"
     >
-      <AppIcon name="hard_drive_2" class="text-ink-2 text-sm" />
+      <AppIcon name="hard_drive_2" size="xs" class="text-ink-2" />
       <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
       
       <!-- Mini Progress Bar -->
@@ -457,7 +459,8 @@ Open Accounts to Sync
           <IconButton
             label="Close storage details"
             icon="close"
-            icon-class="text-ink-2 text-sm"
+            icon-size="xs"
+            icon-class="text-ink-2"
             class="icon-btn-target p-1 hover:bg-elevated rounded"
             @click="showStoragePopover = false"
           />
@@ -517,7 +520,7 @@ Open Accounts to Sync
         ]"
         @click.prevent="goTo(tab.to)"
       >
-        <AppIcon :name="tab.icon" :filled="isTabActive(tab)" class="text-[20px]" />
+        <AppIcon :name="tab.icon" :active="isTabActive(tab)" size="lg" />
         <span>{{ tab.label }}</span>
       </a>
       <button
@@ -527,7 +530,7 @@ Open Accounts to Sync
         data-testid="mobile-tab-more"
         @click="emit('open-nav')"
       >
-        <AppIcon name="menu" class="text-[20px]" />
+        <AppIcon name="menu" size="lg" />
         <span>More</span>
       </button>
     </nav>
@@ -548,7 +551,7 @@ Open Accounts to Sync
 
 <script setup lang="ts">
 import { useEscapeLayer } from '@/composables/useEscapeLayer'
-import AppIcon from '@/components/AppIcon.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
