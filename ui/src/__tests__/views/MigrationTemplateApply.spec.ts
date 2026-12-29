@@ -268,7 +268,7 @@ describe('aplicar un preset de Migrate', () => {
     expect(checkbox.checked).toBe(true)
   })
 
-  it('el paso 5 describe playlists independientes sin afirmar que reflejan pistas transferidas', async () => {
+  it('el paso 4 describe playlists independientes sin afirmar que reflejan pistas transferidas', async () => {
     const capabilities = [
       {
         service: 'qobuz',
@@ -301,16 +301,15 @@ describe('aplicar un preset de Migrate', () => {
     // Step 1: source
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
     await next()
-    // Step 2: deselect favorites so only playlists remain selected
-    const favCard = wrapper.findAll('.content-card').find(c => c.text().includes('Favorites'))
-    expect(favCard).toBeDefined()
-    await favCard!.trigger('click')
+    // Step 2: destination & inline content — select qobuz, deselect tracks so only playlists remain
+    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+    await flushPromises()
+    const tracksCard = wrapper.find('[data-content-id="favorites"]')
+    expect(tracksCard.exists()).toBe(true)
+    await tracksCard.trigger('click')
     await flushPromises()
     await next()
-    // Step 3: destination
-    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await next()
-    // Step 4 -> Step 5
+    // Step 3 -> Step 4
     await next()
 
     const summary = wrapper.find('[data-testid="transfer-safety-content-summary"]').text()

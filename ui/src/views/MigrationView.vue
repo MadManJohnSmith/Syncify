@@ -124,76 +124,75 @@
       <div class="transfer-wizard w-full min-w-0">
         <div class="bg-surface rounded-xl border border-line overflow-hidden">
 
-          <!-- Assistant Mode Switch: direct service → service migration or the transfer wizard -->
-          <div class="assistant-mode px-4 sm:px-8 pt-6 pb-2">
-            <div role="tablist" aria-label="Assistant mode" class="view-tabs" @keydown="modeTabs.onKeydown">
-              <button
-                data-testid="mode-service-to-service"
-                @click="setAssistantMode('service')"
-                type="button"
-                v-bind="modeTabs.getTabAttrs('service')"
-                :disabled="transferRunning || transferStarted || svcStarted"
-                class="view-tab disabled:opacity-50"
-              >
-                <span class="flex items-center gap-2">
-                  <span class="material-symbols-outlined text-[16px]">sync_alt</span>
-                  Service → Service
-                </span>
-              </button>
-              <button
-                data-testid="mode-transfer"
-                @click="setAssistantMode('transfer')"
-                type="button"
-                v-bind="modeTabs.getTabAttrs('transfer')"
-                :disabled="transferRunning || transferStarted || svcStarted"
-                class="view-tab disabled:opacity-50"
-              >
-                <span class="flex items-center gap-2">
-                  <span class="material-symbols-outlined text-[16px]">queue_music</span>
-                  Transfer Wizard
-                </span>
-              </button>
-              <button
-                data-testid="mode-multi-source"
-                @click="setAssistantMode('multi')"
-                type="button"
-                v-bind="modeTabs.getTabAttrs('multi')"
-                :disabled="transferRunning || transferStarted || svcStarted"
-                class="view-tab disabled:opacity-50"
-              >
-                <span class="flex items-center gap-2">
-                  <span class="material-symbols-outlined text-[16px]">merge</span>
-                  Multi-source
-                </span>
-              </button>
+          <!-- Assistant Mode Switch: unified Single-source wizard or Multi-source -->
+          <div class="assistant-mode px-4 sm:px-8 pt-6 pb-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div role="tablist" aria-label="Assistant mode" class="view-tabs" @keydown="modeTabs.onKeydown">
+                <button
+                  data-testid="mode-single-source"
+                  @click="setAssistantMode('single')"
+                  type="button"
+                  v-bind="modeTabs.getTabAttrs('single')"
+                  :disabled="transferRunning || transferStarted"
+                  class="view-tab disabled:opacity-50"
+                >
+                  <span class="flex items-center gap-2">
+                    <span class="material-symbols-outlined text-[16px]">sync_alt</span>
+                    Single-source
+                  </span>
+                </button>
+                <button
+                  data-testid="mode-multi-source"
+                  @click="setAssistantMode('multi')"
+                  type="button"
+                  v-bind="modeTabs.getTabAttrs('multi')"
+                  :disabled="transferRunning || transferStarted"
+                  class="view-tab disabled:opacity-50"
+                >
+                  <span class="flex items-center gap-2">
+                    <span class="material-symbols-outlined text-[16px]">merge</span>
+                    Multi-source
+                  </span>
+                </button>
+              </div>
             </div>
             <p class="text-xs text-ink-2 mt-2">{{ assistantModeDescription }}</p>
           </div>
 
-          <!-- Step Progress Indicator -->
-          <div v-if="assistantMode !== 'multi'" class="step-progress px-4 sm:px-8 py-6 overflow-x-auto border-b border-line bg-lowest/60">
-            <div class="flex items-center justify-between relative">
-              <!-- Progress Line Background -->
-              <div class="absolute top-5 left-0 right-0 h-0.5 bg-line"></div>
-              <!-- Progress Line Fill -->
-              <div class="absolute top-5 left-0 h-0.5 bg-accent transition-all duration-500" :style="{ width: progressWidth }"></div>
-
-              <!-- Step Dots -->
-              <div v-for="(step, index) in activeSteps" :key="step.id" class="relative z-10 flex flex-col items-center">
+          <!-- Step Progress Indicator (4 steps) -->
+          <div v-if="assistantMode === 'single'" class="step-progress px-4 sm:px-8 py-5 overflow-x-auto border-b border-line bg-lowest/60">
+            <ol class="grid grid-cols-4 gap-3 items-center min-w-[420px]">
+              <li
+                v-for="(step, index) in steps"
+                :key="step.id"
+                class="flex items-center gap-3"
+                :data-testid="`wizard-step-${step.id}`"
+              >
                 <div
                   :class="[
-                    'w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold transition-all duration-300',
-                    activeStepIndex > index ? 'bg-ok text-on-accent' :
-                    activeStepIndex === index ? 'bg-accent text-on-accent ring-4 ring-accent/20' :
-                    'bg-elevated text-ink-3'
+                    'w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 transition-all duration-300',
+                    currentStep > index ? 'bg-ok/15 border border-ok text-ok' :
+                    currentStep === index ? 'bg-accent text-on-accent ring-4 ring-accent/20' :
+                    'bg-elevated border border-line text-ink-3'
                   ]"
                 >
-                  <span v-if="activeStepIndex > index" class="material-symbols-outlined text-[20px]">check</span>
+                  <span v-if="currentStep > index" class="material-symbols-outlined text-[16px]">check</span>
                   <span v-else>{{ index + 1 }}</span>
                 </div>
-                <p :class="['text-xs font-medium mt-2 text-center', activeStepIndex === index ? 'text-accent-ink' : 'text-ink-2']">{{ step.label }}</p>
-              </div>
-            </div>
+                <div class="flex flex-col min-w-0">
+                  <span :class="['text-label-sm', currentStep > index ? 'text-ok' : currentStep === index ? 'text-accent-ink' : 'text-ink-3']">
+                    Step {{ index + 1 }}
+                  </span>
+                  <span :class="['text-xs font-semibold truncate', currentStep === index ? 'text-accent-ink' : currentStep > index ? 'text-ink' : 'text-ink-2']">
+                    {{ step.label }}
+                  </span>
+                </div>
+                <div
+                  v-if="index < steps.length - 1"
+                  :class="['hidden sm:block flex-1 h-px ml-1', currentStep > index ? 'bg-ok/50' : 'bg-line']"
+                ></div>
+              </li>
+            </ol>
           </div>
 
           <!-- Wizard Step Content -->
@@ -207,334 +206,13 @@
               @view-details="openMultiSourceDetails"
             />
           </div>
-          <div v-else v-bind="modeTabs.getPanelAttrs(assistantMode)" class="wizard-content p-8">
+          <div v-else v-bind="modeTabs.getPanelAttrs('single')" class="wizard-content p-8">
             <Transition :name="stepDirection" mode="out-in">
 
-              <!-- SERVICE → SERVICE MODE / STEP 1: Source -->
-              <div v-if="assistantMode === 'service' && svcStep === 0" key="svc-source" class="wizard-step" data-testid="svc-source-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
-                <p class="text-ink-2 mb-8">Your saved library from this service is migrated to the destination you pick next</p>
-
-                <div class="service-grid fluid-gap">
-                  <button
-                    v-for="service in sourceServices"
-                    :key="service.id"
-                    :data-service-id="service.id"
-                    @click="selectSvcSource(service.id)"
-                    :disabled="!isConnected(service.id)"
-                    :class="[
-                      'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
-                      svcSource === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line-control hover:border-accent/50 hover:bg-elevated'
-                    ]"
-                  >
-                    <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      <ServiceLogo :service="service.id" size="xl" :fallback-icon="service.icon" />
-                    </div>
-                    <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
-                    <div class="flex items-center justify-center gap-2">
-                      <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-ok' : 'bg-ink-3']"></span>
-                      <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-ok' : 'text-ink-2']">
-                        {{ isConnected(service.id) ? 'Connected' : 'Not Connected' }}
-                      </span>
-                    </div>
-                    <!-- Selected Indicator -->
-                    <div v-if="svcSource === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
-                      <span class="material-symbols-outlined text-[16px]">check</span>
-                    </div>
-                  </button>
-                </div>
-
-                <label v-if="svcSource && accountsForService(svcSource).length > 1" class="block mt-4 text-sm">
-                  Source account
-                  <select v-model.number="svcSourceAccount" class="block w-full mt-1 rounded-lg border p-2 bg-surface" data-testid="svc-source-account">
-                    <option v-for="a in accountsForService(svcSource)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
-                  </select>
-                </label>
-                <div v-if="sourceServices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center">
-                  <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">cloud_off</span>
-                  <p class="text-sm text-ink-2">No services available. Connect a music service in the Accounts tab first.</p>
-                </div>
-              </div>
-
-              <!-- SERVICE → SERVICE MODE / STEP 2: Destination -->
-              <div v-else-if="assistantMode === 'service' && svcStep === 1" key="svc-destination" class="wizard-step" data-testid="svc-destination-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
-                <p class="text-ink-2 mb-8">Pick one destination service — the migration engine adds every collection it supports there</p>
-
-                <div class="service-grid fluid-gap">
-                  <button
-                    v-for="service in destinationChoices"
-                    :key="service.id"
-                    :data-service-id="service.id"
-                    @click="selectSvcDestination(service.id)"
-                    :disabled="!isConnected(service.id) || (service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1))"
-                    :class="[
-                      'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
-                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
-                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
-                      svcDestination === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
-                      'border-line-control hover:border-accent/50 hover:bg-elevated'
-                    ]"
-                  >
-                    <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      <ServiceLogo :service="service.id" size="xl" :fallback-icon="service.icon" />
-                    </div>
-                    <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
-                    <div class="flex items-center justify-center gap-2">
-                      <span v-if="service.id === svcSource" class="text-xs text-warn font-medium">Source</span>
-                      <template v-else>
-                        <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-ok' : 'bg-ink-3']"></span>
-                        <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-ok' : 'text-ink-2']">
-                          {{ isConnected(service.id) ? 'Connected' : 'Not Connected' }}
-                        </span>
-                      </template>
-                    </div>
-                    <!-- Selected Indicator -->
-                    <div v-if="svcDestination === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
-                      <span class="material-symbols-outlined text-[16px]">check</span>
-                    </div>
-                  </button>
-                </div>
-
-                <label v-if="svcDestination && accountsForService(svcDestination).length > 1" class="block mt-4 text-sm">
-                  Destination account
-                  <select v-model.number="svcDestinationAccount" class="block w-full mt-1 rounded-lg border p-2 bg-surface" data-testid="svc-destination-account">
-                    <option v-for="a in accountsForService(svcDestination)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
-                  </select>
-                </label>
-                <div v-if="destinationChoices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center">
-                  <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">cloud_off</span>
-                  <p class="text-sm text-ink-2">No supported destination services available. The migration engine lists its destinations; connect one of them to continue.</p>
-                </div>
-              </div>
-
-              <!-- SERVICE → SERVICE MODE / STEP 3: Real preview + reviewable matches -->
-              <div v-else-if="assistantMode === 'service' && svcStep === 2" key="svc-review" class="wizard-step" data-testid="svc-review-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">Review matches</h2>
-                <p class="text-ink-2 mb-6">The preview really matches your {{ getServiceName(svcSource) }} tracks against {{ getServiceName(svcDestination) }} (ISRC and metadata search) without adding anything</p>
-
-                <!-- Preview loading -->
-                <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" @cancel="migration.cancelPreview()" />
-
-                <!-- Preview error -->
-                <div v-else-if="svcPreviewError" data-testid="svc-preview-error">
-                  <ErrorMessage title="Could not build the migration preview" :message="svcPreviewError" retry-label="Retry" retry-testid="svc-retry-preview" @retry="loadServicePreview" />
-                </div>
-
-                <template v-else>
-                  <!-- Summary Cards (real preview numbers) -->
-                  <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 fluid-gap mb-6">
-                    <div class="fluid-card-pad rounded-xl bg-accent-soft border border-accent/20">
-                      <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-accent-soft flex items-center justify-center">
-                          <span class="material-symbols-outlined text-accent">library_music</span>
-                        </div>
-                        <div>
-                          <p class="text-xl font-bold text-ink" data-testid="svc-preview-total">{{ previewSummary.total.toLocaleString() }}</p>
-                          <p class="text-xs text-ink-2">Total Tracks</p>
-                        </div>
-                      </div>
-                    </div>
-                    <div class="fluid-card-pad rounded-xl bg-ok/5 border border-ok/20">
-                      <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-ok/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-ok">verified</span>
-                        </div>
-                        <div>
-                          <p class="text-xl font-bold text-ok" data-testid="svc-preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
-                          <p class="text-xs text-ink-2">Matched</p>
-                        </div>
-                      </div>
-                    </div>
-                    <div class="fluid-card-pad rounded-xl bg-warn/5 border border-warn/20">
-                      <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-warn/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-warn">help</span>
-                        </div>
-                        <div>
-                          <p class="text-xl font-bold text-warn" data-testid="svc-preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
-                          <p class="text-xs text-ink-2">Without Match</p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Honest empty source library -->
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
-                    <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
-                    <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(svcSource) }} library. Go to Accounts to sync your {{ getServiceName(svcSource) }} account and import your tracks into Syncify before migrating.<template v-if="serviceCollections.length > 1"> Albums, artists and playlists are counted below.</template></p>
-                  </div>
-
-                  <!-- M04 (#169): dudosos y match manual antes de empezar -->
-                  <MigrationReviewPanel
-                    v-if="previewSummary.total !== null && previewSummary.total > 0"
-                    :active="assistantMode === 'service' && svcStep === 2"
-                    :source-service="svcSource"
-                    :source-account-id="svcSourceAccount"
-                    :destination-service="svcDestination"
-                    :destination-account-id="svcDestinationAccount"
-                    :options="migration.defaultOptions"
-                    @decided="applyReviewDecision"
-                  />
-
-                  <!-- Reviewable matches: real items of the last migration on this route -->
-                  <div v-if="reviewItemsError" class="mb-6" data-testid="svc-review-items-error">
-                    <ErrorMessage
-                      title="Could not load migration review items"
-                      :message="reviewItemsError"
-                      retry-label="Retry"
-                      retry-testid="retry-svc-review-items"
-                      @retry="retryLoadReviewItems"
-                    />
-                  </div>
-                  <div v-else-if="reviewJob" class="mb-2">
-                    <p class="text-xs text-ink-2 mb-2">Matches from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. Attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
-                    <div class="flex items-center gap-2 mb-4">
-                      <button
-                        v-for="filter in matchFilterOptions"
-                        :key="filter.id"
-                        @click="selectReviewFilter(filter.id)"
-                        :class="[
-                          'px-4 py-2 rounded-full text-sm font-medium transition-all',
-                          matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
-                        ]"
-                      >
-                        {{ filter.label }}
-                        <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
-                      </button>
-                    </div>
-                    <div class="match-preview border border-line rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
-                      <div
-                        v-for="item in visibleReviewItems"
-                        :key="item.id"
-                        data-testid="svc-review-item-row"
-                        class="match-row flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 hover:bg-elevated"
-                      >
-                        <div class="flex items-center gap-3 flex-1 min-w-0">
-                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-accent-soft text-accent-ink border border-accent/30">
-                            <span class="material-symbols-outlined text-lg">music_note</span>
-                          </div>
-                          <div class="min-w-0">
-                            <p class="text-sm font-medium text-ink truncate">
-                              {{ item.source_track_title }}
-                              <AppBadge v-if="item.kind === 'album' || item.kind === 'artist'" tone="accent" class="ml-1 align-middle">{{ item.kind }}</AppBadge>
-                            </p>
-                            <p v-if="item.kind !== 'artist'" class="text-xs text-ink-2 truncate">{{ item.source_track_artist }}</p>
-                          </div>
-                        </div>
-                        <div class="flex items-center gap-2 shrink-0">
-                          <span v-if="item.status === 'matched' && item.match_method === 'manual'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
-                            Matched, not written yet
-                          </span>
-                          <span v-else-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
-                            Matched<template v-if="item.match_confidence !== null"> {{ Math.round(item.match_confidence * 100) }}%</template>
-                          </span>
-                          <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
-                            No match found
-                          </span>
-                          <span v-else-if="item.status === 'failed'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-error/10 text-error">
-                            Failed
-                          </span>
-                          <span v-else class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-elevated text-ink-2">
-                            {{ item.status }}
-                          </span>
-                          <button
-                            v-if="reviewJob.destination_account_id !== null && !item.destination_track_id && (item.status === 'skipped' || item.status === 'failed') && item.kind !== 'album' && item.kind !== 'artist'"
-                            @click="openManualMatch(item, reviewJob.destination_service)"
-                            class="btn btn--secondary btn--compact"
-                          >
-                            Search Manually
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      v-if="reviewTotal > visibleReviewCount"
-                      @click="showMoreReviewItems"
-                      class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
-                    >
-                      Show more ({{ reviewTotal - visibleReviewCount }} remaining)
-                    </button>
-                  </div>
-
-                  <!-- Honest note when there is no previous migration on this route -->
-                  <div v-else class="rounded-xl border border-line bg-elevated p-6 mb-6">
-                    <p class="text-sm text-ink-2">This will be the first migration from {{ getServiceName(svcSource) }} to {{ getServiceName(svcDestination) }}. Track-level matches are recorded as the transfer runs.</p>
-                  </div>
-                </template>
-
-                <p class="text-sm text-ink-2 mb-4" data-testid="svc-collections">
-                  Collections to transfer: {{ serviceCollections.join(', ') }}.
-                </p>
-
-                <!-- M03b (#424): paginated, cancellable preview + preflight gate -->
-                <MigrationPreviewPanel
-                  :source-service="svcSource"
-                  :source-account-id="svcSourceAccount"
-                  :destinations="servicePreviewDestinations"
-                  :collections="serviceCollections"
-                  :options="{ ...migration.defaultOptions, create_playlists: serviceCollections.includes('playlists') }"
-                  @preflight="onServicePreflight"
-                />
-
-                <!-- Skip Toggle -->
-                <div class="flex items-center gap-3 mt-4 pt-4 border-t border-line">
-                  <button
-                    @click="svcSkipNotFound = !svcSkipNotFound"
-                    data-testid="svc-skip-not-found-toggle"
-                    class="inline-flex min-h-8 min-w-8 items-center justify-center rounded transition-colors hover:bg-elevated"
-                  >
-                    <span :class="['w-5 h-5 rounded border-2 flex items-center justify-center transition-colors', svcSkipNotFound ? 'bg-accent border-accent text-on-accent' : 'border-line-strong']">
-                      <span v-if="svcSkipNotFound" class="material-symbols-outlined text-[14px]">check</span>
-                    </span>
-                  </button>
-                  <span class="text-sm text-ink-2">Skip all tracks with no match found<template v-if="unmatchedCountDisplay > 0"> ({{ unmatchedCountDisplay }} tracks)</template></span>
-                </div>
-              </div>
-
-              <!-- SERVICE → SERVICE MODE / STEP 4: Transfer with real progress -->
-              <div v-else-if="assistantMode === 'service' && svcStep === 3" key="svc-transfer" class="wizard-step">
-                <!-- M-03: la misma puerta que el asistente: vista previa vigente del
-                     par y confirmación explícita antes de escribir en el destino. -->
-                <div v-if="!svcStarted" class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="svc-safety-review">
-                  <p class="font-semibold">Destination review · no changes made yet</p>
-                  <p class="mt-2">Source: {{ getServiceName(svcSource) }} · account {{ svcSourceAccount ?? 'service-wide' }}</p>
-                  <p class="mt-1">
-                    Destination: {{ getServiceName(svcDestination) }} · account {{ svcDestinationAccount ?? 'default' }}
-                    · {{ svcPreviewedPairMatches ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
-                  </p>
-                  <label class="mt-3 flex items-start gap-2 cursor-pointer">
-                    <input v-model="svcConfirmed" type="checkbox" data-testid="svc-confirm-transfer" class="mt-1" :disabled="!svcPreviewedPairMatches">
-                    <span>I confirm writing to this specific {{ getServiceName(svcDestination) }} destination account {{ svcDestinationAccount ?? 'default' }} after reviewing its preview.</span>
-                  </label>
-                </div>
-                <MigrationTransferPanel
-                  :started="svcStarted"
-                  :complete="svcComplete"
-                  :starting="migration.isStartingMigration.value"
-                  :error="svcError"
-                  ready-title="Ready to migrate"
-                  :ready-description="`Click &quot;Start Transfer&quot; to begin migrating your saved ${getServiceName(svcSource)} library (${serviceCollections.join(', ')}) to ${getServiceName(svcDestination)}.`"
-                  :start-disabled-reason="svcStartDisabledReason"
-                  :progress="realProgress"
-                  :activity-log="activityLog"
-                  start-label="Start Transfer"
-                  @start="startServiceMigration"
-                  @cancel="cancelServiceMigration"
-                  :breakdown="transferBreakdown"
-                  :breakdown-error="transferBreakdownError"
-                  @retry-breakdown="retryLoadTransferBreakdown"
-                  @view-details="openCurrentJobDetails"
-                  @reset="resetServiceMode"
-                />
-              </div>
-
               <!-- STEP 1: Select Source Service -->
-              <div v-else-if="currentStep === 0" key="step1" class="wizard-step">
+              <div v-if="currentStep === 0" key="step1" class="wizard-step" data-testid="source-step">
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
-                <p class="text-ink-2 mb-8">Choose where to transfer from</p>
+                <p class="text-ink-2 mb-8">Choose the connected account to transfer from</p>
 
                 <div class="service-grid fluid-gap">
                   <button
@@ -566,72 +244,46 @@
                     </div>
                   </button>
                 </div>
-                <label v-if="sourceService && accountsForService(sourceService).length > 1" class="block mt-4 text-sm">
+                <label v-if="sourceService && accountsForService(sourceService).length > 1" class="block mt-4 text-sm text-ink">
                   Source account
-                  <select v-model.number="sourceAccount" class="block w-full mt-1 rounded-lg border p-2 bg-surface" data-testid="transfer-source-account">
+                  <select v-model.number="sourceAccount" class="block w-full mt-1 rounded-lg border border-line-control p-2 bg-surface text-ink" data-testid="transfer-source-account">
                     <option v-for="a in accountsForService(sourceService)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
                   </select>
                 </label>
-              </div>
-
-              <!-- STEP 2: Choose Content to Transfer -->
-              <div v-else-if="currentStep === 1" key="step2" class="wizard-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">What do you want to transfer?</h2>
-                <p class="text-ink-2 mb-8">Select the content types to transfer from your source library to the destination service</p>
-
-                <div class="content-cards grid grid-cols-2 fluid-gap">
-                  <button
-                    v-for="content in contentTypes"
-                    :key="content.id"
-                    @click="toggleContentType(content.id)"
-                    :disabled="content.disabled"
-                    :aria-pressed="selectedContent.includes(content.id)"
-                    :class="[
-                      'content-card relative fluid-panel-pad rounded-xl border-2 transition-all text-left',
-                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line-control' :
-                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line-control hover:border-accent/50'
-                    ]"
-                  >
-                    <div class="flex items-start gap-4">
-                      <div :class="['w-14 h-14 rounded-xl flex items-center justify-center', selectedContent.includes(content.id) ? 'bg-accent-soft text-accent' : 'bg-elevated text-ink-3']">
-                        <span class="material-symbols-outlined text-[28px]">{{ content.icon }}</span>
-                      </div>
-                      <div class="flex-1">
-                        <h3 class="text-lg font-semibold text-ink">{{ content.label }}</h3>
-                        <p class="text-sm text-ink-2">{{ content.description }}</p>
-                        <p v-if="content.disabled" class="mt-1 text-xs font-medium text-warn" data-testid="content-unavailable">Not available on any migration destination</p>
-                      </div>
-                    </div>
-                    <!-- Checkbox -->
-                    <div v-if="!content.disabled" :class="[
-                      'absolute top-4 right-4 w-6 h-6 rounded-md border-2 flex items-center justify-center transition-all',
-                      selectedContent.includes(content.id) ? 'bg-accent border-accent text-on-accent' : 'border-line-strong'
-                    ]">
-                      <span v-if="selectedContent.includes(content.id)" class="material-symbols-outlined text-[16px]">check</span>
-                    </div>
-                  </button>
+                <div v-if="sourceServices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center">
+                  <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">cloud_off</span>
+                  <p class="text-sm text-ink-2">No services available. Connect a music service in the Accounts tab first.</p>
                 </div>
               </div>
 
-              <!-- STEP 3: Select Destination Services -->
-              <div v-else-if="currentStep === 2" key="step3" class="wizard-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
-                <p class="text-ink-2 mb-2">Select one or more destination services. Each destination needs its own preview and confirmation.</p>
-                <!-- M-12: hoy solo arranca un destino por transferencia; se dice aquí y no en el último paso. -->
-                <p class="text-sm text-warn mb-8" data-testid="one-destination-note">One transfer writes to one destination at a time: with several selected, preview each one and start them one by one.</p>
+              <!-- STEP 2: Select Destination Service & Inline Content -->
+              <div v-else-if="currentStep === 1" key="step2" class="wizard-step" data-testid="destination-step">
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+                  <div>
+                    <h2 class="text-2xl font-bold text-ink">Select destination &amp; content</h2>
+                    <p class="text-sm text-ink-2 mt-1">Pick one destination account and choose which supported collections to transfer.</p>
+                  </div>
+                  <div v-if="sourceService" class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-lowest border border-line" data-testid="source-summary-pill">
+                    <span class="w-2 h-2 rounded-full bg-ok"></span>
+                    <span class="text-xs font-medium text-ink">
+                      Source: {{ getServiceName(sourceService) }} · {{ resolveMigrationAccountLabel(sourceAccount, 'default account', 'selected account') }}
+                    </span>
+                  </div>
+                </div>
 
                 <div class="service-grid fluid-gap">
                   <button
                     v-for="service in destinationChoices"
                     :key="service.id"
                     :data-service-id="service.id"
-                    @click="toggleDestination(service.id)"
+                    :aria-pressed="selectedDestination === service.id"
+                    @click="selectDestination(service.id)"
                     :disabled="!isConnected(service.id) || (service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
                       service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line-control' :
                       !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line-control bg-elevated' :
-                      destinationServices.includes(service.id) ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
+                      selectedDestination === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
                       'border-line-control hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
@@ -661,30 +313,77 @@
                         </span>
                       </template>
                     </div>
-                    <!-- Checkbox indicator -->
-                    <div v-if="destinationServices.includes(service.id)" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
+                    <!-- Selected indicator -->
+                    <div v-if="selectedDestination === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
                       <span class="material-symbols-outlined text-[16px]">check</span>
                     </div>
                   </button>
                 </div>
 
-                <label v-for="dest in destinationServices.filter(id => accountsForService(id).length > 1)" :key="dest" class="block mt-4 text-sm">
-                  Destination account ({{ dest }})
-                  <select v-model.number="destinationAccounts[dest]" class="block w-full mt-1 rounded-lg border p-2 bg-surface" :data-testid="`transfer-destination-account-${dest}`">
-                    <option v-for="a in accountsForService(dest)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
+                <p class="text-xs text-ink-2 mt-3" data-testid="one-destination-note">
+                  One transfer writes to one destination at a time.
+                </p>
+
+                <label v-if="selectedDestination && accountsForService(selectedDestination).length > 1" class="block mt-4 text-sm text-ink">
+                  Destination account ({{ getServiceName(selectedDestination) }})
+                  <select v-model.number="destinationAccounts[selectedDestination]" class="block w-full mt-1 rounded-lg border border-line-control p-2 bg-surface text-ink" :data-testid="`transfer-destination-account-${selectedDestination}`">
+                    <option v-for="a in accountsForService(selectedDestination)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
                   </select>
                 </label>
-                <p v-if="capabilityConflicts.length > 0" class="mt-4 text-sm font-medium text-warn" data-testid="capability-conflict">
-                  {{ capabilityConflictText() }} — deselect the content type or the destination; the engine only starts collections its capability matrix declares.
-                </p>
-                <div v-if="destinationChoices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center">
+
+                <div v-if="destinationChoices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center mt-4">
                   <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">cloud_off</span>
                   <p class="text-sm text-ink-2">The migration engine does not support any of your connected services as a destination yet.</p>
                 </div>
+
+                <!-- Inline Content to Transfer -->
+                <div class="mt-6 pt-5 border-t border-line" data-testid="inline-content-selection">
+                  <div class="flex items-center justify-between gap-2 mb-3">
+                    <h3 class="text-base font-semibold text-ink">Content to transfer</h3>
+                    <span class="text-xs text-ink-2" data-testid="content-selection-count">
+                      {{ selectedContent.length }} of {{ contentTypes.length }} selected
+                    </span>
+                  </div>
+                  <div class="content-cards grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <button
+                      v-for="content in contentTypes"
+                      :key="content.id"
+                      type="button"
+                      :data-content-id="content.id"
+                      @click="toggleContentType(content.id)"
+                      :disabled="content.disabled"
+                      :aria-pressed="selectedContent.includes(content.id)"
+                      :class="[
+                        'content-card relative flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all text-left',
+                        content.disabled ? 'opacity-50 cursor-not-allowed border-line-control bg-elevated' :
+                        selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line-control bg-lowest hover:border-accent/50'
+                      ]"
+                    >
+                      <div class="min-w-0">
+                        <span class="block text-sm font-semibold text-ink">{{ content.label }}</span>
+                        <span :class="['block text-label-sm mt-0.5', content.disabled ? 'text-ink-3' : 'text-ok']">
+                          {{ content.disabled ? 'Not supported' : 'Supported' }}
+                        </span>
+                      </div>
+                      <span
+                        :class="[
+                          'w-5 h-5 rounded border flex items-center justify-center shrink-0 transition-all',
+                          content.disabled ? 'border-line text-ink-3' :
+                          selectedContent.includes(content.id) ? 'bg-accent border-accent text-on-accent' : 'border-line-strong'
+                        ]"
+                      >
+                        <span v-if="selectedContent.includes(content.id) && !content.disabled" class="material-symbols-outlined text-[14px]">check</span>
+                      </span>
+                    </button>
+                  </div>
+                  <p v-if="capabilityConflicts.length > 0" class="mt-3 text-sm font-medium text-warn" data-testid="capability-conflict">
+                    {{ capabilityConflictText() }} — deselect the unsupported collection or pick another destination.
+                  </p>
+                </div>
               </div>
 
-              <!-- STEP 4: Preview & Match Review -->
-              <div v-else-if="currentStep === 3" key="step4" class="wizard-step">
+              <!-- STEP 3: Preview & Match Review -->
+              <div v-else-if="currentStep === 2" key="step3" class="wizard-step" data-testid="preview-step">
                 <h2 class="text-2xl font-bold text-ink mb-2">Review matches</h2>
                 <p class="text-ink-2 mb-6" data-testid="preview-description">{{ previewDescription }}</p>
 
@@ -736,7 +435,7 @@
 
                   <!-- Honest empty source library -->
                   <div v-else-if="previewSummary.total !== null && previewSummary.total === 0 && !selectedCollections.includes('tracks')" class="rounded-xl border border-line bg-elevated p-6 text-center mb-6" data-testid="no-tracks-selected">
-                    <p class="text-sm text-ink-2">This selection has no tracks to match. Albums and artists are counted below.</p>
+                    <p class="text-sm text-ink-2">This selection has no tracks to match. Albums, artists, and playlists are counted below.</p>
                   </div>
 
                   <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
@@ -747,11 +446,11 @@
                   <!-- M04 (#169): dudosos y match manual antes de empezar -->
                   <MigrationReviewPanel
                     v-if="previewSummary.total !== null && previewSummary.total > 0"
-                    :active="assistantMode !== 'service' && currentStep === 3"
+                    :active="assistantMode === 'single' && currentStep === 2"
                     :source-service="sourceService"
                     :source-account-id="sourceAccount"
-                    :destination-service="destinationServices[0] || ''"
-                    :destination-account-id="destinationAccounts[destinationServices[0]] ?? null"
+                    :destination-service="selectedDestination"
+                    :destination-account-id="selectedDestination ? (destinationAccounts[selectedDestination] ?? null) : null"
                     :options="migration.defaultOptions"
                     @decided="applyReviewDecision"
                   />
@@ -792,7 +491,7 @@
                     </div>
 
                     <div class="mb-2">
-                    <p class="text-xs text-ink-2 mb-2">Unmatched and matched items from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. You can attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
+                    <p class="text-xs text-ink-2 mb-2">Unmatched and matched items from your last {{ getServiceName(reviewJob.source_service) }} → {{ getServiceName(reviewJob.destination_service) }} migration. You can attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
                     <div class="match-preview border border-line rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
                       <div
                         v-for="item in visibleReviewItems"
@@ -864,6 +563,7 @@
                   :destinations="transferPreviewDestinations"
                   :collections="selectedCollections"
                   :options="migration.defaultOptions"
+                  :accounts="migrationAccounts"
                   @preflight="onTransferPreflight"
                 />
 
@@ -882,21 +582,20 @@
                 </div>
               </div>
 
-              <!-- STEP 5: Transfer in Progress (shared panel, real progress events) -->
-              <div v-else-if="currentStep === 4" key="step5" class="wizard-step">
+              <!-- STEP 4: Transfer in Progress (shared panel, real progress events) -->
+              <div v-else-if="currentStep === 3" key="step4" class="wizard-step" data-testid="transfer-step">
                 <!-- M-05: «no changes made yet» solo antes de empezar a escribir. -->
                 <div v-if="!transferStarted" class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="transfer-safety-review">
                   <p class="font-semibold">Destination review · no changes made yet</p>
                   <p class="mt-2">Source: {{ getServiceName(sourceService) }} · {{ resolveMigrationAccountLabel(sourceAccount, 'service-wide', 'selected account') }}</p>
-                  <p v-for="dest in destinationServices" :key="dest" class="mt-1">
-                    Destination: {{ getServiceName(dest) }} · {{ resolveMigrationAccountLabel(destinationAccounts[dest], 'default account', 'selected account') }}
-                    · {{ previewedPairMatches(dest) ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
+                  <p v-if="selectedDestination" class="mt-1">
+                    Destination: {{ getServiceName(selectedDestination) }} · {{ resolveMigrationAccountLabel(destinationAccounts[selectedDestination], 'default account', 'selected account') }}
+                    · {{ previewedPairMatches(selectedDestination) ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
                   </p>
-                  <p class="mt-2" data-testid="transfer-safety-content-summary">{{ step5ContentSummary }}</p>
-                  <p v-if="destinationServices.length !== 1" class="mt-2 font-medium text-warn" data-testid="batch-blocked">Batch writes are disabled: each destination account needs a verified preview and explicit confirmation.</p>
-                  <label v-else class="mt-3 flex items-start gap-2 cursor-pointer">
-                    <input v-model="transferConfirmed" type="checkbox" data-testid="confirm-transfer" class="mt-1" :disabled="!previewedPairMatches(destinationServices[0])">
-                    <span>I confirm writing to this specific {{ getServiceName(destinationServices[0]) }} destination ({{ resolveMigrationAccountLabel(destinationAccounts[destinationServices[0]], 'default account', 'selected account') }}) after reviewing its preview.</span>
+                  <p class="mt-2" data-testid="transfer-safety-content-summary">{{ step4ContentSummary }}</p>
+                  <label v-if="selectedDestination" class="mt-3 flex items-start gap-2 cursor-pointer">
+                    <input v-model="transferConfirmed" type="checkbox" data-testid="confirm-transfer" class="mt-1" :disabled="!previewedPairMatches(selectedDestination)">
+                    <span>I confirm writing to this specific {{ getServiceName(selectedDestination) }} destination ({{ resolveMigrationAccountLabel(destinationAccounts[selectedDestination], 'default account', 'selected account') }}) after reviewing its preview.</span>
                   </label>
                 </div>
                 <MigrationTransferPanel
@@ -906,7 +605,7 @@
                   :error="transferError"
                   :ready-description="`Click &quot;Start Transfer&quot; to begin migrating ${readyTrackCount} to ${destinationNames}.`"
                   :start-disabled-reason="startDisabledReason"
-                  :ready-hint="destinationServices.length > 1 ? 'Multiple destinations are preview-only until each account has its own verified dry run; no remote write will start.' : 'This preview covers one destination only. Confirm the account and service before starting.'"
+                  ready-hint="This preview covers one destination only. Confirm the account and service before starting."
                   :progress="realProgress"
                   :activity-log="activityLog"
                   @start="startTransfer"
@@ -923,9 +622,9 @@
           </div>
 
           <!-- Wizard Footer / Navigation -->
-          <div class="px-8 py-5 border-t border-line bg-lowest/60 flex items-center justify-between">
+          <div v-if="assistantMode === 'single'" class="px-8 py-5 border-t border-line bg-lowest/60 flex items-center justify-between">
             <button
-              v-if="activeStepIndex > 0"
+              v-if="currentStep > 0"
               @click="prevStep"
               :disabled="transferRunning"
               data-testid="wizard-back"
@@ -937,12 +636,12 @@
             <div v-else></div>
 
             <button
-              v-if="activeStepIndex < activeSteps.length - 1"
+              v-if="currentStep < steps.length - 1"
               @click="nextStep"
               :disabled="!canProceed || transferRunning"
               class="btn btn--primary"
             >
-              Next
+              {{ nextStepLabel }}
               <span class="material-symbols-outlined">arrow_forward</span>
             </button>
           </div>
@@ -1069,12 +768,20 @@
 
       <!-- Saved Migration Presets Section (M-01) -->
       <div id="saved-templates" class="saved-templates w-full min-w-0 mt-8 mb-8">
-        <div class="flex items-center justify-between mb-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h2 class="text-xl font-semibold text-ink">Saved Migration Presets</h2>
-            <p class="text-xs text-ink-2 mt-0.5">Save frequent transfer routes (source, destination, and options) as reusable presets to repeat transfers with one click.</p>
+            <p class="text-xs text-ink-2 mt-0.5">Save frequent single-source transfer routes (source, destination, and collections) as reusable presets to repeat transfers with one click.</p>
+            <p v-if="assistantMode === 'multi'" data-testid="presets-single-source-note" class="text-xs text-warn mt-1">
+              Presets save single-source routes. Switch to Single-source to create a preset.
+            </p>
           </div>
-          <button @click="openSaveTemplateModal" class="flex items-center gap-2 text-sm text-accent hover:text-accent-hover font-medium">
+          <button
+            @click="openSaveTemplateModal"
+            :disabled="assistantMode === 'multi'"
+            data-testid="create-preset-btn"
+            class="flex items-center gap-2 text-sm text-accent hover:text-accent-hover font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+          >
             <span class="material-symbols-outlined text-[16px]">add</span>
             Create Preset
           </button>
@@ -1419,9 +1126,9 @@
       @close="showSaveTemplateModal = false"
     >
       <div class="space-y-4">
-        <div v-if="!sourceService || destinationServices.length === 0" class="notice-banner is-warn">
+        <div v-if="!sourceService || !selectedDestination" class="notice-banner is-warn">
           <AppIcon :name="ICONS.status.warning" size="sm" />
-          <p>Select a source and at least one destination service in the wizard first — the preset stores the current selection.</p>
+          <p>Select a source and a destination service in the Single-source wizard first — the preset stores the current selection.</p>
         </div>
         <div>
           <label class="form-label" for="migration-preset-name">Preset Name</label>
@@ -1565,13 +1272,15 @@
             </div>
           </div>
         </div>
-        <p class="form-hint">Saves the current wizard selection: source {{ sourceService || 'not selected' }}, destination {{ destinationServices[0] || 'not selected' }}, content {{ selectedContent.join(', ') || 'none' }}. Saving with an existing name updates that preset.</p>
+        <p class="form-hint" data-testid="save-preset-summary">
+          Saves the current selection: source {{ sourceService ? `${getServiceName(sourceService)} (${resolveMigrationAccountLabel(sourceAccount, 'default account', 'selected account')})` : 'not selected' }}, destination {{ selectedDestination ? `${getServiceName(selectedDestination)} (${resolveMigrationAccountLabel(destinationAccounts[selectedDestination], 'default account', 'selected account')})` : 'not selected' }}, content {{ selectedContentLabels.join(', ') || 'none' }}. Saving with an existing name updates that preset.
+        </p>
       </div>
       <template #footer>
         <button @click="showSaveTemplateModal = false" class="btn btn--secondary">
           Cancel
         </button>
-        <button @click="saveTemplate" :disabled="!sourceService || destinationServices.length === 0 || !newTemplateName.trim() || isSavingTemplate" class="btn btn--primary">
+        <button @click="saveTemplate" :disabled="!sourceService || !selectedDestination || !newTemplateName.trim() || isSavingTemplate" class="btn btn--primary">
           {{ isSavingTemplate ? 'Saving...' : 'Save Preset' }}
         </button>
       </template>
@@ -1647,16 +1356,11 @@ onMounted(async () => {
     if (running.destination_account_id) {
       destinationAccounts.value[running.destination_service] = running.destination_account_id
     }
-    svcSource.value = running.source_service
-    svcSourceAccount.value = running.source_account_id ?? null
-    svcDestination.value = running.destination_service
-    svcDestinationAccount.value = running.destination_account_id ?? null
 
     transferStarted.value = true
     transferComplete.value = false
-    svcStarted.value = true
-    svcComplete.value = false
-    currentStep.value = 4
+    assistantMode.value = 'single'
+    currentStep.value = 3
   }
   // After the running job is restored: editing a preset rewrites the selection.
   tryOpenPendingEditTemplate()
@@ -1741,10 +1445,8 @@ async function runSchemaAudit() {
 watch(() => migration.progress.status, (newStatus) => {
   if (newStatus === 'cancelled') {
     transferStarted.value = false
-    svcStarted.value = false
   } else if (newStatus === 'completed' || newStatus === 'failed') {
     transferComplete.value = true
-    svcComplete.value = true
   }
 })
 
@@ -1764,21 +1466,17 @@ const activeInFlightJob = computed(() => {
   if (migration.progress.status === 'running' && migration.progress.job_id) {
     return {
       id: migration.progress.job_id,
-      source_service: sourceService.value || svcSource.value || 'Source',
-      destination_service: destinationServices.value[0] || svcDestination.value || 'Destination'
+      source_service: sourceService.value || 'Source',
+      destination_service: selectedDestination.value || 'Destination'
     } as any
   }
   return null
 })
 
 function goToRunningTransfer(): void {
-  if (assistantMode.value === 'service') {
-    svcStarted.value = true
-    svcStep.value = 3
-  } else {
-    currentStep.value = 4
-    transferStarted.value = true
-  }
+  assistantMode.value = 'single'
+  currentStep.value = 3
+  transferStarted.value = true
 }
 
 // Real progress from the backend (migration-progress events via useMigration)
@@ -2113,18 +1811,16 @@ function openMultiSourceDetails(payload: MultiSourceDetailsPayload): void {
 function openCurrentJobDetails(expandFailed: boolean): void {
   const jobId = completedJobIds.value[completedJobIds.value.length - 1] || migration.currentJobId.value
   if (!jobId) return
-  // The route depends on the mode that ran the migration.
-  const [source, dest] = assistantMode.value === 'service'
-    ? [svcSource.value, svcDestination.value]
-    : [sourceService.value, destinationServices.value[destinationServices.value.length - 1] || '']
+  const source = sourceService.value
+  const dest = selectedDestination.value
   showFailedTracks.value = expandFailed
   showSkippedTracks.value = false
   const card: MigrationDetailsCard = {
     id: jobId,
     source,
     dest,
-    source_account_id: assistantMode.value === 'service' ? svcSourceAccount.value : sourceAccount.value,
-    destination_account_id: assistantMode.value === 'service' ? svcDestinationAccount.value : (destinationAccounts.value[dest] ?? null),
+    source_account_id: sourceAccount.value,
+    destination_account_id: dest ? (destinationAccounts.value[dest] ?? null) : null,
     date: new Date().toLocaleString(),
     totalCount: realProgress.value.total,
     successCount: realProgress.value.transferred,
@@ -2286,50 +1982,26 @@ const currentStep = ref(0)
 const stepDirection = ref('slide-left')
 
 // ========================
-// ASSISTANT MODE (4.2): the service → service mode drives the migration
-// engine directly with its own source/destination selection, independent of
-// the transfer wizard's selection below.
+// ASSISTANT MODE: unified Single-source 4-step wizard or Multi-source
 // ========================
 
-type AssistantMode = 'service' | 'transfer' | 'multi'
+type AssistantMode = 'single' | 'multi'
 
-const assistantMode = ref<AssistantMode>('transfer')
+const assistantMode = ref<AssistantMode>('single')
 
 const assistantModeDescription = computed(() => {
-  if (assistantMode.value === 'service') {
-    return 'Migrate your saved tracks, plus the albums, artists and playlists the destination supports, from one service to another with a real match preview.'
-  }
   if (assistantMode.value === 'multi') {
     return 'Combine several source accounts into one destination: one dry-run-checked migration per source, run in series.'
   }
-  return 'Configure a transfer with content selection and one migration per destination service.'
+  return 'Transfer tracks, albums, artists, and playlists from one connected account to one destination.'
 })
 
-const svcStep = ref(0)
-const svcSource = ref('')
-const svcDestination = ref('')
-const svcSourceAccount = ref<number | null>(null)
-const svcDestinationAccount = ref<number | null>(null)
-const svcSkipNotFound = ref(migration.defaultOptions.skip_unmatched)
-const svcPreviewError = ref<string | null>(null)
-const svcStarted = ref(false)
-const svcComplete = ref(false)
-const svcError = ref<string | null>(null)
-
-const svcSteps = [
-  { id: 'svc-source', label: 'Source' },
-  { id: 'svc-destination', label: 'Destination' },
-  { id: 'svc-review', label: 'Review' },
-  { id: 'svc-migrate', label: 'Migrate' },
-]
-
-/** Switch assistant mode; each mode keeps its own selection and progress. */
+/** Switch assistant mode between Single-source and Multi-source. */
 const modeTabs = useTablist<AssistantMode>({
   tabs: () => {
-    const disabled = transferRunning.value || transferStarted.value || svcStarted.value
+    const disabled = transferRunning.value || transferStarted.value
     return [
-      { value: 'service', disabled },
-      { value: 'transfer', disabled },
+      { value: 'single', disabled },
       { value: 'multi', disabled },
     ]
   },
@@ -2358,27 +2030,25 @@ function setAssistantMode(mode: AssistantMode): void {
     transferBreakdownJobId.value = null
     matchFilter.value = 'all'
     previewedPair.value = null
-    svcPreviewedPair.value = null
-    svcConfirmed.value = false
-    if (currentStep.value >= 3) currentStep.value = 2
-    if (svcStep.value >= 2) svcStep.value = 1
+    if (currentStep.value >= 2) currentStep.value = 1
   }
   assistantMode.value = mode
 }
 
 const steps = [
   { id: 'source', label: 'Source' },
-  { id: 'content', label: 'Content' },
   { id: 'destination', label: 'Destination' },
   { id: 'preview', label: 'Preview' },
   { id: 'transfer', label: 'Transfer' },
 ]
 
-const activeSteps = computed(() => (assistantMode.value === 'service' ? svcSteps : steps))
-const activeStepIndex = computed(() => (assistantMode.value === 'service' ? svcStep.value : currentStep.value))
-
-const progressWidth = computed(() => {
-  return `${(activeStepIndex.value / (activeSteps.value.length - 1)) * 100}%`
+const nextStepLabel = computed(() => {
+  switch (currentStep.value) {
+    case 0: return 'Next: Destination'
+    case 1: return 'Next: Preview'
+    case 2: return 'Next: Transfer'
+    default: return 'Next'
+  }
 })
 
 // Services: presentation metadata comes from serviceMetadata.ts; the grids
@@ -2424,6 +2094,7 @@ const destinationChoices = computed<ServiceCard[]>(() =>
 
 const sourceService = ref<string>('')
 const destinationServices = ref<string[]>([])
+const selectedDestination = computed(() => destinationServices.value[0] ?? '')
 const sourceAccount = ref<number | null>(null)
 const destinationAccounts = ref<Record<string, number | null>>({})
 
@@ -2432,8 +2103,6 @@ const destinationAccounts = ref<Record<string, number | null>>({})
 // flujo previo para no inventar un veredicto.
 const transferPreflight = ref<MigrationPreflightReport | null>(null)
 const transferPreflightError = ref<string | null>(null)
-const svcPreflight = ref<MigrationPreflightReport | null>(null)
-const svcPreflightError = ref<string | null>(null)
 
 function preflightBlockReason(report: MigrationPreflightReport | null, error: string | null): string | null {
   if (error) return error
@@ -2444,7 +2113,6 @@ function preflightBlockReason(report: MigrationPreflightReport | null, error: st
 }
 
 const transferPreflightChecking = ref(false)
-const svcPreflightChecking = ref(false)
 const PREFLIGHT_CHECKING = 'The preflight check is still running.'
 
 function onTransferPreflight(report: MigrationPreflightReport | null, error: string | null, checking = false): void {
@@ -2453,32 +2121,16 @@ function onTransferPreflight(report: MigrationPreflightReport | null, error: str
   transferPreflightError.value = error
 }
 
-function onServicePreflight(report: MigrationPreflightReport | null, error: string | null, checking = false): void {
-  svcPreflightChecking.value = checking
-  svcPreflight.value = report
-  svcPreflightError.value = error
-}
-
 const transferPreflightBlock = computed(() =>
   transferPreflightChecking.value ? PREFLIGHT_CHECKING : preflightBlockReason(transferPreflight.value, transferPreflightError.value)
 )
-const servicePreflightBlock = computed(() =>
-  svcPreflightChecking.value ? PREFLIGHT_CHECKING : preflightBlockReason(svcPreflight.value, svcPreflightError.value)
-)
 
-/** Destinations the paginated preview and preflight receive in wizard mode. */
+/** Destinations the paginated preview and preflight receive in Single-source mode. */
 const transferPreviewDestinations = computed<MigrationPreviewDestination[]>(() =>
   destinationServices.value.map(service => ({
     service,
     accountId: destinationAccounts.value[service] ?? null
   }))
-)
-
-/** The service → service mode moves saved tracks to exactly one destination. */
-const servicePreviewDestinations = computed<MigrationPreviewDestination[]>(() =>
-  svcDestination.value
-    ? [{ service: svcDestination.value, accountId: svcDestinationAccount.value }]
-    : []
 )
 
 // Content types for migration (M-05). What is offered is decided by the
@@ -2516,29 +2168,34 @@ function capabilitiesFor(serviceId: string): { collection: string; supported: bo
 }
 
 function destinationSupports(serviceId: string, collection: string): boolean {
+  const key = serviceId.toLowerCase()
+  if (!capabilityByService.value.has(key)) {
+    return collection === 'tracks'
+  }
   return capabilityByService.value
-    .get(serviceId.toLowerCase())
+    .get(key)
     ?.some(cell => cell.collection === collection && cell.supported) ?? false
 }
 
-/** Collections the service → service mode carries (#873): the track favorites
- *  plus every other collection the destination declares, so the default job
- *  moves albums, artists and playlists too. A destination the matrix does not
- *  list keeps the favorites-only job. */
-const serviceCollections = computed<string[]>(() => [
-  'tracks',
-  ...['albums', 'artists', 'playlists'].filter(collection =>
-    svcDestination.value !== '' && destinationSupports(svcDestination.value, collection)),
-])
+/** True when the given collection is supported by the active destination (or any destination before one is chosen). */
+function isCollectionSupportedForCurrentDestination(collection: string): boolean {
+  if (selectedDestination.value) {
+    return destinationSupports(selectedDestination.value, collection)
+  }
+  if (capabilityByService.value.size === 0) {
+    return collection === 'tracks'
+  }
+  return collectionDeclaredAnywhere(collection)
+}
 
-/** Every content card the destinations declare, in wizard order. */
-const ALL_CONTENT_IDS = ['favorites', 'playlists', 'albums', 'artists']
+/** Every content card in display order: Tracks, Albums, Artists, Playlists. */
+const ALL_CONTENT_IDS = ['favorites', 'albums', 'artists', 'playlists']
 
 const contentTypes = computed(() => [
-  { id: 'favorites', label: 'Favorites & Tracks', icon: 'favorite', description: 'Saved tracks and favorites', disabled: !collectionDeclaredAnywhere('tracks') },
-  { id: 'playlists', label: 'Playlists', icon: 'queue_music', description: 'Playlists and playlist tracks', disabled: !collectionDeclaredAnywhere('playlists') },
-  { id: 'albums', label: 'Favorite Albums', icon: 'album', description: 'Albums favorited on your source account', disabled: !collectionDeclaredAnywhere('albums') },
-  { id: 'artists', label: 'Followed Artists', icon: 'person', description: 'Artists you follow on your source account', disabled: !collectionDeclaredAnywhere('artists') },
+  { id: 'favorites', label: 'Tracks', icon: 'favorite', description: 'Saved tracks and favorites', disabled: !isCollectionSupportedForCurrentDestination('tracks') },
+  { id: 'albums', label: 'Albums', icon: 'album', description: 'Albums favorited on your source account', disabled: !isCollectionSupportedForCurrentDestination('albums') },
+  { id: 'artists', label: 'Artists', icon: 'person', description: 'Artists you follow on your source account', disabled: !isCollectionSupportedForCurrentDestination('artists') },
+  { id: 'playlists', label: 'Playlists', icon: 'queue_music', description: 'Playlists and playlist tracks', disabled: !isCollectionSupportedForCurrentDestination('playlists') },
 ])
 
 /** True when any destination in the matrix declares the collection. */
@@ -2549,18 +2206,23 @@ function collectionDeclaredAnywhere(collection: string): boolean {
   return false
 }
 
-// Everything is selected by default (#873); the wizard only narrows it to what
-// the chosen destinations declare while the user has not picked content.
+// Everything is selected by default (#873); picking a destination immediately
+// defaults selection to every collection that destination supports.
 const selectedContent = ref<string[]>([...ALL_CONTENT_IDS])
 const contentTouched = ref(false)
 
-/** Content ids every chosen destination declares; all of them with no destination yet. */
+/** Content ids the chosen destination declares. */
 function contentSupportedByDestinations(destinations: string[]): string[] {
   return ALL_CONTENT_IDS.filter(contentId => {
     const collection = MIGRATION_COLLECTION_BY_CONTENT[contentId]
     return collection !== undefined && destinations.every(dest => destinationSupports(dest, collection))
   })
 }
+
+/** Human-readable labels for the currently selected content types. */
+const selectedContentLabels = computed(() =>
+  selectedContent.value.map(id => contentTypes.value.find(c => c.id === id)?.label ?? id)
+)
 
 /** Wire collections (M01) the selected content maps to, in selection order.
  * Playlists can be transferred standalone without forcing 'tracks'. */
@@ -2570,10 +2232,8 @@ const selectedCollections = computed(() => {
     .filter((collection): collection is string => Boolean(collection))
 })
 
-const step5ContentSummary = computed(() => {
-  const labels = selectedContent.value.map(
-    id => contentTypes.value.find(c => c.id === id)?.label ?? id
-  )
+const step4ContentSummary = computed(() => {
+  const labels = selectedContentLabels.value
   const collectionList = labels.length > 0 ? labels.join(', ') : 'none'
   const hasFavorites = selectedContent.value.includes('favorites')
   const hasPlaylists = selectedContent.value.includes('playlists')
@@ -2587,7 +2247,7 @@ const step5ContentSummary = computed(() => {
   return `Content selected: ${collectionList}. Each selected collection is read and matched independently. Preview counts include the selected collections (${collectionList}).`
 })
 
-/** Selected content the chosen destinations do not declare (M00 gating). */
+/** Selected content the chosen destination does not declare (M00 gating). */
 const capabilityConflicts = computed(() => {
   const conflicts: { contentId: string; destinations: string[] }[] = []
   for (const contentId of selectedContent.value) {
@@ -2611,6 +2271,11 @@ function capabilityConflictText(): string {
 // A selection the matrix does not declare anywhere cannot be started, even if
 // it arrived through a template or a stale preselection (M00).
 watch(migration.capabilities, (caps) => {
+  if (caps.length === 0) return
+  if (selectedDestination.value && !contentTouched.value) {
+    selectedContent.value = contentSupportedByDestinations(destinationServices.value)
+    return
+  }
   selectedContent.value = selectedContent.value.filter(contentId => {
     const collection = MIGRATION_COLLECTION_BY_CONTENT[contentId]
     return collection !== undefined && caps.some(cap =>
@@ -2618,63 +2283,37 @@ watch(migration.capabilities, (caps) => {
   })
 })
 
-watch([destinationServices, migration.capabilities], ([destinations]) => {
-  if (contentTouched.value || destinations.length === 0 || migration.capabilities.value.length === 0) return
-  selectedContent.value = contentSupportedByDestinations(destinations)
-}, { deep: true })
-
 /** M-20: while a job writes, the wizard stays where it is. */
 const transferRunning = computed(() =>
   migration.isStartingMigration.value
   || (transferStarted.value && !transferComplete.value)
-  || (svcStarted.value && !svcComplete.value)
   || retryingJobId.value !== null
 )
 
 // Navigation
 const canProceed = computed(() => {
-  if (assistantMode.value === 'service') {
-    switch (svcStep.value) {
-      case 0: return svcSource.value !== '' && accountSelectionValid(svcSource.value, svcSourceAccount.value)
-      case 1: return svcDestination.value !== '' && accountSelectionValid(svcDestination.value, svcDestinationAccount.value) && !unsafeSameServicePair(svcDestination.value, svcSource.value, svcSourceAccount.value, svcDestinationAccount.value)
-      // The review step cannot advance into the job while preflight blocks it.
-      // Nor while the dry run is still comparing tracks (#863).
-      // M-03: a failed or stale preview no longer leads to Start.
-      case 2: return servicePreflightBlock.value === null && !migration.isPreviewing.value && svcPreviewedPairMatches.value
-      default: return true
-    }
-  }
   switch (currentStep.value) {
     case 0: return sourceService.value !== '' && accountSelectionValid(sourceService.value, sourceAccount.value)
-    case 1: return selectedContent.value.length > 0
-    case 2: return destinationServices.value.length > 0 && destinationServices.value.every(id => accountSelectionValid(id, destinationAccounts.value[id] ?? null)) && !destinationServices.value.some(id => unsafeSameServicePair(id, sourceService.value, sourceAccount.value, destinationAccounts.value[id] ?? null)) && capabilityConflicts.value.length === 0
+    case 1: return (
+      destinationServices.value.length === 1
+      && accountSelectionValid(selectedDestination.value, destinationAccounts.value[selectedDestination.value] ?? null)
+      && !unsafeSameServicePair(selectedDestination.value, sourceService.value, sourceAccount.value, destinationAccounts.value[selectedDestination.value] ?? null)
+      && selectedContent.value.length > 0
+      && capabilityConflicts.value.length === 0
+    )
     // A failed preflight on the preview step must not advance to the job.
     // Nor while the dry run is still comparing tracks (#863).
-    case 3: return transferPreflightBlock.value === null && !migration.isPreviewing.value
+    case 2: return transferPreflightBlock.value === null && !migration.isPreviewing.value
     default: return true
   }
 })
 
 function nextStep() {
   if (transferRunning.value) return
-  if (assistantMode.value === 'service') {
-    if (svcStep.value < svcSteps.length - 1 && canProceed.value) {
-      stepDirection.value = 'slide-left'
-      svcStep.value++
-      if (svcStep.value === 2) {
-        // The report from a previous review must not gate the new one.
-        svcPreflight.value = null
-        svcPreflightError.value = null
-        svcPreflightChecking.value = false
-        loadServicePreview()
-      }
-    }
-    return
-  }
   if (currentStep.value < steps.length - 1 && canProceed.value) {
     stepDirection.value = 'slide-left'
     currentStep.value++
-    if (currentStep.value === 3) {
+    if (currentStep.value === 2) {
       // The report from a previous review must not gate the new one.
       transferPreflight.value = null
       transferPreflightError.value = null
@@ -2688,24 +2327,11 @@ function prevStep() {
   if (transferRunning.value) return
   // M-15: leaving the review step abandons its dry run.
   void migration.cancelPreview()
-  if (assistantMode.value === 'service') {
-    if (svcStep.value > 0) {
-      stepDirection.value = 'slide-right'
-      svcStep.value--
-      // Coming back from the migration: the matches to review are the ones of
-      // the job that just ran, which the refreshed history now reports. The
-      // preview counts are left as loaded (re-matching costs real API calls).
-      if (svcStep.value === 2) {
-        loadReviewItems(svcSource.value, svcDestination.value)
-      }
-    }
-    return
-  }
   if (currentStep.value > 0) {
     stepDirection.value = 'slide-right'
     currentStep.value--
-    if (currentStep.value === 3) {
-      loadReviewItems(sourceService.value, destinationServices.value[0] || '')
+    if (currentStep.value === 2) {
+      loadReviewItems(sourceService.value, selectedDestination.value)
     }
   }
 }
@@ -2722,22 +2348,6 @@ function toggleContentType(id: string) {
   }
 }
 
-function selectSvcSource(id: string) {
-  if (!isConnected(id)) return
-  svcSource.value = id
-  svcSourceAccount.value = defaultAccount(id)
-  svcDestination.value = ''
-  svcDestinationAccount.value = null
-}
-function selectSvcDestination(id: string) {
-  if (!isConnected(id) || (id === svcSource.value && (!selectedAccountExists(id, svcSourceAccount.value) || accountsForService(id).length <= 1))) return
-  svcDestination.value = id
-  svcDestinationAccount.value = defaultAccount(id)
-  // Same-service transfers require two explicitly selected, distinct accounts.
-  if (id === svcSource.value && svcDestinationAccount.value === svcSourceAccount.value) {
-    svcDestinationAccount.value = accountsForService(id).find(a => a.id !== svcSourceAccount.value)?.id ?? null
-  }
-}
 function selectTransferSource(id: string) {
   if (!isConnected(id)) return
   sourceService.value = id
@@ -2746,24 +2356,21 @@ function selectTransferSource(id: string) {
   destinationAccounts.value = {}
 }
 
-function toggleDestination(id: string) {
+function selectDestination(id: string) {
   if (id === sourceService.value && (!selectedAccountExists(id, sourceAccount.value) || accountsForService(id).length <= 1)) return
   if (!isConnected(id)) return
-  const idx = destinationServices.value.indexOf(id)
-  if (idx >= 0) {
-    destinationServices.value.splice(idx, 1)
-    delete destinationAccounts.value[id]
-  } else {
-    destinationServices.value.push(id)
-    destinationAccounts.value[id] = defaultAccount(id)
-    if (id === sourceService.value && destinationAccounts.value[id] === sourceAccount.value) {
-      destinationAccounts.value[id] = accountsForService(id).find(a => a.id !== sourceAccount.value)?.id ?? null
-    }
+  let accountId = defaultAccount(id)
+  if (id === sourceService.value && accountId === sourceAccount.value) {
+    accountId = accountsForService(id).find(a => a.id !== sourceAccount.value)?.id ?? null
   }
+  destinationServices.value = [id]
+  destinationAccounts.value = { [id]: accountId }
+  contentTouched.value = false
+  selectedContent.value = contentSupportedByDestinations([id])
 }
 
 const destinationNames = computed(() =>
-  destinationServices.value.map(id => getServiceName(id)).join(', ') || 'your destination service(s)'
+  selectedDestination.value ? getServiceName(selectedDestination.value) : 'your destination service'
 )
 
 // Info panel
@@ -2799,24 +2406,6 @@ const pairKey = (source: string, sourceAccountId: number | null, dest: string, d
   JSON.stringify([source, sourceAccountId, dest, destAccountId, [...selectedCollections.value].sort()])
 const previewedPairMatches = (dest: string) =>
   previewedPair.value !== null && previewedPair.value === pairKey(sourceService.value, sourceAccount.value, dest, destinationAccounts.value[dest] ?? null) && migration.previewResult.value !== null
-/** M-03: par revisado y confirmación del modo servicio → servicio. */
-const svcPreviewedPair = ref<string | null>(null)
-const svcConfirmed = ref(false)
-const svcPreviewedPairMatches = computed(() =>
-  svcPreviewedPair.value !== null &&
-  svcPreviewedPair.value === pairKey(svcSource.value, svcSourceAccount.value, svcDestination.value, svcDestinationAccount.value) &&
-  migration.previewResult.value !== null
-)
-const svcStartDisabledReason = computed(() => {
-  if (migration.isPreviewing.value) return 'Comparing tracks…'
-  if (!svcPreviewedPairMatches.value) {
-    return svcPreviewError.value
-      ? `No match preview yet: ${svcPreviewError.value}`
-      : 'No match preview yet. Go back to the review step and wait for it to finish.'
-  }
-  if (!svcConfirmed.value) return 'Confirm the destination account above to start.'
-  return undefined
-})
 /** M-22: a review decision moves one item between matched and unmatched. */
 function applyReviewDecision(matchedDelta: number): void {
   const current = migration.previewResult.value
@@ -2851,23 +2440,13 @@ const unmatchedCountDisplay = computed(() => previewSummary.value.unmatched ?? 0
 
 const previewPlaylists = computed(() => migration.previewResult.value?.playlists ?? [])
 
-/**
- * What the review step really previews: preview_migration takes a single
- * destination, so with several services selected only the first one is
- * previewed here and each extra destination is matched when its own migration
- * runs. The copy names that destination instead of the whole selection.
- */
 const previewedDestinationName = computed(() =>
-  getServiceName(destinationServices.value[0] || '')
+  getServiceName(selectedDestination.value)
 )
 
-const previewDescription = computed(() => {
-  const base = `The preview really matches your ${getServiceName(sourceService.value)} tracks against ${previewedDestinationName.value} (ISRC and metadata search) without adding anything`
-  if (destinationServices.value.length > 1) {
-    return `${base}. Only ${previewedDestinationName.value} has a dry run. The other selected destinations have no verified preview and cannot be started as a batch.`
-  }
-  return `${base}.`
-})
+const previewDescription = computed(() =>
+  `The preview really matches your ${getServiceName(sourceService.value)} tracks against ${previewedDestinationName.value} (ISRC and metadata search) without adding anything.`
+)
 
 /** The preview failure shown next to the indicator: backend reason plus the usual hint. */
 function previewFailureText(): string {
@@ -2880,13 +2459,13 @@ function previewFailureText(): string {
 /** Only the newest dry-run request may write the view's preview state. */
 let previewRequest = 0
 
-/** Load the real preview from the backend when the wizard reaches step 4. */
+/** Load the real preview from the backend when the wizard reaches Step 3 (Preview). */
 async function loadPreview(): Promise<void> {
   previewError.value = null
   transferConfirmed.value = false
   previewedPair.value = null
   migration.previewResult.value = null
-  const destination = destinationServices.value[0] || ''
+  const destination = selectedDestination.value
   if (!accountSelectionValid(sourceService.value, sourceAccount.value) ||
       !accountSelectionValid(destination, destinationAccounts.value[destination] ?? null) ||
       unsafeSameServicePair(destination, sourceService.value, sourceAccount.value, destinationAccounts.value[destination] ?? null)) {
@@ -2894,7 +2473,11 @@ async function loadPreview(): Promise<void> {
     return
   }
   const request = ++previewRequest
-  const result = await migration.preview(sourceService.value, destination, undefined, migration.defaultOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null, selectedCollections.value)
+  const previewOptions: MigrationOptions = {
+    ...migration.defaultOptions,
+    create_playlists: selectedContent.value.includes('playlists'),
+  }
+  const result = await migration.preview(sourceService.value, destination, undefined, previewOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null, selectedCollections.value)
   if (request !== previewRequest) return
   if (!result) {
     previewError.value = previewFailureText()
@@ -2902,28 +2485,6 @@ async function loadPreview(): Promise<void> {
   }
   previewedPair.value = pairKey(sourceService.value, sourceAccount.value, destination, destinationAccounts.value[destination] ?? null)
   await loadReviewItems(sourceService.value, destination)
-}
-
-/** Load the real preview for the service → service mode's review step. */
-async function loadServicePreview(): Promise<void> {
-  svcPreviewError.value = null
-  if (!accountSelectionValid(svcSource.value, svcSourceAccount.value) ||
-      !accountSelectionValid(svcDestination.value, svcDestinationAccount.value) ||
-      unsafeSameServicePair(svcDestination.value, svcSource.value, svcSourceAccount.value, svcDestinationAccount.value)) {
-    svcPreviewError.value = 'Choose valid accounts; same-service migrations require two explicit, distinct accounts.'
-    return
-  }
-  svcPreviewedPair.value = null
-  svcConfirmed.value = false
-  const request = ++previewRequest
-  const result = await migration.preview(svcSource.value, svcDestination.value, undefined, migration.defaultOptions, svcSourceAccount.value, svcDestinationAccount.value, serviceCollections.value)
-  if (request !== previewRequest) return
-  if (!result) {
-    svcPreviewError.value = previewFailureText()
-    return
-  }
-  svcPreviewedPair.value = pairKey(svcSource.value, svcSourceAccount.value, svcDestination.value, svcDestinationAccount.value)
-  await loadReviewItems(svcSource.value, svcDestination.value)
 }
 
 /**
@@ -2964,8 +2525,8 @@ async function loadReviewItems(source: string, destination: string): Promise<voi
   reviewItemsError.value = null
   lastReviewTarget.value = { source, destination }
   visibleReviewCount.value = REVIEW_PAGE_SIZE
-  const sourceId = assistantMode.value === 'service' ? svcSourceAccount.value : sourceAccount.value
-  const destinationId = assistantMode.value === 'service' ? svcDestinationAccount.value : (destinationAccounts.value[destination] ?? null)
+  const sourceId = sourceAccount.value
+  const destinationId = destinationAccounts.value[destination] ?? null
   const job = migration.history.value.find(
     j => j.source_service === source && j.destination_service === destination
       && j.source_account_id === sourceId && j.destination_account_id === destinationId
@@ -3106,7 +2667,7 @@ function retryLoadTransferBreakdown(): void {
   }
 }
 
-watch(() => [transferComplete.value || svcComplete.value, completedJobIds.value.length] as const, async ([done, count]) => {
+watch(() => [transferComplete.value, completedJobIds.value.length] as const, async ([done, count]) => {
   const jobId = completedJobIds.value[count - 1] ?? migration.progress.job_id
   if (!done || !jobId) return
   await loadTransferBreakdown(jobId)
@@ -3118,10 +2679,6 @@ watch(
     sourceService.value,
     sourceAccount.value,
     destinationServices.value.join(','),
-    svcSource.value,
-    svcSourceAccount.value,
-    svcDestination.value,
-    svcDestinationAccount.value,
   ] as const,
   () => {
     reviewItemsLoadSeq++
@@ -3223,97 +2780,6 @@ async function cancelTransfer(): Promise<void> {
   } else {
     toast.error('Could not cancel the migration', 'No running migration was found')
   }
-}
-
-// ========================
-// SERVICE → SERVICE MODE: start with real progress, cancel, reset
-// ========================
-
-async function startServiceMigration(): Promise<void> {
-  if (!svcSource.value || !svcDestination.value || !accountSelectionValid(svcSource.value, svcSourceAccount.value) ||
-      !accountSelectionValid(svcDestination.value, svcDestinationAccount.value) ||
-      unsafeSameServicePair(svcDestination.value, svcSource.value, svcSourceAccount.value, svcDestinationAccount.value)) return
-  if (servicePreflightBlock.value) {
-    svcError.value = `No migration started. ${servicePreflightBlock.value}`
-    return
-  }
-  if (!svcPreviewedPairMatches.value || !svcConfirmed.value) {
-    svcError.value = 'No migration started. Review a current preview for this destination account and confirm it explicitly.'
-    return
-  }
-
-  svcError.value = null
-  svcComplete.value = false
-  svcStarted.value = true
-  completedJobIds.value = []
-  resetActivityLog()
-
-  const options: MigrationOptions = {
-    ...migration.defaultOptions,
-    skip_unmatched: svcSkipNotFound.value,
-    // The service → service mode carries every collection the destination
-    // declares (#873); playlists are created whenever it is one of them.
-    create_playlists: serviceCollections.value.includes('playlists'),
-  }
-
-  const jobId = await migration.start(svcSource.value, svcDestination.value, undefined, options, svcSourceAccount.value, svcDestinationAccount.value, serviceCollections.value)
-
-  if (migration.progress.status === 'cancelled') {
-    // The user cancelled while the job ran; do not show a completed screen.
-    svcStarted.value = false
-    return
-  }
-
-  if (!jobId) {
-    // Surface the failure and return to the ready screen instead of hanging.
-    svcStarted.value = false
-    svcError.value = migration.startError.value
-      ? `Could not start the migration: ${migration.startError.value}`
-      : 'Could not start the migration. Make sure the destination service is connected and try again.'
-    return
-  }
-
-  completedJobIds.value = [jobId]
-  svcComplete.value = true
-  await migration.loadHistory()
-}
-
-async function cancelServiceMigration(): Promise<void> {
-  const ok = await migration.cancel()
-  if (ok) {
-    svcStarted.value = false
-    toast.info('Migration cancelled')
-  } else {
-    toast.error('Could not cancel the migration', 'No running migration was found')
-  }
-}
-
-function resetServiceMode(): void {
-  void migration.cancelPreview()
-  svcPreviewedPair.value = null
-  svcConfirmed.value = false
-  svcStep.value = 0
-  svcSource.value = ''
-  svcDestination.value = ''
-  svcSourceAccount.value = null
-  svcDestinationAccount.value = null
-  svcSkipNotFound.value = migration.defaultOptions.skip_unmatched
-  svcPreviewError.value = null
-  svcStarted.value = false
-  svcComplete.value = false
-  svcError.value = null
-  completedJobIds.value = []
-  matchFilter.value = 'all'
-  reviewItemsLoadSeq++
-  reviewJob.value = null
-  reviewSummary.value = null
-  reviewItems.value = []
-  reviewTotal.value = 0
-  reviewHasMore.value = false
-  reviewItemsError.value = null
-  lastReviewTarget.value = null
-  visibleReviewCount.value = REVIEW_PAGE_SIZE
-  resetActivityLog()
 }
 
 function resetWizard() {
@@ -3603,6 +3069,7 @@ function scrollToTemplates(): void {
 }
 
 function openSaveTemplateModal(): void {
+  if (assistantMode.value === 'multi') return
   newTemplateName.value = ''
   templateScheduleEnabled.value = false
   templateScheduleCadence.value = 'daily'
@@ -3614,7 +3081,7 @@ function openSaveTemplateModal(): void {
   showSaveTemplateModal.value = true
 }
 
-/** Load a real backend template into the wizard. */
+/** Load a real backend template into the unified Single-source wizard. */
 function useTemplate(template: MigrationTemplate): void {
   if (transferRunning.value) return
   void migration.cancelPreview()
@@ -3631,7 +3098,10 @@ function useTemplate(template: MigrationTemplate): void {
   const savedDestinations = Array.isArray(options.destinations)
     ? options.destinations.filter((d): d is string => typeof d === 'string').map(d => d.toLowerCase())
     : []
-  destinationServices.value = savedDestinations.length > 0 ? savedDestinations : [template.destination_service.toLowerCase()]
+  // Preserve compatibility with legacy presets that stored multiple destinations
+  // by selecting the first saved destination in the single-source wizard.
+  const primaryDestination = savedDestinations[0] || template.destination_service.toLowerCase()
+  destinationServices.value = primaryDestination ? [primaryDestination] : []
   // M-02: se restauran las cuentas guardadas; si una ya no existe se avisa y
   // se deja vacía para que el usuario la elija, en vez de cambiarla sin decirlo.
   const missingAccounts: string[] = []
@@ -3657,8 +3127,8 @@ function useTemplate(template: MigrationTemplate): void {
     ? savedContent
     : options.create_playlists ? ['favorites', 'playlists'] : ['favorites']) as typeof selectedContent.value
   contentTouched.value = true
-  // Templates store a transfer-wizard selection: show that mode.
-  assistantMode.value = 'transfer'
+  // Templates always restore into the unified Single-source wizard.
+  assistantMode.value = 'single'
   currentStep.value = 0
   if (missingAccounts.length > 0) {
     toast.warning('Template loaded with missing accounts', `The saved ${missingAccounts.join(', ')} account is no longer connected. Choose an account before continuing.`)
@@ -3868,7 +3338,6 @@ async function handleDeleteTemplate(templateId: number) {
     padding-inline: var(--space-4);
   }
 
-  [data-testid="svc-safety-review"],
   [data-testid="transfer-safety-review"] {
     margin-inline: var(--space-4);
   }

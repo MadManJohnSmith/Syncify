@@ -345,11 +345,12 @@ describe('Migrate WP-13', () => {
     })
     const wrapper = await mountView()
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await click(wrapper, 'Next')
-    await click(wrapper, 'Favorites & Tracks')
-    await click(wrapper, 'Next')
+    await click(wrapper, 'Next') // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await click(wrapper, 'Next')
+    await flushPromises()
+    await wrapper.find('[data-content-id="favorites"]').trigger('click')
+    await flushPromises()
+    await click(wrapper, 'Next') // -> preview
 
     expect(byTestId(wrapper, 'no-tracks-selected').exists()).toBe(true)
     expect(byTestId(wrapper, 'no-tracks-found').exists()).toBe(false)

@@ -39,15 +39,14 @@ async function setup() {
     await flushPromises()
   }
   await wrapper.find('[data-service-id="spotify"]').trigger('click')
-  await next()
-  await next()
+  await next() // -> Step 2: Destination & content
   return { wrapper, next, writes }
 }
 
 describe('migration batch safety and responsive layout', () => {
   it.each([
     {
-      name: 'multi-destino sin preview',
+      name: 'selección única de destino exige confirmación',
       run: async () => {
         resetMocks()
         const { wrapper, next, writes } = await setup()
@@ -56,7 +55,7 @@ describe('migration batch safety and responsive layout', () => {
         await next()
         expect(wrapper.find('[data-testid="preview-total"]').text()).toBe('3')
         await next()
-        expect(wrapper.find('[data-testid="batch-blocked"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="batch-blocked"]').exists()).toBe(false)
         await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
         await flushPromises()
         expect(writes).not.toHaveBeenCalled()

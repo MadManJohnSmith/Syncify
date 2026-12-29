@@ -73,24 +73,12 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
   await flushPromises()
 }
 
-/** The content step needs a source: pick qobuz (connected) first, so spotify
- * and tidal remain selectable as destinations. */
-async function goToContentStep(wrapper: VueWrapper): Promise<void> {
+/** Step 2 is Destination & inline Content: pick qobuz (connected) first, so
+ * spotify and tidal remain selectable as destinations. */
+async function goToDestinationStep(wrapper: VueWrapper): Promise<void> {
   await wrapper.find('[data-service-id="qobuz"]').trigger('click')
   await flushPromises()
-  await clickNext(wrapper) // -> content
-}
-
-/** Narrow the selection to exactly these cards: everything is selected by default (#873). */
-async function chooseContent(wrapper: VueWrapper, labels: string[]): Promise<void> {
-  for (const card of wrapper.findAll('.content-card')) {
-    const selected = card.attributes('aria-pressed') === 'true'
-    const wanted = labels.some(label => card.text().includes(label))
-    if (selected !== wanted) {
-      await card.trigger('click')
-      await flushPromises()
-    }
-  }
+  await clickNext(wrapper) // -> destination & content
 }
 
 describe('M00 capability matrix gating', () => {
@@ -100,32 +88,39 @@ describe('M00 capability matrix gating', () => {
   })
 
   it.each([
-    { service: 'spotify', label: 'Spotify', playlistsSupported: false },
-    { service: 'tidal', label: 'Tidal', playlistsSupported: true },
+    { service: 'spotify', playlistsSupported: false },
+    { service: 'tidal', playlistsSupported: true },
   ])(
-    'gates the preview step by destination playlist capability: $service (supported=$playlistsSupported)',
-    async ({ service, label, playlistsSupported }) => {
+    'gates inline content and preview by destination playlist capability: $service (supported=$playlistsSupported)',
+    async ({ service, playlistsSupported }) => {
       const calls: InvokeCalls = []
       backend({}, calls)
       const wrapper = await mountView()
-      await goToContentStep(wrapper) // -> content
-
-      await chooseContent(wrapper, ['Playlists'])
-      await clickNext(wrapper) // -> destinations
+      await goToDestinationStep(wrapper) // -> destination & inline content
 
       await wrapper.find(`[data-service-id="${service}"]`).trigger('click')
       await flushPromises()
 
+      const playlistsCard = wrapper.find('[data-content-id="playlists"]')
+      expect(playlistsCard.exists()).toBe(true)
+
       if (!playlistsSupported) {
-        // The destination does not declare playlists: conflict, and Next cannot advance.
-        expect(wrapper.find('[data-testid="capability-conflict"]').text()).toContain(label)
-        await clickNext(wrapper) // -> must NOT advance to preview
-        expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(false)
-        expect(calls.some(c => c.cmd === 'preview_migration')).toBe(false)
-        expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
+        // Unsupported collection is disabled immediately and deselected by default.
+        expect(playlistsCard.attributes('disabled')).toBeDefined()
+        expect(playlistsCard.attributes('aria-pressed')).toBe('false')
+        await playlistsCard.trigger('click')
+        await flushPromises()
+        expect(playlistsCard.attributes('aria-pressed')).toBe('false')
+
+        await clickNext(wrapper) // -> preview runs without create_playlists
+        const previewCall = calls.find(c => c.cmd === 'preview_migration')
+        expect(previewCall).toBeTruthy()
+        expect((previewCall!.args as { options?: { create_playlists?: boolean } }).options?.create_playlists).toBe(false)
       } else {
-        // The destination declares playlists: no conflict, and the preview runs
-        // with the playlist flag the user selected.
+        // The destination declares playlists: enabled and selected by default,
+        // and the preview runs with create_playlists enabled.
+        expect(playlistsCard.attributes('disabled')).toBeUndefined()
+        expect(playlistsCard.attributes('aria-pressed')).toBe('true')
         expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
         await clickNext(wrapper) // -> preview
         expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)

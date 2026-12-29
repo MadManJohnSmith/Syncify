@@ -97,11 +97,6 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
   await flushPromises()
 }
 
-async function enterServiceMode(wrapper: VueWrapper): Promise<void> {
-  await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
-  await flushPromises()
-}
-
 /** Source = spotify card, then Next. */
 async function selectServiceSource(wrapper: VueWrapper, serviceId: string): Promise<void> {
   const card = wrapper.findAll('.service-card').find(c => c.attributes('data-service-id') === serviceId)
@@ -111,7 +106,7 @@ async function selectServiceSource(wrapper: VueWrapper, serviceId: string): Prom
   await clickNext(wrapper)
 }
 
-describe('MigrationView service → service mode (post-audit 4.2)', () => {
+describe('MigrationView single-source same-service transfers (post-audit 4.2)', () => {
   beforeEach(() => {
     resetMocks()
     vi.clearAllMocks()
@@ -125,13 +120,12 @@ describe('MigrationView service → service mode (post-audit 4.2)', () => {
     backend({ get_accounts: accounts }, undefined, ['spotify'])
     const wrapper = mount(MigrationView, { global: { stubs } })
     await flushPromises()
-    await enterServiceMode(wrapper)
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
     await clickNext(wrapper)
     const destination = wrapper.find('[data-service-id="spotify"]')
     expect(destination.attributes('disabled')).toBeUndefined()
     await destination.trigger('click')
-    const selector = wrapper.find('[data-testid="svc-destination-account"]')
+    const selector = wrapper.find('[data-testid="transfer-destination-account-spotify"]')
     expect((selector.element as HTMLSelectElement).value).toBe('12')
     await selector.setValue('11')
     expect(wrapper.findAll('button').find(b => b.text().includes('Next'))?.attributes('disabled')).toBeDefined()
@@ -146,9 +140,8 @@ describe('MigrationView service → service mode (post-audit 4.2)', () => {
     backend({ get_accounts: accounts, preview_migration: { total_tracks: 0, matched_tracks: 0, unmatched_tracks: 0, playlists: [] } }, calls, ['spotify'])
     const wrapper = mount(MigrationView, { global: { stubs } })
     await flushPromises()
-    await enterServiceMode(wrapper)
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    const source = wrapper.find('[data-testid="svc-source-account"]')
+    const source = wrapper.find('[data-testid="transfer-source-account"]')
     // A missing source must not silently mean the active account: it would read
     // the entire legacy service mirror, including playlists.
     await source.setValue('')

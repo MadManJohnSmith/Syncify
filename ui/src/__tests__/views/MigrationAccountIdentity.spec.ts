@@ -93,13 +93,11 @@ function backend(extra?: (cmd: string, args?: unknown) => unknown) {
   })
 }
 
-async function mountServiceMode() {
+async function mountSingleSourceMode() {
   const wrapper = mount(MigrationView, { global: { stubs } })
   await flushPromises()
-  await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
-  await flushPromises()
-  // Selecting the source service reveals the source-account picker when the
-  // service has more than one account.
+  // Selecting the source service in Step 1 reveals the source-account picker
+  // when the service has more than one account.
   const card = wrapper
     .findAll('button.service-card')
     .find(c => c.attributes('data-service-id') === 'spotify')
@@ -116,9 +114,9 @@ describe('MigrationView — account picker identity', () => {
 
   it('labels a cookie-only account with the shared placeholder, never a session marker', async () => {
     backend()
-    const wrapper = await mountServiceMode()
+    const wrapper = await mountSingleSourceMode()
 
-    const picker = wrapper.find('[data-testid="svc-source-account"]')
+    const picker = wrapper.find('[data-testid="transfer-source-account"]')
     expect(picker.exists()).toBe(true)
     const optionTexts = picker.findAll('option').map(o => o.text())
 
@@ -133,7 +131,7 @@ describe('MigrationView — account picker identity', () => {
     wrapper.unmount()
   })
 
-  it('uses human-readable account labels in Step 5 review and confirmation checkbox', async () => {
+  it('uses human-readable account labels in Step 4 review and confirmation checkbox', async () => {
     backend()
     const wrapper = mount(MigrationView, { global: { stubs } })
     await flushPromises()
@@ -144,11 +142,10 @@ describe('MigrationView — account picker identity', () => {
     }
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await next()
-    await next()
+    await next() // -> Step 2: Destination & content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await next()
-    await next()
+    await next() // -> Step 3: Preview
+    await next() // -> Step 4: Transfer
 
     const review = wrapper.find('[data-testid="transfer-safety-review"]')
     expect(review.exists()).toBe(true)

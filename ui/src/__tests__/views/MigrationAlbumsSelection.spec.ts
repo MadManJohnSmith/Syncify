@@ -73,11 +73,12 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
   await flushPromises()
 }
 
-/** Narrow the selection to exactly these cards: everything is selected by default (#873). */
-async function chooseContent(wrapper: VueWrapper, labels: string[]): Promise<void> {
+/** Narrow the selection to exactly these cards (by data-content-id). */
+async function chooseContent(wrapper: VueWrapper, ids: string[]): Promise<void> {
   for (const card of wrapper.findAll('.content-card')) {
     const selected = card.attributes('aria-pressed') === 'true'
-    const wanted = labels.some(label => card.text().includes(label))
+    const id = card.attributes('data-content-id') ?? ''
+    const wanted = ids.includes(id)
     if (selected !== wanted) {
       await card.trigger('click')
       await flushPromises()
@@ -97,11 +98,10 @@ describe('M01 favorite albums in the transfer wizard', () => {
     const wrapper = await mountView()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await chooseContent(wrapper, ['Favorites & Tracks', 'Favorite Albums'])
-    await clickNext(wrapper) // -> destinations
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
+    await chooseContent(wrapper, ['favorites', 'albums'])
     // Qobuz declares albums: no capability conflict on the destination step.
     expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
     await clickNext(wrapper) // -> review (preview runs)
@@ -127,11 +127,10 @@ describe('M01 favorite albums in the transfer wizard', () => {
     const wrapper = await mountView()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await chooseContent(wrapper, ['Favorites & Tracks'])
-    await clickNext(wrapper) // -> destinations
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
+    await chooseContent(wrapper, ['favorites'])
     await clickNext(wrapper) // -> review (preview runs)
     await flushPromises()
 
@@ -142,21 +141,17 @@ describe('M01 favorite albums in the transfer wizard', () => {
     const state = (wrapper.vm as any).$.setupState
     expect(state.previewedPairMatches('qobuz')).toBe(true)
 
-    // Back to the content step and add albums without loading a new preview:
+    // Back to Step 2 (destination & inline content) and add albums without loading a new preview:
     // the previous dry run no longer describes the selection.
     const back = wrapper.findAll('button').find(b => b.text().includes('Back'))
     expect(back, 'button "Back" should exist').toBeTruthy()
-    await back!.trigger('click') // -> destinations
+    await back!.trigger('click') // -> destination & content
     await flushPromises()
-    const backToContent = wrapper.findAll('button').find(b => b.text().includes('Back'))
-    await backToContent!.trigger('click') // -> content
-    await flushPromises()
-    await chooseContent(wrapper, ['Favorites & Tracks', 'Favorite Albums'])
+    await chooseContent(wrapper, ['favorites', 'albums'])
     await flushPromises()
     expect(state.previewedPairMatches('qobuz')).toBe(false)
 
     // Going forward again previews the new selection, not the stale one.
-    await clickNext(wrapper) // -> destinations
     await clickNext(wrapper) // -> review (preview runs)
     await flushPromises()
     const previewCalls = calls.filter(c => c.cmd === 'preview_migration')
@@ -170,11 +165,10 @@ describe('M01 favorite albums in the transfer wizard', () => {
     const wrapper = await mountView()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await chooseContent(wrapper, ['Playlists'])
-    await clickNext(wrapper) // -> destinations
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
+    await chooseContent(wrapper, ['playlists'])
     await clickNext(wrapper) // -> review (preview runs)
     await clickNext(wrapper) // -> transfer step
 
