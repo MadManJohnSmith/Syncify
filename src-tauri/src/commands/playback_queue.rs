@@ -380,10 +380,12 @@ pub async fn perform_reorder_queue(db: &DbPool, entry_ids: &[String]) -> Result<
     .map_err(|e| e.to_string())?;
 
     // Conjunto, no búsqueda lineal por id: con 30k entradas el `any` anidado
-    // costaba ~6 s (#149).
+    // costaba ~6 s (#149). También se valida que `entry_ids` no traiga duplicados.
     let pending_set: std::collections::HashSet<&str> = pending.iter().map(String::as_str).collect();
+    let input_set: std::collections::HashSet<&str> = entry_ids.iter().map(String::as_str).collect();
     let same_set = pending.len() == entry_ids.len()
-        && entry_ids.iter().all(|id| pending_set.contains(id.as_str()));
+        && input_set.len() == pending_set.len()
+        && input_set.iter().all(|id| pending_set.contains(id));
     if !same_set {
         tx.rollback().await.map_err(|e| {
             crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::QueueOperationFailed)
@@ -982,4 +984,33 @@ pub async fn playback_state_set_volume(
 #[tauri::command]
 pub async fn playback_state_reset(state: State<'_, crate::AppState>) -> Result<(), String> {
     perform_reset(&state.db).await
+}
+
+#[cfg(test)]
+mod reorder_contract_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reorder_rejects_duplicate_entry_ids_with_mismatch() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let t1: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('A') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let t2: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('B') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let ids = perform_enqueue(&pool, &[t1, t2], false).await.unwrap();
+        assert_eq!(ids.len(), 2);
+
+        let err = perform_reorder_queue(&pool, &[ids[0].clone(), ids[0].clone()])
+            .await
+            .expect_err("duplicate entry_ids must be rejected");
+        assert!(
+            err.contains("QUEUE_REORDER_MISMATCH"),
+            "expected QUEUE_REORDER_MISMATCH, got: {err}"
+        );
+    }
 }

@@ -59,6 +59,50 @@ use syncify_flac_writer::MAX_EMBEDDED_ANIMATED_WEBP_BYTES;
 /// ±2 s entre la duración física y la del catálogo.
 pub const DURATION_TOLERANCE_SECS: f64 = 2.0;
 
+/// Diferencia de duración que dos servicios pueden dar a la misma grabación (mismo
+/// ISRC) por máster o silencio: los ±10 s de las búsquedas por ISRC
+/// ([`IDENTITY_DURATION_TOLERANCE_MS`]), y en una pista corta no más del 10 %,
+/// porque ahí 10 s ya son otro montaje.
+///
+/// [`IDENTITY_DURATION_TOLERANCE_MS`]: crate::download::identity::IDENTITY_DURATION_TOLERANCE_MS
+fn same_isrc_duration_tolerance_secs(catalog_secs: f64) -> f64 {
+    let max_secs = crate::download::identity::IDENTITY_DURATION_TOLERANCE_MS as f64 / 1000.0;
+    (catalog_secs * 0.10).clamp(DURATION_TOLERANCE_SECS, max_secs)
+}
+
+/// Duración de una entrega a la que el trimmer (TASK-76) pudo quitar silencio
+/// antes del gate. El recorte se descuenta exacto; nunca ensancha la tolerancia.
+#[derive(Debug, Clone, Copy)]
+struct DeliveredDuration {
+    /// La del fichero tal como está ahora.
+    file_secs: f64,
+    /// Lo que quitó el trimmer; 0 si no recortó.
+    trimmed_secs: f64,
+}
+
+impl DeliveredDuration {
+    /// La del fichero que mandó el proveedor, antes del recorte.
+    fn as_delivered(self) -> f64 {
+        self.file_secs + self.trimmed_secs
+    }
+
+    /// ¿Dura lo que dice el catálogo? Vale el fichero entregado o el recortado:
+    /// el catálogo puede venir de un servicio que publica la grabación sin ese
+    /// silencio.
+    fn matches_catalog(self, catalog_secs: f64) -> bool {
+        [self.as_delivered(), self.file_secs]
+            .iter()
+            .any(|secs| (secs - catalog_secs).abs() <= DURATION_TOLERANCE_SECS)
+    }
+
+    /// ¿Dura lo que la API declara para el ítem? La API describe el fichero que
+    /// manda, así que solo cuenta la duración entregada.
+    fn matches_item(self, declared_secs: f64) -> bool {
+        declared_secs > 0.0
+            && (self.as_delivered() - declared_secs).abs() <= DURATION_TOLERANCE_SECS
+    }
+}
+
 /// Lo que el catálogo promete para la entrega.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExpectedDelivery {
@@ -112,7 +156,8 @@ pub struct ChosenOriginal {
     /// Artista que la API atribuyó a la entrega (#881). La excepción de ISRC
     /// distinto exige que coincida con el artista esperado.
     pub artist: Option<String>,
-    /// Duración física del fichero entregado en segundos (#881). La excepción
+    /// Duración física del fichero entregado en segundos, antes de recortarle
+    /// silencio (#881). La excepción
     /// de ISRC distinto exige que el catálogo y la física se conozcan y difieran
     /// como mucho ±2 s.
     pub duration_secs: Option<f64>,
@@ -207,12 +252,13 @@ pub struct VerifiedDelivery {
 /// #627: el gate distingue un rechazo de una revisión manual. ED-04 exige que
 /// una diferencia de identidad no se acepte ni se rechace en silencio: se
 /// conserva su evidencia y el worker la deja en la cola de revisión (conflicto
-/// de identidad), sin reintentos automáticos.
+/// de identidad) cuando ningún otro candidato pasa el gate.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeliveryFailure {
     /// La evidencia contradice la entrega: se rechaza y se cuarentena.
     Rejected(Vec<String>),
-    /// Falta evidencia para aceptar o rechazar: revisión manual.
+    /// Falta evidencia para aceptar o rechazar: revisión manual, si ningún otro
+    /// candidato pasa el gate.
     NeedsReview(Vec<String>),
     /// #939 (punto 3): misma pista en otra edición o master. El artista y el
     /// título calificado coinciden y el fichero dura lo que la API declara para
@@ -257,9 +303,9 @@ pub enum TagReadOutcome {
 /// Verifica la entrega física contra lo que el catálogo promete.
 ///
 /// `require_cover` refleja la preferencia del usuario (embed_artwork): la
-/// portada solo se exige cuando se pidió incrustarla. `extra_tolerance_secs`
-/// absorbe el recorte de silencio muerto (TASK-76): si el trimmer quitó
-/// segundos de plomo, la diferencia frente al catálogo es legítima.
+/// portada solo se exige cuando se pidió incrustarla. `trimmed_silence_secs` es
+/// lo que el trimmer (TASK-76) quitó al fichero antes del gate: se descuenta
+/// para comparar la duración entregada, sin ampliar la tolerancia.
 ///
 /// En error devuelve la lista de incumplimientos detectados (uno por check),
 /// con mensajes listos para el `error_message` de la fila de cola.
@@ -267,14 +313,14 @@ pub fn verify_delivery(
     path: &Path,
     expected: &ExpectedDelivery,
     require_cover: bool,
-    extra_tolerance_secs: f64,
+    trimmed_silence_secs: f64,
 ) -> Result<DeliveredTags, Vec<String>> {
     verify_delivery_snapshot(
         path,
         expected,
         None,
         require_cover,
-        extra_tolerance_secs,
+        trimmed_silence_secs,
         None,
     )
     .map(|verified| verified.delivered)
@@ -292,7 +338,7 @@ pub fn verify_delivery_snapshot(
     expected: &ExpectedDelivery,
     item: Option<&DeliveredItemEvidence>,
     require_cover: bool,
-    extra_tolerance_secs: f64,
+    trimmed_silence_secs: f64,
     known_physical: Option<crate::download::audio_inspector::PhysicalAudioMetadata>,
 ) -> Result<VerifiedDelivery, DeliveryFailure> {
     let mut failures: Vec<String> = Vec::new();
@@ -317,7 +363,13 @@ pub fn verify_delivery_snapshot(
     } else {
         read_delivery_snapshot(path, metadata.len())
     };
-    let physical_ref = physical.as_ref();
+    let delivered_duration = physical
+        .as_ref()
+        .and_then(|p| p.duration_secs)
+        .map(|file_secs| DeliveredDuration {
+            file_secs,
+            trimmed_secs: trimmed_silence_secs,
+        });
 
     // #338: un formato con lector que no se deja leer es un fallo cerrado, no
     // falta de evidencia. Solo una extensión sin lector se salta.
@@ -327,7 +379,7 @@ pub fn verify_delivery_snapshot(
                 &delivered,
                 expected,
                 item,
-                physical_ref.and_then(|p| p.duration_secs),
+                delivered_duration,
                 &mut failures,
                 &mut review,
             );
@@ -346,24 +398,44 @@ pub fn verify_delivery_snapshot(
     };
 
     // Duración física dentro de tolerancia frente al catálogo.
-    if let (Some(phys), Some(catalog_ms)) = (
-        physical_ref.and_then(|p| p.duration_secs),
-        non_zero_catalog_duration(expected),
-    ) {
+    if let (Some(duration), Some(catalog_ms)) =
+        (delivered_duration, non_zero_catalog_duration(expected))
+    {
         let catalog_secs = catalog_ms as f64 / 1000.0;
-        let tolerance = DURATION_TOLERANCE_SECS + extra_tolerance_secs;
-        let delta = (phys - catalog_secs).abs();
-        if delta > tolerance && item_vouches_for_duration(expected, item, phys, tolerance) {
-            tracing::info!(
-                physical_secs = phys,
-                catalog_secs,
-                "[Delivery gate] same ISRC and the file lasts what the provider declares for the item; catalog duration comes from another service, accepted"
-            );
-        } else if delta > tolerance {
-            failures.push(format!(
-                "duration out of tolerance: physical {:.1}s vs catalog {:.1}s (allowed ±{:.1}s)",
-                phys, catalog_secs, tolerance
-            ));
+        if !duration.matches_catalog(catalog_secs) {
+            let same_isrc_and_whole_file = item_vouches_for_duration(expected, item, duration);
+            let gap_secs = (duration.as_delivered() - catalog_secs).abs();
+            if same_isrc_and_whole_file
+                && gap_secs > same_isrc_duration_tolerance_secs(catalog_secs)
+            {
+                // El ítem prueba que el fichero está entero, no que sea la toma
+                // pedida: los catálogos reutilizan ISRC entre versiones. Tampoco
+                // se sabe si la errónea es la duración del catálogo (la del primer
+                // servicio que importó la pista), así que decide una persona.
+                review.push(format!(
+                    "same recording ISRC but the duration needs manual review: delivered {:.1}s vs catalog {:.1}s",
+                    duration.as_delivered(),
+                    catalog_secs
+                ));
+            } else if same_isrc_and_whole_file {
+                tracing::info!(
+                    delivered_secs = duration.as_delivered(),
+                    catalog_secs,
+                    "[Delivery gate] same ISRC and the file lasts what the provider declares for the item; catalog duration comes from another service, accepted"
+                );
+            } else {
+                let trimmed = if duration.trimmed_secs > 0.0 {
+                    format!(", {:.1}s of silence trimmed", duration.trimmed_secs)
+                } else {
+                    String::new()
+                };
+                failures.push(format!(
+                    "duration out of tolerance: physical {:.1}s vs catalog {:.1}s (allowed ±{:.1}s{trimmed})",
+                    duration.as_delivered(),
+                    catalog_secs,
+                    DURATION_TOLERANCE_SECS
+                ));
+            }
         }
     }
 
@@ -379,12 +451,7 @@ pub fn verify_delivery_snapshot(
             physical,
             parser_reads,
         })
-    } else if is_edition_variant(
-        &failures,
-        item,
-        physical_ref.and_then(|p| p.duration_secs),
-        DURATION_TOLERANCE_SECS + extra_tolerance_secs,
-    ) {
+    } else if is_edition_variant(&failures, item, delivered_duration) {
         Err(DeliveryFailure::EditionVariant(failures))
     } else {
         Err(DeliveryFailure::Rejected(failures))
@@ -409,8 +476,7 @@ const EDITION_POSITION_FAILURES: [&str; 2] = ["track number mismatch", "disc num
 fn is_edition_variant(
     failures: &[String],
     item: Option<&DeliveredItemEvidence>,
-    physical_secs: Option<f64>,
-    tolerance: f64,
+    duration: Option<DeliveredDuration>,
 ) -> bool {
     let is_any = |failure: &String, prefixes: &[&str]| {
         prefixes.iter().any(|prefix| failure.starts_with(prefix))
@@ -421,13 +487,9 @@ fn is_edition_variant(
         && failures
             .iter()
             .all(|f| is_any(f, &EDITION_VARIANT_FAILURES) || is_any(f, &EDITION_POSITION_FAILURES));
-    let lasts_what_the_api_declares =
-        match (physical_secs, item.and_then(|item| item.duration_secs)) {
-            (Some(physical), Some(declared)) => {
-                declared > 0.0 && (physical - declared).abs() <= tolerance
-            }
-            _ => false,
-        };
+    let lasts_what_the_api_declares = duration
+        .zip(item.and_then(|item| item.duration_secs))
+        .is_some_and(|(duration, declared)| duration.matches_item(declared));
     only_edition_failures && lasts_what_the_api_declares
 }
 
@@ -504,11 +566,12 @@ fn non_zero_catalog_duration(expected: &ExpectedDelivery) -> Option<i64> {
 /// otro servicio puede publicar la misma grabación con más o menos silencio.
 /// Vale la del ítem entregado si su ISRC es el del catálogo y el fichero dura lo
 /// que la API declara: una descarga truncada o un avance de 30 s no lo cumplen.
+/// Cuánto puede alejarse del catálogo lo dice
+/// [`same_isrc_duration_tolerance_secs`].
 fn item_vouches_for_duration(
     expected: &ExpectedDelivery,
     item: Option<&DeliveredItemEvidence>,
-    physical_secs: f64,
-    tolerance: f64,
+    duration: DeliveredDuration,
 ) -> bool {
     let Some(item) = item else { return false };
     let same_isrc = match (
@@ -521,7 +584,7 @@ fn item_vouches_for_duration(
     same_isrc
         && item
             .duration_secs
-            .is_some_and(|declared| (physical_secs - declared).abs() <= tolerance)
+            .is_some_and(|declared| duration.matches_item(declared))
 }
 
 /// Corrobora los tags releídos contra el catálogo. Un tag ausente cuando el
@@ -541,7 +604,7 @@ fn verify_tags(
     delivered: &DeliveredTags,
     expected: &ExpectedDelivery,
     item: Option<&DeliveredItemEvidence>,
-    physical_duration_secs: Option<f64>,
+    duration: Option<DeliveredDuration>,
     failures: &mut Vec<String>,
     review: &mut Vec<String>,
 ) {
@@ -560,8 +623,7 @@ fn verify_tags(
         .and_then(normalized_isrc);
     if let (Some(catalog), Some(item_isrc)) = (&catalog_isrc, &item_isrc) {
         if catalog != item_isrc {
-            if same_recording_on_another_edition(delivered, expected, item, physical_duration_secs)
-            {
+            if same_recording_on_another_edition(delivered, expected, item, duration) {
                 // #831: dos ediciones del mismo álbum con ISRC distintos para la
                 // misma grabación (título, artista, álbum y duración ±2 s).
                 tracing::info!(
@@ -768,6 +830,147 @@ fn album_key(value: &str) -> String {
     title_key(&strip_edition_qualifiers(value))
 }
 
+/// [`album_key`] que quita además los sufijos de empaquetado y de banda sonora.
+/// Un «: » separa el sufijo igual que un guion («Film: Original Soundtrack»).
+fn packaging_free_album_key(value: &str) -> String {
+    let value = fold_key(value).replace(": ", " - ");
+    spelled_out_key(&strip_qualifiers_with(&value, is_album_packaging))
+}
+
+/// Clave de álbum sin puntuación y con las abreviaturas de «soundtrack» escritas
+/// enteras.
+fn spelled_out_key(value: &str) -> String {
+    album_key(&punctuation_free(value))
+        .split(' ')
+        .map(canonical_soundtrack_word)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Palabras que dicen cómo se empaqueta o dónde se vende un álbum. Fuera quedan
+/// los números («Disc 2», «Vol. 2» nombran otro volumen) y los países que en un
+/// título suelen decir el idioma («Japanese Version» es otra grabación).
+const PACKAGING_WORDS: &[&str] = &[
+    "double",
+    "disc",
+    "cd",
+    "lp",
+    "vinyl",
+    "special",
+    "limited",
+    "standard",
+    "regular",
+    "super",
+    "complete",
+    "bonus",
+    "track",
+    "tracks",
+    "collectors",
+    "us",
+    "usa",
+    "uk",
+    "eu",
+    "american",
+    "british",
+    "european",
+];
+
+/// Lo que esas palabras califican: sin una de estas el grupo no es un sufijo de
+/// empaquetado («Bonus Disc» es otro disco, no otra edición).
+const PACKAGING_NOUNS: &[&str] = &["version", "edition", "release", "album"];
+
+/// Nombres de la banda sonora de una obra.
+const SOUNDTRACK_NOUNS: &[&str] = &["soundtrack", "ost"];
+
+/// La obra a la que pertenece una banda sonora.
+const SCREEN_WORDS: &[&str] = &[
+    "motion",
+    "picture",
+    "film",
+    "movie",
+    "series",
+    "show",
+    "television",
+    "tv",
+];
+
+/// Enlaces de un crédito de banda sonora («Music from and Inspired by the…»).
+const SOUNDTRACK_CREDIT_WORDS: &[&str] = &["music", "songs", "from", "and", "inspired", "by"];
+
+/// Palabras que nombran otro álbum de la misma obra, no su banda sonora.
+const OTHER_WORK_ALBUM_WORDS: &[&str] = &[
+    "score", "cast", "broadway", "stage", "season", "episode", "first", "second", "third",
+];
+
+/// ¿Es el texto un sufijo de álbum que no cambia qué álbum es? Un calificativo de
+/// edición, un empaquetado («Double Disc Version», «U.S. Release», «The Album») o
+/// el crédito de una banda sonora («Music from and Inspired by the … Film»).
+///
+/// Solo vale para álbumes, que nunca acreditan solos una grabación; el título de
+/// la pista usa [`is_edition_qualifier`]. Toda palabra tiene que ser conocida:
+/// «Live», «Vol. 2», «Original Score», «Broadway Cast» o «Mono Version» dejan el
+/// sufijo como está.
+/// La excepción es la marca de la obra («the Netflix Film»), hasta tres palabras
+/// entre «the» y la obra.
+fn is_album_packaging(text: &str) -> bool {
+    if is_edition_qualifier(text) {
+        return true;
+    }
+    let folded = fold_key(text);
+    let words: Vec<String> = folded
+        .split(' ')
+        .map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect())
+        .filter(|word: &String| !word.is_empty() && !is_year_token(word))
+        .map(|word| canonical_soundtrack_word(&word).to_string())
+        .collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
+    if has(&["mono", "stereo", "mix"]) {
+        return false;
+    }
+
+    let is_soundtrack = has(SOUNDTRACK_NOUNS)
+        || (matches!(words.first().map(String::as_str), Some("music" | "songs"))
+            && words.get(1).is_some_and(|word| word == "from")
+            && has(SCREEN_WORDS));
+    let is_known = |word: &str| {
+        is_edition_word(word)
+            || PACKAGING_WORDS.contains(&word)
+            || PACKAGING_NOUNS.contains(&word)
+            || (is_soundtrack
+                && (SOUNDTRACK_NOUNS.contains(&word)
+                    || SCREEN_WORDS.contains(&word)
+                    || SOUNDTRACK_CREDIT_WORDS.contains(&word)))
+    };
+    let unknown: Vec<usize> = (0..words.len()).filter(|i| !is_known(&words[*i])).collect();
+    let only_names_the_brand = match (unknown.first(), unknown.last()) {
+        (Some(&first), Some(&last)) => {
+            is_soundtrack
+                && last - first < 3
+                && first > 0
+                && words[first - 1] == "the"
+                && words
+                    .get(last + 1)
+                    .is_some_and(|word| SCREEN_WORDS.contains(&word.as_str()))
+                && words[first..=last].iter().all(|word| {
+                    !RECORDING_DESCRIPTORS.contains(&word.as_str())
+                        && !SECTION_PREFIX_WORDS.contains(&word.as_str())
+                        && !OTHER_WORK_ALBUM_WORDS.contains(&word.as_str())
+                        && !word.chars().any(|c| c.is_ascii_digit())
+                })
+        }
+        _ => true,
+    };
+    only_names_the_brand && (is_soundtrack || has(PACKAGING_NOUNS))
+}
+
+/// Las abreviaturas de «soundtrack» que usan los catálogos.
+fn canonical_soundtrack_word(word: &str) -> &str {
+    match word {
+        "sndtrk" | "sndtrck" | "soundtrk" => "soundtrack",
+        other => other,
+    }
+}
+
 /// #831: ¿nombran el mismo álbum una vez quitados los sufijos de versión?
 fn same_album(delivered: &str, catalog: &str) -> bool {
     if delivered.eq_ignore_ascii_case(catalog) {
@@ -778,13 +981,19 @@ fn same_album(delivered: &str, catalog: &str) -> bool {
         return true;
     }
     // #871: «Album: The Story» y «Album - The Story» nombran el mismo álbum.
-    let loose = album_key(&punctuation_free(catalog));
-    !loose.is_empty() && loose == album_key(&punctuation_free(delivered))
+    let loose = spelled_out_key(catalog);
+    if !loose.is_empty() && loose == spelled_out_key(delivered) {
+        return true;
+    }
+    // «Celebration (Double Disc Version)», «Film (Original Sndtrk)».
+    let bare = packaging_free_album_key(catalog);
+    !bare.is_empty() && bare == packaging_free_album_key(delivered)
 }
 
 /// #831: el ISRC del ítem entregado y el del catálogo difieren, pero es la misma
 /// grabación publicada en dos ediciones del mismo álbum: título, artista y álbum
-/// coinciden (normalizados) y la duración física cae a ±2 s de la del catálogo.
+/// coinciden (normalizados) y la duración, entregada o ya sin el silencio
+/// recortado, cae a ±2 s de la del catálogo.
 /// Sin tag de álbum, sin duración física o sin duración de catálogo no hay
 /// evidencia suficiente: el ISRC distinto sigue siendo un rechazo. Un álbum
 /// distinto o una duración fuera de tolerancia tampoco la dan.
@@ -792,7 +1001,7 @@ fn same_recording_on_another_edition(
     delivered: &DeliveredTags,
     expected: &ExpectedDelivery,
     item: Option<&DeliveredItemEvidence>,
-    physical_duration_secs: Option<f64>,
+    duration: Option<DeliveredDuration>,
 ) -> bool {
     let (Some(file_title), Some(file_artist), Some(file_album), Some(catalog_album)) = (
         delivered.title.as_deref().map(str::trim),
@@ -814,12 +1023,10 @@ fn same_recording_on_another_edition(
         .map(str::trim)
         .filter(|album| !album.is_empty())
         .is_none_or(|album| same_album(album, catalog_album));
-    let (Some(physical), Some(catalog_ms)) =
-        (physical_duration_secs, non_zero_catalog_duration(expected))
-    else {
+    let (Some(duration), Some(catalog_ms)) = (duration, non_zero_catalog_duration(expected)) else {
         return false;
     };
-    let duration_agrees = (physical - catalog_ms as f64 / 1000.0).abs() <= DURATION_TOLERANCE_SECS;
+    let duration_agrees = duration.matches_catalog(catalog_ms as f64 / 1000.0);
     // #871: la posición también es evidencia de que es la misma edición del
     // mismo álbum; con otra posición el ISRC distinto sigue siendo un rechazo.
     let track_agrees = match (expected.track_number, delivered.track_number) {
@@ -1117,8 +1324,8 @@ const KNOWN_TITLE_ALIASES: &[(&str, &str)] = &[("★", "blackstar")];
 /// alias documentados («★» vs «Blackstar»). Un título totalmente distinto, o
 /// una variante real de grabación («- Live», «(Remix)»), sigue sin coincidir.
 fn titles_match(delivered: &str, catalog: &str) -> bool {
-    let delivered = strip_edition_qualifiers(delivered);
-    let catalog = strip_edition_qualifiers(catalog);
+    let delivered = strip_edition_qualifiers(&fold_typography(delivered));
+    let catalog = strip_edition_qualifiers(&fold_typography(catalog));
     if delivered.eq_ignore_ascii_case(&catalog) {
         return true;
     }
@@ -1176,12 +1383,38 @@ fn push_folded(c: char, out: &mut String) {
     }
 }
 
+/// Lleva las variantes tipográficas de un mismo signo a su forma ASCII: cada
+/// servicio escribe el apóstrofo, las comillas, los guiones o la elipsis a su
+/// manera. La raya («—») separa siempre, con o sin espacios alrededor. Los
+/// espacios Unicode ya los colapsa [`normalize_spacing`]; aquí caen los
+/// caracteres de ancho cero, que no lo son.
+fn fold_typography(value: &str) -> String {
+    let mut folded = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' | '\u{02B9}'
+            | '\u{02BB}' | '\u{02BC}' | '\u{2039}' | '\u{203A}' | '\u{00B4}' | '\u{FF07}' | '`' => {
+                folded.push('\'')
+            }
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' | '\u{00AB}'
+            | '\u{00BB}' | '\u{FF02}' => folded.push('"'),
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2212}' | '\u{FE63}'
+            | '\u{FF0D}' => folded.push('-'),
+            '\u{2014}' | '\u{2015}' => folded.push_str(" - "),
+            '\u{2026}' => folded.push_str("..."),
+            '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' => {}
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
 /// Clave de comparación de un texto de identidad: minúsculas, sin diacríticos
 /// y con los espacios colapsados. Nunca se muestra ni se persiste; solo decide
 /// si dos grafías son el mismo texto (#796).
 fn fold_key(value: &str) -> String {
     let mut folded = String::with_capacity(value.len());
-    for c in value.to_lowercase().chars() {
+    for c in fold_typography(value).to_lowercase().chars() {
         push_folded(c, &mut folded);
     }
     normalize_spacing(&folded)
@@ -1196,7 +1429,7 @@ fn title_key(value: &str) -> String {
     let spaced: String = fold_key(value)
         .chars()
         .map(|c| match c {
-            '(' | ')' | '[' | ']' | '{' | '}' | '\u{2013}' | '\u{2014}' => ' ',
+            '(' | ')' | '[' | ']' | '{' | '}' => ' ',
             other => other,
         })
         .collect();
@@ -1241,11 +1474,8 @@ fn version_suffix(longer: &str, shorter: &str) -> Option<String> {
     let version = rest.trim_start();
     let detached =
         rest.starts_with(char::is_whitespace) || rest.starts_with('(') || rest.starts_with('[');
-    let opens_version = version.starts_with('(')
-        || version.starts_with('[')
-        || ["- ", "\u{2013} ", "\u{2014} "]
-            .iter()
-            .any(|separator| version.starts_with(separator));
+    let opens_version =
+        version.starts_with('(') || version.starts_with('[') || version.starts_with("- ");
     if !detached || !opens_version || !version.chars().any(char::is_alphanumeric) {
         return None;
     }
@@ -1310,7 +1540,7 @@ fn is_version_noise_group(text: &str) -> bool {
 fn punctuation_free(value: &str) -> String {
     let spaced: String = fold_key(value)
         .chars()
-        .filter(|c| !matches!(*c, '\'' | '\u{2019}' | '`'))
+        .filter(|c| *c != '\'')
         .map(|c| {
             if c.is_alphanumeric() || matches!(c, '-' | '(' | ')' | '[' | ']') {
                 c
@@ -3914,6 +4144,13 @@ mod tests {
 
     // ---- #939 (punto 3): otra edición frente a un fichero malo ----
 
+    fn untrimmed(file_secs: f64) -> Option<DeliveredDuration> {
+        Some(DeliveredDuration {
+            file_secs,
+            trimmed_secs: 0.0,
+        })
+    }
+
     fn item_lasting(declared: Option<f64>) -> DeliveredItemEvidence {
         DeliveredItemEvidence {
             isrc: Some("USEP41429017".to_string()),
@@ -3934,31 +4171,27 @@ mod tests {
         assert!(is_edition_variant(
             std::slice::from_ref(&isrc),
             Some(&item),
-            Some(181.8),
-            4.0
+            untrimmed(181.8)
         ));
         assert!(is_edition_variant(
             &[isrc.clone(), duration.clone()],
             Some(&item),
-            Some(181.8),
-            4.0
+            untrimmed(181.8)
         ));
         assert!(is_edition_variant(
             std::slice::from_ref(&duration),
             Some(&item),
-            Some(181.8),
-            4.0
+            untrimmed(181.8)
         ));
         // La edición deluxe pone la pista en otra posición.
         let track = "track number mismatch: file Some(14) vs catalog 9".to_string();
         assert!(is_edition_variant(
             &[isrc.clone(), track.clone()],
             Some(&item),
-            Some(181.8),
-            4.0
+            untrimmed(181.8)
         ));
         // Otra posición sola no es prueba de edición.
-        assert!(!is_edition_variant(&[track], Some(&item), Some(181.8), 4.0));
+        assert!(!is_edition_variant(&[track], Some(&item), untrimmed(181.8)));
 
         // Un título distinto, una portada que falta o el ISRC del fichero contra
         // el del ítem no son de edición: rechazo sin revisión.
@@ -3970,31 +4203,467 @@ mod tests {
             assert!(!is_edition_variant(
                 &[isrc.clone(), other.to_string()],
                 Some(&item),
-                Some(181.8),
-                4.0
+                untrimmed(181.8)
             ));
         }
         // Un truncado o un avance no dura lo que la API declara.
         assert!(!is_edition_variant(
             std::slice::from_ref(&duration),
             Some(&item),
-            Some(30.0),
-            4.0
+            untrimmed(30.0)
         ));
         // Sin duración declarada, sin ítem o sin medida física, no hay prueba.
         assert!(!is_edition_variant(
             std::slice::from_ref(&duration),
             Some(&item_lasting(None)),
-            Some(181.8),
-            4.0
+            untrimmed(181.8)
         ));
         assert!(!is_edition_variant(
             std::slice::from_ref(&duration),
             None,
-            Some(181.8),
-            4.0
+            untrimmed(181.8)
         ));
-        assert!(!is_edition_variant(&[duration], Some(&item), None, 4.0));
-        assert!(!is_edition_variant(&[], Some(&item), Some(181.8), 4.0));
+        assert!(!is_edition_variant(&[duration], Some(&item), None));
+        assert!(!is_edition_variant(&[], Some(&item), untrimmed(181.8)));
+    }
+
+    // ---- Falsos rechazos: silencio recortado, empaquetado del álbum, tipografía ----
+
+    /// Una entrega inventada frente a su fila de catálogo («Invented Song», Arc,
+    /// «Invented Album», pista 5, 200 s, ISRC [`CATALOG_ISRC`]).
+    struct Case<'a> {
+        title: &'a str,
+        artist: &'a str,
+        album: &'a str,
+        track: &'a str,
+        isrc: &'a str,
+        file_secs: u64,
+        trimmed_secs: f64,
+        declared_secs: Option<f64>,
+        kind: ReleaseKind,
+    }
+
+    const CATALOG_ISRC: &str = "USAT22400871";
+    const OTHER_ISRC: &str = "GBAYE0000871";
+
+    impl Default for Case<'_> {
+        fn default() -> Self {
+            Case {
+                title: "Invented Song",
+                artist: "Arc",
+                album: "Invented Album",
+                track: "5",
+                isrc: OTHER_ISRC,
+                file_secs: 200,
+                trimmed_secs: 0.0,
+                declared_secs: None,
+                kind: ReleaseKind::Album,
+            }
+        }
+    }
+
+    fn invented_catalog() -> ExpectedDelivery {
+        ExpectedDelivery {
+            track_number: Some(5),
+            ..edition_catalog("Invented Song", "Arc", "Invented Album", CATALOG_ISRC)
+        }
+    }
+
+    fn run_case(
+        case: &Case<'_>,
+        expected: &ExpectedDelivery,
+    ) -> Result<VerifiedDelivery, DeliveryFailure> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_for_edition_case(
+            &path,
+            case.title,
+            case.artist,
+            case.album,
+            case.isrc,
+            case.file_secs,
+        );
+        let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+        tag.vorbis_comments_mut()
+            .set("TRACKNUMBER", vec![case.track]);
+        tag.write_to_path(&path).unwrap();
+        let item = DeliveredItemEvidence {
+            duration_secs: case.declared_secs,
+            ..edition_item(case.album, case.isrc, case.kind)
+        };
+        verify_delivery_snapshot(&path, expected, Some(&item), false, case.trimmed_secs, None)
+    }
+
+    /// El recorte acorta el fichero, no la grabación: la misma pista en otra
+    /// edición del mismo álbum se reconoce por lo que duraba al llegar.
+    #[test]
+    fn trimmed_silence_does_not_turn_the_same_recording_into_another_edition() {
+        for (file_secs, trimmed_secs) in [(197, 3.0), (167, 33.0)] {
+            let case = Case {
+                file_secs,
+                trimmed_secs,
+                ..Case::default()
+            };
+            assert_accepted(
+                run_case(&case, &invented_catalog()),
+                &format!("{file_secs}s + {trimmed_secs}s recortados"),
+            );
+        }
+        // El catálogo ya venía sin ese silencio: vale el fichero recortado.
+        let case = Case {
+            trimmed_secs: 12.0,
+            ..Case::default()
+        };
+        assert_accepted(
+            run_case(&case, &invented_catalog()),
+            "catálogo sin silencio",
+        );
+    }
+
+    /// El recorte se descuenta exacto: una duración distinta de verdad se rechaza
+    /// aunque la diferencia quepa en lo recortado, también con el mismo ISRC.
+    #[test]
+    fn trimmed_silence_does_not_widen_the_duration_tolerance() {
+        for isrc in [OTHER_ISRC, CATALOG_ISRC] {
+            for (file_secs, trimmed_secs) in [(180, 33.0), (220, 33.0), (180, 12.0)] {
+                let case = Case {
+                    isrc,
+                    file_secs,
+                    trimmed_secs,
+                    ..Case::default()
+                };
+                let failures = rejected_failures(run_case(&case, &invented_catalog()));
+                assert!(
+                    failures
+                        .iter()
+                        .any(|f| f.contains("duration out of tolerance")),
+                    "{isrc} {file_secs}s + {trimmed_secs}s: {failures:?}"
+                );
+            }
+        }
+    }
+
+    /// La API declara la duración del fichero que manda: se compara con la
+    /// entregada, no con la recortada.
+    #[test]
+    fn the_declared_duration_is_compared_before_the_trim() {
+        let case = |file_secs, declared| Case {
+            isrc: CATALOG_ISRC,
+            file_secs,
+            trimmed_secs: 20.0,
+            declared_secs: Some(declared),
+            ..Case::default()
+        };
+        assert_accepted(
+            run_case(&case(188, 208.0), &invented_catalog()),
+            "dura lo declarado antes del recorte",
+        );
+        rejected_failures(run_case(&case(188, 188.0), &invented_catalog()));
+    }
+
+    /// Mismo ISRC, título y álbum, y un fichero entero, pero dura mucho más o
+    /// menos que la pista pedida: puede ser otra versión. No se acepta.
+    #[test]
+    fn a_large_duration_gap_needs_review_even_with_the_same_isrc() {
+        let gate = |catalog_secs: i64, file_secs: u64, trimmed_secs: f64| {
+            let case = Case {
+                isrc: CATALOG_ISRC,
+                file_secs,
+                trimmed_secs,
+                declared_secs: Some(file_secs as f64 + trimmed_secs),
+                ..Case::default()
+            };
+            let expected = ExpectedDelivery {
+                catalog_duration_ms: Some(catalog_secs * 1000),
+                ..invented_catalog()
+            };
+            run_case(&case, &expected)
+        };
+
+        for (catalog_secs, file_secs, trimmed_secs) in [
+            (200, 351, 0.0),
+            (200, 77, 0.0),
+            (200, 211, 0.0),
+            // El recorte no esconde la diferencia de lo entregado.
+            (200, 209, 10.0),
+            // En una pista corta 7 s ya son otro montaje.
+            (38, 45, 0.0),
+        ] {
+            match gate(catalog_secs, file_secs, trimmed_secs) {
+                Err(DeliveryFailure::NeedsReview(evidence)) => assert!(
+                    evidence.join("; ").contains("duration needs manual review"),
+                    "{evidence:?}"
+                ),
+                other => panic!(
+                    "{catalog_secs}s pedidos, {file_secs}s + {trimmed_secs}s entregados: {other:?}"
+                ),
+            }
+        }
+
+        // Máster o silencio de más: la misma grabación en otro servicio.
+        for (catalog_secs, file_secs, trimmed_secs) in [
+            (200, 209, 0.0),
+            (200, 191, 0.0),
+            (38, 41, 0.0),
+            (200, 200, 15.0),
+        ] {
+            assert_accepted(
+                gate(catalog_secs, file_secs, trimmed_secs),
+                &format!("{catalog_secs}s frente a {file_secs}s + {trimmed_secs}s"),
+            );
+        }
+    }
+
+    /// Un sufijo que dice cómo se empaqueta o vende el álbum, o el crédito de una
+    /// banda sonora, no lo convierte en otra recopilación.
+    #[test]
+    fn packaging_and_soundtrack_suffixes_name_the_same_album() {
+        for (delivered, catalog) in [
+            ("Arcade", "Arcade (Double Disc Version)"),
+            ("Arcade (U.S. Release)", "Arcade"),
+            ("Arcade - UK Edition", "Arcade [US Edition]"),
+            ("Arcade (Limited Collector’s Edition)", "Arcade"),
+            ("Arcade (The Album)", "Arcade"),
+            ("Arcade", "Arcade: The Album"),
+            ("Arcade", "Arcade (Bonus Track Version)"),
+            (
+                "Arcade (Music from and Inspired by the Invented Studio Film)",
+                "Arcade",
+            ),
+            (
+                "Arcade (Music from & Inspired by the Motion Picture)",
+                "Arcade (Original Motion Picture Soundtrack)",
+            ),
+            (
+                "Arcade (The Original Movie Soundtrack Deluxe Edition)",
+                "Arcade (Original Movie Soundtrack)",
+            ),
+            ("Arcade (Original Sndtrk)", "Arcade (Original Soundtrack)"),
+            ("Arcade Original Sndtrk", "Arcade Original Soundtrack"),
+            (
+                "Arcade: Original Motion Picture Soundtrack",
+                "Arcade (Original Motion Picture Sndtrk)",
+            ),
+        ] {
+            for (delivered, catalog) in [(delivered, catalog), (catalog, delivered)] {
+                let case = Case {
+                    album: delivered,
+                    isrc: CATALOG_ISRC,
+                    kind: ReleaseKind::Compilation,
+                    ..Case::default()
+                };
+                let expected = ExpectedDelivery {
+                    album: Some(catalog.to_string()),
+                    ..invented_catalog()
+                };
+                assert_accepted(
+                    run_case(&case, &expected),
+                    &format!("'{delivered}' vs '{catalog}'"),
+                );
+            }
+        }
+    }
+
+    /// Un sufijo que nombra otro disco, otro volumen, otra toma u otra obra sigue
+    /// separando los álbumes: la recopilación va a revisión.
+    #[test]
+    fn suffixes_that_name_another_album_are_not_packaging() {
+        for suffix in [
+            "(Live Album)",
+            "(The Remix Album)",
+            "(Acoustic Version)",
+            "(Instrumental Version)",
+            "(Karaoke Version)",
+            "(Mono Version)",
+            "(Japanese Version)",
+            "(Artist's Version)",
+            "(Bonus Disc)",
+            "(Disc 2)",
+            "(Vol. 2)",
+            "(The Singles)",
+            "(Original Score)",
+            "(Original Motion Picture Score)",
+            "(Original Soundtrack Vol. 2)",
+            "(Original Soundtrack 2)",
+            "(Original Broadway Cast Recording)",
+            "(Music from the Second Season Series)",
+            "(Music from the Live Film)",
+            "(Songs Inspired by the Film)",
+        ] {
+            let album = format!("Arcade {suffix}");
+            let case = Case {
+                album: &album,
+                isrc: CATALOG_ISRC,
+                kind: ReleaseKind::Compilation,
+                ..Case::default()
+            };
+            let expected = ExpectedDelivery {
+                album: Some("Arcade".to_string()),
+                ..invented_catalog()
+            };
+            match run_case(&case, &expected) {
+                Err(DeliveryFailure::NeedsReview(evidence)) => assert!(
+                    evidence.join("; ").contains("delivered compilation"),
+                    "'{album}': {evidence:?}"
+                ),
+                other => panic!("'{album}' debe ir a revisión: {other:?}"),
+            }
+        }
+    }
+
+    /// El empaquetado se lee solo en el álbum: en el título de la pista ese mismo
+    /// texto puede nombrar otra versión.
+    #[test]
+    fn packaging_words_do_not_loosen_the_track_title() {
+        for title in [
+            "Invented Song (U.S. Release)",
+            "Invented Song (The Album Version)",
+            "Invented Song (Double Version)",
+            "Invented Song (Original Soundtrack)",
+        ] {
+            let failures = rejected_failures(run_case(
+                &Case {
+                    title,
+                    ..Case::default()
+                },
+                &invented_catalog(),
+            ));
+            assert!(
+                failures.iter().any(|f| f.starts_with("tag 'title'")),
+                "'{title}': {failures:?}"
+            );
+        }
+    }
+
+    /// Cada servicio escribe el mismo signo a su manera: apóstrofo, comillas,
+    /// guion, elipsis y espacios no cambian de quién ni qué pista es.
+    #[test]
+    fn typographic_variants_are_the_same_text() {
+        for (delivered, catalog) in [
+            ("I\u{2019}m Away", "I'm Away"),
+            ("I\u{2018}m Away", "I\u{02BC}m Away"),
+            ("Say \u{201C}Yes\u{201D}", "Say \"Yes\""),
+            ("Say \u{00AB}Yes\u{00BB}", "Say \u{201E}Yes\u{201C}"),
+            ("Re\u{2010}entry", "Re-entry"),
+            ("Re\u{2011}entry", "Re-entry"),
+            ("1994\u{2013}2009", "1994-2009"),
+            ("Wait\u{2026} What", "Wait... What"),
+            ("So\u{00A0}Far\u{2009}Away", "So Far Away"),
+            ("So\u{200B} Far Away", "So Far Away"),
+        ] {
+            for (delivered, catalog) in [(delivered, catalog), (catalog, delivered)] {
+                let case = Case {
+                    title: delivered,
+                    artist: delivered,
+                    album: delivered,
+                    ..Case::default()
+                };
+                let expected = ExpectedDelivery {
+                    title: catalog.to_string(),
+                    artist: catalog.to_string(),
+                    album: Some(catalog.to_string()),
+                    ..invented_catalog()
+                };
+                assert_accepted(
+                    run_case(&case, &expected),
+                    &format!("'{delivered}' vs '{catalog}'"),
+                );
+            }
+        }
+        // Las reglas del título (apoyo de la versión, prefijo de rol) ven los
+        // mismos signos.
+        for (delivered, catalog) in [
+            ("Away\u{2014}Remix", "Away (Remix)"),
+            ("Away \u{2015} 2009 Remaster", "Away"),
+            ("Chopin: I\u{2019}m Away", "I'm Away"),
+        ] {
+            assert!(
+                titles_match(delivered, catalog),
+                "'{delivered}' vs '{catalog}'"
+            );
+            assert!(
+                titles_match(catalog, delivered),
+                "'{catalog}' vs '{delivered}'"
+            );
+        }
+    }
+
+    /// Las tres reglas juntas no dejan pasar otra grabación.
+    #[test]
+    fn a_wrong_recording_is_still_rejected_with_every_new_allowance() {
+        let expected = ExpectedDelivery {
+            title: "I'm Away".to_string(),
+            album: Some("Arcade (Double Disc Version)".to_string()),
+            ..invented_catalog()
+        };
+        let same = || Case {
+            title: "I\u{2019}m Away",
+            album: "Arcade",
+            file_secs: 190,
+            trimmed_secs: 10.0,
+            ..Case::default()
+        };
+        assert_accepted(run_case(&same(), &expected), "la grabación pedida");
+
+        for (what, case) in [
+            (
+                "en vivo frente a estudio",
+                Case {
+                    title: "I\u{2019}m Away (Live)",
+                    ..same()
+                },
+            ),
+            (
+                "duración distinta",
+                Case {
+                    file_secs: 180,
+                    ..same()
+                },
+            ),
+            (
+                "otro artista",
+                Case {
+                    artist: "Bow",
+                    ..same()
+                },
+            ),
+            (
+                "otra posición",
+                Case {
+                    track: "9",
+                    ..same()
+                },
+            ),
+            (
+                "ISRC, álbum y pista distintos",
+                Case {
+                    album: "Greatest Hits",
+                    track: "9",
+                    ..same()
+                },
+            ),
+        ] {
+            let failures = rejected_failures(run_case(&case, &expected));
+            assert!(
+                failures.iter().any(|f| f.contains("isrc mismatch")),
+                "{what}: {failures:?}"
+            );
+        }
+
+        // Un remix que reutiliza el ISRC del original no se acepta: a revisión.
+        for title in ["I\u{2019}m Away - Dub Remix", "I\u{2019}m Away (Live)"] {
+            let case = Case {
+                title,
+                isrc: CATALOG_ISRC,
+                ..same()
+            };
+            assert!(
+                matches!(
+                    run_case(&case, &expected),
+                    Err(DeliveryFailure::NeedsReview(_))
+                ),
+                "'{title}' con el mismo ISRC debe ir a revisión"
+            );
+        }
     }
 }

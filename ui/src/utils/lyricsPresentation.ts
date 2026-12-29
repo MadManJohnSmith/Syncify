@@ -12,11 +12,12 @@ import {
     parseLrc,
     resolveWordEndSec,
     wordFillPercent,
+    type BackingLine,
     type LyricWord,
     type ParsedLyricLine,
 } from './lrcParser';
 import type { LyricsQuality } from './lyricsVersionChoice';
-import { isTtmlDocument, parseTtml, ttmlPlainText } from './ttmlParser';
+import { isTtmlDocument, parseTtml, ttmlCredit, ttmlPlainText, type LyricsCredit } from './ttmlParser';
 
 export interface LyricsDocument {
     /** Calidad con la que se pinta de verdad; no la etiqueta almacenada. */
@@ -24,9 +25,11 @@ export interface LyricsDocument {
     lines: ParsedLyricLine[];
     /** Texto sin marcas de tiempo; vacío si la letra está sincronizada. */
     plainText: string;
+    /** Atribución que pide la Fuente; se muestra al final de la letra. */
+    credit?: LyricsCredit;
 }
 
-type LyricsContent = Pick<Lyrics, 'content' | 'format' | 'sync_level'>;
+type LyricsContent = Pick<Lyrics, 'content' | 'format' | 'sync_level' | 'vocal_ttml'>;
 
 /** Metadatos LRC (`[ar:..]`, `[ti:..]`…) y sellos de tiempo sueltos que no son letra. */
 function stripLrcNoise(content: string): string {
@@ -66,13 +69,28 @@ export function textDirection(text: string): 'rtl' | 'ltr' {
 }
 
 export function buildLyricsDocument(lyrics: LyricsContent | null | undefined): LyricsDocument {
+    const document = buildLyricsText(lyrics);
+    const credit = lyrics?.vocal_ttml ? ttmlCredit(lyrics.vocal_ttml) : null;
+    return credit ? { ...document, credit } : document;
+}
+
+/** ADR-0031: si la letra distingue cantantes o coros, las líneas salen de su TTML. */
+function vocalLines(lyrics: LyricsContent | null | undefined): ParsedLyricLine[] {
+    const lines = lyrics?.vocal_ttml ? parseTtml(lyrics.vocal_ttml) : [];
+    return lines.some(line => line.voice || line.backing) ? lines : [];
+}
+
+function buildLyricsText(lyrics: LyricsContent | null | undefined): LyricsDocument {
     if (isInstrumentalLyrics(lyrics)) return { quality: 'plain', lines: [], plainText: INSTRUMENTAL_LABEL };
     const content = lyrics?.content ?? '';
     if (content.trim() === '') return { quality: 'none', lines: [], plainText: '' };
 
+    const voiced = vocalLines(lyrics);
+    if (voiced.length > 0) return { quality: syncedQuality(voiced, lyrics?.sync_level), lines: voiced, plainText: '' };
+
     const ttml = lyrics?.format === 'ttml' || isTtmlDocument(content);
     const lines = ttml ? parseTtml(content) : parseLrc(content);
-    if (lines.some(line => line.text !== '')) {
+    if (lines.some(line => line.text !== '' || line.backing)) {
         return { quality: syncedQuality(lines, lyrics?.sync_level), lines, plainText: '' };
     }
 
@@ -118,6 +136,12 @@ export interface LyricsBreakItem {
 export type LyricsItem = LyricsLineItem | LyricsBreakItem;
 
 export function lineEndSec(line: ParsedLyricLine): number | null {
+    const own = mainEndSec(line);
+    const backing = line.backing?.endSec;
+    return backing === undefined ? own : Math.max(own ?? 0, backing);
+}
+
+function mainEndSec(line: ParsedLyricLine): number | null {
     if (typeof line.endSec === 'number') return line.endSec;
     const last = line.words[line.words.length - 1];
     return typeof last?.endSec === 'number' ? last.endSec : null;
@@ -144,7 +168,7 @@ export function buildLyricsItems(
     };
 
     lines.forEach((line, index) => {
-        if (line.text === '' || line.text === PAUSE_TEXT) {
+        if (!line.backing && (line.text === '' || line.text === PAUSE_TEXT)) {
             blankMarker = blankMarker ?? line.timeSec;
             return;
         }
@@ -172,6 +196,40 @@ export function findActiveItemIndex(items: readonly LyricsItem[], positionSec: n
         else break;
     }
     return active;
+}
+
+export interface BackingSpan {
+    /** Índice del elemento de la lista al que pertenecen los coros. */
+    itemIndex: number;
+    backing: BackingLine;
+    /** Fin declarado o, sin él, el inicio de la siguiente línea; `null` si no hay. */
+    endSec: number | null;
+}
+
+/** Tramos con coros. Van a su tiempo: pueden seguir cuando su línea ya pasó. */
+export function backingSpans(items: readonly LyricsItem[]): BackingSpan[] {
+    return items.flatMap((item, itemIndex) => {
+        const backing = item.kind === 'line' ? item.line.backing : undefined;
+        return backing ? [{ itemIndex, backing, endSec: backing.endSec ?? nextStartSec(items, itemIndex) }] : [];
+    });
+}
+
+export function soundingBacking(spans: readonly BackingSpan[], positionSec: number): BackingSpan[] {
+    return spans.filter(span => positionSec >= span.backing.startSec && (span.endSec === null || positionSec < span.endSec));
+}
+
+/**
+ * Quién empieza a cantar en cada elemento, para un lector de pantalla (que no
+ * ve el lado). Vacío si sigue el mismo; una letra sin voces no dice nada.
+ */
+export function voiceLabels(items: readonly LyricsItem[]): string[] {
+    let current: ParsedLyricLine['voice'];
+    return items.map((item) => {
+        if (item.kind !== 'line' || item.line.text === '' || item.line.voice === current) return '';
+        current = item.line.voice;
+        if (current === 'group') return 'Everyone';
+        return current === 'other' ? 'Other singer' : 'First singer';
+    });
 }
 
 /** Pausa instrumental en curso, con su avance 0–1; `null` si suena una línea. */

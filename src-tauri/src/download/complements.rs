@@ -15,7 +15,7 @@ use std::pin::Pin;
 use tokio_util::sync::CancellationToken;
 
 use super::cover_art::{fetch_first_cover, CoverIdentity};
-use super::lyrics::LyricsPipelineService;
+use super::lyrics::{LyricsPipelineService, ReleaseHints};
 
 /// Portada estática de la edición que se descarga.
 pub struct CoverRequest {
@@ -30,6 +30,7 @@ pub struct LyricsRequest {
     pub artist: String,
     pub title: String,
     pub album: String,
+    pub isrc: Option<String>,
     pub duration_secs: f64,
 }
 
@@ -68,7 +69,7 @@ impl<'a> Complements<'a> {
                         .resolve_lyrics_and_sidecar(
                             &lyrics.artist,
                             &lyrics.title,
-                            Some(&lyrics.album),
+                            ReleaseHints::new(Some(&lyrics.album), lyrics.isrc.as_deref()),
                             lyrics.duration_secs,
                         )
                         .await;

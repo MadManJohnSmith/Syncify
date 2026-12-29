@@ -933,6 +933,17 @@ impl IncrementalEnrichmentService {
                     return Ok(res);
                 }
                 Err(e) => {
+                    if crate::services::musicbrainz::is_musicbrainz_busy_error(&e) {
+                        if crate::services::musicbrainz::take_musicbrainz_cooldown_warning()
+                            .is_some()
+                        {
+                            warn!(
+                                "MusicBrainz in cooldown during incremental enrichment: {}",
+                                e
+                            );
+                        }
+                        return Err(e);
+                    }
                     warn!("ISRC lookup failed for {}: {}", isrc, e);
                 }
             }
