@@ -913,6 +913,127 @@ pub async fn active_version(
     Ok(candidates.into_iter().next())
 }
 
+/// Resolves the active lyrics version for many tracks in bulk using the exact
+/// same deduplication, pin-first, and tie-breaking rules as [`active_version`],
+/// loading provider settings and language preference once.
+pub async fn active_versions_bulk(
+    db: &SqlitePool,
+    track_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, UnifiedLyricsVersion>, String> {
+    use std::collections::{HashMap, HashSet};
+
+    if track_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut unique_ids = Vec::with_capacity(track_ids.len());
+    let mut seen = HashSet::with_capacity(track_ids.len());
+    for &id in track_ids {
+        if seen.insert(id) {
+            unique_ids.push(id);
+        }
+    }
+
+    let mut per_track: HashMap<i64, Vec<UnifiedLyricsVersion>> =
+        HashMap::with_capacity(unique_ids.len());
+    let mut known: HashMap<i64, HashSet<(String, String, String, String)>> =
+        HashMap::with_capacity(unique_ids.len());
+
+    const CHUNK_SIZE: usize = 500;
+    for chunk in unique_ids.chunks(CHUNK_SIZE) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let versions_sql = format!(
+            "SELECT id, track_id, provider_id, language, format, sync_level, content, \
+                    content_hash, embedded_in_file, obtained_at, pinned_at \
+             FROM lyrics_versions \
+             WHERE track_id IN ({placeholders}) \
+             ORDER BY obtained_at DESC, id DESC"
+        );
+        let mut versions_query = sqlx::query_as::<_, LyricsVersion>(&versions_sql);
+        for &id in chunk {
+            versions_query = versions_query.bind(id);
+        }
+        let versions = versions_query
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("lyrics version bulk read failed: {e}"))?;
+
+        for version in versions {
+            let tid = version.track_id;
+            let candidate = version_to_unified(tid, version);
+            known.entry(tid).or_default().insert((
+                candidate.provider_id.clone(),
+                candidate.language.clone(),
+                candidate.format.clone(),
+                candidate.content_hash.clone(),
+            ));
+            per_track.entry(tid).or_default().push(candidate);
+        }
+
+        let legacy_sql = format!(
+            "SELECT id, track_id, format, sync_level, source, content, language, \
+                    embedded_in_file, created_at \
+             FROM lyrics \
+             WHERE track_id IN ({placeholders}) \
+             ORDER BY created_at DESC, id DESC"
+        );
+        let mut legacy_query = sqlx::query_as::<_, LegacyLyricsRow>(&legacy_sql);
+        for &id in chunk {
+            legacy_query = legacy_query.bind(id);
+        }
+        let legacy_rows = legacy_query
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("lyrics legacy bulk read failed: {e}"))?;
+
+        for row in legacy_rows {
+            let candidate = legacy_to_unified(row);
+            let tid = candidate.track_id;
+            let key = (
+                candidate.provider_id.clone(),
+                candidate.language.clone(),
+                candidate.format.clone(),
+                candidate.content_hash.clone(),
+            );
+            if known.get(&tid).is_some_and(|set| set.contains(&key)) {
+                continue;
+            }
+            per_track.entry(tid).or_default().push(candidate);
+        }
+    }
+
+    if per_track.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let (preferred_language, settings) = load_active_criteria(db).await?;
+    let mut active = HashMap::with_capacity(per_track.len());
+    for (tid, mut candidates) in per_track {
+        candidates.sort_by(|a, b| {
+            b.obtained_at
+                .cmp(&a.obtained_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        if let Some(pinned) = candidates
+            .iter()
+            .find(|candidate| candidate.pinned_at.is_some())
+        {
+            active.insert(tid, pinned.clone());
+            continue;
+        }
+        candidates
+            .sort_by(|a, b| compare_candidates(a, b, preferred_language.as_deref(), &settings));
+        if let Some(winner) = candidates.into_iter().next() {
+            active.insert(tid, winner);
+        }
+    }
+
+    Ok(active)
+}
+
 // ==============================================
 // SQL REUTILIZABLE PARA CONSUMIDORES MASIVOS
 // ==============================================

@@ -193,6 +193,7 @@ export interface AudioOutputDevice {
 export interface AudioOutputDevicesState {
     devices: AudioOutputDevice[];
     selected_device_id: string | null;
+    selected_device_name: string | null;
     active_device_id: string | null;
     active_device_name: string | null;
     using_default: boolean;

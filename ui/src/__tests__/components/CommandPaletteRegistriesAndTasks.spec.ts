@@ -152,8 +152,8 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
   })
 
   describe('Settings tab parity', () => {
-    it('lists all 11 canonical SettingsView tabs on ">" with matching labels and navigates to ?tab=<id>', async () => {
-      expect(SETTINGS_CATEGORIES).toHaveLength(11)
+    it('lists all 12 canonical SettingsView tabs on ">" with matching labels and navigates to ?tab=<id>', async () => {
+      expect(SETTINGS_CATEGORIES).toHaveLength(12)
 
       const wrapper = await openPaletteWith('>')
       const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
@@ -185,6 +185,20 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       expect(settingRows).toHaveLength(1)
       expect(settingRows[0].textContent).toContain('Metadata & Tags')
       wrapper.unmount()
+    })
+
+    it('navigates directly to Scrobbling when searching scrobble, Last.fm, or ListenBrainz', async () => {
+      for (const query of ['>scrobble', '>Last.fm', '>ListenBrainz']) {
+        push.mockClear()
+        const wrapper = await openPaletteWith(query)
+        const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
+        expect(settingRows.length).toBeGreaterThan(0)
+        expect(settingRows[0].textContent).toContain('Scrobbling')
+        ;(settingRows[0] as HTMLElement).click()
+        await flushPromises()
+        expect(push).toHaveBeenCalledWith({ path: '/settings', query: { tab: 'scrobbling' } })
+        wrapper.unmount()
+      }
     })
   })
 

@@ -269,3 +269,66 @@ describe('ARIA semantics & SeekBar step (WCAG 2.2 SC 4.1.2)', () => {
         expect(muteBtn.getAttribute('aria-label')).toBe('Unmute');
     });
 });
+
+describe('FullscreenPlayer output device switcher', () => {
+    it('refreshes devices on open, switches output, and Escape closes only the popover without closing FullscreenPlayer', async () => {
+        const { invokeCommand } = await import('@/api/tauri');
+        const mockCmd = vi.mocked(invokeCommand);
+        const listState = {
+            devices: [
+                { id: 'alsa:default', name: 'Built-in Speakers', is_default: true },
+                { id: 'alsa:headphones', name: 'Sony WH-1000XM5', is_default: false },
+            ],
+            selected_device_id: null,
+            selected_device_name: null,
+            active_device_id: 'alsa:default',
+            active_device_name: 'Built-in Speakers',
+            using_default: true,
+            fallback_reason: null,
+        };
+        const switchedState = {
+            devices: listState.devices,
+            selected_device_id: 'alsa:headphones',
+            selected_device_name: 'Sony WH-1000XM5',
+            active_device_id: 'alsa:headphones',
+            active_device_name: 'Sony WH-1000XM5',
+            using_default: false,
+            fallback_reason: null,
+        };
+        mockCmd.mockImplementation(async (cmd) => {
+            if (cmd === 'player_list_output_devices') return listState;
+            if (cmd === 'player_set_output_device') return switchedState;
+            return null;
+        });
+
+        await open();
+        const trigger = el('fullscreen-output-device-trigger');
+        expect(trigger).not.toBeNull();
+        expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+        trigger.click();
+        await paint();
+
+        expect(mockCmd).toHaveBeenCalledWith('player_list_output_devices');
+        const popover = el('fullscreen-output-device-popover');
+        expect(popover).not.toBeNull();
+        expect(popover.getAttribute('role')).toBe('menu');
+
+        // Pressing Escape inside the open popover closes only the popover, not FullscreenPlayer
+        press(popover, 'Escape');
+        await paint();
+        expect(document.querySelector('[data-testid="fullscreen-output-device-popover"]')).toBeNull();
+        expect(player.closeFullscreen).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(trigger);
+
+        // Reopen and switch to headphones
+        trigger.click();
+        await paint();
+        el('output-option-alsa:headphones').click();
+        await paint();
+
+        expect(mockCmd).toHaveBeenCalledWith('player_set_output_device', { deviceId: 'alsa:headphones' });
+        expect(document.querySelector('[data-testid="fullscreen-output-device-popover"]')).toBeNull();
+        expect(trigger.getAttribute('aria-label')).toBe('Audio output: Sony WH-1000XM5');
+    });
+});

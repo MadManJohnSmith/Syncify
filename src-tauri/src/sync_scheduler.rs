@@ -288,23 +288,11 @@ impl SyncProvider for CommandSyncProvider {
         template: &'a TemplateScheduleInput,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            // Acquire service sync gates for both source and destination in
-            // deterministic sorted order (deduplicated for same-service
-            // transfers) so scheduled playlist syncs serialize cleanly with
-            // manual syncs, account imports, and other templates without
-            // deadlocking.
-            let mut services = vec![
-                template.source_service.to_lowercase(),
-                template.destination_service.to_lowercase(),
-            ];
-            services.sort();
-            services.dedup();
-            let mut _guards = Vec::with_capacity(services.len());
-            for service in &services {
-                _guards.push(
-                    crate::services::concurrency_manager::acquire_service_sync_gate(service).await,
-                );
-            }
+            let _guards = acquire_template_sync_gates(
+                &template.source_service,
+                &template.destination_service,
+            )
+            .await;
 
             let db = self.app.state::<crate::AppState>().db.clone();
             crate::commands::migration::run_scheduled_migration_template(
@@ -316,6 +304,27 @@ impl SyncProvider for CommandSyncProvider {
             .map(|_| ())
         })
     }
+}
+
+/// Gates for both ends of a template run, in deterministic sorted order
+/// (deduplicated for same-service transfers) so template runs serialize with
+/// manual syncs, account imports and other templates without deadlocking.
+pub(crate) async fn acquire_template_sync_gates(
+    source_service: &str,
+    destination_service: &str,
+) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    let mut services = [
+        source_service.to_lowercase(),
+        destination_service.to_lowercase(),
+    ]
+    .to_vec();
+    services.sort();
+    services.dedup();
+    let mut guards = Vec::with_capacity(services.len());
+    for service in &services {
+        guards.push(crate::services::concurrency_manager::acquire_service_sync_gate(service).await);
+    }
+    guards
 }
 
 /// Seam for connectivity detection. `None` means "unknown": the scheduler
@@ -965,6 +974,39 @@ pub fn next_run_for_account(account_id: i64) -> Option<SystemTime> {
         .into_iter()
         .find(|account| account.account_id == account_id)
         .and_then(|account| account.next_run)
+}
+
+/// Reflect a successful on-demand template run immediately in the published
+/// snapshot so `get_sync_scheduler_state` clears prior failures right away.
+pub fn record_template_manual_run_success(template_id: i64, next_run: Option<SystemTime>) {
+    let mut snapshot = snapshot_cell().lock().expect("scheduler snapshot poisoned");
+    if let Some(template) = snapshot
+        .templates
+        .iter_mut()
+        .find(|item| item.template_id == template_id)
+    {
+        template.consecutive_failures = 0;
+        template.last_failure = None;
+        if let Some(next_run) = next_run {
+            template.next_run = Some(next_run);
+        }
+    }
+}
+
+/// Reflect a failed on-demand template run immediately in the published
+/// snapshot so `get_sync_scheduler_state` exposes the failure without waiting
+/// for the next scheduler tick.
+pub fn record_template_manual_run_failure(template_id: i64, error: &str) {
+    let failure = AccountFailure::classify(error);
+    let mut snapshot = snapshot_cell().lock().expect("scheduler snapshot poisoned");
+    if let Some(template) = snapshot
+        .templates
+        .iter_mut()
+        .find(|item| item.template_id == template_id)
+    {
+        template.consecutive_failures = template.consecutive_failures.saturating_add(1);
+        template.last_failure = Some(failure);
+    }
 }
 
 static USER_PAUSED: AtomicBool = AtomicBool::new(false);

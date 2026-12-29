@@ -97,6 +97,14 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     keywords: ['auto-sync', 'schedule', 'interval', 'background'],
   },
   {
+    id: 'scrobbling',
+    group: 'sync',
+    name: 'Scrobbling',
+    icon: ICONS.settings.scrobbling,
+    desc: 'Last.fm and ListenBrainz playback tracking',
+    keywords: ['scrobble', 'scrobbling', 'last.fm', 'lastfm', 'listenbrainz', 'listening history', 'now playing', 'queue'],
+  },
+  {
     id: 'backup',
     group: 'sync',
     name: 'Backup & Restore',

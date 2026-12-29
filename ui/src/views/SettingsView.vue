@@ -147,6 +147,7 @@
           <SettingsProcessing v-if="activeCategory === 'processing'" />
           <SettingsDownloads v-if="activeCategory === 'folders'" />
           <SettingsSync v-if="activeCategory === 'sync'" />
+          <SettingsScrobbling v-if="activeCategory === 'scrobbling'" />
           <SettingsBackup v-if="activeCategory === 'backup'" />
           <SettingsAdvanced v-if="activeCategory === 'advanced'" />
         </template>
@@ -193,6 +194,7 @@ import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import SettingsMetadata from './settings/SettingsMetadata.vue'
 import SettingsSync from './settings/SettingsSync.vue'
+import SettingsScrobbling from './settings/SettingsScrobbling.vue'
 import SettingsDownloads from './settings/SettingsDownloads.vue'
 import SettingsQuality from './settings/SettingsQuality.vue'
 import SettingsGeneral from './settings/SettingsGeneral.vue'

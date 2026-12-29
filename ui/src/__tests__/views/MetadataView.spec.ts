@@ -9,6 +9,10 @@ import MetadataView from '@/views/MetadataView.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import { useDialog, useToast } from '@/composables/useToast';
+import {
+    onLibraryPagesInvalidated,
+    resetLibraryPageInvalidationForTests,
+} from '@/composables/libraryCacheInvalidation';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack } from '@/api/types';
 import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes';
@@ -153,9 +157,10 @@ describe('MetadataView (fully wired tab)', () => {
             },
         },
         {
-            label: '"Fix Common Issues" strips junk suffixes from selected titles via update_track_metadata',
+            label: '"Fix Common Issues" strips junk suffixes from selected titles via batch_update_track_metadata',
             async run() {
-                const updates: Array<{ trackId: number; metadata: Record<string, unknown> }> = [];
+                const batchCalls: Array<{ items: Array<{ trackId: number; metadata: Record<string, unknown> }> }> = [];
+                let singleUpdateCalls = 0;
                 mockInvoke((cmd, args) => {
                     if (cmd === 'get_library') return {
                         tracks: [createTestTrack({ id: 4, title: 'Dirty Song (Official Audio)' })],
@@ -164,9 +169,13 @@ describe('MetadataView (fully wired tab)', () => {
                     if (cmd === 'get_metadata_stats') return STATS;
                     if (cmd === 'get_metadata_preferences') return PREFS;
                     if (cmd === 'update_track_metadata') {
-                        const a = args as { trackId: number; metadata: Record<string, unknown> };
-                        updates.push(a);
-                        return createTestTrack({ id: a.trackId, title: String(a.metadata.title ?? '') });
+                        singleUpdateCalls++;
+                        return createTestTrack();
+                    }
+                    if (cmd === 'batch_update_track_metadata') {
+                        const a = args as { items: Array<{ trackId: number; metadata: Record<string, unknown> }> };
+                        batchCalls.push(a);
+                        return { updated: a.items.length, failed: 0, errors: [] };
                     }
                     return null;
                 });
@@ -188,12 +197,15 @@ describe('MetadataView (fully wired tab)', () => {
                 await flushPromises();
 
                 // PL-15: nothing is written until the preview is confirmed
-                expect(updates.length).toBe(0);
+                expect(batchCalls.length).toBe(0);
                 bodyButton('[data-testid="fix-preview-confirm"]').click();
                 await flushPromises();
 
-                expect(updates.length).toBe(1);
-                expect(updates[0].metadata.title).toBe('Dirty Song');
+                expect(singleUpdateCalls).toBe(0);
+                expect(batchCalls.length).toBe(1);
+                expect(batchCalls[0].items.length).toBe(1);
+                expect(batchCalls[0].items[0].trackId).toBe(4);
+                expect(batchCalls[0].items[0].metadata.title).toBe('Dirty Song');
             },
         },
         {
@@ -592,7 +604,7 @@ describe('WP-14 metadata fixes', () => {
         expect(titleInput(wrapper).element.value).toBe('Alpha');
     });
 
-    it('PL-07: batch AcoustID only fills a missing MBID, from a confident match, and never the title', async () => {
+    it('PL-07: batch AcoustID invokes batch_identify_audio once and only fills missing MBIDs with score >= 0.9', async () => {
         const calls = mockLibrary(
             () => [
                 createTestTrack({ id: 1, musicbrainz_id: null, file_path: '/music/sure.flac' }),
@@ -600,9 +612,37 @@ describe('WP-14 metadata fixes', () => {
                 createTestTrack({ id: 3, musicbrainz_id: 'mbid-3' }),
             ],
             (cmd, args) => {
-                if (cmd === 'identify_audio') {
-                    const score = args.filePath === '/music/sure.flac' ? 0.97 : 0.4;
-                    return { success: true, data: { matches: [{ recording_id: 'rec', title: 'Other title', score }] } };
+                if (cmd === 'batch_identify_audio') {
+                    const paths = (args.filePaths as string[]) ?? [];
+                    emitMockEvent('syncify:progress', {
+                        operation: 'acoustid',
+                        id: 'batch-1',
+                        status: 'progress',
+                        current: 1,
+                        total: paths.length,
+                        percentage: 50,
+                        message: 'Identifying 1/2',
+                    });
+                    return {
+                        success: true,
+                        data: {
+                            batch_id: 'batch-1',
+                            total: paths.length,
+                            identified: 2,
+                            failed: 0,
+                            results: paths.map((filePath, index) => ({
+                                index,
+                                file_path: filePath,
+                                success: true,
+                                matches: [{
+                                    recording_id: 'rec',
+                                    title: 'Other title',
+                                    score: filePath === '/music/sure.flac' ? 0.97 : 0.4,
+                                }],
+                                error: null,
+                            })),
+                        },
+                    };
                 }
                 if (cmd === 'apply_musicbrainz_match') return true;
                 return undefined;
@@ -614,7 +654,12 @@ describe('WP-14 metadata fixes', () => {
         await buttonByText(wrapper, 'Analyze Selected').trigger('click');
         await flushPromises();
 
-        expect(calls.filter(c => c.cmd === 'identify_audio')).toHaveLength(2);
+        expect(calls.filter(c => c.cmd === 'identify_audio')).toHaveLength(0);
+        const batchCalls = calls.filter(c => c.cmd === 'batch_identify_audio');
+        expect(batchCalls).toHaveLength(1);
+        expect(batchCalls[0].args).toEqual({
+            filePaths: ['/music/sure.flac', '/music/guess.flac'],
+        });
         expect(calls.filter(c => c.cmd === 'apply_musicbrainz_match').map(c => c.args)).toEqual([
             { trackId: 1, recordingId: 'rec', onlyIfMissing: true },
         ]);
@@ -899,7 +944,13 @@ describe('WP-14 metadata fixes', () => {
                 createTestTrack({ id: 1, title: 'One (Official Audio)' }),
                 createTestTrack({ id: 2, title: 'Two (Official Audio)' }),
             ],
-            (cmd) => (cmd === 'update_track_metadata' ? createTestTrack() : undefined),
+            (cmd, args) => {
+                if (cmd === 'batch_update_track_metadata') {
+                    const items = (args as { items: Array<{ trackId: number }> }).items;
+                    return { updated: items.length, failed: 0, errors: [] };
+                }
+                return undefined;
+            },
         );
         const wrapper = await mountView();
         for (const box of wrapper.findAll('.track-row input[type="checkbox"]')) await box.trigger('click');
@@ -911,7 +962,173 @@ describe('WP-14 metadata fixes', () => {
         bodyButton('[data-testid="fix-preview-confirm"]').click();
         await flushPromises();
 
-        expect(calls.filter(c => c.cmd === 'update_track_metadata').map(c => c.args.trackId)).toEqual([2]);
+        expect(calls.filter(c => c.cmd === 'update_track_metadata')).toEqual([]);
+        const batchCalls = calls.filter(c => c.cmd === 'batch_update_track_metadata');
+        expect(batchCalls).toHaveLength(1);
+        const sentIds = (batchCalls[0].args.items as Array<{ trackId: number }>).map(i => i.trackId);
+        expect(sentIds).toEqual([2]);
+    });
+
+    it('confirmCommonFixes sends 1 batch_update_track_metadata IPC call and invalidates library cache once', async () => {
+        resetLibraryPageInvalidationForTests();
+        const invalidations: string[] = [];
+        const unsubscribe = onLibraryPagesInvalidated((reason) => invalidations.push(reason));
+
+        try {
+            const calls = mockLibrary(
+                () => [
+                    createTestTrack({ id: 11, title: 'Alpha (Official Video)' }),
+                    createTestTrack({ id: 12, title: 'Beta (Official Audio)' }),
+                    createTestTrack({ id: 13, title: 'Gamma (Lyric Video)' }),
+                ],
+                (cmd) => {
+                    if (cmd === 'batch_update_track_metadata') {
+                        return {
+                            updated: 2,
+                            failed: 1,
+                            errors: [{ trackId: 13, error: 'Simulated failure' }],
+                        };
+                    }
+                    return undefined;
+                },
+            );
+
+            const wrapper = await mountView();
+            const initialLoadCount = calls.filter(c => c.cmd === 'get_library').length;
+
+            // Open Auto-Fix panel, then clear selection so Apply Fixes targets all filtered tracks
+            const firstCheckbox = wrapper.find('.track-row input[type="checkbox"]');
+            await firstCheckbox.trigger('click');
+            await flushPromises();
+            await wrapper.findAll('button').find(b => b.text().includes('Auto-Fix'))!.trigger('click');
+            await firstCheckbox.trigger('click');
+            await flushPromises();
+            await buttonByText(wrapper, 'Apply Fixes').trigger('click');
+            await flushPromises();
+            bodyButton('[data-testid="fix-preview-confirm"]').click();
+            await flushPromises();
+
+            expect(calls.filter(c => c.cmd === 'update_track_metadata')).toHaveLength(0);
+            const batchCalls = calls.filter(c => c.cmd === 'batch_update_track_metadata');
+            expect(batchCalls).toHaveLength(1);
+            expect((batchCalls[0].args.items as Array<{ trackId: number }>).map(i => i.trackId)).toEqual([11, 12, 13]);
+            expect(invalidations).toEqual(['metadata']);
+            expect(calls.filter(c => c.cmd === 'get_library').length).toBe(initialLoadCount + 1);
+        } finally {
+            unsubscribe();
+            resetLibraryPageInvalidationForTests();
+        }
+    });
+
+    it('saveBatchEdits sends 1 batch_update_track_metadata IPC call, invalidates cache once, reloads once, and clears selection', async () => {
+        resetLibraryPageInvalidationForTests();
+        const invalidations: string[] = [];
+        const unsubscribe = onLibraryPagesInvalidated((reason) => invalidations.push(reason));
+
+        try {
+            const calls = mockLibrary(
+                () => [
+                    createTestTrack({ id: 21, title: 'First Track' }),
+                    createTestTrack({ id: 22, title: 'Second Track' }),
+                    createTestTrack({ id: 23, title: 'Third Track' }),
+                ],
+                (cmd) => {
+                    if (cmd === 'batch_update_track_metadata') {
+                        return { updated: 3, failed: 0, errors: [] };
+                    }
+                    return undefined;
+                },
+            );
+
+            const wrapper = await mountView();
+            const initialLoadCount = calls.filter(c => c.cmd === 'get_library').length;
+
+            for (const box of wrapper.findAll('.track-row input[type="checkbox"]')) {
+                await box.trigger('click');
+            }
+            await flushPromises();
+
+            // Enable Album and Genre batch fields and populate inputs
+            const albumToggle = wrapper.find('input[aria-label="Apply Album to selected tracks"]');
+            const genreToggle = wrapper.find('input[aria-label="Apply Genre to selected tracks"]');
+            await albumToggle.setValue(true);
+            await genreToggle.setValue(true);
+            await wrapper.find('input[placeholder="Album name..."]').setValue('Unified Album');
+            await wrapper.find('input[placeholder="Rock, Pop..."]').setValue('Synthwave');
+            await flushPromises();
+
+            const saveBatchBtn = wrapper.findAll('button').find(b => b.text().includes('Save to All 3 Tracks'));
+            expect(saveBatchBtn).toBeDefined();
+            await saveBatchBtn!.trigger('click');
+            await flushPromises();
+
+            expect(calls.filter(c => c.cmd === 'update_track_metadata')).toHaveLength(0);
+            const batchCalls = calls.filter(c => c.cmd === 'batch_update_track_metadata');
+            expect(batchCalls).toHaveLength(1);
+            expect(batchCalls[0].args.items).toEqual([
+                { trackId: 21, metadata: { albumName: 'Unified Album', genre: 'Synthwave' } },
+                { trackId: 22, metadata: { albumName: 'Unified Album', genre: 'Synthwave' } },
+                { trackId: 23, metadata: { albumName: 'Unified Album', genre: 'Synthwave' } },
+            ]);
+            expect(invalidations).toEqual(['metadata']);
+            expect(calls.filter(c => c.cmd === 'get_library').length).toBe(initialLoadCount + 1);
+            // Selection cleared after batch save
+            expect(wrapper.findAll('.track-row input[type="checkbox"]:checked')).toHaveLength(0);
+        } finally {
+            unsubscribe();
+            resetLibraryPageInvalidationForTests();
+        }
+    });
+
+    it('saveBatchEdits does not invalidate library cache or reload when updated is 0', async () => {
+        resetLibraryPageInvalidationForTests();
+        const invalidations: string[] = [];
+        const unsubscribe = onLibraryPagesInvalidated((reason) => invalidations.push(reason));
+
+        try {
+            const calls = mockLibrary(
+                () => [
+                    createTestTrack({ id: 31, title: 'Track A' }),
+                    createTestTrack({ id: 32, title: 'Track B' }),
+                ],
+                (cmd) => {
+                    if (cmd === 'batch_update_track_metadata') {
+                        return {
+                            updated: 0,
+                            failed: 2,
+                            errors: [
+                                { trackId: 31, error: 'Invalid' },
+                                { trackId: 32, error: 'Invalid' },
+                            ],
+                        };
+                    }
+                    return undefined;
+                },
+            );
+
+            const wrapper = await mountView();
+            const initialLoadCount = calls.filter(c => c.cmd === 'get_library').length;
+
+            for (const box of wrapper.findAll('.track-row input[type="checkbox"]')) {
+                await box.trigger('click');
+            }
+            await flushPromises();
+
+            await wrapper.find('input[aria-label="Apply Genre to selected tracks"]').setValue(true);
+            await wrapper.find('input[placeholder="Rock, Pop..."]').setValue('Jazz');
+            await flushPromises();
+
+            const saveBatchBtn = wrapper.findAll('button').find(b => b.text().includes('Save to All 2 Tracks'));
+            await saveBatchBtn!.trigger('click');
+            await flushPromises();
+
+            expect(calls.filter(c => c.cmd === 'batch_update_track_metadata')).toHaveLength(1);
+            expect(invalidations).toEqual([]);
+            expect(calls.filter(c => c.cmd === 'get_library').length).toBe(initialLoadCount);
+        } finally {
+            unsubscribe();
+            resetLibraryPageInvalidationForTests();
+        }
     });
 
     it('«Write to file» keeps every ARTIST value when the artist box is untouched', async () => {

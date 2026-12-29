@@ -56,9 +56,22 @@ fn resolve_status_falls_back_to_default_when_saved_dac_is_missing() {
     assert_eq!(status.active_id.as_deref(), Some("alsa:default"));
     assert_eq!(status.active_name.as_deref(), Some("Built-in Speakers"));
     assert!(status.using_default);
+    assert_eq!(
+        status.fallback_reason.as_deref(),
+        Some(syncify_player::OUTPUT_DEVICE_UNAVAILABLE_REASON),
+        "missing saved device must report a plain-language fallback reason"
+    );
     assert!(
-        status.fallback_reason.is_some(),
-        "missing saved device must report a fallback reason"
+        !status
+            .fallback_reason
+            .as_deref()
+            .unwrap()
+            .contains("alsa:unplugged-dac"),
+        "fallback reason must not leak raw device IDs"
+    );
+    assert!(
+        !syncify_player::OUTPUT_DEVICE_OPEN_FAILED_REASON.contains('{'),
+        "open-failed fallback reason must be plain language without error interpolation"
     );
 }
 

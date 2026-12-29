@@ -364,11 +364,25 @@ describe('playlist manipulation tools (clone, merge, split, sort)', () => {
         try {
             mockInvoke((cmd, args) => {
                 calls.push({ cmd, args });
-                return { playlistId: 7, trackCount: 25 };
+                return {
+                    playlistId: 7,
+                    trackCount: 25,
+                    previousOrder: [
+                        { trackId: 11, newPosition: 0 },
+                        { trackId: 22, newPosition: 1 },
+                    ],
+                };
             });
 
             const res = await sortPlaylistTracks(7, 'duration', 'desc');
-            expect(res).toEqual({ playlistId: 7, trackCount: 25 });
+            expect(res).toEqual({
+                playlistId: 7,
+                trackCount: 25,
+                previousOrder: [
+                    { trackId: 11, newPosition: 0 },
+                    { trackId: 22, newPosition: 1 },
+                ],
+            });
             expect(calls).toEqual([
                 {
                     cmd: 'sort_playlist_tracks',

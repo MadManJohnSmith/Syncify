@@ -2,9 +2,13 @@
 """Unit, edge-case, and I/O-spy regression tests for scripts/scanner_bridge.py."""
 
 import builtins
+import io
+import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -554,6 +558,228 @@ class ScannerBridgePerfSpyTest(unittest.TestCase):
 
             self.assertEqual(info_fb, fallback_info)
             mock_ffprobe.assert_called_once_with(aac_path, file_size=514)
+
+
+class ScannerBridgeParallelSummaryStreamTest(unittest.TestCase):
+    def test_parallel_workers_extracts_concurrently_with_exact_metadata_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(6):
+                _make_minimal_mp3(root / f"song_{i}.mp3")
+            for i in range(4):
+                _make_minimal_flac(root / f"lossless_{i}.flac")
+
+            serial = scanner_bridge.scan_directory(str(root), workers=1)
+            parallel = scanner_bridge.scan_directory(str(root), workers=4)
+
+            self.assertEqual(serial["total_files"], 10)
+            self.assertEqual(parallel["total_files"], 10)
+            self.assertEqual(
+                {t["file_name"]: t for t in serial["tracks"]},
+                {t["file_name"]: t for t in parallel["tracks"]},
+            )
+
+            # Verify multiple worker threads actually run concurrently.
+            thread_ids: set[int] = set()
+            lock = threading.Lock()
+            real_extract = scanner_bridge.extract_metadata
+
+            def slow_extract(file_path: Path, file_size: int | None = None):
+                with lock:
+                    thread_ids.add(threading.get_ident())
+                time.sleep(0.02)
+                return real_extract(file_path, file_size=file_size)
+
+            with patch.object(scanner_bridge, "extract_metadata", side_effect=slow_extract):
+                res = scanner_bridge.scan_directory(str(root), workers=4)
+
+            self.assertEqual(res["total_files"], 10)
+            self.assertGreaterEqual(len(thread_ids), 2)
+
+            # Verify worker bounds clamping.
+            self.assertEqual(scanner_bridge._resolve_workers(0), 1)
+            self.assertEqual(scanner_bridge._resolve_workers(-5), 1)
+            self.assertEqual(
+                scanner_bridge._resolve_workers(9999), scanner_bridge.MAX_SCAN_WORKERS
+            )
+            self.assertEqual(
+                scanner_bridge._resolve_workers(None), scanner_bridge.DEFAULT_SCAN_WORKERS
+            )
+
+    def test_parallel_workers_records_per_file_errors_without_aborting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(4):
+                (root / f"t_{i}.mp3").write_bytes(b"0" * 1024)
+
+            def flaky_extract(file_path: Path, file_size: int | None = None):
+                if file_path.name == "t_2.mp3":
+                    raise RuntimeError("corrupt frame")
+                return scanner_bridge.TrackInfo(
+                    file_path=str(file_path.absolute()),
+                    file_name=file_path.name,
+                    file_size=file_size or 0,
+                    format="mp3",
+                )
+
+            with patch.object(scanner_bridge, "extract_metadata", side_effect=flaky_extract):
+                res = scanner_bridge.scan_directory(str(root), workers=3)
+
+            self.assertEqual(res["total_files"], 4)
+            self.assertEqual(len(res["tracks"]), 3)
+            self.assertEqual(len(res["errors"]), 1)
+            self.assertIn("corrupt frame", res["errors"][0]["error"])
+
+    def test_summary_only_skips_metadata_extraction_and_keeps_payload_compact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "small.mp3").write_bytes(b"a" * 100)
+            for i in range(5):
+                (root / f"big_{i}.mp3").write_bytes(b"b" * 2048)
+
+            buf = io.StringIO()
+            with (
+                patch.object(
+                    scanner_bridge,
+                    "extract_metadata",
+                    side_effect=AssertionError("extract_metadata must not run in summary-only mode"),
+                ),
+                patch.object(sys, "stdout", buf),
+            ):
+                rc = scanner_bridge.main(
+                    ["scan", "--summary-only", "--min-size-bytes", "512", "--", str(root)]
+                )
+
+            self.assertEqual(rc, 0)
+            raw_out = buf.getvalue()
+            self.assertLess(len(raw_out.encode("utf-8")), 1024)
+            env = json.loads(raw_out)
+            self.assertTrue(env["success"])
+            self.assertEqual(env["data"]["total_files"], 5)
+            self.assertEqual(env["data"]["skipped_small_files"], 1)
+            self.assertEqual(env["data"]["tracks"], [])
+            self.assertIsNone(env["data"]["errors"])
+
+    def test_incremental_changed_paths_cli_and_stdin_avoid_directory_walk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = root / "nested"
+            sub.mkdir()
+            a = root / "a.mp3"
+            b = sub / "b.flac"
+            small = root / "tiny.mp3"
+            ignored = root / "readme.txt"
+            _make_minimal_mp3(a)
+            _make_minimal_flac(b)
+            small.write_bytes(b"x" * 10)
+            ignored.write_text("hello")
+            missing = root / "deleted.mp3"
+
+            # --changed-paths should not call os.scandir at all.
+            with patch.object(
+                os, "scandir", side_effect=AssertionError("os.scandir must not run for incremental paths")
+            ):
+                res = scanner_bridge.scan_directory(
+                    str(root),
+                    recursive=True,
+                    min_size_bytes=100,
+                    changed_paths=[str(a), str(a), str(b), str(small), str(ignored), str(missing)],
+                )
+
+            self.assertEqual(res["total_files"], 2)
+            self.assertEqual(res["skipped_small_files"], 1)
+            self.assertEqual({t["file_name"] for t in res["tracks"]}, {"a.mp3", "b.flac"})
+
+            # Non-recursive incremental mode excludes nested paths.
+            with patch.object(
+                os, "scandir", side_effect=AssertionError("os.scandir must not run for incremental paths")
+            ):
+                res_flat = scanner_bridge.scan_directory(
+                    str(root),
+                    recursive=False,
+                    changed_paths=[str(a), str(b)],
+                )
+            self.assertEqual(res_flat["total_files"], 1)
+            self.assertEqual(res_flat["tracks"][0]["file_name"], "a.mp3")
+
+            # --paths-stdin with empty stdin returns 0 without walking.
+            out_buf = io.StringIO()
+            with (
+                patch.object(os, "scandir", side_effect=AssertionError("must not walk")),
+                patch.object(sys, "stdin", io.StringIO("")),
+                patch.object(sys, "stdout", out_buf),
+            ):
+                rc = scanner_bridge.main(
+                    ["scan", "--summary-only", "--paths-stdin", "--", str(root)]
+                )
+            self.assertEqual(rc, 0)
+            env = json.loads(out_buf.getvalue())
+            self.assertTrue(env["success"])
+            self.assertEqual(env["data"]["total_files"], 0)
+
+            # --paths-stdin with one changed path returns count 1.
+            out_buf2 = io.StringIO()
+            with (
+                patch.object(os, "scandir", side_effect=AssertionError("must not walk")),
+                patch.object(sys, "stdin", io.StringIO(f"{a}\n")),
+                patch.object(sys, "stdout", out_buf2),
+            ):
+                rc2 = scanner_bridge.main(
+                    ["scan", "--summary-only", "--paths-stdin", "--", str(root)]
+                )
+            self.assertEqual(rc2, 0)
+            env2 = json.loads(out_buf2.getvalue())
+            self.assertTrue(env2["success"])
+            self.assertEqual(env2["data"]["total_files"], 1)
+            self.assertEqual(env2["data"]["tracks"], [])
+
+    def test_stream_mode_emits_ndjson_progress_track_summary_and_error_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_minimal_mp3(root / "one.mp3")
+            _make_minimal_flac(root / "two.flac")
+
+            # Full metadata streaming mode.
+            out_full = io.StringIO()
+            with patch.object(sys, "stdout", out_full):
+                rc = scanner_bridge.main(["scan", "--stream", "--workers", "2", "--", str(root)])
+            self.assertEqual(rc, 0)
+            frames = [json.loads(line) for line in out_full.getvalue().splitlines() if line.strip()]
+            types = [f["type"] for f in frames]
+            self.assertIn("progress", types)
+            self.assertEqual(types.count("track"), 2)
+            self.assertEqual(frames[-1]["type"], "summary")
+            self.assertTrue(frames[-1]["success"])
+            self.assertEqual(frames[-1]["data"]["total_files"], 2)
+            self.assertEqual(frames[-1]["data"]["tracks"], [])
+            streamed_names = {f["track"]["file_name"] for f in frames if f["type"] == "track"}
+            self.assertEqual(streamed_names, {"one.mp3", "two.flac"})
+
+            # Summary-only streaming mode emits zero track frames and compact stdout.
+            out_summary = io.StringIO()
+            with patch.object(sys, "stdout", out_summary):
+                rc_sum = scanner_bridge.main(
+                    ["scan", "--stream", "--summary-only", "--", str(root)]
+                )
+            self.assertEqual(rc_sum, 0)
+            raw_sum = out_summary.getvalue()
+            self.assertLess(len(raw_sum.encode("utf-8")), 1024)
+            sum_frames = [json.loads(line) for line in raw_sum.splitlines() if line.strip()]
+            self.assertFalse(any(f["type"] == "track" for f in sum_frames))
+            self.assertEqual(sum_frames[-1]["type"], "summary")
+            self.assertEqual(sum_frames[-1]["data"]["total_files"], 2)
+
+            # Non-existent directory in --stream mode emits an error frame and exit code 1.
+            out_err = io.StringIO()
+            with patch.object(sys, "stdout", out_err):
+                rc_err = scanner_bridge.main(
+                    ["scan", "--stream", "--", str(root / "does_not_exist")]
+                )
+            self.assertEqual(rc_err, 1)
+            err_frame = json.loads(out_err.getvalue().strip())
+            self.assertEqual(err_frame["type"], "error")
+            self.assertFalse(err_frame["success"])
+            self.assertIn("Directory not found", err_frame["error"])
 
 
 if __name__ == "__main__":

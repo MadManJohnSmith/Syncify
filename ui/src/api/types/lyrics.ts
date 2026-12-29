@@ -90,6 +90,25 @@ export interface BatchLyricsResult {
     failed: number;
     skipped: number;
     cancelled: boolean;
+    pruned?: number;
+}
+
+export interface BatchDeleteTrackError {
+    track_id: number;
+    error: string;
+}
+
+export interface BatchDeleteLyricsResult {
+    deleted: number;
+    failed: number;
+    errors: BatchDeleteTrackError[];
+}
+
+export interface BatchExportLyricsResult {
+    written: number;
+    skipped: number;
+    failed: number;
+    errors: string[];
 }
 
 // ==============================================

@@ -42,6 +42,7 @@ export interface SyncSchedulerTemplate {
     consecutive_failures: number;
     last_failure: string | null;
     needs_reauth: boolean;
+    schedule_enabled?: boolean;
 }
 
 /** Estado observable del scheduler tal como lo devuelve el IPC. */

@@ -414,6 +414,17 @@
                 <p v-else class="text-label-sm text-ink-2 mt-1">
                   Get one free at last.fm/api — required for genres.
                 </p>
+                <p class="text-xs text-ink-2 mt-2" data-testid="metadata-view-scrobbling-helper">
+                  Used for Last.fm genre tags only. To scrobble playback history, go to
+                  <button
+                    type="button"
+                    class="text-xs font-medium text-accent-ink hover:underline cursor-pointer"
+                    data-testid="metadata-view-scrobbling-link"
+                    @click="router.push({ path: '/settings', query: { tab: 'scrobbling' } })"
+                  >
+                    Settings → Scrobbling
+                  </button>.
+                </p>
               </div>
             </div>
 
@@ -2217,6 +2228,10 @@ onUnmounted(() => {
     coverSweepUnlisten()
     coverSweepUnlisten = null
   }
+  if (batchIdentifyUnlisten) {
+    batchIdentifyUnlisten()
+    batchIdentifyUnlisten = null
+  }
 })
 
 function onContextMenuKeydown(event: KeyboardEvent) {
@@ -2673,6 +2688,7 @@ const ACOUSTID_MIN_SCORE = 0.9
 const ACOUSTID_BATCH_LIMIT = 25
 const isBatchIdentifying = ref(false)
 const batchIdentifyProgress = ref({ done: 0, total: 0 })
+let batchIdentifyUnlisten: UnlistenFn | null = null
 
 async function batchIdentifyAcoustID() {
   if (isBatchIdentifying.value) return
@@ -2687,29 +2703,74 @@ async function batchIdentifyAcoustID() {
   batchIdentifyProgress.value = { done: 0, total: targets.length }
   let identified = 0
   try {
-    for (const track of targets) {
-      try {
-        // Bridge contract: identify_audio -> data.matches[] (see scripts/fingerprint_bridge.py).
-        const matches = await metadataApi.identifyAudio(track.filePath as string)
-        const match = matches[0]
+    try {
+      batchIdentifyUnlisten = await listenEvent<{
+        operation?: string
+        status?: string
+        current?: number
+        total?: number
+      }>(TauriEvents.PROGRESS, (event) => {
+        if (event.payload?.operation !== 'acoustid') return
+        if (event.payload.status === 'progress') {
+          batchIdentifyProgress.value = {
+            done: event.payload.current ?? batchIdentifyProgress.value.done,
+            total: event.payload.total || targets.length,
+          }
+        }
+      })
+    } catch (err) {
+      console.warn('AcoustID progress listener unavailable:', err)
+    }
+
+    const batch = await metadataApi.batchIdentifyAudio(targets.map(t => t.filePath as string))
+
+    for (const item of batch.results) {
+      const track = targets[item.index]
+      if (!track) continue
+      if (item.success) {
+        const match = item.matches[0]
         // Nobody reviews a batch: only the MBID is filled, never the title,
         // and the backend refuses to replace one that is already there.
         if (match?.recording_id && match.score >= ACOUSTID_MIN_SCORE) {
-          const applied = await metadataApi.applyMusicBrainzMatch(track.id, match.recording_id, { onlyIfMissing: true })
-          if (applied) identified++
+          try {
+            const applied = await metadataApi.applyMusicBrainzMatch(track.id, match.recording_id, { onlyIfMissing: true })
+            if (applied) identified++
+          } catch (err) {
+            console.warn(`Failed to apply AcoustID match for track ${track.id}:`, err)
+          }
         }
-      } catch (err) {
-        console.warn(`AcoustID failed for track ${track.id}:`, err)
+      } else if (item.error) {
+        console.warn(`AcoustID failed for track ${track.id}:`, item.error)
       }
-      batchIdentifyProgress.value.done++
     }
+
+    const firstError = batch.results[0]?.error ?? null
+    const allFailedWithStartupError =
+      identified === 0 &&
+      batch.results.length > 0 &&
+      !!firstError &&
+      batch.results.every(r => !r.success && r.error === firstError) &&
+      (firstError.includes('ACOUSTID_API_KEY') || firstError.includes('fpcalc'))
+
+    if (allFailedWithStartupError && firstError) {
+      showToast(firstError, 'error')
+      return
+    }
+
     if (identified > 0) await loadTracks(true)
     const rest = eligible.length - targets.length
     showToast(
       `AcoustID: ${identified}/${targets.length} track(s) identified${rest > 0 ? ` (${rest} more: run it again)` : ''}`,
       identified > 0 ? 'success' : 'info',
     )
+  } catch (err) {
+    console.warn('Batch AcoustID failed:', err)
+    showToast(formatActionError(err), 'error')
   } finally {
+    if (batchIdentifyUnlisten) {
+      batchIdentifyUnlisten()
+      batchIdentifyUnlisten = null
+    }
     isBatchIdentifying.value = false
     batchIdentifyProgress.value = { done: 0, total: 0 }
   }
@@ -2870,19 +2931,14 @@ async function confirmCommonFixes() {
   if (planned.length === 0 || isFixingCommon.value) return
   fixPreview.value = null
   isFixingCommon.value = true
-  let changed = 0
-  let failed = 0
   try {
-    for (const fix of planned) {
-      try {
-        await metadataApi.updateTrackMetadata(fix.id, fix.updates)
-        changed++
-      } catch {
-        failed++
-      }
-    }
+    const items = planned.map(fix => ({ trackId: fix.id, metadata: fix.updates }))
+    const { updated: changed, failed } = await metadataApi.batchUpdateTrackMetadata(items)
     if (changed > 0) await loadTracks(true)
     showToast(`Common fixes: ${changed} track(s) fixed${failed ? `, ${failed} errors` : ''}`, changed > 0 ? 'success' : 'info')
+  } catch (error) {
+    console.error('Common fixes failed:', error)
+    showToast(`Common fixes: 0 track(s) fixed, ${planned.length} errors`, 'info')
   } finally {
     isFixingCommon.value = false
   }
@@ -3557,31 +3613,28 @@ async function saveBatchEdits() {
   if (selectedTracks.value.length < 2) return
 
   isBatchSaving.value = true
-  let successCount = 0
-  let failCount = 0
 
   try {
-    for (const trackId of selectedTracks.value) {
-      const updates: Record<string, unknown> = {}
+    const updates: Parameters<typeof metadataApi.updateTrackMetadata>[1] = {}
 
-      if (batchFields.album && batchEditForm.album) {
-        updates.albumName = batchEditForm.album
-      }
-      if (batchFields.year && batchEditForm.year) {
-        updates.year = batchEditForm.year
-      }
-      if (batchFields.genre && batchEditForm.genre) {
-        updates.genre = batchEditForm.genre
-      }
+    if (batchFields.album && batchEditForm.album) {
+      updates.albumName = batchEditForm.album
+    }
+    if (batchFields.year && batchEditForm.year) {
+      updates.year = batchEditForm.year
+    }
+    if (batchFields.genre && batchEditForm.genre) {
+      updates.genre = batchEditForm.genre
+    }
 
-      if (Object.keys(updates).length > 0) {
-        try {
-          await metadataApi.updateTrackMetadata(trackId, updates as Parameters<typeof metadataApi.updateTrackMetadata>[1])
-          successCount++
-        } catch {
-          failCount++
-        }
-      }
+    let successCount = 0
+    let failCount = 0
+
+    if (Object.keys(updates).length > 0) {
+      const items = selectedTracks.value.map(trackId => ({ trackId, metadata: updates }))
+      const result = await metadataApi.batchUpdateTrackMetadata(items)
+      successCount = result.updated
+      failCount = result.failed
     }
 
     if (successCount > 0) {

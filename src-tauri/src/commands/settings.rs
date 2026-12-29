@@ -1562,6 +1562,15 @@ pub async fn set_player_eq_settings(
 /// Clave KV del dispositivo de salida de audio elegido (ausente/vacío = defecto del SO).
 pub const PLAYER_OUTPUT_DEVICE_KEY: &str = "player_output_device";
 
+/// Clave KV del nombre legible del dispositivo de salida elegido (para mostrarlo si se desconecta).
+pub const PLAYER_OUTPUT_DEVICE_NAME_KEY: &str = "player_output_device_name";
+
+fn normalize_optional_setting(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
 /// Lee el identificador del dispositivo de salida persistido (`None` = defecto del SO).
 pub async fn perform_get_player_output_device(
     db: &crate::DbPool,
@@ -1572,22 +1581,45 @@ pub async fn perform_get_player_output_device(
         .await
         .map_err(|e| format!("Database error reading output device setting: {}", e))?;
 
-    Ok(raw
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty()))
+    Ok(normalize_optional_setting(raw.as_deref()))
 }
 
-/// Persiste el identificador del dispositivo de salida (`None` o vacío = defecto del SO).
-pub async fn perform_set_player_output_device(
+/// Lee tanto el identificador como el nombre legible del dispositivo de salida
+/// persistido. Si no hay identificador guardado, devuelve `(None, None)`.
+/// Bases de datos antiguas que solo guardaron `player_output_device` devuelven
+/// `(Some(id), None)`.
+pub async fn perform_get_player_output_device_selection(
+    db: &crate::DbPool,
+) -> Result<(Option<String>, Option<String>), String> {
+    let id = perform_get_player_output_device(db).await?;
+    if id.is_none() {
+        return Ok((None, None));
+    }
+
+    let raw_name: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(PLAYER_OUTPUT_DEVICE_NAME_KEY)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error reading output device name setting: {}", e))?;
+
+    Ok((id, normalize_optional_setting(raw_name.as_deref())))
+}
+
+/// Persiste el identificador y el nombre legible del dispositivo de salida
+/// (`None` o vacío = defecto del SO, borrando ambas claves).
+pub async fn perform_set_player_output_device_with_name(
     db: &crate::DbPool,
     device_id: Option<&str>,
-) -> Result<Option<String>, String> {
-    let normalized = device_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string);
+    device_name: Option<&str>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let normalized_id = normalize_optional_setting(device_id);
+    let normalized_name = if normalized_id.is_some() {
+        normalize_optional_setting(device_name)
+    } else {
+        None
+    };
 
-    if let Some(id) = &normalized {
+    if let Some(id) = &normalized_id {
         sqlx::query(
             "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) \
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -1597,19 +1629,48 @@ pub async fn perform_set_player_output_device(
         .execute(db)
         .await
         .map_err(|e| format!("Failed to save output device setting: {}", e))?;
+
+        if let Some(name) = &normalized_name {
+            sqlx::query(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )
+            .bind(PLAYER_OUTPUT_DEVICE_NAME_KEY)
+            .bind(name)
+            .execute(db)
+            .await
+            .map_err(|e| format!("Failed to save output device name setting: {}", e))?;
+        } else {
+            sqlx::query("DELETE FROM settings WHERE key = ?")
+                .bind(PLAYER_OUTPUT_DEVICE_NAME_KEY)
+                .execute(db)
+                .await
+                .map_err(|e| format!("Failed to clear output device name setting: {}", e))?;
+        }
     } else {
-        sqlx::query("DELETE FROM settings WHERE key = ?")
+        sqlx::query("DELETE FROM settings WHERE key IN (?, ?)")
             .bind(PLAYER_OUTPUT_DEVICE_KEY)
+            .bind(PLAYER_OUTPUT_DEVICE_NAME_KEY)
             .execute(db)
             .await
             .map_err(|e| format!("Failed to reset output device setting: {}", e))?;
     }
 
     tracing::info!(
-        device_id = normalized.as_deref().unwrap_or("system-default"),
+        device_id = normalized_id.as_deref().unwrap_or("system-default"),
+        device_name = normalized_name.as_deref().unwrap_or(""),
         "Audio output device setting updated"
     );
-    Ok(normalized)
+    Ok((normalized_id, normalized_name))
+}
+
+/// Persiste el identificador del dispositivo de salida (`None` o vacío = defecto del SO).
+pub async fn perform_set_player_output_device(
+    db: &crate::DbPool,
+    device_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let (saved_id, _) = perform_set_player_output_device_with_name(db, device_id, None).await?;
+    Ok(saved_id)
 }
 
 /// Statistics on library audio loudness normalization
@@ -2798,9 +2859,65 @@ pub async fn validate_and_save_listenbrainz_token(
     Ok(status)
 }
 
+pub async fn perform_retry_scrobble_queue(
+    db: &crate::DbPool,
+    provider: &str,
+    base_url: Option<&str>,
+) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        flush_provider_scrobble_queue, flush_provider_scrobble_queue_with_endpoints, now_unix_secs,
+        rearm_pending_scrobbles, ScrobbleProvider,
+    };
+    let parsed = ScrobbleProvider::parse(provider).ok_or_else(|| {
+        format!(
+            "Unsupported scrobble provider '{}' (expected 'lastfm' or 'listenbrainz')",
+            provider
+        )
+    })?;
+    let now_ts = now_unix_secs();
+    rearm_pending_scrobbles(db, parsed, now_ts).await?;
+    if base_url.is_some() {
+        flush_provider_scrobble_queue_with_endpoints(db, parsed, now_ts, base_url).await?;
+    } else {
+        flush_provider_scrobble_queue(db, parsed).await?;
+    }
+    perform_get_scrobble_status(db).await
+}
+
+pub async fn perform_clear_scrobble_queue(
+    db: &crate::DbPool,
+    provider: &str,
+) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{clear_queued_scrobbles, ScrobbleProvider};
+    let parsed = ScrobbleProvider::parse(provider).ok_or_else(|| {
+        format!(
+            "Unsupported scrobble provider '{}' (expected 'lastfm' or 'listenbrainz')",
+            provider
+        )
+    })?;
+    clear_queued_scrobbles(db, parsed).await?;
+    perform_get_scrobble_status(db).await
+}
+
 #[tauri::command]
 pub async fn disconnect_listenbrainz(state: State<'_, AppState>) -> Result<ScrobbleStatus, String> {
     perform_disconnect_listenbrainz(&state.db).await
+}
+
+#[tauri::command]
+pub async fn retry_scrobble_queue(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ScrobbleStatus, String> {
+    perform_retry_scrobble_queue(&state.db, &provider, None).await
+}
+
+#[tauri::command]
+pub async fn clear_scrobble_queue(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ScrobbleStatus, String> {
+    perform_clear_scrobble_queue(&state.db, &provider).await
 }
 
 // ==============================================

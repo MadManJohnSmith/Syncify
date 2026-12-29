@@ -251,4 +251,103 @@ describe('SidebarPlayerDock', () => {
     expect(wrapper.find('[data-testid="peek-lyrics-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="peek-lyrics-empty"]').text()).toBe('No lyrics for this track')
   })
+
+  it('opens output device switcher popover, refreshes on open, switches output, and supports Escape with focus return', async () => {
+    const initialState = {
+      devices: [
+        { id: 'alsa:default', name: 'Built-in Speakers', is_default: true },
+        { id: 'alsa:usb-dac', name: 'Schiit Modi USB DAC', is_default: false },
+      ],
+      selected_device_id: null,
+      selected_device_name: null,
+      active_device_id: 'alsa:default',
+      active_device_name: 'Built-in Speakers',
+      using_default: true,
+      fallback_reason: null,
+    }
+    const switchedState = {
+      devices: initialState.devices,
+      selected_device_id: 'alsa:usb-dac',
+      selected_device_name: 'Schiit Modi USB DAC',
+      active_device_id: 'alsa:usb-dac',
+      active_device_name: 'Schiit Modi USB DAC',
+      using_default: false,
+      fallback_reason: null,
+    }
+    let listCalls = 0
+    const setCalls: Array<string | null> = []
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_favorite_ids') return []
+      if (cmd === 'player_list_output_devices') {
+        listCalls += 1
+        return initialState
+      }
+      if (cmd === 'player_set_output_device') {
+        setCalls.push((args as { deviceId: string | null }).deviceId)
+        return switchedState
+      }
+      return null
+    })
+
+    const wrapper = mountDock()
+    await flushPromises()
+    const trigger = wrapper.get('[data-testid="sidebar-output-device-trigger"]')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+
+    await trigger.trigger('click')
+    await flushPromises()
+
+    expect(listCalls).toBe(1)
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    const popover = wrapper.get('[data-testid="sidebar-output-device-popover"]')
+    expect(popover.attributes('role')).toBe('menu')
+    expect(popover.get('[data-testid="output-option-alsa:usb-dac"]').text()).toContain('Schiit Modi USB DAC')
+
+    // Escape closes popover and returns focus to trigger
+    await popover.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-output-device-popover"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+
+    // Reopen and switch to USB DAC in two clicks
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(listCalls).toBe(2)
+
+    await wrapper.get('[data-testid="output-option-alsa:usb-dac"]').trigger('click')
+    await flushPromises()
+
+    expect(setCalls).toEqual(['alsa:usb-dac'])
+    expect(wrapper.find('[data-testid="sidebar-output-device-popover"]').exists()).toBe(false)
+    expect(trigger.attributes('aria-label')).toBe('Audio output: Schiit Modi USB DAC')
+  })
+
+  it('shows friendly disconnected device name and fallback banner in sidebar popover without raw hardware ID', async () => {
+    mockInvoke((cmd) => {
+      if (cmd === 'get_favorite_ids') return []
+      if (cmd === 'player_list_output_devices') {
+        return {
+          devices: [{ id: 'alsa:default', name: 'Built-in Speakers', is_default: true }],
+          selected_device_id: 'alsa:raw-hw-id-001',
+          selected_device_name: 'Schiit Modi USB DAC',
+          active_device_id: 'alsa:default',
+          active_device_name: 'Built-in Speakers',
+          using_default: true,
+          fallback_reason: 'Saved output device is unavailable; fell back to system default.',
+        }
+      }
+      return null
+    })
+
+    const wrapper = mountDock()
+    await wrapper.get('[data-testid="sidebar-output-device-trigger"]').trigger('click')
+    await flushPromises()
+
+    const disconnected = wrapper.get('[data-testid="output-option-disconnected"]')
+    expect(disconnected.text()).toContain('Schiit Modi USB DAC (disconnected)')
+    expect(disconnected.text()).not.toContain('alsa:raw-hw-id-001')
+    expect(wrapper.get('[data-testid="sidebar-output-device-fallback"]').text()).toBe(
+      'Saved output device is unavailable; fell back to system default.',
+    )
+  })
 })

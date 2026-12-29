@@ -15,12 +15,11 @@
 
 use crate::download::audio_inspector::calculate_loudness_ebur128_async;
 use crate::services::enriched_file_tags::{
-    persist_file_fingerprint, replace_atomically_checking, FileFingerprint,
+    container_of, mp3_audio_hash_non_empty, persist_file_fingerprint, replace_atomically_checking,
+    Container, FileFingerprint,
 };
 use crate::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
-use crate::services::repair_guardrail::{
-    compute_bytes_sha256, extract_audio_content_hash_from_bytes,
-};
+use crate::services::repair_guardrail::extract_audio_content_hash_from_bytes;
 use crate::services::tag_writer::{apply_flac_tags_with_options, FlacMetadata, TagWriteOptions};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
@@ -142,53 +141,6 @@ fn album_measurement(tracks: &[Measurement]) -> Option<Measurement> {
     })
 }
 
-#[derive(Clone, Copy)]
-enum Container {
-    Flac,
-    Mp4,
-    Mp3,
-}
-
-fn container_of(path: &Path) -> Option<Container> {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("flac") => Some(Container::Flac),
-        Some("m4a") | Some("mp4") => Some(Container::Mp4),
-        Some("mp3") => Some(Container::Mp3),
-        _ => None,
-    }
-}
-
-/// Hash de los frames MPEG: sin la cabecera ID3v2 ni la cola ID3v1, que son lo
-/// que cambia al etiquetar.
-fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
-    let mut start = 0;
-    if bytes.len() > 10 && bytes.starts_with(b"ID3") {
-        let size = bytes[6..10]
-            .iter()
-            .fold(0usize, |acc, b| (acc << 7) | usize::from(b & 0x7F));
-        let footer = if bytes[5] & 0x10 != 0 { 10 } else { 0 };
-        start = 10 + size + footer;
-    }
-    // El relleno entre la etiqueta y el primer frame no es audio.
-    while bytes.get(start) == Some(&0) {
-        start += 1;
-    }
-    let mut end = bytes.len();
-    if end >= start + 128 && bytes[end - 128..].starts_with(b"TAG") {
-        end -= 128;
-    }
-    bytes
-        .get(start..end)
-        .filter(|audio| !audio.is_empty())
-        .map(compute_bytes_sha256)
-        .ok_or_else(|| "MP3 file has no audio payload".to_string())
-}
-
 fn write_mp3(path: &Path, frames: &[(&str, String)]) -> Result<(), String> {
     use id3::TagLike;
     let mut tag = match id3::Tag::read_from_path(path) {
@@ -262,7 +214,9 @@ fn write_tags(path: &Path, gains: Gains, target_lufs: f64) -> Result<FileFingerp
                     frames.push((description, value));
                 }
             }
-            replace_atomically_checking(path, mp3_audio_hash, |tmp| write_mp3(tmp, &frames))
+            replace_atomically_checking(path, mp3_audio_hash_non_empty, |tmp| {
+                write_mp3(tmp, &frames)
+            })
         }
     }
 }
@@ -575,6 +529,7 @@ fn record_tag_write(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::repair_guardrail::compute_bytes_sha256;
 
     #[test]
     fn la_ganancia_de_album_promedia_energia_y_toma_el_pico_mayor() {
@@ -600,7 +555,10 @@ mod tests {
         tagged.extend_from_slice(&audio);
         tagged.extend_from_slice(b"TAG");
         tagged.extend_from_slice(&[0u8; 125]);
-        assert_eq!(mp3_audio_hash(&tagged), mp3_audio_hash(&audio));
+        assert_eq!(
+            mp3_audio_hash_non_empty(&tagged),
+            mp3_audio_hash_non_empty(&audio)
+        );
     }
 
     async fn setup_replaygain_test_db(mode: &str, target_lufs: f64) -> SqlitePool {

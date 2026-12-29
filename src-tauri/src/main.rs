@@ -1469,7 +1469,11 @@ fn main() {
             commands::disconnect_lastfm,
             commands::validate_and_save_listenbrainz_token,
             commands::disconnect_listenbrainz,
+            commands::retry_scrobble_queue,
+            commands::clear_scrobble_queue,
             commands::delete_lyrics,
+            commands::batch_delete_lyrics,
+            commands::batch_export_lyrics,
             commands::search_lyrics,
             commands::fetch_and_save_lyrics,
             commands::batch_fetch_lyrics,
@@ -1541,6 +1545,7 @@ fn main() {
             // Fingerprinting
             commands::check_fingerprint_available,
             commands::identify_audio,
+            commands::batch_identify_audio,
             commands::find_audio_duplicates,
             // Conversion (FFmpeg)
             commands::check_ffmpeg_available,
@@ -1742,6 +1747,8 @@ fn main() {
             commands::delete_migration,
             commands::get_migration_templates,
             commands::save_migration_template,
+            commands::run_scheduled_migration_template_now,
+            commands::set_migration_template_schedule_enabled,
             commands::delete_migration_template,
             commands::use_migration_template,
             commands::search_destination_track,
@@ -1751,6 +1758,7 @@ fn main() {
             commands::run_migration_audit,
             // Metadata Tab
             commands::update_track_metadata,
+            commands::batch_update_track_metadata,
             commands::get_metadata_stats,
             // 80c (#437): revisión y resolución de contradicciones de metadatos.
             commands::delete_decision_history,

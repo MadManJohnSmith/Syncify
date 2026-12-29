@@ -266,6 +266,20 @@ pub(crate) async fn acquire_lyrics_file_guard(
         .await
 }
 
+async fn acquire_lyrics_track_guards(
+    track_ids: &[i64],
+    operation_id: &str,
+) -> Result<LyricsFileGuard, String> {
+    let keys = track_ids
+        .iter()
+        .copied()
+        .map(LyricsLockKey::Track)
+        .collect();
+    lyrics_lock_manager()
+        .acquire_keys(keys, operation_id, DEFAULT_LYRICS_LOCK_TIMEOUT)
+        .await
+}
+
 async fn acquire_lyrics_path_guards(
     paths: &[String],
     operation_id: &str,
@@ -386,6 +400,34 @@ pub struct BatchLyricsResult {
     /// asked to cancel it (`KaraokeRefetchResult` carries the same field). The
     /// UI reads this instead of inferring cancellation from a progress event.
     pub cancelled: bool,
+    /// Number of non-manual unsynced tracks pruned in Rust at the end of a
+    /// completed `synced_only` batch run.
+    #[serde(default)]
+    pub pruned: i64,
+}
+
+/// Per-track failure reported by `batch_delete_lyrics`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchDeleteTrackError {
+    pub track_id: i64,
+    pub error: String,
+}
+
+/// Result of `batch_delete_lyrics`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchDeleteLyricsResult {
+    pub deleted: i64,
+    pub failed: i64,
+    pub errors: Vec<BatchDeleteTrackError>,
+}
+
+/// Result of `batch_export_lyrics`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchExportLyricsResult {
+    pub written: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub errors: Vec<String>,
 }
 
 /// Search result from online sources
@@ -1502,6 +1544,15 @@ pub(crate) enum BatchTrackOutcome {
     AlreadyPresent,
 }
 
+fn is_synced_lyrics_format(format: &str) -> bool {
+    matches!(format, "lrc" | "ttml")
+}
+
+fn is_manual_lyrics_version(v: &crate::services::lyrics_versions::UnifiedLyricsVersion) -> bool {
+    matches!(v.provider_id.as_str(), "manual" | "manual_import")
+        || matches!(v.source.as_str(), "manual" | "manual_import")
+}
+
 /// Core of one mass-fetch track: skips tracks that already hold any lyric row,
 /// short-circuits total-marked tracks before any provider call, and lets the
 /// per-format gate stop the save. The batch queue maps this outcome
@@ -1510,29 +1561,42 @@ pub(crate) async fn batch_fetch_track(
     db: &crate::DbPool,
     track_id: i64,
 ) -> Result<BatchTrackOutcome, String> {
-    batch_fetch_track_with(db, track_id, None).await
+    batch_fetch_track_with(db, track_id, None, false, false).await
 }
 
-/// [`batch_fetch_track`] con un Nivel mínimo propio de la corrida (PL-44).
+/// [`batch_fetch_track`] con un Nivel mínimo propio de la corrida (PL-44) y
+/// banderas opcionales `synced_only` / `upgrade_unsynced`.
 pub(crate) async fn batch_fetch_track_with(
     db: &crate::DbPool,
     track_id: i64,
     min_sync_level: Option<&str>,
+    synced_only: bool,
+    upgrade_unsynced: bool,
 ) -> Result<BatchTrackOutcome, String> {
-    // Check if lyrics already exist in either store (LY08b union). `?1` es el
-    // mismo bind en las dos piernas del UNION, no dos parámetros posicionales.
-    let exists_sql = format!(
-        "SELECT {}",
-        crate::services::lyrics_versions::unified_lyrics_exists_sql("?1", false)
-    );
-    let existing: Option<(i64,)> = sqlx::query_as(&exists_sql)
-        .bind(track_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    if upgrade_unsynced {
+        let active = crate::services::lyrics_versions::active_version(db, track_id).await?;
+        if active
+            .as_ref()
+            .is_some_and(|v| is_synced_lyrics_format(&v.format))
+        {
+            return Ok(BatchTrackOutcome::AlreadyPresent);
+        }
+    } else {
+        // Check if lyrics already exist in either store (LY08b union). `?1` es el
+        // mismo bind en las dos piernas del UNION, no dos parámetros posicionales.
+        let exists_sql = format!(
+            "SELECT {}",
+            crate::services::lyrics_versions::unified_lyrics_exists_sql("?1", false)
+        );
+        let existing: Option<(i64,)> = sqlx::query_as(&exists_sql)
+            .bind(track_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
 
-    if existing.map(|c| c.0 > 0).unwrap_or(false) {
-        return Ok(BatchTrackOutcome::AlreadyPresent);
+        if existing.map(|c| c.0 > 0).unwrap_or(false) {
+            return Ok(BatchTrackOutcome::AlreadyPresent);
+        }
     }
 
     // A standing total mark blocks every format: no provider call is spent.
@@ -1540,10 +1604,18 @@ pub(crate) async fn batch_fetch_track_with(
         return Ok(BatchTrackOutcome::BlockedByMark);
     }
 
-    match auto_fetch_and_save_lyrics_with(db, track_id, min_sync_level).await? {
-        AutoFetchOutcome::Saved(_) => Ok(BatchTrackOutcome::Saved),
-        AutoFetchOutcome::Blocked => Ok(BatchTrackOutcome::BlockedByMark),
-        AutoFetchOutcome::NotFound => Ok(BatchTrackOutcome::NotFound),
+    match fetch_lyrics_params(db, track_id, min_sync_level).await? {
+        Some(params) => {
+            if (synced_only || upgrade_unsynced) && !is_synced_lyrics_format(&params.format) {
+                return Ok(BatchTrackOutcome::NotFound);
+            }
+            match save_auto_fetched(db, params).await? {
+                AutoFetchOutcome::Saved(_) => Ok(BatchTrackOutcome::Saved),
+                AutoFetchOutcome::Blocked => Ok(BatchTrackOutcome::BlockedByMark),
+                AutoFetchOutcome::NotFound => Ok(BatchTrackOutcome::NotFound),
+            }
+        }
+        None => Ok(BatchTrackOutcome::NotFound),
     }
 }
 
@@ -2212,6 +2284,633 @@ async fn delete_lyrics_in_db(
     Ok(())
 }
 
+/// Batch delete lyrics for multiple tracks in one SQLite transaction with
+/// sorted track/path lock acquisition, sidecar symlink checks, and bounded
+/// concurrent FLAC tag cleanup.
+#[tauri::command]
+pub async fn batch_delete_lyrics(
+    state: State<'_, AppState>,
+    track_ids: Vec<i64>,
+    format: Option<String>,
+) -> Result<BatchDeleteLyricsResult, String> {
+    tracing::info!(
+        "batch_delete_lyrics: {} tracks, format={:?}",
+        track_ids.len(),
+        format
+    );
+    batch_delete_lyrics_with_files(&state.db, &track_ids, format.as_deref()).await
+}
+
+async fn cleanup_lyrics_files_for_path(file_path: String, format: Option<String>) -> Vec<String> {
+    let mut failures = Vec::new();
+    let path = std::path::Path::new(&file_path);
+    let fmt = format.as_deref();
+    if fmt.is_none() || fmt == Some("lrc") || fmt == Some("plain") {
+        for sidecar in sidecar_candidates(&file_path)
+            .into_iter()
+            .filter(|candidate| match fmt {
+                Some("lrc") => candidate
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc")),
+                Some("plain") => candidate
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("txt")),
+                _ => true,
+            })
+        {
+            match tokio::fs::symlink_metadata(&sidecar).await {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    failures.push(format!(
+                        "Sidecar simbólico no permitido: {}",
+                        sidecar.display()
+                    ));
+                    continue;
+                }
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    failures.push(format!("No se pudo inspeccionar sidecar: {e}"));
+                    continue;
+                }
+            }
+            if let Err(e) = tokio::fs::remove_file(&sidecar).await {
+                failures.push(format!(
+                    "No se pudo eliminar sidecar {}: {e}",
+                    sidecar.display()
+                ));
+            }
+        }
+    }
+
+    if !tokio::fs::try_exists(path).await.unwrap_or(false) {
+        return failures;
+    }
+
+    let flac_path = path.to_path_buf();
+    let format_owned = format;
+    let result = crate::download::file_io::run_flac_write_blocking(move || {
+        let mut tag = metaflac::Tag::read_from_path(&flac_path)
+            .map_err(|e| format!("No se pudo leer FLAC para borrar letras: {e}"))?;
+        let comments = tag.vorbis_comments_mut();
+        let fmt = format_owned.as_deref();
+        if fmt.is_none() || fmt == Some("lrc") {
+            comments.remove("LYRICS");
+        }
+        if fmt.is_none() || fmt == Some("plain") {
+            comments.remove("UNSYNCEDLYRICS");
+        }
+        if fmt.is_none()
+            || (comments.get("LYRICS").is_none() && comments.get("UNSYNCEDLYRICS").is_none())
+        {
+            comments.remove("SYNCIFY_LYRICS_SOURCE");
+        }
+        tag.write_to_path(&flac_path)
+            .map_err(|e| format!("No se pudo actualizar FLAC para borrar letras: {e}"))
+    })
+    .await;
+    if let Err(e) = result {
+        failures.push(format!("{}: {e}", path.display()));
+    }
+    failures
+}
+
+pub(crate) async fn batch_delete_lyrics_with_files(
+    db: &crate::DbPool,
+    track_ids: &[i64],
+    format: Option<&str>,
+) -> Result<BatchDeleteLyricsResult, String> {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    let marker = format.unwrap_or("*");
+    if marker.is_empty() || (format.is_some() && marker == "*") {
+        return Err("Formato de letras inválido".into());
+    }
+
+    if track_ids.is_empty() {
+        return Ok(BatchDeleteLyricsResult {
+            deleted: 0,
+            failed: 0,
+            errors: Vec::new(),
+        });
+    }
+
+    let mut unique_ids = Vec::with_capacity(track_ids.len());
+    let mut seen = HashSet::with_capacity(track_ids.len());
+    for &id in track_ids {
+        if seen.insert(id) {
+            unique_ids.push(id);
+        }
+    }
+
+    let _track_guards = acquire_lyrics_track_guards(&unique_ids, "batch_delete_lyrics").await?;
+
+    const CHUNK_SIZE: usize = 450;
+    let mut existing_set = HashSet::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(CHUNK_SIZE) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!("SELECT id FROM tracks WHERE id IN ({placeholders})");
+        let mut query = sqlx::query_as::<_, (i64,)>(&sql);
+        for &id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(db).await.map_err(|e| e.to_string())?;
+        for (id,) in rows {
+            existing_set.insert(id);
+        }
+    }
+
+    let mut existing_ids = Vec::with_capacity(existing_set.len());
+    let mut track_errors: HashMap<i64, Vec<String>> = HashMap::new();
+    for &id in &unique_ids {
+        if existing_set.contains(&id) {
+            existing_ids.push(id);
+        } else {
+            track_errors
+                .entry(id)
+                .or_default()
+                .push("Track not found".to_string());
+        }
+    }
+
+    if !existing_ids.is_empty() {
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        for chunk in existing_ids.chunks(CHUNK_SIZE) {
+            let values_placeholders = std::iter::repeat_n("(?, ?)", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let insert_marks_sql = format!(
+                "INSERT INTO lyrics_deletion_marks (track_id, format) VALUES {values_placeholders} ON CONFLICT DO NOTHING"
+            );
+            let mut insert_q = sqlx::query(&insert_marks_sql);
+            for &id in chunk {
+                insert_q = insert_q.bind(id).bind(marker);
+            }
+            insert_q
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let in_placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            if let Some(fmt) = format {
+                for table in ["lyrics_restored_formats", "lyrics", "lyrics_versions"] {
+                    let sql = format!(
+                        "DELETE FROM {table} WHERE format = ? AND track_id IN ({in_placeholders})"
+                    );
+                    let mut q = sqlx::query(&sql).bind(fmt);
+                    for &id in chunk {
+                        q = q.bind(id);
+                    }
+                    q.execute(&mut *tx).await.map_err(|e| e.to_string())?;
+                }
+            } else {
+                for table in ["lyrics_restored_formats", "lyrics", "lyrics_versions"] {
+                    let sql = format!("DELETE FROM {table} WHERE track_id IN ({in_placeholders})");
+                    let mut q = sqlx::query(&sql);
+                    for &id in chunk {
+                        q = q.bind(id);
+                    }
+                    q.execute(&mut *tx).await.map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
+    }
+
+    let mut path_to_tracks: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for chunk in existing_ids.chunks(CHUNK_SIZE) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT track_id, file_path FROM downloads WHERE file_path IS NOT NULL AND track_id IN ({placeholders})"
+        );
+        let mut query = sqlx::query_as::<_, (i64, String)>(&sql);
+        for &id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(db).await.map_err(|e| e.to_string())?;
+        for (tid, file_path) in rows {
+            path_to_tracks.entry(file_path).or_default().push(tid);
+        }
+    }
+
+    if !path_to_tracks.is_empty() {
+        let all_paths: Vec<String> = path_to_tracks.keys().cloned().collect();
+        let _path_guards =
+            acquire_lyrics_path_guards(&all_paths, "batch_delete_lyrics_paths").await?;
+
+        const MAX_CONCURRENT_FILE_CLEANUPS: usize = 8;
+        let semaphore =
+            std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FILE_CLEANUPS));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (file_path, referencing_tracks) in path_to_tracks {
+            let permit = semaphore
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| format!("Failed to acquire cleanup semaphore: {e}"))?;
+            let format_owned = format.map(str::to_string);
+            join_set.spawn(async move {
+                let _permit = permit;
+                let failures = cleanup_lyrics_files_for_path(file_path, format_owned).await;
+                (referencing_tracks, failures)
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok((referencing_tracks, failures)) => {
+                    if !failures.is_empty() {
+                        for tid in referencing_tracks {
+                            track_errors
+                                .entry(tid)
+                                .or_default()
+                                .extend(failures.iter().cloned());
+                        }
+                    }
+                }
+                Err(e) => {
+                    return Err(format!("Batch lyrics file cleanup task panicked: {e}"));
+                }
+            }
+        }
+    }
+
+    let mut deleted = 0i64;
+    let mut errors = Vec::new();
+    for &id in &unique_ids {
+        if let Some(errs) = track_errors.remove(&id) {
+            errors.push(BatchDeleteTrackError {
+                track_id: id,
+                error: errs.join("; "),
+            });
+        } else {
+            deleted += 1;
+        }
+    }
+    let failed = errors.len() as i64;
+
+    Ok(BatchDeleteLyricsResult {
+        deleted,
+        failed,
+        errors,
+    })
+}
+
+/// Prunes non-manual unsynced lyrics rows for a completed `synced_only` batch.
+pub(crate) async fn prune_unsynced_non_manual_lyrics(
+    db: &crate::DbPool,
+    track_ids: &[i64],
+) -> Result<i64, String> {
+    if track_ids.is_empty() {
+        return Ok(0);
+    }
+    let active_map = crate::services::lyrics_versions::active_versions_bulk(db, track_ids).await?;
+    let mut to_prune = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for &id in track_ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(active) = active_map.get(&id) {
+            if !is_synced_lyrics_format(&active.format) && !is_manual_lyrics_version(active) {
+                to_prune.push(id);
+            }
+        }
+    }
+    if to_prune.is_empty() {
+        return Ok(0);
+    }
+    let res = batch_delete_lyrics_with_files(db, &to_prune, None).await?;
+    Ok(res.deleted)
+}
+
+// ==============================================
+// BATCH LYRICS EXPORT
+// ==============================================
+
+fn export_timestamp_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+            .expect("valid export timestamp regex")
+    })
+}
+
+fn export_lrc_header_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)^\[[a-z]+:").expect("valid lrc header regex"))
+}
+
+fn export_ttml_non_p_tag_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)<[^p][^>]*>").expect("valid ttml non-p regex"))
+}
+
+fn export_ttml_close_p_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)</p>").expect("valid ttml close-p regex"))
+}
+
+fn export_ttml_open_p_begin_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)<p[^>]*begin="([^"]*)"[^>]*>"#).expect("valid ttml open-p regex")
+    })
+}
+
+pub(crate) fn safe_export_file_name(s: &str) -> String {
+    let base = if s.is_empty() { "unknown" } else { s };
+    base.chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            other => other,
+        })
+        .take(120)
+        .collect()
+}
+
+fn parse_lrc_texts_for_export(content: &str) -> Vec<String> {
+    let re = export_timestamp_re();
+    let mut entries: Vec<(f64, String)> = Vec::new();
+    for raw in content
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    {
+        let mut stamps = Vec::new();
+        for caps in re.captures_iter(raw) {
+            let mm: f64 = caps[1].parse().unwrap_or(0.0);
+            let ss: f64 = caps[2].parse().unwrap_or(0.0);
+            let frac_raw = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+            let mut padded = if frac_raw.is_empty() {
+                "0".to_string()
+            } else {
+                frac_raw.to_string()
+            };
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            let frac_ms: f64 = padded[..3].parse().unwrap_or(0.0);
+            stamps.push(mm * 60.0 + ss + frac_ms / 1000.0);
+        }
+        if stamps.is_empty() {
+            continue;
+        }
+        let text = re.replace_all(raw, "").trim().to_string();
+        for t in stamps {
+            entries.push((t, text.clone()));
+        }
+    }
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    entries.into_iter().map(|(_, text)| text).collect()
+}
+
+fn strip_timestamps_for_export(content: &str) -> String {
+    let ts_re = export_timestamp_re();
+    let hdr_re = export_lrc_header_re();
+    content
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .map(|line| ts_re.replace_all(line, "").trim().to_string())
+        .filter(|line| !line.is_empty() && !hdr_re.is_match(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn build_ttml_for_export(lines: &[String]) -> String {
+    let body = lines
+        .iter()
+        .map(|l| {
+            let escaped = l
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            format!("      <p begin=\"unknown\">{escaped}</p>")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\">\n  <body>\n    <div>\n{body}\n    </div>\n  </body>\n</tt>\n"
+    )
+}
+
+fn extract_ttml_text_for_export(xml: &str) -> String {
+    let s1 = export_ttml_non_p_tag_re().replace_all(xml, "");
+    let s2 = export_ttml_close_p_re().replace_all(&s1, "\n");
+    let s3 = export_ttml_open_p_begin_re().replace_all(&s2, "");
+    s3.trim().to_string()
+}
+
+pub(crate) fn build_export_content(
+    lyrics_format: &str,
+    content: &str,
+    target_fmt: &str,
+) -> Option<String> {
+    match target_fmt {
+        "lrc" => {
+            if lyrics_format == "lrc" {
+                Some(content.to_string())
+            } else {
+                None
+            }
+        }
+        "ttml" => {
+            if lyrics_format == "ttml" {
+                return Some(content.to_string());
+            }
+            let lines: Vec<String> = if lyrics_format == "lrc" {
+                parse_lrc_texts_for_export(content)
+            } else {
+                strip_timestamps_for_export(content)
+                    .split('\n')
+                    .map(String::from)
+                    .collect()
+            };
+            let filtered: Vec<String> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+            Some(build_ttml_for_export(&filtered))
+        }
+        "txt" => {
+            if lyrics_format == "lrc" {
+                Some(strip_timestamps_for_export(content))
+            } else {
+                let extracted = extract_ttml_text_for_export(content);
+                if extracted.is_empty() {
+                    Some(content.to_string())
+                } else {
+                    Some(extracted)
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Batch export lyrics for multiple tracks to a validated directory in one IPC call.
+#[tauri::command]
+pub async fn batch_export_lyrics(
+    state: State<'_, AppState>,
+    grants: State<'_, crate::services::dialog_grants::DialogGrantState>,
+    track_ids: Vec<i64>,
+    format: String,
+    directory_path: String,
+    grant_token: Option<String>,
+) -> Result<BatchExportLyricsResult, String> {
+    tracing::info!(
+        "batch_export_lyrics: {} tracks, format={}",
+        track_ids.len(),
+        format
+    );
+    batch_export_lyrics_to_dir(
+        &state.db,
+        &grants,
+        &track_ids,
+        &format,
+        &directory_path,
+        grant_token.as_deref(),
+    )
+    .await
+}
+
+pub(crate) async fn batch_export_lyrics_to_dir(
+    db: &crate::DbPool,
+    grants: &crate::services::dialog_grants::DialogGrantState,
+    track_ids: &[i64],
+    format: &str,
+    directory_path: &str,
+    grant_token: Option<&str>,
+) -> Result<BatchExportLyricsResult, String> {
+    use std::collections::{HashMap, HashSet};
+
+    let fmt = format.trim().to_ascii_lowercase();
+    if !matches!(fmt.as_str(), "lrc" | "txt" | "ttml") {
+        return Err(format!("Unsupported lyrics export format: {format}"));
+    }
+
+    let trimmed_dir = directory_path.trim();
+    if trimmed_dir.is_empty() {
+        return Err("The destination directory is empty".to_string());
+    }
+
+    let dir_path = std::path::Path::new(trimmed_dir);
+    let probe_path = dir_path.join(format!("_syncify_export_probe.{fmt}"));
+    let bases = grants.resolve_allowed_bases(
+        &probe_path,
+        grant_token,
+        crate::services::dialog_grants::DialogGrantOp::Write,
+        crate::commands::tools::get_allowed_write_directories,
+    )?;
+    // Validate directory confinement and traversal once upfront before DB work.
+    crate::commands::tools::validate_safe_write_path_with_bases(&probe_path, &bases)?;
+
+    if track_ids.is_empty() {
+        return Ok(BatchExportLyricsResult {
+            written: 0,
+            skipped: 0,
+            failed: 0,
+            errors: Vec::new(),
+        });
+    }
+
+    let mut unique_ids = Vec::with_capacity(track_ids.len());
+    let mut seen = HashSet::with_capacity(track_ids.len());
+    for &id in track_ids {
+        if seen.insert(id) {
+            unique_ids.push(id);
+        }
+    }
+
+    // Load track titles and primary artist names in bulk (matching get_library).
+    const CHUNK_SIZE: usize = 500;
+    let mut track_meta: HashMap<i64, (String, String)> = HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(CHUNK_SIZE) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT t.id, t.title, \
+                    (SELECT a2.name FROM track_artists ta2 \
+                     JOIN artists a2 ON a2.id = ta2.artist_id \
+                     WHERE ta2.track_id = t.id AND ta2.role = 'primary' \
+                     LIMIT 1) AS artist_name \
+             FROM tracks t \
+             WHERE t.id IN ({placeholders})"
+        );
+        let mut query = sqlx::query_as::<_, (i64, String, Option<String>)>(&sql);
+        for &id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(db).await.map_err(|e| e.to_string())?;
+        for (id, title, artist) in rows {
+            track_meta.insert(id, (artist.unwrap_or_default(), title));
+        }
+    }
+
+    let active_map =
+        crate::services::lyrics_versions::active_versions_bulk(db, &unique_ids).await?;
+
+    let mut written = 0i64;
+    let mut skipped = 0i64;
+    let mut failed = 0i64;
+    let mut errors = Vec::new();
+
+    for &track_id in &unique_ids {
+        let Some((artist, title)) = track_meta.get(&track_id) else {
+            skipped += 1;
+            continue;
+        };
+        let Some(active) = active_map.get(&track_id) else {
+            skipped += 1;
+            continue;
+        };
+        let Some(content) = build_export_content(&active.format, &active.content, &fmt) else {
+            skipped += 1;
+            continue;
+        };
+        if content.trim().is_empty() {
+            skipped += 1;
+            continue;
+        }
+
+        let file_name = format!(
+            "{} - {}.{}",
+            safe_export_file_name(artist),
+            safe_export_file_name(title),
+            fmt
+        );
+        let target_path = dir_path.join(&file_name);
+        let safe_target =
+            match crate::commands::tools::validate_safe_write_path_with_bases(&target_path, &bases)
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    failed += 1;
+                    errors.push(format!("{file_name}: {e}"));
+                    continue;
+                }
+            };
+
+        if let Err(e) = tokio::fs::write(&safe_target, content).await {
+            failed += 1;
+            errors.push(format!("Could not write {}: {}", safe_target.display(), e));
+        } else {
+            written += 1;
+        }
+    }
+
+    Ok(BatchExportLyricsResult {
+        written,
+        skipped,
+        failed,
+        errors,
+    })
+}
+
 // ==============================================
 // LYRICS FETCHING COMMANDS
 // ==============================================
@@ -2286,7 +2985,16 @@ pub async fn batch_fetch_lyrics(
 
     // No dialog of its own: it shares the single-run slot with the progress
     // route (neither can run beside the other) but nobody can cancel it.
-    run_lyrics_batch(&track_ids, state.db.clone(), 0, None, |_, _, _, _| {}).await
+    run_lyrics_batch(
+        &track_ids,
+        state.db.clone(),
+        0,
+        None,
+        false,
+        false,
+        |_, _, _, _| {},
+    )
+    .await
 }
 
 /// Fetch all missing lyrics
@@ -2304,7 +3012,16 @@ pub async fn fetch_missing_lyrics(
 
     tracing::info!("Found {} tracks missing lyrics", total);
 
-    run_lyrics_batch(&track_ids, state.db.clone(), 0, None, |_, _, _, _| {}).await
+    run_lyrics_batch(
+        &track_ids,
+        state.db.clone(),
+        0,
+        None,
+        false,
+        false,
+        |_, _, _, _| {},
+    )
+    .await
 }
 
 /// Return all live track IDs missing active lyrics in a single SQL query.
@@ -2519,6 +3236,7 @@ where
             failed,
             skipped,
             cancelled: true,
+            pruned: 0,
         });
     }
 
@@ -2537,6 +3255,7 @@ where
         failed,
         skipped,
         cancelled: false,
+        pruned: 0,
     })
 }
 
@@ -2548,6 +3267,8 @@ async fn batch_track_step(
     db: &crate::DbPool,
     track_id: i64,
     min_sync_level: Option<&str>,
+    synced_only: bool,
+    upgrade_unsynced: bool,
 ) -> Result<BatchTrackStep, String> {
     let track_name: Option<(String,)> = sqlx::query_as("SELECT title FROM tracks WHERE id = ?")
         .bind(track_id)
@@ -2562,7 +3283,14 @@ async fn batch_track_step(
     // missing row or one failing provider path.
     Ok(BatchTrackStep {
         label,
-        outcome: batch_fetch_track_with(db, track_id, min_sync_level).await,
+        outcome: batch_fetch_track_with(
+            db,
+            track_id,
+            min_sync_level,
+            synced_only,
+            upgrade_unsynced,
+        )
+        .await,
     })
 }
 
@@ -2575,6 +3303,8 @@ async fn run_lyrics_batch<E>(
     db: crate::DbPool,
     run_id: u64,
     min_sync_level: Option<String>,
+    synced_only: bool,
+    upgrade_unsynced: bool,
     emit: E,
 ) -> Result<BatchLyricsResult, String>
 where
@@ -2585,18 +3315,34 @@ where
         request: &LYRICS_BATCH_RUN.cancel_request,
         run_id: run.run_id(),
     };
-    run_batch_fetch_queue(
+    let db_for_prune = db.clone();
+    let mut result = run_batch_fetch_queue(
         track_ids,
         std::time::Duration::from_millis(500),
         &cancel,
         move |track_id| {
             let db = db.clone();
             let min_sync_level = min_sync_level.clone();
-            async move { batch_track_step(&db, track_id, min_sync_level.as_deref()).await }
+            async move {
+                batch_track_step(
+                    &db,
+                    track_id,
+                    min_sync_level.as_deref(),
+                    synced_only,
+                    upgrade_unsynced,
+                )
+                .await
+            }
         },
         emit,
     )
-    .await
+    .await?;
+
+    if !result.cancelled && synced_only {
+        result.pruned = prune_unsynced_non_manual_lyrics(&db_for_prune, track_ids).await?;
+    }
+
+    Ok(result)
 }
 
 /// Batch fetch lyrics with real-time progress events.
@@ -2611,12 +3357,18 @@ pub async fn batch_fetch_lyrics_with_progress(
     track_ids: Vec<i64>,
     run_id: u64,
     min_sync_level: Option<String>,
+    synced_only: Option<bool>,
+    upgrade_unsynced: Option<bool>,
 ) -> Result<BatchLyricsResult, String> {
+    let synced_only = synced_only.unwrap_or(false);
+    let upgrade_unsynced = upgrade_unsynced.unwrap_or(false);
     tracing::info!(
-        "batch_fetch_lyrics_with_progress: {} tracks (run {}, min level {:?})",
+        "batch_fetch_lyrics_with_progress: {} tracks (run {}, min level {:?}, synced_only={}, upgrade_unsynced={})",
         track_ids.len(),
         run_id,
-        min_sync_level
+        min_sync_level,
+        synced_only,
+        upgrade_unsynced
     );
     // PL-44: el modo del lote vale solo para esta corrida; un valor fuera del
     // vocabulario se rechaza en vez de llegar al motor.
@@ -2631,6 +3383,8 @@ pub async fn batch_fetch_lyrics_with_progress(
         state.db.clone(),
         run_id,
         min_sync_level,
+        synced_only,
+        upgrade_unsynced,
         |status, current, total, label| {
             emit_lyrics_progress(&window, status, current, total, label)
         },
@@ -3240,6 +3994,7 @@ pub async fn batch_embed_lyrics(
         skipped,
         // Embedding has no cancellation flow: it always runs to the end.
         cancelled: false,
+        pruned: 0,
     })
 }
 
@@ -6846,6 +7601,618 @@ mod per_track_lock_and_blocking_io_tests {
         assert!(
             observed_peak >= 2,
             "bounded semaphore should still permit parallel FLAC writes (observed peak {observed_peak})"
+        );
+    }
+}
+
+#[cfg(test)]
+mod batch_lyrics_commands_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn setup_batch_db(url: &str) -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(url)
+            .await
+            .expect("create batch test db");
+        sqlx::query("PRAGMA foreign_keys = ON;")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            CREATE TABLE artists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                album_id INTEGER,
+                duration_ms INTEGER
+            );
+            CREATE TABLE track_artists (
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+                role TEXT NOT NULL DEFAULT 'primary'
+            );
+            CREATE TABLE downloads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                file_path TEXT
+            );
+            CREATE TABLE lyrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                sync_level TEXT,
+                source TEXT,
+                content TEXT NOT NULL,
+                language TEXT,
+                embedded_in_file INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(track_id, format)
+            );
+            CREATE TABLE lyrics_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                provider_id TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'und',
+                format TEXT NOT NULL,
+                sync_level TEXT NOT NULL,
+                content TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                embedded_in_file INTEGER NOT NULL DEFAULT 0,
+                obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                pinned_at TEXT
+            );
+            CREATE TABLE lyrics_deletion_marks (
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                deleted_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (track_id, format)
+            );
+            CREATE TABLE lyrics_restored_formats (
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                restored_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (track_id, format)
+            );
+            CREATE TABLE lyrics_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                min_sync_level TEXT DEFAULT 'none',
+                preferred_language TEXT DEFAULT 'original',
+                storage_format TEXT DEFAULT 'lrc'
+            );
+            INSERT INTO lyrics_config (id, min_sync_level, preferred_language, storage_format)
+            VALUES (1, 'none', 'original', 'lrc');
+            CREATE TABLE lyrics_provider_settings (
+                provider_id TEXT PRIMARY KEY,
+                provider_name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                priority INTEGER NOT NULL DEFAULT 10
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create batch test schema");
+        pool
+    }
+
+    async fn insert_track(pool: &sqlx::SqlitePool, id: i64, artist: &str, title: &str) {
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (?, ?)")
+            .bind(id)
+            .bind(title)
+            .execute(pool)
+            .await
+            .unwrap();
+        let artist_id: i64 =
+            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
+                .bind(artist)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+        )
+        .bind(id)
+        .bind(artist_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_delete_lyrics_handles_db_sidecars_flac_and_partial_failures() {
+        let db = setup_batch_db("sqlite::memory:").await;
+        insert_track(&db, 1, "Artist A", "Track 1").await;
+        insert_track(&db, 2, "Artist B", "Track 2").await;
+
+        let flac1 = super::lyrics_commands_tests::create_valid_test_flac();
+        write_flac_lyrics_tags(&flac1.path, "lrc", "[00:01.00]Hello").expect("write flac1");
+        let sidecar1 = flac1.path.with_extension("lrc");
+        std::fs::write(&sidecar1, "[00:01.00]Hello").unwrap();
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let audio2 = dir2.path().join("song2.flac");
+        // Write invalid FLAC bytes so track 2 deterministically fails FLAC tag cleanup on all OSes.
+        std::fs::write(&audio2, b"not a valid flac").unwrap();
+
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?), (?, ?)")
+            .bind(1i64)
+            .bind(flac1.path.to_string_lossy().as_ref())
+            .bind(2i64)
+            .bind(audio2.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+
+        for tid in [1i64, 2] {
+            sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES (?, 'lrc', 'line', 'lrclib', '[00:01.00]Hi')")
+                .bind(tid)
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO lyrics_versions (track_id, provider_id, language, format, sync_level, content, content_hash) VALUES (?, 'lrclib_synced', 'en', 'lrc', 'line', '[00:01.00]Hi', 'h1')")
+                .bind(tid)
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO lyrics_restored_formats (track_id, format) VALUES (?, 'lrc')")
+                .bind(tid)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        // Include non-existent track 999 to verify partial failure handling.
+        let res = batch_delete_lyrics_with_files(&db, &[1, 2, 999], None)
+            .await
+            .expect("batch delete succeeds with partial errors");
+
+        assert_eq!(res.deleted, 1);
+        assert_eq!(res.failed, 2);
+        assert!(res
+            .errors
+            .iter()
+            .any(|e| e.track_id == 2 && e.error.contains("No se pudo leer FLAC")));
+        assert!(res
+            .errors
+            .iter()
+            .any(|e| e.track_id == 999 && e.error.contains("Track not found")));
+
+        // Track 1: DB rows deleted, mark persisted, sidecar removed, FLAC tags cleared.
+        assert!(!sidecar1.exists());
+        assert!(read_embedded_flac_lyrics(&flac1.path).is_none());
+        let remaining_lyrics: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM lyrics")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let remaining_versions: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM lyrics_versions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let remaining_restored: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM lyrics_restored_formats")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let marks: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM lyrics_deletion_marks WHERE format = '*'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(remaining_lyrics.0, 0);
+        assert_eq!(remaining_versions.0, 0);
+        assert_eq!(remaining_restored.0, 0);
+        assert_eq!(marks.0, 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn batch_delete_lyrics_rejects_symlink_sidecars() {
+        let db = setup_batch_db("sqlite::memory:").await;
+        insert_track(&db, 1, "Artist A", "Track 1").await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("song.flac");
+        let target_file = dir.path().join("outside_target.txt");
+        std::fs::write(&target_file, "keep me").unwrap();
+        let sidecar = audio.with_extension("lrc");
+        std::os::unix::fs::symlink(&target_file, &sidecar).unwrap();
+
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
+            .bind(audio.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES (1, 'lrc', 'line', 'lrclib', '[00:01.00]Hi')")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let res = batch_delete_lyrics_with_files(&db, &[1], None)
+            .await
+            .expect("batch delete succeeds with partial symlink error");
+
+        assert_eq!(res.deleted, 0);
+        assert_eq!(res.failed, 1);
+        assert!(res
+            .errors
+            .iter()
+            .any(|e| e.track_id == 1 && e.error.contains("Sidecar simbólico")));
+        // Symlink and its target must not be deleted.
+        assert!(std::fs::symlink_metadata(&sidecar).is_ok());
+        assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "keep me");
+    }
+
+    #[tokio::test]
+    async fn batch_export_lyrics_matches_frontend_formats_and_enforces_path_grants() {
+        let db = setup_batch_db("sqlite::memory:").await;
+        insert_track(&db, 1, "AC/DC", "Back:In*Black").await;
+        insert_track(&db, 2, "", "Plain & <Track>").await;
+        insert_track(&db, 3, "TTML Artist", "TTML Song").await;
+        insert_track(&db, 4, "No Lyrics", "Empty").await;
+
+        let lrc_content = "[ar:AC/DC]\n[00:05.50]Second & <line>\n[00:01.00][00:03.25]First line";
+        let plain_content = "Verse one\nChorus & <two>";
+        let ttml_content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"00:01.00\">Alpha</p><p begin=\"00:02.00\">Beta</p></div></body></tt>";
+
+        sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES (1, 'lrc', 'line', 'lrclib', ?), (2, 'plain', 'none', 'genius', ?), (3, 'ttml', 'syllable', 'apple', ?)")
+            .bind(lrc_content)
+            .bind(plain_content)
+            .bind(ttml_content)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let export_dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let grants = crate::services::dialog_grants::DialogGrantState::default();
+        let selection = grants
+            .issue_directory_grant(
+                export_dir.path(),
+                crate::services::dialog_grants::DialogGrantOp::Write,
+            )
+            .expect("issue dir grant");
+
+        // 1. LRC export: only track 1 is LRC; tracks 2, 3, 4 are skipped.
+        let lrc_res = batch_export_lyrics_to_dir(
+            &db,
+            &grants,
+            &[1, 2, 3, 4],
+            "lrc",
+            &selection.path,
+            Some(&selection.grant_token),
+        )
+        .await
+        .expect("lrc export");
+        assert_eq!(lrc_res.written, 1);
+        assert_eq!(lrc_res.skipped, 3);
+        assert_eq!(lrc_res.failed, 0);
+        let lrc_file = export_dir.path().join("AC_DC - Back_In_Black.lrc");
+        assert_eq!(std::fs::read_to_string(&lrc_file).unwrap(), lrc_content);
+
+        // 2. TXT export: tracks 1, 2, 3 written; track 4 skipped.
+        let txt_res = batch_export_lyrics_to_dir(
+            &db,
+            &grants,
+            &[1, 2, 3, 4],
+            "txt",
+            &selection.path,
+            Some(&selection.grant_token),
+        )
+        .await
+        .expect("txt export");
+        assert_eq!(txt_res.written, 3);
+        assert_eq!(txt_res.skipped, 1);
+        assert_eq!(
+            std::fs::read_to_string(export_dir.path().join("AC_DC - Back_In_Black.txt")).unwrap(),
+            "Second & <line>\nFirst line"
+        );
+        assert_eq!(
+            std::fs::read_to_string(export_dir.path().join("unknown - Plain & _Track_.txt"))
+                .unwrap(),
+            // Matches LyricsView.vue's `extractTtmlText(content)` stripping `<two>` and trimming.
+            "Verse one\nChorus &"
+        );
+        assert_eq!(
+            std::fs::read_to_string(export_dir.path().join("TTML Artist - TTML Song.txt")).unwrap(),
+            // Matches LyricsView.vue's `extractTtmlText` where `<[^p][^>]*>` strips `</p>` before `</p> -> \n`.
+            "AlphaBeta"
+        );
+
+        // 3. TTML export: tracks 1, 2, 3 written with exact XML parity.
+        let ttml_res = batch_export_lyrics_to_dir(
+            &db,
+            &grants,
+            &[1, 2, 3, 4],
+            "ttml",
+            &selection.path,
+            Some(&selection.grant_token),
+        )
+        .await
+        .expect("ttml export");
+        assert_eq!(ttml_res.written, 3);
+        assert_eq!(ttml_res.skipped, 1);
+        assert_eq!(
+            std::fs::read_to_string(export_dir.path().join("AC_DC - Back_In_Black.ttml")).unwrap(),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\">\n  <body>\n    <div>\n      <p begin=\"unknown\">First line</p>\n      <p begin=\"unknown\">First line</p>\n      <p begin=\"unknown\">Second &amp; &lt;line&gt;</p>\n    </div>\n  </body>\n</tt>\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(export_dir.path().join("TTML Artist - TTML Song.ttml"))
+                .unwrap(),
+            ttml_content
+        );
+
+        // 4. Path validation: reject unauthorized directory and traversal.
+        let outside_err = batch_export_lyrics_to_dir(
+            &db,
+            &grants,
+            &[1],
+            "lrc",
+            &other_dir.path().to_string_lossy(),
+            Some(&selection.grant_token),
+        )
+        .await
+        .unwrap_err();
+        assert!(outside_err.contains("Access denied"));
+
+        let traversal_dir = format!("{}/..", selection.path);
+        let traversal_err = batch_export_lyrics_to_dir(
+            &db,
+            &grants,
+            &[1],
+            "lrc",
+            &traversal_dir,
+            Some(&selection.grant_token),
+        )
+        .await
+        .unwrap_err();
+        assert!(traversal_err.contains("Access denied"));
+    }
+
+    #[tokio::test]
+    async fn synced_only_pruning_protects_manual_and_synced_rows() {
+        let db = setup_batch_db("sqlite::memory:").await;
+        for id in 1..=5 {
+            insert_track(&db, id, "Artist", &format!("Track {id}")).await;
+        }
+        // 1: non-manual plain -> pruned
+        // 2: manual plain -> protected
+        // 3: manual_import plain -> protected
+        // 4: synced lrc -> protected
+        // 5: synced ttml -> protected
+        sqlx::query(
+            "INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES \
+             (1, 'plain', 'none', 'genius', 'auto plain'), \
+             (2, 'plain', 'none', 'manual', 'user edited'), \
+             (3, 'plain', 'none', 'manual_import', 'imported txt'), \
+             (4, 'lrc', 'line', 'lrclib', '[00:01.00]synced'), \
+             (5, 'ttml', 'word', 'apple', '<tt></tt>')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let pruned = prune_unsynced_non_manual_lyrics(&db, &[1, 2, 3, 4, 5])
+            .await
+            .expect("prune unsynced");
+        assert_eq!(pruned, 1);
+
+        let surviving: Vec<(i64,)> =
+            sqlx::query_as("SELECT track_id FROM lyrics ORDER BY track_id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(surviving, vec![(2,), (3,), (4,), (5,)]);
+    }
+
+    #[tokio::test]
+    async fn upgrade_unsynced_allows_plain_tracks_and_skips_synced_tracks() {
+        let db = setup_batch_db("sqlite::memory:").await;
+        insert_track(&db, 1, "Artist", "Synced LRC").await;
+        insert_track(&db, 2, "Artist", "Synced TTML").await;
+        insert_track(&db, 3, "Artist", "Plain Track").await;
+
+        sqlx::query(
+            "INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES \
+             (1, 'lrc', 'line', 'lrclib', '[00:01.00]synced'), \
+             (2, 'ttml', 'word', 'apple', '<tt></tt>'), \
+             (3, 'plain', 'none', 'genius', 'plain text')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        // Place a total deletion mark on track 3 so when upgrade_unsynced=true
+        // bypasses AlreadyPresent, it deterministically hits BlockedByMark offline.
+        sqlx::query("INSERT INTO lyrics_deletion_marks (track_id, format) VALUES (3, '*')")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // Synced tracks are always AlreadyPresent even with upgrade_unsynced=true.
+        assert!(matches!(
+            batch_fetch_track_with(&db, 1, Some("line"), false, true)
+                .await
+                .unwrap(),
+            BatchTrackOutcome::AlreadyPresent
+        ));
+        assert!(matches!(
+            batch_fetch_track_with(&db, 2, Some("line"), false, true)
+                .await
+                .unwrap(),
+            BatchTrackOutcome::AlreadyPresent
+        ));
+
+        // Plain track is AlreadyPresent when upgrade_unsynced=false,
+        // but eligible (bypasses AlreadyPresent -> reaches BlockedByMark) when upgrade_unsynced=true.
+        assert!(matches!(
+            batch_fetch_track_with(&db, 3, Some("line"), false, false)
+                .await
+                .unwrap(),
+            BatchTrackOutcome::AlreadyPresent
+        ));
+        assert!(matches!(
+            batch_fetch_track_with(&db, 3, Some("line"), false, true)
+                .await
+                .unwrap(),
+            BatchTrackOutcome::BlockedByMark
+        ));
+    }
+
+    #[tokio::test]
+    async fn benchmark_1000_tracks_delete_and_export() {
+        use std::time::Instant;
+
+        const N: i64 = 1_000;
+        let db_dir = tempfile::tempdir().unwrap();
+        let db_path = db_dir.path().join("bench_1000.sqlite");
+        let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+        let db = setup_batch_db(&db_url).await;
+
+        let seed_tracks = |pool: sqlx::SqlitePool| async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("DELETE FROM lyrics_deletion_marks")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM lyrics_versions")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM lyrics")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM track_artists")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM artists")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM tracks")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+
+            sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Benchmark Artist')")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            for id in 1..=N {
+                sqlx::query("INSERT INTO tracks (id, title) VALUES (?, ?)")
+                    .bind(id)
+                    .bind(format!("Track {id:04}"))
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES (?, 'lrc', 'line', 'lrclib', ?)")
+                    .bind(id)
+                    .bind(format!("[00:01.00]Line 1 for track {id}\n[00:05.00]Line 2 for track {id}"))
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+        };
+
+        let ids: Vec<i64> = (1..=N).collect();
+        let grants = crate::services::dialog_grants::DialogGrantState::default();
+
+        // --- Export benchmark (1,000 tracks) ---
+        seed_tracks(db.clone()).await;
+        let baseline_export_dir = tempfile::tempdir().unwrap();
+        let baseline_grant = grants
+            .issue_directory_grant(
+                baseline_export_dir.path(),
+                crate::services::dialog_grants::DialogGrantOp::Write,
+            )
+            .unwrap();
+        let export_base_start = Instant::now();
+        let mut baseline_written = 0i64;
+        for &id in &ids {
+            let active = crate::services::lyrics_versions::active_version(&db, id)
+                .await
+                .unwrap()
+                .unwrap();
+            let content = build_export_content(&active.format, &active.content, "lrc").unwrap();
+            let target = std::path::Path::new(&baseline_grant.path)
+                .join(format!("Benchmark Artist - Track {id:04}.lrc"));
+            let bases = grants
+                .resolve_allowed_bases(
+                    &target,
+                    Some(&baseline_grant.grant_token),
+                    crate::services::dialog_grants::DialogGrantOp::Write,
+                    crate::commands::tools::get_allowed_write_directories,
+                )
+                .unwrap();
+            let safe = crate::commands::tools::validate_safe_write_path_with_bases(&target, &bases)
+                .unwrap();
+            tokio::fs::write(&safe, content).await.unwrap();
+            baseline_written += 1;
+        }
+        let export_base_elapsed = export_base_start.elapsed();
+        assert_eq!(baseline_written, N);
+
+        let batch_export_dir = tempfile::tempdir().unwrap();
+        let batch_grant = grants
+            .issue_directory_grant(
+                batch_export_dir.path(),
+                crate::services::dialog_grants::DialogGrantOp::Write,
+            )
+            .unwrap();
+        let export_batch_start = Instant::now();
+        let export_res = batch_export_lyrics_to_dir(
+            &db,
+            &grants,
+            &ids,
+            "lrc",
+            &batch_grant.path,
+            Some(&batch_grant.grant_token),
+        )
+        .await
+        .unwrap();
+        let export_batch_elapsed = export_batch_start.elapsed();
+        assert_eq!(export_res.written, N);
+        assert_eq!(export_res.failed, 0);
+
+        // --- Delete benchmark (1,000 tracks) ---
+        let delete_base_start = Instant::now();
+        for &id in &ids {
+            delete_lyrics_with_files(&db, id, None).await.unwrap();
+        }
+        let delete_base_elapsed = delete_base_start.elapsed();
+
+        seed_tracks(db.clone()).await;
+        let delete_batch_start = Instant::now();
+        let delete_res = batch_delete_lyrics_with_files(&db, &ids, None)
+            .await
+            .unwrap();
+        let delete_batch_elapsed = delete_batch_start.elapsed();
+        assert_eq!(delete_res.deleted, N);
+        assert_eq!(delete_res.failed, 0);
+
+        eprintln!(
+            "[bench-1000] delete: baseline_1000_calls={:?} vs batch_1_call={:?} (speedup={:.2}x)",
+            delete_base_elapsed,
+            delete_batch_elapsed,
+            delete_base_elapsed.as_secs_f64() / delete_batch_elapsed.as_secs_f64().max(1e-9)
+        );
+        eprintln!(
+            "[bench-1000] export: baseline_2000_calls={:?} vs batch_1_call={:?} (speedup={:.2}x)",
+            export_base_elapsed,
+            export_batch_elapsed,
+            export_base_elapsed.as_secs_f64() / export_batch_elapsed.as_secs_f64().max(1e-9)
         );
     }
 }

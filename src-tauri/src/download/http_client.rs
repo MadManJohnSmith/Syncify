@@ -4,20 +4,15 @@
 #[cfg(any(test, feature = "test-helpers"))]
 use anyhow::{anyhow, Result};
 use rand::Rng;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 #[cfg(any(test, feature = "test-helpers"))]
 use reqwest::Response;
 use reqwest::{header, Client, ClientBuilder, StatusCode};
-use std::net::{IpAddr, SocketAddr};
 #[cfg(any(test, feature = "test-helpers"))]
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
-use syncify_core_domain::url_guard::{
-    check_ip_allowed, redact_url_queries, validate_resolved_ips, validate_url_syntax,
-    OutboundUrlPolicy, UrlValidationError, ValidatedUrl, MAX_REDIRECT_HOPS,
-};
+use syncify_core_domain::url_guard::OutboundUrlPolicy;
 #[cfg(any(test, feature = "test-helpers"))]
 use tokio::fs::File;
 #[cfg(any(test, feature = "test-helpers"))]
@@ -64,90 +59,18 @@ pub fn get_user_agent() -> &'static str {
 pub static SHARED_HTTP_CLIENT: LazyLock<Client> =
     LazyLock::new(|| build_central_http_client(DEFAULT_TIMEOUT));
 
-/// DNS resolver that rejects any host resolving to loopback, link-local,
-/// RFC 1918 private, CGNAT, IPv6 ULA, or other non-global addresses at connect
-/// time, mitigating DNS rebinding between URL validation and TCP connect.
-struct SsrfSafeDnsResolver {
-    policy: OutboundUrlPolicy,
-}
-
-impl SsrfSafeDnsResolver {
-    fn strict() -> Self {
-        Self {
-            policy: OutboundUrlPolicy::strict(),
-        }
-    }
-}
-
-impl Resolve for SsrfSafeDnsResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_string();
-        let policy = self.policy;
-        Box::pin(async move {
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?
-                .collect();
-            let ips: Vec<IpAddr> = resolved.iter().map(SocketAddr::ip).collect();
-            validate_resolved_ips(&host, &ips, policy)
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
-            let addrs: Addrs = Box::new(resolved.into_iter());
-            Ok(addrs)
-        })
-    }
-}
+const HTTP_SSRF_LOG_PREFIX: &str = "[HTTP SSRF]";
 
 /// Attach the shared strict SSRF redirect policy and DNS rebinding resolver.
 pub(crate) fn apply_ssrf_guards(builder: ClientBuilder) -> ClientBuilder {
-    builder
-        .redirect(ssrf_safe_redirect_policy(OutboundUrlPolicy::strict()))
-        .dns_resolver(Arc::new(SsrfSafeDnsResolver::strict()))
+    syncify_core_domain::reqwest_guard::apply_ssrf_guards(
+        builder,
+        OutboundUrlPolicy::strict(),
+        HTTP_SSRF_LOG_PREFIX,
+    )
 }
 
-/// Custom redirect policy that validates every redirect target against the
-/// shared SSRF URL guard and caps total redirect hops.
-fn ssrf_safe_redirect_policy(policy: OutboundUrlPolicy) -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
-            return attempt.error(format!("too many redirects (max {})", MAX_REDIRECT_HOPS));
-        }
-        let target = attempt.url().as_str();
-        if let Err(err) = validate_url_syntax(target, policy) {
-            tracing::warn!(
-                redirect_target = %redact_url_queries(target),
-                error = %err,
-                "[HTTP SSRF] Blocked redirect to disallowed target"
-            );
-            return attempt.error(err);
-        }
-        attempt.follow()
-    })
-}
-
-/// Validate an outbound URL (syntax, scheme, credentials, IP literal, and DNS
-/// resolution) against the shared SSRF guard before issuing a request.
-pub async fn validate_outbound_url(
-    raw_url: &str,
-    policy: OutboundUrlPolicy,
-) -> std::result::Result<ValidatedUrl, UrlValidationError> {
-    let validated = validate_url_syntax(raw_url, policy)?;
-    if validated.is_ip_literal() {
-        return Ok(validated);
-    }
-
-    let addrs = tokio::net::lookup_host((validated.host(), validated.port()))
-        .await
-        .map_err(|e| UrlValidationError::DnsResolutionFailed {
-            host: validated.host().to_string(),
-            reason: e.to_string(),
-        })?;
-    let ips: Vec<IpAddr> = addrs.map(|addr| addr.ip()).collect();
-    for &ip in &ips {
-        check_ip_allowed(ip, policy)?;
-    }
-    validate_resolved_ips(validated.host(), &ips, policy)?;
-    Ok(validated)
-}
+pub use syncify_core_domain::reqwest_guard::validate_outbound_url;
 
 /// Helper to build a centralized `reqwest::Client` with HTTP/2 keep-alive, TCP keepalive (30s),
 /// SSRF-safe redirect and DNS policies, and optimized per-host connection pooling.
@@ -158,19 +81,19 @@ pub fn build_central_http_client(timeout: Duration) -> Client {
         header::HeaderValue::from_static(USER_AGENTS[0]),
     );
 
-    let primary_builder = ClientBuilder::new()
-        .timeout(timeout)
-        .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
-        .tcp_nodelay(true)
-        .tcp_keepalive(Some(Duration::from_secs(30)))
-        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
-        .http2_keep_alive_timeout(Duration::from_secs(10))
-        .http2_adaptive_window(true)
-        .pool_max_idle_per_host(25)
-        .pool_idle_timeout(Some(Duration::from_secs(90)))
-        .redirect(ssrf_safe_redirect_policy(OutboundUrlPolicy::strict()))
-        .dns_resolver(Arc::new(SsrfSafeDnsResolver::strict()))
-        .default_headers(headers);
+    let primary_builder = apply_ssrf_guards(
+        ClientBuilder::new()
+            .timeout(timeout)
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+            .tcp_nodelay(true)
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_adaptive_window(true)
+            .pool_max_idle_per_host(25)
+            .pool_idle_timeout(Some(Duration::from_secs(90))),
+    )
+    .default_headers(headers);
 
     match primary_builder.build() {
         Ok(client) => client,
@@ -179,10 +102,7 @@ pub fn build_central_http_client(timeout: Duration) -> Client {
                 "Failed to initialize optimized central HTTP client: {}. Attempting fallback builder without advanced connection pooling.",
                 err
             );
-            Client::builder()
-                .timeout(timeout)
-                .redirect(ssrf_safe_redirect_policy(OutboundUrlPolicy::strict()))
-                .dns_resolver(Arc::new(SsrfSafeDnsResolver::strict()))
+            apply_ssrf_guards(Client::builder().timeout(timeout))
                 .build()
                 .expect("failed to initialize fallback SSRF-safe HTTP client")
         }

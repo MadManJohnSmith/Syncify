@@ -145,7 +145,7 @@ mp4ameta = "0.13"
 # necesario para releer el APIC. No añade dependencias transitivas nuevas:
 # bitflags 2, byteorder 1 y flate2 ya estaban en el workspace.
 id3 = "1.17"
-syncify-core-domain = { path = "../crates/syncify-core-domain" }
+syncify-core-domain = { path = "../crates/syncify-core-domain", features = ["reqwest-guard"] }
 syncify-flac-writer = { path = "../crates/syncify-flac-writer" }
 syncify-fmp4-flac = { path = "../crates/syncify-fmp4-flac" }
 syncify-lyrics-domain = { path = "../crates/syncify-lyrics-domain" }

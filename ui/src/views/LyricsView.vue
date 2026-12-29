@@ -2927,25 +2927,20 @@ async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
     // if it lands before the command does.
     showBatchProgress.value = true
 
-    const result = await lyricsApi.batchFetchLyricsWithProgress(targets, runId, FETCH_MODE_LEVEL[mode])
+    const result = await lyricsApi.batchFetchLyricsWithProgress(
+      targets,
+      runId,
+      FETCH_MODE_LEVEL[mode],
+      { syncedOnly: mode === 'synced_only' },
+    )
     batchProgress.value.success = result.fetched
     batchProgress.value.failed = result.failed
     batchProgress.value.skipped = result.skipped
 
-    // Enforce "Synced only": drop any freshly fetched unsynced payloads.
-    // A cancelled run never reached every target, so it must not prune.
-    if (!result.cancelled && mode === 'synced_only') {
-      let dropped = 0
-      for (const id of targets) {
-        const lyr = await lyricsApi.getLyrics(id)
-        if (lyr && lyr.format !== 'lrc' && lyr.source !== 'manual' && lyr.source !== 'manual_import') {
-          await lyricsApi.deleteLyrics(id)
-          dropped++
-        }
-      }
-      if (dropped > 0) {
-        notify(`${dropped} unsynced result(s) dropped by the "Synced only" preference`, 'info')
-      }
+    // Enforce "Synced only": Rust rejects unsynced fetches and prunes
+    // non-manual unsynced rows on completed runs without frontend loops.
+    if (!result.cancelled && mode === 'synced_only' && (result.pruned ?? 0) > 0) {
+      notify(`${result.pruned} unsynced result(s) dropped by the "Synced only" preference`, 'info')
     }
 
     if (result.cancelled) {
@@ -2979,21 +2974,14 @@ async function upgradeSelectedToSynced() {
   const targets = selectedTracks.value.length > 0 ? [...selectedTracks.value] : []
   if (targets.length === 0) return
   isUpgrading.value = true
-  let upgraded = 0
-  let alreadySynced = 0
-  let failed = 0
   try {
-    for (const id of targets) {
-      const cur = await lyricsApi.getLyrics(id)
-      if (cur && (cur.format === 'lrc' || cur.format === 'ttml')) {
-        alreadySynced++
-        continue
-      }
-      const res = await lyricsApi.fetchLyrics(id)
-      const after = res ?? await lyricsApi.getLyrics(id)
-      if (after && (after.format === 'lrc' || after.format === 'ttml')) upgraded++
-      else failed++
-    }
+    const runId = lyricsApi.newBatchRunId()
+    const res = await lyricsApi.batchFetchLyricsWithProgress(targets, runId, 'line', {
+      upgradeUnsynced: true,
+    })
+    const upgraded = res.fetched
+    const alreadySynced = res.skipped
+    const failed = res.failed
     await refreshAfterBatch()
     notify(`Upgrade finished: ${upgraded} synced, ${alreadySynced} already were, ${failed} unchanged`, upgraded > 0 ? 'success' : 'info')
   } catch (err) {
@@ -3034,22 +3022,19 @@ async function deleteSelectedLyrics() {
     { title: 'Delete Lyrics', variant: 'danger' },
   )
   if (ok !== true) return
-  const failed: string[] = []
-  for (const trackId of ids) {
-    try {
-      await lyricsApi.deleteLyrics(trackId)
-    } catch (err) {
-      console.error('Failed to delete lyrics:', trackId, err)
-      failed.push(formatActionError(err))
+  try {
+    const res = await lyricsApi.batchDeleteLyrics(ids)
+    await refreshAfterBatch()
+    if (res.failed === 0) {
+      notify(`Lyrics deleted from ${res.deleted} track${res.deleted === 1 ? '' : 's'}`, 'success')
+      clearSelection()
+    } else {
+      const firstError = res.errors[0]?.error ?? 'Unknown error'
+      notify(`Deleted lyrics from ${res.deleted} of ${ids.length} tracks. ${res.failed} failed: ${firstError}`, 'error')
     }
-  }
-  await refreshAfterBatch()
-  const deleted = ids.length - failed.length
-  if (failed.length === 0) {
-    notify(`Lyrics deleted from ${deleted} track${deleted === 1 ? '' : 's'}`, 'success')
-    clearSelection()
-  } else {
-    notify(`Deleted lyrics from ${deleted} of ${ids.length} tracks. ${failed.length} failed: ${failed[0]}`, 'error')
+  } catch (err) {
+    console.error('Failed to delete lyrics:', err)
+    notify(formatActionError(err), 'error')
   }
 }
 
@@ -3058,18 +3043,6 @@ async function deleteSelectedLyrics() {
 // ==============================================
 
 interface ExportItem { track: LibraryTrack; lyrics: Lyrics }
-
-async function collectSelectedForExport(): Promise<ExportItem[]> {
-  const ids = selectedTracks.value.length > 0 ? [...selectedTracks.value] : selectedTrackId.value ? [selectedTrackId.value] : []
-  const items: ExportItem[] = []
-  for (const id of ids) {
-    const track = tracks.value.find(t => t.id === id)
-    if (!track) continue
-    const lyr = await lyricsApi.getLyrics(id)
-    if (lyr) items.push({ track, lyrics: lyr })
-  }
-  return items
-}
 
 function buildExportContent(item: ExportItem, fmt: 'lrc' | 'txt' | 'ttml'): string | null {
   if (fmt === 'lrc') {
@@ -3140,12 +3113,50 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
 
 async function exportSelectedLyrics(fmt: 'lrc' | 'txt' | 'ttml') {
   showExportDropdown.value = false
-  const items = await collectSelectedForExport()
-  if (items.length === 0) {
+  const ids = selectedTracks.value.length > 0
+    ? [...selectedTracks.value]
+    : selectedTrackId.value
+      ? [selectedTrackId.value]
+      : []
+  if (ids.length === 0) {
     notify('Select tracks with lyrics to export.', 'info')
     return
   }
-  await exportLyricsRecords(items, fmt)
+  if (ids.length === 1) {
+    const track = tracks.value.find(t => t.id === ids[0])
+    if (!track) {
+      notify('Select tracks with lyrics to export.', 'info')
+      return
+    }
+    const lyr = await lyricsApi.getLyrics(ids[0])
+    if (!lyr) {
+      notify('Select tracks with lyrics to export.', 'info')
+      return
+    }
+    await exportLyricsRecords([{ track, lyrics: lyr }], fmt)
+    return
+  }
+
+  try {
+    const dir = await toolsApi.pickExportDirectoryPath()
+    if (!dir) return
+    const res = await lyricsApi.batchExportLyrics(ids, fmt, dir.path, dir.grantToken)
+    if (res.written === 0 && res.failed === 0) {
+      notify(`No track has lyrics in exportable ${fmt.toUpperCase()} format.`, 'info')
+      return
+    }
+    if (res.failed > 0 && res.written === 0) {
+      notify(res.errors[0] ?? 'Lyrics export failed', 'error')
+      return
+    }
+    notify(
+      `${res.written} files exported to ${dir.path}${res.skipped ? ` (${res.skipped} skipped)` : ''}${res.failed ? ` (${res.failed} failed)` : ''}`,
+      res.failed > 0 ? 'error' : res.written > 0 ? 'success' : 'info',
+    )
+  } catch (err) {
+    console.error('Lyrics export failed:', err)
+    notify(formatActionError(err), 'error')
+  }
 }
 
 // ==============================================
@@ -3222,10 +3233,12 @@ async function runUpgradeUnsynced(cap = 100) {
       .slice(0, cap)
       .map(t => t.id)
     let upgraded = 0
-    for (const id of targets) {
-      const res = await lyricsApi.fetchLyrics(id)
-      const after = res ?? await lyricsApi.getLyrics(id)
-      if (after && (after.format === 'lrc' || after.format === 'ttml')) upgraded++
+    if (targets.length > 0) {
+      const runId = lyricsApi.newBatchRunId()
+      const res = await lyricsApi.batchFetchLyricsWithProgress(targets, runId, 'line', {
+        upgradeUnsynced: true,
+      })
+      upgraded = res.fetched
     }
     await refreshAfterBatch()
     notify(`Upgrade: ${upgraded}/${targets.length} tracks now synced`, upgraded > 0 ? 'success' : 'info')
@@ -3276,13 +3289,12 @@ async function runUpgradeUnsyncedQuiet(cap: number): Promise<number> {
     .filter(t => mapLyricsType(t.lyrics_type) === 'unsynced')
     .slice(0, cap)
     .map(t => t.id)
-  let upgraded = 0
-  for (const id of targets) {
-    const res = await lyricsApi.fetchLyrics(id)
-    const after = res ?? await lyricsApi.getLyrics(id)
-    if (after && (after.format === 'lrc' || after.format === 'ttml')) upgraded++
-  }
-  return upgraded
+  if (targets.length === 0) return 0
+  const runId = lyricsApi.newBatchRunId()
+  const res = await lyricsApi.batchFetchLyricsWithProgress(targets, runId, 'line', {
+    upgradeUnsynced: true,
+  })
+  return res.fetched
 }
 
 // ==============================================
