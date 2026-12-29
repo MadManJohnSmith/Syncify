@@ -41,7 +41,7 @@ decisiones en `docs/adr/0017-motor-de-letras-v2.md` y
 
 - `crates/syncify-lyrics-engine/src/lib.rs` — frontera del motor v2 (un módulo
   por Fuente de letras, política, selección, pipeline y caché de identidad).
-- `crates/syncify-lyrics-engine/src/client.rs` — despacho de las 12 Fuentes,
+- `crates/syncify-lyrics-engine/src/client.rs` — despacho de las 13 Fuentes,
   política de contenido, cascada y búsqueda interactiva.
 - `crates/syncify-lyrics-domain/src/selection.rs` — selección secuencial con
   mejora (módulo puro).
@@ -126,7 +126,7 @@ consumen la fachada, no el crate directamente.
 
 ### 2.2 Catálogo y despacho
 
-`LYRICS_SOURCE_IDS` declara 12 Fuentes y `fetch_source` despacha exactamente 12
+`LYRICS_SOURCE_IDS` declara 13 Fuentes y `fetch_source` despacha exactamente 13
 brazos: no hay fetchers huérfanos ni ids sin brazo. El catálogo, el mecanismo de
 cada Fuente, su credencial y la evidencia de red están en
 `docs/LYRICS_PROVIDER_MATRIX.md` (§2–§4); este documento no los duplica.
@@ -164,7 +164,8 @@ en `crates/syncify-lyrics-engine/src/quality.rs`:
   confianza. Una Fuente que no dice de qué canción es la letra no se penaliza. Dos partes
   distintas de una canción («Pt. 1» y «Pt. 2») son canciones distintas.
 - El orden de elección (`CandidateScore`) es: de confianza, calidad entregada,
-  coincidencia exacta (90 % o más), texto **sin censura** (explícito, neutro,
+  coincidencia exacta (90 % o más), **voces** (varios cantantes o coros,
+  ADR-0030), texto **sin censura** (explícito, neutro,
   censurado) y, al final, la **prioridad del usuario**. Nunca manda el orden de
   sondeo. Una Fuente se salta cuando no puede ganar por calidad, coincidencia,
   censura ni prioridad (`QualitySelection::can_improve`). Un texto neutro (sin
@@ -173,7 +174,8 @@ en `crates/syncify-lyrics-engine/src/quality.rs`:
 - Dentro de una Fuente que devuelve varios resultados se elige el que mejor
   coincide, no el primero.
 - Solo se detiene antes de agotar la lista al obtener **sílaba** de la canción
-  exacta y sin palabras tapadas.
+  exacta y sin palabras tapadas. Si esa letra no distingue voces, se pregunta
+  también a las Fuentes de sílaba que pueden traerlas (`unison`, `lyricsplus`).
 - Una Fuente de letra plana entrega letra plana: no se le inventan tiempos.
 - Tope de tiempo (`CASCADE_LIMITS`): 45 s de presupuesto total y 20 s por
   Fuente. Una Fuente colgada se registra como fallo de esa Fuente (`… request
@@ -310,8 +312,8 @@ Una fila por `(track_id, format)`; las escrituras nuevas usan `lrc`, `plain` o
 `lyrics_versions` y las filas históricas de `lyrics`, que no se migran. La
 **Versión activa** de una pista la resuelve `services/lyrics_versions.rs`: el
 **Pin** gana siempre; sin Pin decide el **Nivel de sincronía** más fino, luego
-el **idioma preferido** y luego la **prioridad de Fuente**. El formato deja de
-ordenar, así que desaparece la anomalía `lrc > plain > ttml`. `get_lyrics`,
+el **idioma preferido**, luego si **distingue voces** (ADR-0030) y luego la
+**prioridad de Fuente**. El formato deja de ordenar, así que desaparece la anomalía `lrc > plain > ttml`. `get_lyrics`,
 `embed_lyrics`, el re-fetch karaoke, la búsqueda de faltantes y la cosecha usan
 esa resolución; `get_lyrics_stats`, el snapshot del Dashboard, los filtros de
 playlist y las vistas de biblioteca leen la unión.
@@ -322,7 +324,9 @@ varias versiones. `provider_id` es el id del catálogo
 (`lyrics_provider_settings.provider_id`), `language` usa `und` cuando no hay
 evidencia, y `pinned_at` marca como mucho una versión por pista mediante un
 índice parcial. Las observaciones dual-escritas (fila histórica + versión) se
-presentan una sola vez en la unión. La tabla antigua sigue recibiendo escritura
+presentan una sola vez en la unión. `vocal_ttml` (migración 0174) guarda el TTML
+canónico de esa versión, con cantantes, coros y crédito; `content` sigue siendo el
+LRC, y es lo único que llega a los ficheros. La tabla antigua sigue recibiendo escritura
 dual aunque la UI ya liste y fije las versiones del almacén nuevo (#439).
 
 ### 3.2 Lo que la UI llama «Saved Versions»
@@ -404,7 +408,9 @@ Detalles que importan:
   **antes** de gastar una llamada. Una pista que ya tiene cualquier fila se
   salta como `AlreadyPresent` y no consume la pausa de cortesía entre pistas.
 - El re-fetch karaoke solo aplica una resolución **estrictamente mejor** que la
-  guardada; empates y resultados peores se conservan y se cuentan como
+  guardada, o del mismo nivel si añade voces (ADR-0030). Una letra manual o
+  fijada se cuenta como `kept` sin preguntar a nadie. Los demás empates y los
+  resultados peores se conservan y se cuentan como
   `kept`/`downgraded_rejected`. También escribe sidecar y, en FLAC, embebe con
   verificación.
 - Ninguna de estas rutas borra Marcas. La búsqueda de faltantes y la cosecha
@@ -431,6 +437,9 @@ Detalles que importan:
 - `[offset:±ms]` se aplica al leer (positivo: la letra sale antes). Las líneas
   del mismo instante están activas juntas, y las de derecha a izquierda se
   alinean y rellenan en su sentido.
+- Si la versión trae `vocal_ttml` con voces, las líneas salen de él
+  (`ui/src/utils/ttmlParser.ts`): cada cantante en su lado y los coros en una
+  sublínea a su propio tiempo (`docs/design-system.md`). El crédito va al final.
 - La cobertura de karaoke es **solo pantalla completa**. Mini reproductor,
   dashboard y editor quedan fuera de alcance.
 - Una **Letra instrumental** es un resultado válido: se muestra como tal, no

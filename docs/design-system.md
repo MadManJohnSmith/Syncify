@@ -205,6 +205,13 @@ prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
 - Sus letras se abren con un botón: la tarjeta sube desde el mini reproductor y
   se queda fija hasta cerrarla. No se abre al pasar el cursor (2026-12-22, deja
   sin efecto el hover del 2026-12-18).
+- En las letras, el primer cantante va al lado de inicio, los demás al contrario
+  y el conjunto centrado. Los coros van debajo de su línea, al 62 % del tamaño,
+  atenuados y a su propio tiempo. Una letra sin voces no cambia. El lado no es la
+  única señal: un lector de pantalla oye quién canta cuando cambia la voz. Con
+  «reducir movimiento» los coros tampoco hacen barrido (2026-12-29, ADR-0030).
+- El crédito que pide una Fuente va al final de la letra, con enlace, en todas
+  las vistas que la muestran (2026-12-29).
 - Animaciones en las transiciones, en particular la portada y los datos de la
   pista que viajan del mini reproductor a la pantalla completa (2026-12-18).
 - Reproductor completo: artista y álbum navegan a su vista, no hay píldora
