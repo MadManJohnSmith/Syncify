@@ -165,6 +165,9 @@ async fn test_migration_0085_recorded_and_schema_aligned() {
         "account_id",
         // 0135 (#647): fichero borrado fuera de la app; NULL = presente.
         "missing_since",
+        // 0177 (ADR-0030): silencio quitado de los bordes; NULL = no se sabe.
+        "trimmed_start_ms",
+        "trimmed_end_ms",
     ] {
         assert!(
             download_cols.contains(&kept.to_string()),
@@ -174,8 +177,8 @@ async fn test_migration_0085_recorded_and_schema_aligned() {
     }
     assert_eq!(
         download_cols.len(),
-        32,
-        "downloads must have exactly 32 columns: the 30 of 0085, account_id (0103) and missing_since (0135)"
+        34,
+        "downloads must have exactly 34 columns: the 30 of 0085, account_id (0103), missing_since (0135) and trimmed_start_ms, trimmed_end_ms (0177)"
     );
 
     // Indexes of the rebuilt table are back in place.

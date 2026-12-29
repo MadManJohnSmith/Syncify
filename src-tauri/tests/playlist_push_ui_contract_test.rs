@@ -10,7 +10,7 @@ use syncify_tauri_lib::commands::{
     set_playlist_conflict_mode_core, set_playlist_push_mode_core,
     set_playlist_source_push_mode_core, update_playlist_core,
 };
-use syncify_tauri_lib::services::playlist_push::mark_push_given_up;
+use syncify_tauri_lib::services::playlist_push::{mark_push_given_up, mark_push_succeeded};
 
 async fn migrated_pool() -> SqlitePool {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
@@ -127,6 +127,65 @@ async fn saving_only_marks_unsent_changes_and_a_failure_shows_its_cause() {
         failed.sources[0].last_error.as_deref(),
         Some("Qobuz respondió 503")
     );
+}
+
+/// La fecha que la migración 0123 siembra al importar no es un envío: ni la
+/// ficha ni la lista de cuentas la enseñan hasta que se envía de verdad.
+#[tokio::test]
+async fn the_import_date_is_never_reported_as_the_last_send() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool, "tidal", "Importada").await;
+    let playlist_id = seed_remote_playlist(&pool, account_id, "imported", "Remota").await;
+    sqlx::query("UPDATE accounts SET credentials_json = '{\"access_token\":\"x\"}' WHERE id = ?")
+        .bind(account_id)
+        .execute(&pool)
+        .await
+        .expect("credencial");
+    let reported = || async {
+        let state = get_playlist_push_state_core(&pool, playlist_id)
+            .await
+            .expect("estado");
+        let accounts = list_playlist_send_accounts_core(&pool, playlist_id)
+            .await
+            .expect("cuentas");
+        assert_eq!(accounts[0].last_sent_at, state.sources[0].last_synced_at);
+        state.sources[0].last_synced_at.clone()
+    };
+    let seeded: Option<String> =
+        sqlx::query_scalar("SELECT last_synced_at FROM playlist_push_state WHERE playlist_id = ?")
+            .bind(playlist_id)
+            .fetch_one(&pool)
+            .await
+            .expect("fila sembrada");
+    assert!(seeded.is_some(), "la importación siembra su fecha");
+    assert_eq!(reported().await, None);
+
+    // Un primer envío que falla deja el enlace, pero sigue sin haber envío.
+    sqlx::query(
+        "INSERT INTO playlist_sends
+             (playlist_id, account_id, remote_playlist_id, remote_name, created_at)
+         VALUES (?, ?, 'imported', 'Remota', '2099-01-01 00:00:00')",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .execute(&pool)
+    .await
+    .expect("enlace");
+    mark_push_given_up(&pool, playlist_id, account_id, "503")
+        .await
+        .expect("fallo");
+    assert_eq!(reported().await, None);
+
+    // Enviada; apagar el aviso conserva la fecha.
+    let sent = Some("2099-01-01 00:01:00");
+    mark_push_succeeded(&pool, playlist_id, account_id, sent)
+        .await
+        .expect("envío");
+    assert_eq!(reported().await.as_deref(), sent);
+    set_playlist_push_mode_core(&pool, playlist_id, "off")
+        .await
+        .expect("aviso apagado");
+    assert_eq!(reported().await.as_deref(), sent);
 }
 
 /// Una copia enviada a otra cuenta aparece en la ficha sin ser fuente.

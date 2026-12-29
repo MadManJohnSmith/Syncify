@@ -1051,6 +1051,7 @@ impl AppleMusicClient {
                 .await
                 .map_err(|e| format!("Failed to upsert playlist source: {}", e))?;
 
+                let mut provider_tracks: Vec<(i64, Option<String>)> = Vec::new();
                 for (idx, track) in tracks.iter().enumerate() {
                     let track_attrs = match &track.attributes {
                         Some(a) => a,
@@ -1089,16 +1090,28 @@ impl AppleMusicClient {
                     )
                     .await;
 
-                    // Link to playlist_tracks
+                    // Link to playlist_tracks (preserve real track dateAdded if present; never fabricate)
+                    let playlist_added_at =
+                        crate::services::import_pagination::normalize_optional_added_at(
+                            track_attrs.date_added.as_deref(),
+                        );
                     let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                        "INSERT OR REPLACE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)"
+                        "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                         VALUES (?, ?, ?, ?)
+                         ON CONFLICT(playlist_id, position) DO UPDATE SET
+                             added_at = excluded.added_at
+                         WHERE playlist_tracks.track_id = excluded.track_id
+                           AND playlist_tracks.added_at IS NULL
+                           AND excluded.added_at IS NOT NULL"
                     )
                     .bind(playlist_db_id)
                     .bind(track_id)
                     .bind(idx as i32)
+                    .bind(playlist_added_at.as_deref())
                     .execute(db)
                     )
                     .await;
+                    provider_tracks.push((track_id, playlist_added_at));
 
                     // L00 (#97): pertenencia de la colección playlist con su
                     // id local, el ítem del proveedor y el added_at crudo de
@@ -1189,6 +1202,21 @@ impl AppleMusicClient {
                     .execute(db)
                     )
                     .await;
+                }
+
+                if let Err(error) =
+                    crate::services::playlist_canonical::backfill_null_playlist_track_added_at(
+                        db,
+                        playlist_db_id,
+                        &provider_tracks,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        playlist_id = playlist_db_id,
+                        %error,
+                        "Apple Music import_playlists: added_at backfill failed"
+                    );
                 }
 
                 // #398: la relación de la playlist ya se recorrió entera; se

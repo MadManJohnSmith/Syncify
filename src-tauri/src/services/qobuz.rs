@@ -695,7 +695,18 @@ impl QobuzClient {
                 continue;
             }
 
-            let text = response.text().await.map_err(|e| {
+            let content_encoding = response
+                .headers()
+                .get(reqwest::header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+
+            let raw_bytes = response.bytes().await.map_err(|e| {
                 if method == "user/login" {
                     "Failed to read Qobuz login response".to_string()
                 } else {
@@ -713,14 +724,29 @@ impl QobuzClient {
                         status
                     ));
                 }
+                let safe_body = format_qobuz_error_body(
+                    &raw_bytes,
+                    content_encoding.as_deref(),
+                    content_type.as_deref(),
+                );
                 tracing::warn!(
                     "[QobuzClient] API error for {} ({}): {}",
                     method,
                     status,
-                    text
+                    safe_body
                 );
-                return Err(format!("Qobuz API error ({}): {}", status, text));
+                return Err(format!("Qobuz API error ({}): {}", status, safe_body));
             }
+
+            let text = decode_qobuz_response_text(&raw_bytes, content_encoding.as_deref())
+                .map_err(|e| {
+                    if method == "user/login" {
+                        tracing::warn!("[QobuzClient] Invalid login response encoding");
+                        "Failed to read Qobuz login response".to_string()
+                    } else {
+                        format!("Failed to decode Qobuz response for {}: {}", method, e)
+                    }
+                })?;
 
             return serde_json::from_str(&text).map_err(|e| {
                 if method == "user/login" {
@@ -728,17 +754,16 @@ impl QobuzClient {
                     tracing::warn!("[QobuzClient] Invalid login response format");
                     "Failed to parse Qobuz login response".to_string()
                 } else {
+                    let preview = truncate_sanitized_text(&text, 300);
                     tracing::error!(
                         "[QobuzClient] Deserialization failure for {}: {} (raw: {})",
                         method,
                         e,
-                        &text[..text.len().min(300)]
+                        preview
                     );
                     format!(
                         "Failed to parse Qobuz response for {}: {} (raw: {})",
-                        method,
-                        e,
-                        &text[..text.len().min(300)]
+                        method, e, preview
                     )
                 }
             });
@@ -1991,6 +2016,103 @@ impl QobuzClient {
     }
 }
 
+const QOBUZ_MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+const QOBUZ_MAX_ERROR_DECOMPRESSED_BYTES: u64 = 64 * 1024;
+const QOBUZ_ERROR_LOG_MAX_CHARS: usize = 500;
+
+fn is_gzip_payload(bytes: &[u8], content_encoding: Option<&str>) -> bool {
+    let header_gzip = content_encoding
+        .map(|enc| enc.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false);
+    header_gzip || bytes.starts_with(&[0x1f, 0x8b])
+}
+
+fn gunzip_bounded(bytes: &[u8], max_bytes: u64) -> Result<Vec<u8>, std::io::Error> {
+    use std::io::Read;
+    let decoder = flate2::read::GzDecoder::new(bytes);
+    let mut out = Vec::new();
+    decoder.take(max_bytes).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+fn decode_qobuz_response_text(
+    bytes: &[u8],
+    content_encoding: Option<&str>,
+) -> Result<String, String> {
+    if is_gzip_payload(bytes, content_encoding) {
+        let decoded = gunzip_bounded(bytes, QOBUZ_MAX_RESPONSE_BYTES)
+            .map_err(|e| format!("failed to decompress gzip body: {e}"))?;
+        return Ok(String::from_utf8_lossy(&decoded).into_owned());
+    }
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+fn truncate_sanitized_text(text: &str, max_chars: usize) -> String {
+    let sanitized: String = text
+        .chars()
+        .map(|c| match c {
+            '\r' | '\n' | '\t' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let compact = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() <= max_chars {
+        compact
+    } else {
+        let mut out: String = compact.chars().take(max_chars).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+fn is_printable_text(text: &str) -> bool {
+    !text.bytes().any(|b| b == 0)
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+}
+
+fn format_qobuz_error_body(
+    bytes: &[u8],
+    content_encoding: Option<&str>,
+    content_type: Option<&str>,
+) -> String {
+    if bytes.is_empty() {
+        return "(empty body)".to_string();
+    }
+
+    let summary = || {
+        format!(
+            "[binary response body: {} bytes, content-encoding={}, content-type={}]",
+            bytes.len(),
+            content_encoding.unwrap_or("none"),
+            content_type.unwrap_or("unknown")
+        )
+    };
+
+    let decoded = if is_gzip_payload(bytes, content_encoding) {
+        match gunzip_bounded(bytes, QOBUZ_MAX_ERROR_DECOMPRESSED_BYTES) {
+            Ok(d) => d,
+            Err(_) => return summary(),
+        }
+    } else {
+        bytes.to_vec()
+    };
+
+    match std::str::from_utf8(&decoded) {
+        Ok(text) if is_printable_text(text) => {
+            let clean = truncate_sanitized_text(text, QOBUZ_ERROR_LOG_MAX_CHARS);
+            if clean.is_empty() {
+                "(empty body)".to_string()
+            } else {
+                clean
+            }
+        }
+        _ => summary(),
+    }
+}
+
 #[cfg(test)]
 mod login_entitlement_contract_tests {
     use super::QobuzClient;
@@ -2065,5 +2187,73 @@ mod login_entitlement_contract_tests {
             .await
             .expect("should succeed against self.base_url after retrying 503");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn gzip_403_error_body_is_decompressed_and_never_logged_as_binary() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(br#"{"status":"error","code":403,"message":"Forbidden by WAF"}"#)
+            .unwrap();
+        let gz_body = encoder.finish().unwrap();
+        assert!(gz_body.starts_with(&[0x1f, 0x8b]));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gz_clone = gz_body.clone();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let head = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                    gz_clone.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&gz_clone).await;
+            }
+        });
+
+        let client = QobuzClient::new_with_token(
+            "test-app".to_string(),
+            "test-secret".to_string(),
+            "test-token".to_string(),
+        )
+        .with_base_url(format!("http://{}", addr));
+
+        let err = client
+            .api_request::<serde_json::Value>("user/get", vec![], true)
+            .await
+            .expect_err("403 must return Err");
+
+        assert!(
+            err.contains("Forbidden by WAF"),
+            "expected decoded message, got: {err}"
+        );
+        assert!(
+            !err.contains('\u{FFFD}') && !err.bytes().any(|b| b == 0x1f || b == 0x00),
+            "error must not contain raw gzip/binary bytes: {err:?}"
+        );
+    }
+
+    #[test]
+    fn undecodable_binary_403_body_falls_back_to_safe_summary() {
+        let raw_binary = [0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0x00, 0x80, 0x99];
+        let formatted = super::format_qobuz_error_body(
+            &raw_binary,
+            Some("gzip"),
+            Some("application/octet-stream"),
+        );
+        assert!(
+            formatted.starts_with("[binary response body: 9 bytes"),
+            "{formatted}"
+        );
+        assert!(!formatted.contains('\u{FFFD}'));
+        assert!(!formatted.bytes().any(|b| b == 0x00 || b == 0x1f));
     }
 }

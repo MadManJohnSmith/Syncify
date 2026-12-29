@@ -529,6 +529,31 @@ pub async fn apply_provider_playlist_membership_from_local_snapshot(
     local_tracks_before_sync: &[i64],
     observation_complete: bool,
 ) -> Result<PlaylistConflictOutcome, String> {
+    let provider_tracks: Vec<(i64, Option<String>)> =
+        provider_track_ids.iter().map(|&id| (id, None)).collect();
+    apply_provider_playlist_membership_from_local_snapshot_with_dates(
+        db,
+        playlist_id,
+        account_id,
+        service_playlist_id,
+        &provider_tracks,
+        local_tracks_before_sync,
+        observation_complete,
+    )
+    .await
+}
+
+/// Igual que [`apply_provider_playlist_membership_from_local_snapshot`],
+/// recibiendo cada pista del proveedor emparejada con su fecha real `added_at`.
+pub async fn apply_provider_playlist_membership_from_local_snapshot_with_dates(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    service_playlist_id: &str,
+    provider_tracks: &[(i64, Option<String>)],
+    local_tracks_before_sync: &[i64],
+    observation_complete: bool,
+) -> Result<PlaylistConflictOutcome, String> {
     // PL08 (#161): el tombstone gana antes que cualquier modo de conflicto.
     // Un pull que llegue después del borrado no debe resucitar ni el contenido
     // ni la huella del proveedor.
@@ -540,6 +565,10 @@ pub async fn apply_provider_playlist_membership_from_local_snapshot(
         return Ok(PlaylistConflictOutcome::SkippedDeleted);
     }
 
+    let provider_track_ids: Vec<i64> = provider_tracks.iter().map(|(id, _)| *id).collect();
+    let provider_added_at: Vec<Option<String>> =
+        provider_tracks.iter().map(|(_, dt)| dt.clone()).collect();
+
     let mode = get_playlist_conflict_mode(db, playlist_id).await?;
     let current_tracks = read_playlist_track_ids(db, playlist_id).await?;
 
@@ -549,7 +578,7 @@ pub async fn apply_provider_playlist_membership_from_local_snapshot(
     if !observation_complete {
         if mode != PlaylistConflictMode::ProviderWins && current_tracks != local_tracks_before_sync
         {
-            replace_playlist_tracks(db, playlist_id, local_tracks_before_sync).await?;
+            replace_playlist_tracks(db, playlist_id, local_tracks_before_sync, None).await?;
         }
         return Ok(if mode == PlaylistConflictMode::ProviderWins {
             PlaylistConflictOutcome::Unchanged
@@ -563,7 +592,7 @@ pub async fn apply_provider_playlist_membership_from_local_snapshot(
     let decision = decide_playlist_membership_update(
         mode,
         local_tracks_before_sync,
-        provider_track_ids,
+        &provider_track_ids,
         baseline.as_deref(),
     );
 
@@ -572,23 +601,29 @@ pub async fn apply_provider_playlist_membership_from_local_snapshot(
             if current_tracks == provider_track_ids {
                 PlaylistConflictOutcome::Unchanged
             } else {
-                replace_playlist_tracks(db, playlist_id, provider_track_ids).await?;
+                replace_playlist_tracks(
+                    db,
+                    playlist_id,
+                    &provider_track_ids,
+                    Some(&provider_added_at),
+                )
+                .await?;
                 PlaylistConflictOutcome::Applied
             }
         }
         PlaylistConflictDecision::KeepLocal => {
             if current_tracks != local_tracks_before_sync {
-                replace_playlist_tracks(db, playlist_id, local_tracks_before_sync).await?;
+                replace_playlist_tracks(db, playlist_id, local_tracks_before_sync, None).await?;
             }
             PlaylistConflictOutcome::LocalKept
         }
         PlaylistConflictDecision::Review => {
             if current_tracks != local_tracks_before_sync {
-                replace_playlist_tracks(db, playlist_id, local_tracks_before_sync).await?;
+                replace_playlist_tracks(db, playlist_id, local_tracks_before_sync, None).await?;
             }
             let local_value = serde_json::to_string(local_tracks_before_sync)
                 .map_err(|e| format!("Failed to encode local playlist membership: {e}"))?;
-            let provider_value = serde_json::to_string(provider_track_ids)
+            let provider_value = serde_json::to_string(&provider_track_ids)
                 .map_err(|e| format!("Failed to encode provider playlist membership: {e}"))?;
             record_playlist_conflict_review(
                 db,
@@ -607,10 +642,76 @@ pub async fn apply_provider_playlist_membership_from_local_snapshot(
         playlist_id,
         account_id,
         service_playlist_id,
-        provider_track_ids,
+        &provider_track_ids,
     )
     .await?;
     Ok(outcome)
+}
+
+/// Rellena `playlist_tracks.added_at` solo en las filas existentes donde es
+/// `NULL`, emparejando ocurrencias por `track_id` en el orden de la playlist.
+///
+/// Nunca sobrescribe una fecha existente ni altera orden, posiciones,
+/// duplicados legítimos o ediciones locales.
+pub async fn backfill_null_playlist_track_added_at(
+    db: &SqlitePool,
+    playlist_id: i64,
+    provider_tracks: &[(i64, Option<String>)],
+) -> Result<usize, String> {
+    if provider_tracks.is_empty() || provider_tracks.iter().all(|(_, dt)| dt.is_none()) {
+        return Ok(0);
+    }
+
+    let mut provider_dates_by_track: HashMap<i64, VecDeque<Option<String>>> = HashMap::new();
+    for (track_id, raw_date) in provider_tracks {
+        let normalized =
+            crate::services::import_pagination::normalize_optional_added_at(raw_date.as_deref());
+        provider_dates_by_track
+            .entry(*track_id)
+            .or_default()
+            .push_back(normalized);
+    }
+
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start playlist added_at backfill: {e}"))?;
+
+    let rows: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
+        "SELECT id, track_id, added_at FROM playlist_tracks
+         WHERE playlist_id = ?
+         ORDER BY position ASC, id ASC",
+    )
+    .bind(playlist_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to read playlist rows for added_at backfill: {e}"))?;
+
+    let mut updated = 0usize;
+    for (row_id, track_id, existing_added_at) in rows {
+        let provider_date = provider_dates_by_track
+            .get_mut(&track_id)
+            .and_then(VecDeque::pop_front)
+            .flatten();
+        if existing_added_at.is_none() {
+            if let Some(date) = provider_date {
+                let res = sqlx::query(
+                    "UPDATE playlist_tracks SET added_at = ? WHERE id = ? AND added_at IS NULL",
+                )
+                .bind(date)
+                .bind(row_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| format!("Failed to backfill playlist_tracks.added_at: {e}"))?;
+                updated += res.rows_affected() as usize;
+            }
+        }
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playlist added_at backfill: {e}"))?;
+    Ok(updated)
 }
 
 pub async fn read_playlist_track_ids(
@@ -632,6 +733,7 @@ async fn replace_playlist_tracks(
     db: &SqlitePool,
     playlist_id: i64,
     track_ids: &[i64],
+    provider_added_at: Option<&[Option<String>]>,
 ) -> Result<(), String> {
     let mut tx = db
         .begin_with("BEGIN IMMEDIATE")
@@ -663,10 +765,16 @@ async fn replace_playlist_tracks(
         .map_err(|e| format!("Failed to clear playlist membership: {e}"))?;
 
     for (index, track_id) in track_ids.iter().enumerate() {
-        let added_at = added_at_by_track
+        let existing_added_at = added_at_by_track
             .get_mut(track_id)
             .and_then(VecDeque::pop_front)
             .flatten();
+        let fallback_provider_added_at = provider_added_at
+            .and_then(|dates| dates.get(index))
+            .and_then(|d| {
+                crate::services::import_pagination::normalize_optional_added_at(d.as_deref())
+            });
+        let added_at = existing_added_at.or(fallback_provider_added_at);
         sqlx::query(
             "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
              VALUES (?, ?, ?, ?)",
@@ -741,6 +849,33 @@ pub async fn finish_playlist_import(
     provider_track_ids: &[i64],
     local_tracks_before_sync: &[i64],
 ) -> bool {
+    let provider_tracks: Vec<(i64, Option<String>)> =
+        provider_track_ids.iter().map(|&id| (id, None)).collect();
+    finish_playlist_import_with_dates(
+        db,
+        playlist_id,
+        expansion_failed,
+        account_id,
+        service_playlist_id,
+        &provider_tracks,
+        local_tracks_before_sync,
+    )
+    .await
+}
+
+/// Igual que [`finish_playlist_import`], recibiendo además las fechas reales
+/// `added_at` reportadas por el proveedor para propagarlas al reemplazar y
+/// rellenar filas previas con `added_at IS NULL` sin pisar fechas existentes ni
+/// alterar orden, duplicados legítimos o ediciones locales.
+pub async fn finish_playlist_import_with_dates(
+    db: &SqlitePool,
+    playlist_id: i64,
+    expansion_failed: bool,
+    account_id: i64,
+    service_playlist_id: &str,
+    provider_tracks: &[(i64, Option<String>)],
+    local_tracks_before_sync: &[i64],
+) -> bool {
     // PL08 (#161): deletion wins. El upsert ya devuelve `None` para una
     // playlist tombstoneada, pero este cierre también lo comprueba: cualquier
     // ruta que llegue aquí con un id borrado no escribe pertenencia, huella,
@@ -763,6 +898,8 @@ pub async fn finish_playlist_import(
             return false;
         }
     }
+
+    let provider_track_ids: Vec<i64> = provider_tracks.iter().map(|(id, _)| *id).collect();
 
     // Restaurar pertenencia con una lista a la que le falta una pista
     // (enriquecimiento fallido o página caída) borraría una fila que el
@@ -799,7 +936,7 @@ pub async fn finish_playlist_import(
         db,
         account_id,
         service_playlist_id,
-        provider_track_ids,
+        &provider_track_ids,
         observation_complete,
     )
     .await
@@ -811,12 +948,12 @@ pub async fn finish_playlist_import(
         );
     }
 
-    if let Err(error) = apply_provider_playlist_membership_from_local_snapshot(
+    if let Err(error) = apply_provider_playlist_membership_from_local_snapshot_with_dates(
         db,
         playlist_id,
         account_id,
         service_playlist_id,
-        provider_track_ids,
+        provider_tracks,
         local_tracks_before_sync,
         observation_complete,
     )
@@ -826,6 +963,18 @@ pub async fn finish_playlist_import(
             playlist_id,
             %error,
             "playlist conflict mode could not be applied; local membership is kept"
+        );
+    }
+
+    // Rellena filas existentes con `added_at IS NULL` sin pisar fechas previas
+    // ni alterar orden, duplicados legítimos o ediciones locales.
+    if let Err(error) =
+        backfill_null_playlist_track_added_at(db, playlist_id, provider_tracks).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "playlist added_at backfill could not be applied"
         );
     }
 

@@ -11,6 +11,7 @@ import type {
     BatchDeleteTrackError,
     BatchExportLyricsResult,
     BatchLyricsResult,
+    LyricsCleanupTotals,
     Lyrics,
     LyricsSearchResult,
     LyricsVersion,
@@ -32,6 +33,7 @@ function normalizeSearchResult(raw: unknown): LyricsSearchResult {
         plain_lyrics: typeof rec.plain_lyrics === 'string' ? rec.plain_lyrics : null,
         sync_type: asString(rec.sync_type, 'NOT_SYNCED'),
         instrumental: rec.instrumental === true,
+        ...(typeof rec.vocal_ttml === 'string' ? { vocal_ttml: rec.vocal_ttml } : {}),
     };
 }
 
@@ -132,6 +134,8 @@ export async function searchLyrics(params: {
     artist: string;
     album?: string;
     durationMs?: number;
+    /** Con la pista, las Fuentes que lo admiten buscan por su ISRC. */
+    trackId?: number;
 }): Promise<LyricsSearchResult[]> {
     const raw = await invokeCommand<unknown>('search_lyrics', params);
     return asArray<unknown>(raw).map(normalizeSearchResult);
@@ -231,6 +235,7 @@ export async function saveLyrics(params: {
     syncLevel?: 'syllable' | 'word' | 'line' | 'none';
     source?: string;
     language?: string;
+    vocalTtml?: string | null;
 }): Promise<Lyrics> {
     return invokeCommand<Lyrics>('save_lyrics', {
         params: {
@@ -240,6 +245,7 @@ export async function saveLyrics(params: {
             syncLevel: params.syncLevel,
             source: params.source,
             language: params.language,
+            ...(params.vocalTtml ? { vocalTtml: params.vocalTtml } : {}),
         }
     });
 }
@@ -338,6 +344,31 @@ export async function batchEmbedLyrics(trackIds: number[]): Promise<{
         failed: asNumber(asRecord(raw)?.failed),
         skipped: asNumber(asRecord(raw)?.skipped),
     };
+}
+
+/**
+ * Clean stored lyrics offline (title lines, credits, HTML codes, impossible
+ * times). Runs batch by batch until every track was checked; `onProgress` gets
+ * the running totals.
+ */
+export async function cleanStoredLyrics(
+    onProgress?: (totals: LyricsCleanupTotals) => void,
+): Promise<LyricsCleanupTotals> {
+    const totals: LyricsCleanupTotals = {
+        checked: 0, cleaned: 0, files_updated: 0, kept_user: 0, kept_empty: 0, failed: 0,
+    };
+    let after = 0;
+    for (;;) {
+        const batch = asRecord(await invokeCommand<unknown>('clean_stored_lyrics', { after }));
+        for (const key of Object.keys(totals) as (keyof LyricsCleanupTotals)[]) {
+            totals[key] += asNumber(batch?.[key]);
+        }
+        onProgress?.({ ...totals });
+        // The cursor only moves forward: anything else would loop forever.
+        const next = asNumber(batch?.next_after);
+        if (next <= after) return totals;
+        after = next;
+    }
 }
 
 // ==============================================
@@ -645,6 +676,7 @@ export const lyricsApi = {
     batchExportLyrics,
     embedLyrics,
     batchEmbedLyrics,
+    cleanStoredLyrics,
     getLyricsStats,
     getLyricsQualityReport,
     probeTrackLyrics,

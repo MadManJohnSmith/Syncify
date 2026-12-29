@@ -111,9 +111,10 @@ pub async fn get_playlist_detail_core(
     .await
     .map_err(|e| format!("Failed to get playlist: {}", e))?;
 
-    let Some(playlist) = playlist else {
+    let Some(mut playlist) = playlist else {
         return Ok(None);
     };
+    playlist.name = syncify_core_domain::playlist_display_name(Some(&playlist.name)).to_string();
     let membership =
         crate::services::playlist_canonical::get_playlist_canonical_membership_in_conn(&mut tx, id)
             .await?;
@@ -1326,7 +1327,12 @@ pub async fn clone_playlist_core(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("{} (Copy)", source.name.trim()));
+        .unwrap_or_else(|| {
+            format!(
+                "{} (Copy)",
+                syncify_core_domain::playlist_display_name(Some(source.name.trim()))
+            )
+        });
 
     let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
         "SELECT track_id, added_at FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
@@ -1349,7 +1355,7 @@ pub async fn clone_playlist_core(
     for (index, (track_id, added_at)) in rows.iter().enumerate() {
         sqlx::query(
             "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
-             VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+             VALUES (?, ?, ?, ?)",
         )
         .bind(new_id)
         .bind(track_id)
@@ -1476,7 +1482,7 @@ pub async fn merge_playlists_core(
                 }
                 sqlx::query(
                     "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
-                     VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                     VALUES (?, ?, ?, ?)",
                 )
                 .bind(target_id)
                 .bind(track_id)
@@ -1548,7 +1554,15 @@ pub async fn merge_playlists_core(
                 .map(str::to_string)
                 .unwrap_or_else(|| {
                     if source_names.len() == 2 {
-                        format!("{} + {}", source_names[0].trim(), source_names[1].trim())
+                        format!(
+                            "{} + {}",
+                            syncify_core_domain::playlist_display_name(Some(
+                                source_names[0].trim()
+                            )),
+                            syncify_core_domain::playlist_display_name(Some(
+                                source_names[1].trim()
+                            ))
+                        )
                     } else {
                         "Merged Playlist".to_string()
                     }
@@ -1579,7 +1593,7 @@ pub async fn merge_playlists_core(
             for (index, (track_id, added_at)) in to_insert.iter().enumerate() {
                 sqlx::query(
                     "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
-                     VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                     VALUES (?, ?, ?, ?)",
                 )
                 .bind(new_id)
                 .bind(track_id)
@@ -1687,7 +1701,9 @@ pub async fn split_playlist_core(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| source.name.trim().to_string());
+        .unwrap_or_else(|| {
+            syncify_core_domain::playlist_display_name(Some(source.name.trim())).to_string()
+        });
     let total_parts = chunks.len();
     let mut parts: Vec<SplitPlaylistPart> = Vec::with_capacity(total_parts);
 
@@ -1706,7 +1722,7 @@ pub async fn split_playlist_core(
         for (pos, (track_id, added_at)) in chunk.iter().enumerate() {
             sqlx::query(
                 "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) \
-                 VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+                 VALUES (?, ?, ?, ?)",
             )
             .bind(part_id)
             .bind(track_id)
@@ -2291,7 +2307,7 @@ async fn export_playlist_m3u_core_with_bases(
         .await
         .map_err(|e| format!("Database error: {}", e))?;
     let playlist_name = name_row
-        .map(|(n,)| n)
+        .map(|(n,)| syncify_core_domain::playlist_display_name(Some(&n)).to_string())
         .ok_or_else(|| format!("Playlist {} not found", playlist_id))?;
 
     let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
@@ -2553,7 +2569,7 @@ pub async fn export_playlist_file_core_with_bases(
         .await
         .map_err(|e| format!("Database error: {}", e))?;
     let playlist_name = name_row
-        .map(|(n,)| n)
+        .map(|(n,)| syncify_core_domain::playlist_display_name(Some(&n)).to_string())
         .ok_or_else(|| format!("Playlist {} not found", playlist_id))?;
 
     let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
@@ -2632,7 +2648,8 @@ pub const LIBRARY_PLAYLISTS_DIR: &str = "Playlists";
 /// caracteres reservados de Windows ni puntos iniciales (la validación de
 /// escritura rechaza los ocultos).
 pub fn m3u_playlist_file_stem(name: &str) -> String {
-    let cleaned: String = name
+    let effective = syncify_core_domain::playlist_display_name(Some(name));
+    let cleaned: String = effective
         .chars()
         .map(|c| {
             if c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
@@ -3165,6 +3182,7 @@ pub struct ParsedPlaylistEntry {
     pub duration_ms: Option<i64>,
     pub isrc: Option<String>,
     pub file_path: Option<String>,
+    pub added_at: Option<String>,
 }
 
 /// Pista parseada que no pudo enlazarse a ninguna pista existente de la biblioteca.
@@ -3264,6 +3282,7 @@ pub fn parse_m3u_content(content: &str) -> Vec<ParsedPlaylistEntry> {
                 duration_ms: current_duration_ms.take(),
                 isrc: current_isrc.take(),
                 file_path: Some(line.to_string()),
+                added_at: None,
             });
         } else {
             // Línea "Artista - Título" o título suelto (M3U sin rutas).
@@ -3275,6 +3294,7 @@ pub fn parse_m3u_content(content: &str) -> Vec<ParsedPlaylistEntry> {
                     duration_ms: current_duration_ms.take(),
                     isrc: current_isrc.take(),
                     file_path: None,
+                    added_at: None,
                 });
             }
             let (artist, title) = split_artist_title(line);
@@ -3285,6 +3305,7 @@ pub fn parse_m3u_content(content: &str) -> Vec<ParsedPlaylistEntry> {
                     duration_ms: None,
                     isrc: None,
                     file_path: None,
+                    added_at: None,
                 });
             }
             current_title = None;
@@ -3300,6 +3321,7 @@ pub fn parse_m3u_content(content: &str) -> Vec<ParsedPlaylistEntry> {
             duration_ms: current_duration_ms.take(),
             isrc: current_isrc.take(),
             file_path: None,
+            added_at: None,
         });
     }
 
@@ -3388,6 +3410,9 @@ pub fn parse_csv_content(content: &str) -> Vec<ParsedPlaylistEntry> {
         "file",
         "file_path",
         "location",
+        "added_at",
+        "date_added",
+        "added",
     ];
     let has_header = header_keys.iter().any(|k| known.contains(&k.as_str()));
 
@@ -3440,6 +3465,9 @@ pub fn parse_csv_content(content: &str) -> Vec<ParsedPlaylistEntry> {
                 duration_ms,
                 isrc: get(&fields, &["isrc"]),
                 file_path: get(&fields, &["path", "file", "file_path", "location"]),
+                added_at: get(&fields, &["added_at", "date_added", "added"]).and_then(|v| {
+                    crate::services::import_pagination::normalize_optional_added_at(Some(&v))
+                }),
             });
         } else {
             // Sin cabecera: title,artist (formato habitual de exportación).
@@ -3456,6 +3484,7 @@ pub fn parse_csv_content(content: &str) -> Vec<ParsedPlaylistEntry> {
                 duration_ms: None,
                 isrc: None,
                 file_path: None,
+                added_at: None,
             });
         }
     }
@@ -3497,6 +3526,7 @@ pub fn parse_txt_content(content: &str) -> Vec<ParsedPlaylistEntry> {
                 duration_ms: None,
                 isrc: None,
                 file_path: Some(line.to_string()),
+                added_at: None,
             });
         } else {
             let (artist, title) = split_artist_title(line);
@@ -3507,6 +3537,7 @@ pub fn parse_txt_content(content: &str) -> Vec<ParsedPlaylistEntry> {
                     duration_ms: None,
                     isrc: None,
                     file_path: None,
+                    added_at: None,
                 });
             }
         }
@@ -3632,9 +3663,10 @@ struct TitleArtistLookupKey<'a> {
 }
 
 #[derive(Serialize)]
-struct ImportedPlaylistTrackRow {
+struct ImportedPlaylistTrackRow<'a> {
     t: i64,
     p: i64,
+    d: Option<&'a str>,
 }
 
 /// Matching batched contra la biblioteca local, preservando exactamente el
@@ -3940,7 +3972,7 @@ pub async fn import_playlist_from_file_core(
 
     // Matching batched de todas las entradas contra la biblioteca local.
     let resolved_matches = match_entries_to_tracks(pool, &entries).await?;
-    let mut matched_track_ids: Vec<i64> = Vec::new();
+    let mut matched_tracks: Vec<(i64, Option<String>)> = Vec::new();
     let mut unmatched: Vec<UnmatchedImportedEntry> = Vec::new();
     for (entry, track_id) in entries.iter().zip(resolved_matches) {
         match track_id {
@@ -3949,7 +3981,7 @@ pub async fn import_playlist_from_file_core(
                 // ya no tiene UNIQUE(playlist_id, track_id) (migration 0064) y
                 // el modelo nuevo permite la misma pista dos veces, incluida
                 // dos veces dentro del mismo archivo importado.
-                matched_track_ids.push(id);
+                matched_tracks.push((id, entry.added_at.clone()));
             }
             None => unmatched.push(UnmatchedImportedEntry {
                 title: entry.title.clone(),
@@ -3960,7 +3992,7 @@ pub async fn import_playlist_from_file_core(
 
     // Crear playlist + pistas enlazadas en una transacción.
     let service_playlist_id = format!("file_{}", uuid::Uuid::new_v4());
-    let track_count = matched_track_ids.len() as i64;
+    let track_count = matched_tracks.len() as i64;
 
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -3984,12 +4016,13 @@ pub async fn import_playlist_from_file_core(
     .await
     .map_err(|e| format!("Failed to insert imported playlist: {}", e))?;
 
-    let track_rows: Vec<ImportedPlaylistTrackRow> = matched_track_ids
+    let track_rows: Vec<ImportedPlaylistTrackRow<'_>> = matched_tracks
         .iter()
         .enumerate()
-        .map(|(idx, &track_id)| ImportedPlaylistTrackRow {
-            t: track_id,
+        .map(|(idx, (track_id, added_at))| ImportedPlaylistTrackRow {
+            t: *track_id,
             p: idx as i64,
+            d: added_at.as_deref(),
         })
         .collect();
     for chunk in track_rows.chunks(PLAYLIST_IMPORT_BATCH_CHUNK_SIZE) {
@@ -3998,7 +4031,8 @@ pub async fn import_playlist_from_file_core(
         sqlx::query(
             r#"
             INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
-            SELECT ?1, json_extract(j.value, '$.t'), json_extract(j.value, '$.p'), CURRENT_TIMESTAMP
+            SELECT ?1, json_extract(j.value, '$.t'), json_extract(j.value, '$.p'),
+                   json_extract(j.value, '$.d')
             FROM json_each(?2) j
             ORDER BY CAST(j.key AS INTEGER)
             "#,
@@ -4019,7 +4053,7 @@ pub async fn import_playlist_from_file_core(
         file_name,
         playlist_id,
         entries.len(),
-        matched_track_ids.len(),
+        matched_tracks.len(),
         unmatched.len()
     );
 
@@ -4027,7 +4061,7 @@ pub async fn import_playlist_from_file_core(
         playlist_id,
         playlist_name,
         total_entries: entries.len(),
-        matched_count: matched_track_ids.len(),
+        matched_count: matched_tracks.len(),
         unmatched,
     })
 }
@@ -5533,6 +5567,7 @@ mod playlist_import_parser_tests {
             duration_ms: None,
             isrc: None,
             file_path: None,
+            added_at: None,
         };
 
         // (fichero, contenido, entradas esperadas)
