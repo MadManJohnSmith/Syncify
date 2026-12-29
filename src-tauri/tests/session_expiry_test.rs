@@ -17,7 +17,9 @@ use std::time::Duration;
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_tauri_lib::commands::account_subscription_refresh::ProductionSubscriptionReader;
 use syncify_tauri_lib::commands::auth::save_auth_result_with;
-use syncify_tauri_lib::commands::queue::{perform_get_queue, perform_preflight_download_batch};
+use syncify_tauri_lib::commands::queue::{
+    annotate_blocked_rows, perform_get_queue, perform_preflight_download_batch, QueueItem,
+};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::{DownloadRequest, DownloadResult};
@@ -416,6 +418,29 @@ impl App {
         .expect("queue row")
     }
 
+    /// La cola como la enseña la pantalla de descargas.
+    async fn listed(&self) -> Vec<QueueItem> {
+        let mut items = perform_get_queue(&self.db, None, None, None, None)
+            .await
+            .expect("queue");
+        annotate_blocked_rows(&self.db, &mut items, &[])
+            .await
+            .expect("blocked rows");
+        items
+    }
+
+    /// Cuántas descargas en paralelo, sin pausa entre una y la siguiente.
+    async fn concurrency(&self, parallel: usize) {
+        sqlx::query(
+            "UPDATE sync_settings SET max_concurrent_downloads = ?, rate_limit_delay_ms = 0 \
+             WHERE id = 1",
+        )
+        .bind(parallel as i64)
+        .execute(&self.db)
+        .await
+        .expect("concurrency");
+    }
+
     fn start_worker(&self) {
         let worker = DownloadWorker::new(self.db.clone(), self.worker.clone());
         tokio::spawn(async move { worker.run().await });
@@ -595,6 +620,7 @@ async fn an_expired_session_keeps_the_queue_and_resumes_after_reconnecting() {
         app.enqueue(3, true).await,
     ];
     let legacy = app.legacy_failed_row(4).await;
+    app.concurrency(1).await;
     app.start_worker();
 
     app.waiting(queue[0]).await;
@@ -626,9 +652,7 @@ async fn an_expired_session_keeps_the_queue_and_resumes_after_reconnecting() {
         "una canción y la comprobación: {:?}",
         app.providers.requests()
     );
-    let listed = perform_get_queue(&app.db, None, None, None, None)
-        .await
-        .expect("queue");
+    let listed = app.listed().await;
     assert!(
         listed
             .iter()
@@ -685,9 +709,7 @@ async fn a_block_found_on_reconnect_requeues_nothing_and_sends_nothing_more() {
     assert_eq!(app.providers.requests().len(), after_check);
     assert_eq!(app.row(legacy).await.status, "failed", "no se re-encola");
     assert_eq!(app.row(waiting).await.status, "queued");
-    let listed = perform_get_queue(&app.db, None, None, None, None)
-        .await
-        .expect("queue");
+    let listed = app.listed().await;
     assert!(listed
         .iter()
         .filter(|item| item.id == waiting)
@@ -883,11 +905,7 @@ async fn a_thousand_queued_songs_send_only_what_was_in_flight_and_one_check() {
     for track in 1..=LARGE {
         app.enqueue(track, true).await;
     }
-    sqlx::query("UPDATE sync_settings SET max_concurrent_downloads = ? WHERE id = 1")
-        .bind(PARALLEL as i64)
-        .execute(&app.db)
-        .await
-        .expect("concurrency");
+    app.concurrency(PARALLEL).await;
     app.start_worker();
 
     let mut left = LARGE;
