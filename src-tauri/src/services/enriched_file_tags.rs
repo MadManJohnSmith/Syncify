@@ -47,7 +47,7 @@ pub enum RetagOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Container {
+pub(crate) enum Container {
     Flac,
     Mp4,
     Mp3,
@@ -90,7 +90,7 @@ fn clean_mbid(value: Option<String>) -> Option<String> {
     })
 }
 
-fn container_of(path: &Path) -> Option<Container> {
+pub(crate) fn container_of(path: &Path) -> Option<Container> {
     match path
         .extension()
         .and_then(|e| e.to_str())
@@ -582,22 +582,76 @@ fn mp3_patch(
     Ok((tags, fields))
 }
 
-/// Hash del audio de un MP3: el fichero sin ID3v2 al principio ni ID3v1 al final.
-pub(crate) fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
+#[derive(Debug, Clone, Copy)]
+struct Mp3AudioHashOptions {
+    /// Exige al menos un byte tras la cabecera ID3v2 de 10 bytes (`len > 10` frente a `len >= 10`).
+    require_bytes_after_id3v2_header: bool,
+    /// Descarta los bytes `0x00` de relleno entre la cabecera ID3v2 y el primer frame.
+    skip_leading_zero_padding: bool,
+    /// Rechaza un payload vacío en vez de devolver el SHA-256 de `&[]`.
+    reject_empty_payload: bool,
+    /// Mensaje de error cuando el tamaño declarado de ID3v2 supera el tamaño del buffer.
+    truncated_id3v2_error: &'static str,
+}
+
+fn mp3_audio_hash_with_options(
+    bytes: &[u8],
+    options: Mp3AudioHashOptions,
+) -> Result<String, String> {
     let mut audio = bytes;
-    if audio.len() >= 10 && audio.starts_with(b"ID3") {
+    let has_id3v2_header = if options.require_bytes_after_id3v2_header {
+        audio.len() > 10
+    } else {
+        audio.len() >= 10
+    };
+    if has_id3v2_header && audio.starts_with(b"ID3") {
         let size = audio[6..10]
             .iter()
             .fold(0usize, |acc, b| (acc << 7) | usize::from(b & 0x7F));
         let footer = if audio[5] & 0x10 != 0 { 10 } else { 0 };
         audio = audio
             .get(10 + size + footer..)
-            .ok_or("truncated ID3v2 tag")?;
+            .ok_or_else(|| options.truncated_id3v2_error.to_string())?;
+    }
+    if options.skip_leading_zero_padding {
+        while let Some((&0, rest)) = audio.split_first() {
+            audio = rest;
+        }
     }
     if audio.len() >= 128 && audio[audio.len() - 128..].starts_with(b"TAG") {
         audio = &audio[..audio.len() - 128];
     }
+    if options.reject_empty_payload && audio.is_empty() {
+        return Err("MP3 file has no audio payload".to_string());
+    }
     Ok(compute_bytes_sha256(audio))
+}
+
+/// Hash del audio de un MP3: el fichero sin ID3v2 al principio ni ID3v1 al final.
+pub(crate) fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
+    mp3_audio_hash_with_options(
+        bytes,
+        Mp3AudioHashOptions {
+            require_bytes_after_id3v2_header: false,
+            skip_leading_zero_padding: false,
+            reject_empty_payload: false,
+            truncated_id3v2_error: "truncated ID3v2 tag",
+        },
+    )
+}
+
+/// Hash de los frames MPEG para ReplayGain: omite el relleno `0x00` tras ID3v2 y
+/// exige que quede payload de audio no vacío.
+pub(crate) fn mp3_audio_hash_non_empty(bytes: &[u8]) -> Result<String, String> {
+    mp3_audio_hash_with_options(
+        bytes,
+        Mp3AudioHashOptions {
+            require_bytes_after_id3v2_header: true,
+            skip_leading_zero_padding: true,
+            reject_empty_payload: true,
+            truncated_id3v2_error: "MP3 file has no audio payload",
+        },
+    )
 }
 
 /// Tamaño y hash SHA-256 de un fichero tras reescribir sus etiquetas.
@@ -981,6 +1035,104 @@ mod tests {
         assert_eq!(container_of(Path::new("a/b.m4a")), Some(Container::Mp4));
         assert_eq!(container_of(Path::new("a/b.mp3")), Some(Container::Mp3));
         assert_eq!(container_of(Path::new("a/b.ogg")), None);
+    }
+
+    #[test]
+    fn mp3_audio_hash_exact_10_byte_id3v2_header_differs_by_mode() {
+        let empty_tag = b"ID3\x03\x00\x00\x00\x00\x00\x00";
+        assert_eq!(
+            mp3_audio_hash(empty_tag).unwrap(),
+            compute_bytes_sha256(&[])
+        );
+        assert_eq!(
+            mp3_audio_hash_non_empty(empty_tag).unwrap(),
+            compute_bytes_sha256(empty_tag)
+        );
+
+        let nonzero_size_header = b"ID3\x03\x00\x00\x00\x00\x00\x04";
+        assert_eq!(
+            mp3_audio_hash(nonzero_size_header),
+            Err("truncated ID3v2 tag".to_string())
+        );
+        assert_eq!(
+            mp3_audio_hash_non_empty(nonzero_size_header).unwrap(),
+            compute_bytes_sha256(nonzero_size_header)
+        );
+    }
+
+    #[test]
+    fn mp3_audio_hash_leading_zero_padding_differs_by_mode() {
+        let audio = [0xFFu8, 0xFB, 0x90, 0x00, 1, 2, 3, 4];
+        let mut padded_payload = vec![0u8, 0, 0];
+        padded_payload.extend_from_slice(&audio);
+
+        let mut tagged = b"ID3\x03\x00\x00\x00\x00\x00\x04abcd".to_vec();
+        tagged.extend_from_slice(&padded_payload);
+
+        assert_eq!(
+            mp3_audio_hash(&tagged).unwrap(),
+            compute_bytes_sha256(&padded_payload)
+        );
+        assert_ne!(
+            mp3_audio_hash(&tagged).unwrap(),
+            compute_bytes_sha256(&audio)
+        );
+        assert_eq!(
+            mp3_audio_hash_non_empty(&tagged).unwrap(),
+            compute_bytes_sha256(&audio)
+        );
+    }
+
+    #[test]
+    fn mp3_audio_hash_empty_payload_differs_by_mode() {
+        let empty_sha = compute_bytes_sha256(&[]);
+        assert_eq!(mp3_audio_hash(&[]).unwrap(), empty_sha);
+        assert_eq!(
+            mp3_audio_hash_non_empty(&[]),
+            Err("MP3 file has no audio payload".to_string())
+        );
+
+        let id3v2_only = b"ID3\x03\x00\x00\x00\x00\x00\x04abcd";
+        assert_eq!(mp3_audio_hash(id3v2_only).unwrap(), empty_sha);
+        assert_eq!(
+            mp3_audio_hash_non_empty(id3v2_only),
+            Err("MP3 file has no audio payload".to_string())
+        );
+
+        let mut padding_and_id3v1 = b"ID3\x03\x00\x00\x00\x00\x00\x04abcd\x00\x00".to_vec();
+        padding_and_id3v1.extend_from_slice(b"TAG");
+        padding_and_id3v1.extend_from_slice(&[0u8; 125]);
+        assert_eq!(
+            mp3_audio_hash(&padding_and_id3v1).unwrap(),
+            compute_bytes_sha256(&[0u8, 0])
+        );
+        assert_eq!(
+            mp3_audio_hash_non_empty(&padding_and_id3v1),
+            Err("MP3 file has no audio payload".to_string())
+        );
+    }
+
+    #[test]
+    fn mp3_audio_hash_truncated_id3v2_differs_by_mode() {
+        let truncated_body = b"ID3\x03\x00\x00\x00\x00\x00\x20abcd";
+        assert_eq!(
+            mp3_audio_hash(truncated_body),
+            Err("truncated ID3v2 tag".to_string())
+        );
+        assert_eq!(
+            mp3_audio_hash_non_empty(truncated_body),
+            Err("MP3 file has no audio payload".to_string())
+        );
+
+        let truncated_footer = b"ID3\x04\x00\x10\x00\x00\x00\x00abcd";
+        assert_eq!(
+            mp3_audio_hash(truncated_footer),
+            Err("truncated ID3v2 tag".to_string())
+        );
+        assert_eq!(
+            mp3_audio_hash_non_empty(truncated_footer),
+            Err("MP3 file has no audio payload".to_string())
+        );
     }
 
     #[test]
