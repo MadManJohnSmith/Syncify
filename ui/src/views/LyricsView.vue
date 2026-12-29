@@ -906,6 +906,14 @@
                 <span class="text-sm text-ink flex-1">Embed {{ reportData.notEmbedded }} lyrics into their files</span>
                 <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-2 bg-accent text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
               </div>
+              <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg" data-testid="lyrics-cleanup">
+                <span class="material-symbols-outlined text-info" aria-hidden="true">cleaning_services</span>
+                <span class="text-sm text-ink flex-1">
+                  Clean saved lyrics: title lines, credits, stray HTML codes and impossible times
+                  <span class="block text-xs text-ink-2 mt-0.5" role="status">{{ cleanupStatus }}</span>
+                </span>
+                <button @click="runCleanup()" :disabled="reportData.withLyrics === 0 || isRunningAction" class="px-3 py-2 bg-accent text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
+              </div>
             </div>
           </div>
         </template>
@@ -1430,7 +1438,7 @@ import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDire
 import { lineWithBacking, ttmlCredit } from '../utils/ttmlParser'
 import LyricsCredit from '../components/player/LyricsCredit.vue'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
-import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
+import type { LibraryTrack, Lyrics, LyricsCleanupTotals, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
 import {
   normalizeMultilineText,
@@ -3278,16 +3286,51 @@ async function embedAllEligible(cap = 100) {
   }
 }
 
+// The result stays on the row: the action banner belongs to the open track and
+// this dialog covers it.
+const cleanupStatus = ref('Works offline. Lyrics you edited or pinned stay as they are.')
+
+async function cleanSavedLyrics(): Promise<LyricsCleanupTotals> {
+  const res = await lyricsApi.cleanStoredLyrics(({ checked, cleaned }) => {
+    cleanupStatus.value = `Checked ${checked} tracks, cleaned ${cleaned}…`
+  })
+  cleanupStatus.value = [
+    res.cleaned > 0 ? `Cleaned the lyrics of ${res.cleaned} tracks` : 'No saved lyrics needed cleaning',
+    res.kept_user > 0 && `${res.kept_user} edited or pinned by you left alone`,
+    res.kept_empty > 0 && `${res.kept_empty} with only credits left alone`,
+    res.failed > 0 && `${res.failed} failed`,
+  ].filter(Boolean).join(' · ')
+  return res
+}
+
+async function runCleanup() {
+  isRunningAction.value = true
+  try {
+    const res = await cleanSavedLyrics()
+    if (res.cleaned > 0) {
+      await refreshAfterBatch()
+      await loadQualityReport()
+    }
+  } catch (err) {
+    console.error('clean_stored_lyrics failed:', err)
+    cleanupStatus.value = 'Stopped before the end. Run it again to continue.'
+    notify(formatActionError(err), 'error')
+  } finally {
+    isRunningAction.value = false
+  }
+}
+
 async function autoFixAll() {
   isRunningAction.value = true
   try {
+    const cleaned = await cleanSavedLyrics()
     const fetched = await lyricsApi.fetchMissingLyrics(50)
     await refreshTracks()
     const upgraded = await runUpgradeUnsyncedQuiet(50)
     await loadQualityReport()
     await loadLyricsStats()
-    if (fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
-    else notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
+    if (cleaned.cleaned === 0 && fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
+    else notify(`Auto-Fix: ${cleaned.cleaned} cleaned, ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
   } catch (err) {
     console.error('Auto-fix failed:', err)
     notify(formatActionError(err), 'error')

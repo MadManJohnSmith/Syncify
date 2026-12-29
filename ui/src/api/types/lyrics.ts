@@ -96,6 +96,18 @@ export interface BatchLyricsResult {
     pruned?: number;
 }
 
+/** Running totals of `clean_stored_lyrics` (services/lyrics_cleanup.rs). */
+export interface LyricsCleanupTotals {
+    checked: number;
+    cleaned: number;
+    files_updated: number;
+    /** Needed cleaning, but the user wrote or pinned them. */
+    kept_user: number;
+    /** Only credits or notices: cleaning would leave nothing. */
+    kept_empty: number;
+    failed: number;
+}
+
 export interface BatchDeleteTrackError {
     track_id: number;
     error: string;

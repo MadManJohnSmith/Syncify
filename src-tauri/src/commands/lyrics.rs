@@ -279,7 +279,7 @@ async fn acquire_lyrics_track_guards(
         .await
 }
 
-async fn acquire_lyrics_path_guards(
+pub(crate) async fn acquire_lyrics_path_guards(
     paths: &[String],
     operation_id: &str,
 ) -> Result<LyricsFileGuard, String> {
@@ -1598,7 +1598,9 @@ fn is_manual_lyrics_version(v: &crate::services::lyrics_versions::UnifiedLyricsV
         || matches!(v.source.as_str(), "manual" | "manual_import")
 }
 
-fn is_user_chosen_version(v: &crate::services::lyrics_versions::UnifiedLyricsVersion) -> bool {
+pub(crate) fn is_user_chosen_version(
+    v: &crate::services::lyrics_versions::UnifiedLyricsVersion,
+) -> bool {
     v.pinned_at.is_some() || is_manual_lyrics_version(v)
 }
 
@@ -3721,7 +3723,7 @@ mod batch_queue_tests {
 // ==============================================
 
 /// Writes a lyric into the FLAC's Vorbis comments and re-reads it.
-fn write_flac_lyrics_tags(
+pub(crate) fn write_flac_lyrics_tags(
     path: &std::path::Path,
     format: &str,
     content: &str,
@@ -3942,6 +3944,22 @@ pub(crate) async fn persist_pipeline_lyrics(
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Limpia las letras ya guardadas sin usar la red: título, créditos, entidades
+/// HTML y tiempos imposibles, en la base de datos, el `.lrc` y las etiquetas. Va
+/// por lotes: `after` es el `next_after` del anterior.
+#[tauri::command]
+pub async fn clean_stored_lyrics(
+    state: State<'_, AppState>,
+    after: Option<i64>,
+) -> Result<crate::services::lyrics_cleanup::LyricsCleanupReport, String> {
+    crate::services::lyrics_cleanup::clean_batch(
+        &state.db,
+        after.unwrap_or(0),
+        crate::services::lyrics_cleanup::CLEANUP_BATCH_LIMIT,
+    )
+    .await
 }
 
 /// Embed lyrics into audio file
@@ -4900,7 +4918,7 @@ fn sidecar_candidates(audio_path: &str) -> Vec<std::path::PathBuf> {
 /// Embedded-lyrics probe for one FLAC file (blocking IO — call from
 /// `spawn_blocking`). Multi-line values are stored as ONE vorbis comment whose
 /// value contains `\n`; metaflac surfaces them verbatim.
-fn read_embedded_flac_lyrics(path: &std::path::Path) -> Option<(String, bool)> {
+pub(crate) fn read_embedded_flac_lyrics(path: &std::path::Path) -> Option<(String, bool)> {
     let tag = metaflac::Tag::read_from_path(path).ok()?;
     let comments = tag.vorbis_comments()?;
     const KEYS: [&str; 3] = ["LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS"];

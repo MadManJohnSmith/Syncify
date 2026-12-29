@@ -11,6 +11,7 @@ import type {
     BatchDeleteTrackError,
     BatchExportLyricsResult,
     BatchLyricsResult,
+    LyricsCleanupTotals,
     Lyrics,
     LyricsSearchResult,
     LyricsVersion,
@@ -345,6 +346,31 @@ export async function batchEmbedLyrics(trackIds: number[]): Promise<{
     };
 }
 
+/**
+ * Clean stored lyrics offline (title lines, credits, HTML codes, impossible
+ * times). Runs batch by batch until every track was checked; `onProgress` gets
+ * the running totals.
+ */
+export async function cleanStoredLyrics(
+    onProgress?: (totals: LyricsCleanupTotals) => void,
+): Promise<LyricsCleanupTotals> {
+    const totals: LyricsCleanupTotals = {
+        checked: 0, cleaned: 0, files_updated: 0, kept_user: 0, kept_empty: 0, failed: 0,
+    };
+    let after = 0;
+    for (;;) {
+        const batch = asRecord(await invokeCommand<unknown>('clean_stored_lyrics', { after }));
+        for (const key of Object.keys(totals) as (keyof LyricsCleanupTotals)[]) {
+            totals[key] += asNumber(batch?.[key]);
+        }
+        onProgress?.({ ...totals });
+        // The cursor only moves forward: anything else would loop forever.
+        const next = asNumber(batch?.next_after);
+        if (next <= after) return totals;
+        after = next;
+    }
+}
+
 // ==============================================
 // LYRICS STATS
 // ==============================================
@@ -650,6 +676,7 @@ export const lyricsApi = {
     batchExportLyrics,
     embedLyrics,
     batchEmbedLyrics,
+    cleanStoredLyrics,
     getLyricsStats,
     getLyricsQualityReport,
     probeTrackLyrics,
