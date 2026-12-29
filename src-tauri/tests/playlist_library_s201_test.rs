@@ -1548,7 +1548,7 @@ async fn bulk_id_and_queue_commands_respect_domain_predicates_and_order() {
     );
 
     // 8. Subquery pagination in fetch_local_playlist_tracks_page returns exact middle slice.
-    let page = fetch_local_playlist_tracks_page(&db, playlist_id, 1, 2)
+    let page = fetch_local_playlist_tracks_page(&db, playlist_id, 1, 2, None, None)
         .await
         .expect("fetch_local_playlist_tracks_page must succeed");
     assert_eq!(page.iter().map(|r| r.id).collect::<Vec<_>>(), vec![t1, t3]);
