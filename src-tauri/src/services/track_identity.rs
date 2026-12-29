@@ -166,7 +166,7 @@ fn isrc_evidence(item_isrc: Option<&str>) -> Option<String> {
 /// Consulta de respaldo por ISRC normalizado.
 ///
 /// La expresión y el filtro `WHERE isrc IS NOT NULL` deben coincidir carácter a
-/// carácter con el índice parcial `idx_tracks_isrc_normalized` (migración 0174)
+/// carácter con el índice parcial `idx_tracks_isrc_normalized` (migración 0180)
 /// para que SQLite use una búsqueda cubierta `O(log N)` en vez de `SCAN tracks`.
 const ISRC_NORMALIZED_FALLBACK_SQL: &str = "SELECT id FROM tracks
      WHERE isrc IS NOT NULL
@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(
             idx_name.as_deref(),
             Some("idx_tracks_isrc_normalized"),
-            "migration 0174 must create idx_tracks_isrc_normalized"
+            "migration 0180 must create idx_tracks_isrc_normalized"
         );
 
         let hyphenated = track(
@@ -1005,7 +1005,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migration_0174_upgrades_with_duplicate_normalized_isrcs_and_preserves_needs_review() {
+    async fn migration_0180_upgrades_with_duplicate_normalized_isrcs_and_preserves_needs_review() {
         let pool = crate::db::test_memory_pool_through(Some(173), true).await;
         {
             let mut conn = pool.acquire().await.unwrap();
@@ -1027,7 +1027,7 @@ mod tests {
             .await;
         }
 
-        // Apply migration 0174 on top of a database that already has two rows
+        // Apply migration 0180 on top of a database that already has two rows
         // normalizing to the same ISRC.
         crate::db::run_test_migrations_through(&pool, None).await;
 
@@ -1035,11 +1035,11 @@ mod tests {
         let plan = fallback_query_plan(&mut conn, "USDUP1234567").await;
         assert!(
             uses_normalized_isrc_index(&plan),
-            "expected idx_tracks_isrc_normalized after 0173 -> 0174 upgrade, got: {plan:?}"
+            "expected idx_tracks_isrc_normalized after 0173 -> 0180 upgrade, got: {plan:?}"
         );
         assert!(
             !plan.iter().any(|d| d.contains("SCAN tracks")),
-            "fallback query must not scan tracks after 0173 -> 0174 upgrade: {plan:?}"
+            "fallback query must not scan tracks after 0173 -> 0180 upgrade: {plan:?}"
         );
 
         // Stored raw ISRCs must remain untouched (migration 0151 contract).
