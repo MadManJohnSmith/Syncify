@@ -41,7 +41,7 @@ cargo nextest run --workspace --locked --no-fail-fast   # 26 objetivos de test: 
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 330 ficheros de test UI
-npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelo bidireccional 673
+npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelo bidireccional 672
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
 .venv/bin/python -m unittest discover -s scripts/tests                    # 476 tests (2 skipped)
 
