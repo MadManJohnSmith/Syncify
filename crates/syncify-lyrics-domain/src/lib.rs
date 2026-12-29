@@ -1293,7 +1293,9 @@ pub use selection::{
     native_candidate_wins, SelectionOutcome, SequentialSelection, SourceOutcome, SyncLevel,
 };
 pub use song_header::{is_no_lyrics_notice, song_header_lines, strip_song_header};
-pub use vocals::{ttml_to_lrc, LyricsCredit, VocalAgent, VocalLine, VocalLyrics, VocalWord};
+pub use vocals::{
+    shift_ttml_timestamps, ttml_to_lrc, LyricsCredit, VocalAgent, VocalLine, VocalLyrics, VocalWord,
+};
 
 /// Robustez de los parsers de letras (LRC, TTML y UltraStar) ante texto externo
 /// arbitrario. Corpus acotado y sembrado: mismo barrido en cada ejecución.

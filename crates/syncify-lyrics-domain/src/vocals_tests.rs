@@ -228,3 +228,29 @@ fn only_ttml_is_projected() {
         .starts_with("[00:10.00]<00:10.00>Pa"));
     assert_eq!(ttml_to_lrc("[00:01.00]hi"), None);
 }
+
+#[test]
+fn shifting_moves_every_time_and_never_goes_before_the_start() {
+    let ttml = duet().to_ttml();
+    let later = VocalLyrics::parse_ttml(&shift_ttml_timestamps(&ttml, 2_000).unwrap()).unwrap();
+    let mut expected = duet();
+    for line in &mut expected.lines {
+        line.begin_ms += 2_000;
+        line.end_ms = line.end_ms.map(|ms| ms + 2_000);
+        for word in line.words.iter_mut().chain(&mut line.backing) {
+            word.begin_ms += 2_000;
+            word.end_ms = word.end_ms.map(|ms| ms + 2_000);
+        }
+    }
+    assert_eq!(later, expected);
+
+    let start =
+        VocalLyrics::parse_ttml(&shift_ttml_timestamps(&ttml, -3_600_000).unwrap()).unwrap();
+    assert_eq!(start.lines.len(), expected.lines.len());
+    assert!(start.lines.iter().all(|line| line.begin_ms == 0
+        && line
+            .words
+            .iter()
+            .chain(&line.backing)
+            .all(|word| word.begin_ms == 0 && word.end_ms.unwrap_or(0) == 0)));
+}

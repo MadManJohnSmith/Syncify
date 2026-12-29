@@ -378,6 +378,11 @@ fn is_account_rejection(error: &anyhow::Error) -> bool {
     text.starts_with("RequiresAuth") || text.contains("HTTP 401") || text.contains("HTTP 403")
 }
 
+/// ¿El fallo del stream oficial es la sesión caducada o rechazada?
+fn rejects_the_session(error: &str) -> bool {
+    error.contains("RequiresAuth") || crate::download::resolver::mentions_auth_status(error)
+}
+
 /// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
 /// que otra ya dijo de la pista: un 404 seguido de un 403 sigue siendo un 404.
 fn record_candidate_failure(last_error: &mut Option<anyhow::Error>, error: anyhow::Error) {
@@ -869,10 +874,7 @@ impl QobuzDownloader {
                 Err(e) => {
                     let err_str = e.to_string();
                     // If token is expired (RequiresAuth / 401 / 403), fail fast so user can re-authenticate
-                    if err_str.contains("RequiresAuth")
-                        || err_str.contains("401")
-                        || err_str.contains("403")
-                    {
+                    if rejects_the_session(&err_str) {
                         return Err(e);
                     }
                     // A per-account preview is also a verdict about THIS
@@ -4216,6 +4218,15 @@ fn qobuz_mp3_extra_tags(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_id_with_those_digits_is_not_a_session_rejection() {
+        assert!(rejects_the_session("getFileUrl failed: HTTP 401"));
+        assert!(rejects_the_session("RequiresAuth: token expired"));
+        assert!(!rejects_the_session(
+            "getFileUrl failed for track 142401376: HTTP 500"
+        ));
+    }
 
     /// #777: un MP3 de Qobuz lleva género, sello, MBID y créditos, sujetos a los
     /// mismos ajustes que el FLAC.

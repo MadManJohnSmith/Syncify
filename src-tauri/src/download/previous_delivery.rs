@@ -11,7 +11,6 @@ use sqlx::SqlitePool;
 
 use super::promotion::{copy_verified_uncancelled, move_verified_blocking};
 use super::staging::StagingDir;
-use crate::services::lyrics_timing::PreviousTiming;
 
 /// Copia de seguridad de la entrega anterior de una pista. Se borra al soltarla.
 #[derive(Debug)]
@@ -20,7 +19,6 @@ pub struct PreviousDelivery {
     /// `(ruta en la biblioteca, copia guardada)`: el audio y su `.lrc`.
     files: Vec<(PathBuf, PathBuf)>,
     ledger_row: Option<LedgerRow>,
-    lyrics_timing: PreviousTiming,
     _dir: StagingDir,
 }
 
@@ -63,8 +61,6 @@ impl PreviousDelivery {
         audio: PathBuf,
     ) -> anyhow::Result<Self> {
         let ledger_row = LedgerRow::read(db, track_id).await?;
-        let lyrics_timing =
-            PreviousTiming::read(db, track_id, &audio.with_extension("lrc")).await?;
         let dir = StagingDir::create(library_root, "previous").await?;
         let target = dir.path().to_path_buf();
         let files = tokio::task::spawn_blocking(move || {
@@ -86,14 +82,8 @@ impl PreviousDelivery {
             track_id,
             files,
             ledger_row,
-            lyrics_timing,
             _dir: dir,
         })
-    }
-
-    /// Las letras que había y a qué tiempos iban.
-    pub fn lyrics_timing(&self) -> &PreviousTiming {
-        &self.lyrics_timing
     }
 
     /// Dónde estaba el audio anterior en la biblioteca.

@@ -1127,6 +1127,8 @@ pub struct DownloadWorker {
     breaker: crate::download::breaker::ProviderBreaker,
     /// #891: solo lo lleva el clon que procesa un intento de descarga.
     previous: Option<Arc<crate::download::previous_delivery::PreviousDelivery>>,
+    /// ADR-0030: las letras de la pista antes del intento; como `previous`.
+    previous_lyrics: Arc<crate::services::lyrics_timing::PreviousTiming>,
     manifests: crate::services::manifest_writer::ManifestTurns,
 }
 
@@ -1164,6 +1166,7 @@ impl DownloadWorker {
             app_handle: None,
             breaker,
             previous: None,
+            previous_lyrics: Default::default(),
             manifests: Default::default(),
         }
     }
@@ -2566,16 +2569,11 @@ impl DownloadWorker {
 
         // ADR-0030: las letras van a los tiempos del fichero que queda.
         if let Some(tid) = track_id_opt {
-            let not_redownloaded = Default::default();
-            let previous_timing = self
-                .previous
-                .as_ref()
-                .map_or(&not_redownloaded, |previous| previous.lyrics_timing());
             if let Err(error) = crate::services::lyrics_timing::follow_delivered_file(
                 &self.db,
                 tid,
                 std::path::Path::new(&res.file_path),
-                previous_timing,
+                &self.previous_lyrics,
                 res.edge_trim.unwrap_or_default().start_ms,
             )
             .await
@@ -4046,6 +4044,14 @@ impl DownloadWorker {
             )
             .await
             .map(Arc::new),
+            previous_lyrics: Arc::new(
+                crate::services::lyrics_timing::PreviousTiming::of_track(&self.db, track_id)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(track_id, %error, "The times of the current lyrics could not be read");
+                        Default::default()
+                    }),
+            ),
             ..self.clone()
         };
 
@@ -4633,6 +4639,9 @@ impl DownloadWorker {
             Err(error) => {
                 if let Some(previous) = this.previous.clone() {
                     previous.restore(&self.db).await;
+                }
+                if let Err(error) = this.previous_lyrics.restore(&self.db, track_id).await {
+                    tracing::warn!(track_id, %error, "The lyrics may be out of step with the previous file");
                 }
                 // Ensure staging artifact is cleaned up upon error. The path comes from
                 // the journal helper so the reconciler and this cleanup always agree.
@@ -6508,6 +6517,7 @@ mod replaced_file_tests {
                 .expect("the track has a file");
         let worker = DownloadWorker {
             previous: Some(Arc::new(previous)),
+            previous_lyrics: Default::default(),
             ..DownloadWorker::new(db.clone(), DownloadWorkerState::new(1))
         };
         std::fs::write(&new, b"flac").unwrap();

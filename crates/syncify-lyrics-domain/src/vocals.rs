@@ -790,6 +790,26 @@ impl TtmlParser {
     }
 }
 
+/// El TTML canónico con todos sus tiempos movidos `delta_ms`, como
+/// [`crate::shift_lrc_timestamps`] con el LRC: lo que caería antes del inicio
+/// queda en 0.
+pub fn shift_ttml_timestamps(ttml: &str, delta_ms: i64) -> Result<String, VocalTtmlError> {
+    if delta_ms == 0 {
+        return Ok(ttml.to_string());
+    }
+    let mut lyrics = VocalLyrics::parse_ttml(ttml)?;
+    let shift = |ms: &mut i64| *ms = ms.saturating_add(delta_ms).max(0);
+    for line in &mut lyrics.lines {
+        shift(&mut line.begin_ms);
+        line.end_ms.iter_mut().for_each(shift);
+        for word in line.words.iter_mut().chain(&mut line.backing) {
+            shift(&mut word.begin_ms);
+            word.end_ms.iter_mut().for_each(shift);
+        }
+    }
+    Ok(lyrics.to_ttml())
+}
+
 /// Texto que otros programas pueden leer de una letra guardada: un TTML se
 /// proyecta a LRC y cualquier otra cosa se devuelve tal cual.
 pub fn ttml_to_lrc(content: &str) -> Option<String> {

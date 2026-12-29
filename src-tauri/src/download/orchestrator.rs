@@ -1806,6 +1806,14 @@ impl DownloadOrchestrator {
         })
     }
 
+    fn qobuz_auth_abort_reason(error: &str) -> &'static str {
+        if crate::download::resolver::mentions_auth_status(error) {
+            "RequiresAuth: Qobuz authentication required (HTTP 401/403). Automatic fallback aborted."
+        } else {
+            "RequiresAuth: Qobuz account authentication required. Automatic fallback aborted."
+        }
+    }
+
     // Keep a preview as the primary failure. A Tidal-side 401/403 is not proof
     // that the Qobuz session expired: the worker still classifies auth from
     // the *whole* returned message. Never append raw fallback errors to it.
@@ -1814,7 +1822,9 @@ impl DownloadOrchestrator {
             "no confirmed equivalent Tidal edition found"
         } else if error.starts_with("AmbiguousSource:") {
             "multiple Tidal editions; no safe automatic choice"
-        } else if error.contains("RequiresAuth") || error.contains("401") || error.contains("403") {
+        } else if error.contains("RequiresAuth")
+            || crate::download::resolver::mentions_auth_status(error)
+        {
             "Tidal account could not serve the candidate"
         } else if error.starts_with("Downloads are turned off") {
             "Downloads are turned off for Tidal in Settings › Services"
@@ -2317,13 +2327,7 @@ impl DownloadOrchestrator {
             // A bare "401" in edition metadata is not an auth verdict.
             if Self::is_provider_auth_error(&err) {
                 PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));
-                let abort_reason = if err_msg.contains("401") || err_msg.contains("403") {
-                    "RequiresAuth: Qobuz authentication required (HTTP 401/403). Automatic fallback aborted.".to_string()
-                } else {
-                    "RequiresAuth: Qobuz account authentication required. Automatic fallback aborted."
-                        .to_string()
-                };
-                return Err(anyhow!("{}", abort_reason));
+                return Err(anyhow!("{}", Self::qobuz_auth_abort_reason(&err_msg)));
             }
 
             // 2. Network Exhausted: the stream spent its inline retries. Only
@@ -3969,6 +3973,27 @@ pub static ORCHESTRATOR: LazyLock<DownloadOrchestrator> = LazyLock::new(Download
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_id_with_those_digits_is_not_reported_as_an_http_rejection() {
+        let id_only = "Tidal track 142401376: stream unavailable";
+        assert_eq!(
+            DownloadOrchestrator::preview_fallback_diagnostic(id_only),
+            "Tidal candidate lookup or download failed"
+        );
+        assert_eq!(
+            DownloadOrchestrator::preview_fallback_diagnostic("Tidal stream: HTTP 403"),
+            "Tidal account could not serve the candidate"
+        );
+        assert!(!DownloadOrchestrator::qobuz_auth_abort_reason(
+            "RequiresAuth: no session for track 142401376"
+        )
+        .contains("HTTP"));
+        assert!(
+            DownloadOrchestrator::qobuz_auth_abort_reason("Qobuz: HTTP 401")
+                .contains("HTTP 401/403")
+        );
+    }
 
     /// RSQ-03: the targeted upsert updates the dead row in place and never
     /// steals/deletes another track's row when the refreshed ID collides with
