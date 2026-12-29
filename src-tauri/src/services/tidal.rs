@@ -54,6 +54,63 @@ pub use syncify_core_domain::metadata::{
     TidalSearchTracks, TidalTrack,
 };
 
+/// Los modelos compartidos admiten álbumes y artistas sin id porque el
+/// descargador los construye así. En la biblioteca ese id es la clave: una
+/// respuesta sin él falla al decodificar en vez de guardarse sin identificar.
+pub(crate) trait ProviderIds {
+    fn lacks_id(&self) -> bool;
+}
+
+impl ProviderIds for TidalArtist {
+    fn lacks_id(&self) -> bool {
+        self.id.is_none()
+    }
+}
+
+impl ProviderIds for TidalAlbum {
+    fn lacks_id(&self) -> bool {
+        self.id.is_none() || self.artist.lacks_id() || self.artists.lacks_id()
+    }
+}
+
+impl ProviderIds for TidalTrack {
+    fn lacks_id(&self) -> bool {
+        self.artist.lacks_id() || self.album.lacks_id()
+    }
+}
+
+impl<T: ProviderIds> ProviderIds for Option<T> {
+    fn lacks_id(&self) -> bool {
+        self.as_ref().is_some_and(T::lacks_id)
+    }
+}
+
+impl<T: ProviderIds> ProviderIds for Vec<T> {
+    fn lacks_id(&self) -> bool {
+        self.iter().any(T::lacks_id)
+    }
+}
+
+impl ProviderIds for TidalSearchResponse {
+    fn lacks_id(&self) -> bool {
+        self.items.lacks_id() || self.tracks.as_ref().is_some_and(|t| t.items.lacks_id())
+    }
+}
+
+pub(crate) fn with_provider_ids<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + ProviderIds,
+{
+    let value = T::deserialize(deserializer)?;
+    if value.lacks_id() {
+        return Err(serde::de::Error::custom(
+            "missing field `id` in a Tidal album or artist",
+        ));
+    }
+    Ok(value)
+}
+
 /// Lo que distingue esta edición de un homónimo.
 fn release_identity(album: &TidalAlbum) -> crate::services::catalog_upsert::ReleaseIdentity<'_> {
     crate::services::catalog_upsert::ReleaseIdentity {
@@ -68,8 +125,11 @@ fn release_identity(album: &TidalAlbum) -> crate::services::catalog_upsert::Rele
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TidalAlbumTrackItem {
-    Wrapped { item: TidalTrack },
-    Direct(TidalTrack),
+    Wrapped {
+        #[serde(deserialize_with = "with_provider_ids")]
+        item: TidalTrack,
+    },
+    Direct(#[serde(deserialize_with = "with_provider_ids")] TidalTrack),
 }
 
 impl TidalAlbumTrackItem {
@@ -190,11 +250,13 @@ pub fn should_continue_tidal_pagination(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TidalFavoriteItem {
+    #[serde(deserialize_with = "with_provider_ids")]
     pub item: TidalTrack,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TidalFavoriteAlbumItem {
+    #[serde(deserialize_with = "with_provider_ids")]
     pub item: TidalAlbum,
 }
 
@@ -221,6 +283,7 @@ pub struct TidalAlbumPaginated {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TidalFavoriteArtistItem {
+    #[serde(deserialize_with = "with_provider_ids")]
     pub item: TidalArtist,
 }
 
@@ -315,7 +378,7 @@ impl<'de> Deserialize<'de> for TidalPlaylistTrackItem {
             .get("item")
             .ok_or_else(|| serde::de::Error::missing_field("item"))?;
         let item: TidalTrack =
-            serde_json::from_value(item_val.clone()).map_err(serde::de::Error::custom)?;
+            with_provider_ids(item_val.clone()).map_err(serde::de::Error::custom)?;
         let item_type = raw
             .get("type")
             .and_then(serde_json::Value::as_str)
@@ -332,7 +395,7 @@ impl<'de> Deserialize<'de> for TidalPlaylistTrackItem {
 
 #[derive(Debug, Clone, Deserialize)]
 struct TidalAlbumSearchItems {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Vec<TidalAlbum>,
 }
 
@@ -340,7 +403,7 @@ struct TidalAlbumSearchItems {
 struct TidalAlbumSearchResponse {
     #[serde(default)]
     albums: Option<TidalAlbumSearchItems>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Option<Vec<TidalAlbum>>,
 }
 
@@ -355,7 +418,7 @@ impl TidalAlbumSearchResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 struct TidalArtistSearchItems {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Vec<TidalArtist>,
 }
 
@@ -363,7 +426,7 @@ struct TidalArtistSearchItems {
 struct TidalArtistSearchResponse {
     #[serde(default)]
     artists: Option<TidalArtistSearchItems>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_provider_ids")]
     items: Option<Vec<TidalArtist>>,
 }
 
@@ -1234,10 +1297,11 @@ impl TidalClient {
             let body = response.text().await.unwrap_or_default();
             return Err(Self::handle_api_error(status, &body, &url));
         }
-        response
-            .json::<TidalTrack>()
+        let body = response
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("Failed to parse track: {}", e))
+            .map_err(|e| format!("Failed to parse track: {}", e))?;
+        with_provider_ids(body).map_err(|e| format!("Failed to parse track: {}", e))
     }
 
     /// El release completo: la búsqueda de pistas no dice si es recopilación.
@@ -1256,10 +1320,11 @@ impl TidalClient {
             let body = response.text().await.unwrap_or_default();
             return Err(Self::handle_api_error(status, &body, &url));
         }
-        response
-            .json::<TidalAlbum>()
+        let body = response
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("Failed to parse album: {}", e))
+            .map_err(|e| format!("Failed to parse album: {}", e))?;
+        with_provider_ids(body).map_err(|e| format!("Failed to parse album: {}", e))
     }
 
     /// Get tracks in an album (paginated)
@@ -3029,7 +3094,8 @@ impl TidalClient {
         }
 
         let search_resp: TidalSearchResponse =
-            serde_json::from_str(&text).map_err(|e| format!("Parse {what} response: {e}"))?;
+            with_provider_ids(&mut serde_json::Deserializer::from_str(&text))
+                .map_err(|e| format!("Parse {what} response: {e}"))?;
 
         Ok(search_resp
             .into_items()
@@ -3792,6 +3858,38 @@ mod search_response_shape_tests {
   }
  ]
 }"##;
+
+    /// Sin id, un álbum o un artista no se puede reconocer en la siguiente
+    /// sincronización: la página falla, no se guarda a medias.
+    #[test]
+    fn a_library_answer_without_album_or_artist_id_is_a_decode_error() {
+        use super::{
+            TidalAlbumSearchResponse, TidalAlbumTrackItem, TidalFavoriteAlbumItem,
+            TidalFavoriteArtistItem, TidalFavoriteItem, TidalPlaylistTrackItem,
+        };
+        use serde_json::{from_value, json};
+        let track = json!({ "id": 1, "title": "T", "duration": 1,
+            "artist": { "id": 2, "name": "A" }, "album": { "id": 3, "title": "B" } });
+        let mut orphan = track.clone();
+        orphan["album"]["id"] = serde_json::Value::Null;
+
+        assert!(from_value::<TidalFavoriteItem>(json!({ "item": track })).is_ok());
+        assert!(from_value::<TidalAlbumTrackItem>(track.clone()).is_ok());
+        let entry = json!({ "item": track, "type": "track" });
+        assert!(from_value::<TidalPlaylistTrackItem>(entry).is_ok());
+
+        assert!(from_value::<TidalFavoriteItem>(json!({ "item": orphan })).is_err());
+        assert!(from_value::<TidalAlbumTrackItem>(orphan.clone()).is_err());
+        assert!(from_value::<TidalAlbumTrackItem>(json!({ "item": orphan })).is_err());
+        let entry = json!({ "item": orphan, "type": "track" });
+        assert!(from_value::<TidalPlaylistTrackItem>(entry).is_err());
+        let album = json!({ "item": { "title": "B" } });
+        assert!(from_value::<TidalFavoriteAlbumItem>(album).is_err());
+        let artist = json!({ "item": { "name": "A" } });
+        assert!(from_value::<TidalFavoriteArtistItem>(artist).is_err());
+        let search = json!({ "items": [{ "title": "B" }] });
+        assert!(from_value::<TidalAlbumSearchResponse>(search).is_err());
+    }
 
     #[test]
     fn real_isrc_lookup_body_parses() {

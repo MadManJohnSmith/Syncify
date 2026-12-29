@@ -1833,6 +1833,12 @@ struct TidalSearchContainer<T> {
     total: Option<i64>,
 }
 
+impl<T: super::tidal::ProviderIds> super::tidal::ProviderIds for TidalSearchContainer<T> {
+    fn lacks_id(&self) -> bool {
+        self.items.lacks_id()
+    }
+}
+
 impl<T> TidalSearchContainer<T> {
     fn empty() -> Self {
         Self {
@@ -1844,7 +1850,7 @@ impl<T> TidalSearchContainer<T> {
 
 #[derive(Debug, Deserialize)]
 struct TidalTrackSearchEnvelope {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::tidal::with_provider_ids")]
     tracks: Option<TidalSearchContainer<TidalTrack>>,
 }
 
@@ -1856,7 +1862,7 @@ struct TidalAlbumSearchEnvelope {
 
 #[derive(Debug, Deserialize)]
 struct TidalAlbumSearchItem {
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "super::tidal::with_provider_ids")]
     album: TidalAlbum,
     #[serde(default)]
     explicit: Option<bool>,
@@ -1918,10 +1924,12 @@ fn names_version(title: &str, version: &str) -> bool {
 type AlbumTrackPage = (Vec<CatalogAlbumTrack>, Option<usize>);
 
 fn parse_tidal_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchError> {
-    let container: TidalSearchContainer<TidalTrack> =
-        serde_json::from_str(body).map_err(|error| {
-            CatalogSearchError::permanent(format!("Tidal album tracks payload is invalid: {error}"))
-        })?;
+    let container: TidalSearchContainer<TidalTrack> = super::tidal::with_provider_ids(
+        &mut serde_json::Deserializer::from_str(body),
+    )
+    .map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal album tracks payload is invalid: {error}"))
+    })?;
     let total = container
         .total
         .and_then(|total| usize::try_from(total).ok());
