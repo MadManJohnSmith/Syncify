@@ -1898,7 +1898,7 @@ fn append_album_tracks(tracks: &mut Vec<CatalogAlbumTrack>, page: Vec<CatalogAlb
 }
 
 /// El título con su versión («Live», «2015 Remaster») si no la dice ya.
-fn title_with_version(title: String, version: Option<&str>) -> String {
+pub(crate) fn title_with_version(title: String, version: Option<&str>) -> String {
     match version.map(str::trim).filter(|v| !v.is_empty()) {
         Some(version) if !names_version(&title, version) => format!("{title} ({version})"),
         _ => title,

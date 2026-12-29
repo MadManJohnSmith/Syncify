@@ -127,6 +127,7 @@ async fn setup_test_db() -> sqlx::Pool<sqlx::Sqlite> {
             embedded_in_file INTEGER NOT NULL DEFAULT 0,
             obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             pinned_at TEXT,
+            vocal_ttml TEXT,
             UNIQUE (track_id, provider_id, language, format, content_hash)
         );
         "#,

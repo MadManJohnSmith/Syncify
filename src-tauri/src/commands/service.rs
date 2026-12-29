@@ -883,12 +883,12 @@ pub async fn import_spotify_library(
                 let album_key = format!("{}:{}", effective_primary_artist_id, album.name);
                 let image_url = album.images.first().map(|i| i.url.as_str());
                 let album_id = cache
-                    .get_or_create_album_with_compilation(
+                    .get_or_create_release_album(
                         &state.db,
                         &album_key,
                         &album.name,
                         effective_primary_artist_id,
-                        album.release_date.as_deref(),
+                        &album.release_identity(),
                         image_url,
                         is_compilation,
                     )
@@ -1188,12 +1188,12 @@ pub async fn import_spotify_playlists(
                         let album_key = format!("{}:{}", effective_artist_id, album.name);
                         let image_url = album.images.first().map(|i| i.url.as_str());
                         let album_id = cache
-                            .get_or_create_album_with_compilation(
+                            .get_or_create_release_album(
                                 &state.db,
                                 &album_key,
                                 &album.name,
                                 effective_artist_id,
-                                album.release_date.as_deref(),
+                                &album.release_identity(),
                                 image_url,
                                 is_compilation,
                             )
@@ -3730,7 +3730,8 @@ pub(crate) async fn enrich_persist_with_locked_retry(
 /// failing the whole sync — tokens issued before the scope existed keep
 /// syncing everything else until the user re-authenticates.
 fn is_spotify_scope_forbidden_error(err: &str) -> bool {
-    err.contains("403") && err.to_lowercase().contains("insufficient client scope")
+    crate::download::resolver::mentions_auth_status(err)
+        && err.to_lowercase().contains("insufficient client scope")
 }
 
 /// True when `err` is SoundCloud's answer to a rejected/expired OAuth token.
@@ -9936,6 +9937,10 @@ mod service_tests {
         // Scope text but not a 403 → NOT a scope issue.
         assert!(!is_spotify_scope_forbidden_error(
             "Spotify API error (400 Bad Request): Insufficient client scope - {}"
+        ));
+        // Las cifras dentro de un id no son un status HTTP.
+        assert!(!is_spotify_scope_forbidden_error(
+            "Spotify API error (400 Bad Request): Insufficient client scope - playlist 142403376"
         ));
         // Plain transport failure → NOT a scope issue.
         assert!(!is_spotify_scope_forbidden_error(

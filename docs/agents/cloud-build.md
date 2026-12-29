@@ -75,14 +75,14 @@ versionar); pon la carpeta de su ejecutable al principio de `PATH`.
 # Las puertas de Rust de AGENTS.md, en la VM
 cloud-build run -- 'export SYNCIFY_ANIMATED_WEBP_E2E=0 \
   && cargo check --workspace --all-targets --locked \
-  && cargo clippy --workspace --all-targets --locked -- -D warnings \
+  && cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings \
   && cargo fmt --all -- --check \
-  && cargo nextest run --workspace --locked --no-fail-fast \
+  && cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers \
   && cargo test --workspace --locked --doc \
-  && cargo test --locked --test batch_50_audit_test -- --test-threads=1'
+  && cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1'
 
 # Tests offline (igual que CI; la VM ya permite user namespaces)
-cloud-build run -- "SYNCIFY_ANIMATED_WEBP_E2E=0 unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --offline'"
+cloud-build run -- "SYNCIFY_ANIMATED_WEBP_E2E=0 unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --offline --features syncify-tauri/test-helpers'"
 
 # UI y Python
 cloud-build run -- 'fnm use 20 && npm --prefix ui run build && npm --prefix ui run test:run'

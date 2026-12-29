@@ -45,6 +45,7 @@ function sameLyrics(a: Lyrics, b: Lyrics): boolean {
         && a.sync_level === b.sync_level
         && a.source === b.source
         && a.language === b.language
+        && (a.vocal_ttml ?? null) === (b.vocal_ttml ?? null)
         && a.embedded_in_file === b.embedded_in_file;
 }
 
@@ -76,6 +77,7 @@ function lyricsFromPayload(payload: LyricsResolutionPayload): Lyrics | null {
         language: null,
         embedded_in_file: false,
         created_at: '',
+        vocal_ttml: typeof payload.vocal_ttml === 'string' ? payload.vocal_ttml : null,
     };
 }
 

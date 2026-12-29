@@ -153,6 +153,7 @@ async fn test_orchestrator_reconciliation_and_post_download_gate() {
         account_id: None,
         unsaved_files: Vec::new(),
         physical_audio: None,
+        edge_trim: None,
     };
 
     let req_hires = DownloadRequest {
@@ -212,6 +213,7 @@ async fn test_orchestrator_reconciliation_and_post_download_gate() {
         account_id: None,
         unsaved_files: Vec::new(),
         physical_audio: None,
+        edge_trim: None,
     };
 
     DownloadOrchestrator::reconcile_physical_audio_quality(&mut res_24, &req_hires).await;
