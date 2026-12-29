@@ -215,4 +215,26 @@ describe('SendPlaylistDialog (#888)', () => {
         await click('send-playlist-submit');
         expect(find('send-playlist-skipped')!.textContent).toContain('Qobuz now lists 1 track and 2 were expected');
     });
+
+    it('muestra Untitled playlist cuando el nombre real está vacío', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'list_playlist_send_accounts') return [QOBUZ];
+            if (cmd === 'preview_playlist_send') {
+                return plan({ playlist_name: '   ', remote_name: null, creates_playlist: true });
+            }
+            return null;
+        });
+        const mounted = mount(SendPlaylistDialog, {
+            attachTo: document.body,
+            props: { open: true, playlistId: 7, playlistName: '   ', accountId: null },
+        });
+        await flushPromises();
+        expect(document.body.textContent).toContain('Choose where to send “Untitled playlist”.');
+
+        await click('send-playlist-account-3');
+        expect(find('send-playlist-outcome')!.textContent).toContain(
+            'A new private playlist, “Untitled playlist”, will be created with 2 tracks.',
+        );
+        mounted.unmount();
+    });
 });

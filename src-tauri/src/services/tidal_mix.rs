@@ -95,6 +95,7 @@ impl MixItems {
             Ok(item) if !is_video => self.tracks.push(TidalPlaylistTrackItem {
                 item,
                 item_type: "track".to_string(),
+                date_added: crate::services::tidal::extract_tidal_playlist_item_added_at(raw),
             }),
             _ => self.skipped += 1,
         }

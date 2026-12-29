@@ -399,11 +399,71 @@ pub struct TidalPlaylistTracksResponse {
     pub total: i32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct TidalPlaylistTrackItem {
     pub item: TidalTrack,
-    #[serde(rename = "type")]
     pub item_type: String,
+    /// Real date the item was added to the playlist (normalized UTC RFC 3339),
+    /// extracted from outer `dateAdded`, inner `item.dateAdded`, or `created`.
+    pub date_added: Option<String>,
+}
+
+impl TidalPlaylistTrackItem {
+    /// Returns the normalized UTC RFC 3339 timestamp when Tidal reported one,
+    /// or `None` when absent/unusable (never fabricates a date).
+    pub fn added_at(&self) -> Option<String> {
+        crate::services::import_pagination::normalize_optional_added_at(self.date_added.as_deref())
+    }
+}
+
+pub(crate) fn extract_tidal_playlist_item_added_at(raw: &serde_json::Value) -> Option<String> {
+    use crate::services::import_pagination::{
+        normalize_optional_added_at, normalize_optional_unix_added_at,
+    };
+
+    let parse_value = |v: &serde_json::Value| -> Option<String> {
+        if let Some(s) = v.as_str() {
+            normalize_optional_added_at(Some(s))
+        } else if let Some(n) = v.as_i64() {
+            normalize_optional_unix_added_at(Some(n))
+        } else {
+            None
+        }
+    };
+
+    raw.get("dateAdded")
+        .and_then(parse_value)
+        .or_else(|| {
+            raw.get("item")
+                .and_then(|item| item.get("dateAdded"))
+                .and_then(parse_value)
+        })
+        .or_else(|| raw.get("created").and_then(parse_value))
+}
+
+impl<'de> Deserialize<'de> for TidalPlaylistTrackItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        let item_val = raw
+            .get("item")
+            .ok_or_else(|| serde::de::Error::missing_field("item"))?;
+        let item: TidalTrack =
+            serde_json::from_value(item_val.clone()).map_err(serde::de::Error::custom)?;
+        let item_type = raw
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| serde::de::Error::missing_field("type"))?
+            .to_string();
+        let date_added = extract_tidal_playlist_item_added_at(&raw);
+        Ok(Self {
+            item,
+            item_type,
+            date_added,
+        })
+    }
 }
 
 /// Respuesta de búsqueda o de listado de pistas de Tidal.
@@ -2180,6 +2240,7 @@ impl TidalClient {
                 let mut track_offset = 0;
                 let track_limit = 20; // Reduced for better UI/Console feedback during batch
                 let mut expansion_failed = false;
+                let mut provider_tracks: Vec<(i64, Option<String>)> = Vec::new();
 
                 loop {
                     tracing::info!(
@@ -2409,13 +2470,24 @@ impl TidalClient {
                             .map_err(|e: sqlx::Error| e.to_string())?;
 
                         // 6. Link to playlist
-                        let _ = sqlx::query("INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)")
-                            .bind(playlist_db_id)
-                            .bind(track_id)
-                            .bind(track_offset + pos as i32)
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(|e: sqlx::Error| e.to_string())?;
+                        let added_at = track_item.added_at();
+                        sqlx::query(
+                            "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                             VALUES (?, ?, ?, ?)
+                             ON CONFLICT(playlist_id, position) DO UPDATE SET
+                                 added_at = excluded.added_at
+                             WHERE playlist_tracks.track_id = excluded.track_id
+                               AND playlist_tracks.added_at IS NULL
+                               AND excluded.added_at IS NOT NULL",
+                        )
+                        .bind(playlist_db_id)
+                        .bind(track_id)
+                        .bind(track_offset + pos as i32)
+                        .bind(added_at.as_deref())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e: sqlx::Error| e.to_string())?;
+                        provider_tracks.push((track_id, added_at));
                     }
 
                     tx.commit()
@@ -2438,6 +2510,21 @@ impl TidalClient {
                         );
                         break;
                     }
+                }
+
+                if let Err(error) =
+                    crate::services::playlist_canonical::backfill_null_playlist_track_added_at(
+                        db,
+                        playlist_db_id,
+                        &provider_tracks,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        playlist_id = playlist_db_id,
+                        %error,
+                        "Tidal import_playlists: added_at backfill failed"
+                    );
                 }
 
                 // #398: cierra la expansión de esta playlist para que la
@@ -2840,15 +2927,22 @@ impl TidalClient {
             }
 
             // 5. Playlist link
+            let added_at = item.added_at();
             let pl_res = sqlx::query(
-                "INSERT INTO playlist_tracks (playlist_id, track_id, position)
-                 VALUES (?, ?, ?)
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                 VALUES (?, ?, ?, ?)
                  ON CONFLICT(playlist_id, position) DO UPDATE SET
-                     track_id = excluded.track_id",
+                     track_id = excluded.track_id,
+                     added_at = CASE
+                         WHEN playlist_tracks.track_id = excluded.track_id
+                             THEN COALESCE(playlist_tracks.added_at, excluded.added_at)
+                         ELSE excluded.added_at
+                     END",
             )
             .bind(playlist_db_id)
             .bind(track_id)
             .bind(pos as i32)
+            .bind(added_at.as_deref())
             .execute(&mut *tx)
             .await;
 

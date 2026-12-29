@@ -2,6 +2,7 @@
  * Migration API wrappers - Sprint 6
  */
 import { invoke } from '@tauri-apps/api/core';
+import { displayPlaylistName } from '@/utils/playlistCatalog';
 import { asArray, asNumber, asRecord, asString, optionalNumber, optionalString } from './normalize';
 import type {
     MigrationJob,
@@ -299,7 +300,10 @@ function normalizePreviewMigration(raw: unknown): MigrationPreviewResult {
         total_tracks: asNumber(rec?.total_tracks),
         matched_tracks: asNumber(rec?.matched_tracks),
         unmatched_tracks: asNumber(rec?.unmatched_tracks),
-        playlists: asArray<PlaylistPreview>(rec?.playlists),
+        playlists: asArray<PlaylistPreview>(rec?.playlists).map((p) => ({
+            ...p,
+            name: displayPlaylistName(p.name),
+        })),
     };
 }
 

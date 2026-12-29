@@ -8,6 +8,8 @@ mod playlist_conflict_modes_test;
 mod playlist_conflict_ui_contract_test;
 #[path = "../playlist_crud_local_delete_test.rs"]
 mod playlist_crud_local_delete_test;
+#[path = "../playlist_dates_and_names_regression_test.rs"]
+mod playlist_dates_and_names_regression_test;
 #[path = "../playlist_dedup_and_reorder_test.rs"]
 mod playlist_dedup_and_reorder_test;
 #[path = "../playlist_duplicate_tracks_preservation_test.rs"]
