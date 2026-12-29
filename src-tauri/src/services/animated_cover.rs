@@ -3138,14 +3138,10 @@ mod motion_resilience_tests {
         std::fs::write(&flac_path, synthetic_minimal_flac()).unwrap();
 
         // Start with a static JPEG embedded inside the FLAC (typical pre-existing download).
-        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
-            image::ImageBuffer::from_pixel(24, 24, image::Rgb([40, 120, 200]));
-        let mut jpg = Vec::new();
-        img.write_to(
-            &mut std::io::Cursor::new(&mut jpg),
-            image::ImageFormat::Jpeg,
-        )
-        .unwrap();
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        jpg.extend_from_slice(&24u16.to_be_bytes());
+        jpg.extend_from_slice(&24u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
         let mut tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
         tag.push_block(metaflac::Block::Picture(
             syncify_flac_writer::prepare_flac_picture(&jpg).unwrap(),

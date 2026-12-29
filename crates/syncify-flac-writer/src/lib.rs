@@ -1218,7 +1218,7 @@ pub fn apply_flac_tags_with_options(
             pic.height = real_h;
             picture_meta_healed = true;
         }
-        if let Ok(parsed) = ImageByteValidator::parse_dimensions(&pic.data) {
+        if let Some(parsed) = ImageByteValidator::parse_dimensions(&pic.data) {
             if !pic.mime_type.eq_ignore_ascii_case(parsed.mime_type) {
                 pic.mime_type = parsed.mime_type.to_string();
                 picture_meta_healed = true;
@@ -1924,9 +1924,7 @@ pub fn sanitize_flac_pictures_with_recovery(
         }
 
         let (real_w, real_h) = extract_image_dimensions(&pic.data);
-        let parsed_mime = ImageByteValidator::parse_dimensions(&pic.data)
-            .ok()
-            .map(|d| d.mime_type);
+        let parsed_mime = ImageByteValidator::parse_dimensions(&pic.data).map(|d| d.mime_type);
         let dims_mismatch = pic.width == 0
             || pic.height == 0
             || (real_w > 0 && (pic.width != real_w || pic.height != real_h));
@@ -5706,8 +5704,6 @@ mod tests {
     #[test]
     fn both_embedded_writes_animated_and_secondary_static_with_matching_mime_dims_and_survives_retag(
     ) {
-        use image::{ImageBuffer, Rgb};
-
         let dir = tempfile::tempdir().unwrap();
         let flac_path = dir.path().join("both_embedded.flac");
         // Minimal valid FLAC header (fLaC + last STREAMINFO block).
@@ -5726,15 +5722,11 @@ mod tests {
         flac.extend_from_slice(&si);
         std::fs::write(&flac_path, flac).unwrap();
 
-        // Synthetic 32x24 JPEG static cover.
-        let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
-            ImageBuffer::from_pixel(32, 24, Rgb([20, 80, 160]));
-        let mut static_jpg = Vec::new();
-        img.write_to(
-            &mut std::io::Cursor::new(&mut static_jpg),
-            image::ImageFormat::Jpeg,
-        )
-        .unwrap();
+        // Synthetic 32x24 JPEG static cover (SOI + SOF0 + EOI).
+        let mut static_jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        static_jpg.extend_from_slice(&24u16.to_be_bytes());
+        static_jpg.extend_from_slice(&32u16.to_be_bytes());
+        static_jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
 
         // Synthetic 16x16 animated WebP.
         let mut anim_webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();

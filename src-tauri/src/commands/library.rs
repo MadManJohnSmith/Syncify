@@ -9382,14 +9382,10 @@ mod local_library_tests {
         let flac_path = dir.path().join("01 - Track.flac");
         create_dummy_flac_with_tags(&flac_path, "Song", "Artist", "Album", None);
 
-        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
-            image::ImageBuffer::from_pixel(16, 16, image::Rgb([15, 35, 75]));
-        let mut jpg = Vec::new();
-        img.write_to(
-            &mut std::io::Cursor::new(&mut jpg),
-            image::ImageFormat::Jpeg,
-        )
-        .unwrap();
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        jpg.extend_from_slice(&16u16.to_be_bytes());
+        jpg.extend_from_slice(&16u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
         let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();
         webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
         webp.extend_from_slice(b"ANMF\x18\0\0\0");

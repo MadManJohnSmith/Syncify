@@ -605,14 +605,10 @@ mod tests {
         let path = dir.path().join("both.flac");
         std::fs::write(&path, minimal_flac()).unwrap();
 
-        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
-            image::ImageBuffer::from_pixel(20, 20, image::Rgb([100, 120, 140]));
-        let mut jpg = Vec::new();
-        img.write_to(
-            &mut std::io::Cursor::new(&mut jpg),
-            image::ImageFormat::Jpeg,
-        )
-        .unwrap();
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        jpg.extend_from_slice(&20u16.to_be_bytes());
+        jpg.extend_from_slice(&20u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
         let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();
         webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
         webp.extend_from_slice(b"ANMF\x18\0\0\0");

@@ -395,14 +395,10 @@ mod tests {
         assert!(extract_static_cover_picture(&flac_path).is_none());
 
         // 2. both_embedded: animated CoverFront + secondary static JPEG.
-        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
-            image::ImageBuffer::from_pixel(16, 16, image::Rgb([10, 20, 30]));
-        let mut jpg = Vec::new();
-        img.write_to(
-            &mut std::io::Cursor::new(&mut jpg),
-            image::ImageFormat::Jpeg,
-        )
-        .unwrap();
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        jpg.extend_from_slice(&16u16.to_be_bytes());
+        jpg.extend_from_slice(&16u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
         let secondary = syncify_flac_writer::prepare_secondary_static_picture(&jpg).unwrap();
         let mut tag = Tag::read_from_path(&flac_path).unwrap();
         tag.push_block(metaflac::Block::Picture(secondary));
