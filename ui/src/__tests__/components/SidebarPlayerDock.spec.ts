@@ -275,7 +275,7 @@ describe('SidebarPlayerDock', () => {
       fallback_reason: null,
     }
     let listCalls = 0
-    let setCalls: Array<string | null> = []
+    const setCalls: Array<string | null> = []
     mockInvoke((cmd, args) => {
       if (cmd === 'get_favorite_ids') return []
       if (cmd === 'player_list_output_devices') {

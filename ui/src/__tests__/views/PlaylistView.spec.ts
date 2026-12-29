@@ -1063,8 +1063,10 @@ describe('PlaylistView smart playlist builder (#430)', () => {
         await smartItem!.trigger('click');
         await flushPromises();
 
-        // Sort buttons do not render when canMutateSelectedPlaylist is false
-        expect(wrapper.find('[data-testid="playlist-sort-title"]').exists()).toBe(false);
+        // Column sort is view-only, so it is offered here too; saving an order is not.
+        await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="playlist-sort-save-order"]').exists()).toBe(false);
 
         await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
         await flushPromises();
@@ -1083,7 +1085,7 @@ describe('PlaylistView smart playlist builder (#430)', () => {
     });
 
     it('cycles view-only column sort asc/desc/saved without mutating SQLite and disables manual reorder', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
         const twoPlaylists = [
             { id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 },
             { id: 2, name: 'Road Trip', track_count: 2, is_favorite: false, account_id: 1 },
@@ -1170,7 +1172,7 @@ describe('PlaylistView smart playlist builder (#430)', () => {
     });
 
     it('Save current order persists sort, clears banner, and Undo toast restores previous order', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
         const singlePlaylist = [
             { id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 },
         ];
@@ -1237,7 +1239,7 @@ describe('PlaylistView smart playlist builder (#430)', () => {
     });
 
     it('Shuffle requires confirmation before persisting and offers Undo toast after confirmation', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
         const singlePlaylist = [
             { id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 },
         ];

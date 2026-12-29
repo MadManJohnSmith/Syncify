@@ -212,7 +212,7 @@
                   type="button"
                   data-testid="scheduler-template-run"
                   :disabled="isTemplateBusy(template.template_id)"
-                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
                   @click="runTemplateNow(template)"
                 >
                   {{ templatePendingAction[template.template_id] === 'run' ? 'Running…' : 'Run now' }}
@@ -221,7 +221,7 @@
                   type="button"
                   data-testid="scheduler-template-toggle"
                   :disabled="isTemplateBusy(template.template_id)"
-                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
                   @click="toggleTemplateSchedule(template)"
                 >
                   {{ isTemplatePaused(template) ? 'Resume' : 'Pause' }}
@@ -237,7 +237,7 @@
                   type="button"
                   data-testid="scheduler-template-delete"
                   :disabled="isTemplateBusy(template.template_id)"
-                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-shell text-error hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-error hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
                   @click="deleteScheduledTemplate(template)"
                 >
                   Delete

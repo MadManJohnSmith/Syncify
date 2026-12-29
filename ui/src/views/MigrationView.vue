@@ -1507,7 +1507,7 @@
                     v-if="filteredSourcePlaylists.length > 0"
                     type="button"
                     data-testid="template-playlist-select-all"
-                    class="shrink-0 px-2 py-1 text-xs rounded border border-line bg-surface text-ink hover:bg-elevated"
+                    class="shrink-0 px-2 py-1 text-xs rounded border border-line-control bg-surface text-ink hover:bg-elevated"
                     @click="selectAllFilteredTemplatePlaylists"
                   >
                     Select all
@@ -1516,7 +1516,7 @@
                     v-if="selectedTemplatePlaylistCount > 0"
                     type="button"
                     data-testid="template-playlist-clear"
-                    class="shrink-0 px-2 py-1 text-xs rounded border border-line bg-surface text-ink-2 hover:bg-elevated"
+                    class="shrink-0 px-2 py-1 text-xs rounded border border-line-control bg-surface text-ink-2 hover:bg-elevated"
                     @click="clearSelectedTemplatePlaylists"
                   >
                     Clear
