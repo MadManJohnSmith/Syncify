@@ -257,7 +257,7 @@ describe('SettingsView', () => {
         let finishQualitySave: ((value: unknown) => void) | null = null;
         mockInvoke((command) => {
             if (command === 'get_services') return [
-                { id: 1, name: 'qobuz', display_name: 'Qobuz' },
+                { id: 1, name: 'qobuz', display_name: 'Qobuz', supports_download: 1 },
             ];
             if (command === 'get_accounts') return [
                 { id: 10, service_id: 1, service_name: 'qobuz', username: 'alice', email: 'alice@example.com', is_active: true, state: 'enabled' },
@@ -333,12 +333,9 @@ describe('SettingsView', () => {
         const servicesTab = wrapper.findAll('.settings-nav nav button').find(b => b.text().includes('Services & Priorities'));
         await servicesTab!.trigger('click');
         await flushPromises();
-        const prefSelect = wrapper.find('[data-testid="preferred-account-select-qobuz"]');
-        if (prefSelect.exists()) {
-            await prefSelect.setValue('10');
-            await flushPromises();
-            expect(saveStatusOf(wrapper)).toBe('Changes saved');
-        }
+        await wrapper.get('[data-testid="preferred-account-qobuz"]').setValue('10');
+        await flushPromises();
+        expect(saveStatusOf(wrapper)).toBe('Changes saved');
 
         errorSpy.mockRestore();
         wrapper.unmount();

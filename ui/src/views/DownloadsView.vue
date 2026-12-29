@@ -174,6 +174,7 @@
     <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 page-gutter py-2 text-label-sm text-ink-2" data-testid="queue-report">
       <span title="Total tracks included in the current download jobs">Selected <b>{{ queueStats?.job_selected ?? '—' }}</b></span>
       <span title="Tracks that can be queued for download">Eligible <b>{{ queueStats?.job_eligible ?? '—' }}</b></span>
+      <span title="Excluded before queuing by the preflight filter">Excluded preflight <b>{{ (queueStats?.job_selected ?? 0) - (queueStats?.job_eligible ?? 0) }}</b></span>
       <span title="Tracks with no available download source on your connected services">Missing sources <b>{{ queueStats?.missing_sources ?? 0 }}</b></span>
       <span title="Tracks skipped because they are already queued or downloaded">Already queued or downloaded <b>{{ queueStats?.deduplicated ?? 0 }}</b></span>
       <span title="Downloads cancelled before completion">Cancelled <b>{{ queueStats?.cancelled ?? 0 }}</b></span>
