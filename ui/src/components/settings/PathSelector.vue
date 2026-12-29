@@ -4,16 +4,16 @@
       <label :for="inputId" class="block text-sm font-medium text-ink">{{ label }}</label>
       <span role="status" aria-live="polite" aria-atomic="true" data-testid="path-status-live">
         <span v-if="isValidating" class="text-xs text-ink-2 flex items-center gap-1" data-testid="path-validating">
-          <AppIcon name="sync" class="text-[14px] animate-spin" />
+          <AppIcon name="sync" size="xs" class="animate-spin" />
           Validating...
         </span>
         <span v-else-if="validationStatus && validationStatus.valid" class="text-xs flex items-center gap-1 text-ok" data-testid="path-status">
-          <AppIcon name="check_circle" class="text-[14px]" />
+          <AppIcon name="check_circle" size="xs" />
           {{ validationStatus.message }}
         </span>
       </span>
       <span v-if="!isValidating && validationStatus && !validationStatus.valid" class="text-xs flex items-center gap-1 text-warn" aria-hidden="true" data-testid="path-status">
-        <AppIcon name="warning" class="text-[14px]" />
+        <AppIcon name="warning" size="xs" />
         {{ validationStatus.message }}
       </span>
     </div>
@@ -31,7 +31,7 @@
           :placeholder="placeholder || 'Select directory...'"
           :disabled="disabled"
           :class="[
-            'w-full px-3 py-2 bg-shell border rounded-lg text-sm text-ink font-mono placeholder:text-ink-3 focus:ring-2 outline-none transition-all disabled:opacity-60 disabled:cursor-not-allowed',
+            'w-full px-3 py-2 bg-shell border rounded-lg text-sm text-ink font-mono placeholder:text-ink-3 focus:ring-2 focus-visible:outline-2 focus-visible:outline-transparent transition-all disabled:opacity-60 disabled:cursor-not-allowed',
             validationStatus && !validationStatus.valid 
               ? 'border-warn focus:ring-warn focus:border-warn' 
               : 'border-line focus:ring-accent focus:border-accent'
@@ -45,7 +45,7 @@
         :disabled="disabled || isBrowsing"
         class="min-h-8 px-4 py-2 bg-surface border border-line-control hover:bg-elevated text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0"
       >
-        <AppIcon name="folder_open" class="text-[18px]" />
+        <AppIcon name="folder_open" size="md" />
         <span>{{ isBrowsing ? 'Selecting...' : 'Browse...' }}</span>
       </button>
 
@@ -56,14 +56,14 @@
         class="min-h-8 px-3 py-2 bg-surface border border-line-control hover:bg-elevated text-ink rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
         label="Reset to Default Path"
         icon="restart_alt"
-        icon-class="text-[20px]"
+        icon-size="lg"
       />
     </div>
 
     <!-- Error / validation feedback message (persistent assertive live region) -->
     <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="path-error-live">
       <p v-if="validationStatus && !validationStatus.valid" :id="errorId" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
-        <AppIcon name="error" class="text-[14px]" />
+        <AppIcon name="error" size="xs" />
         {{ validationStatus.message }}
       </p>
     </div>
@@ -75,7 +75,7 @@
 import { ref, computed, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { validateDirectoryPath } from '@/api/settings'
-import AppIcon from '@/components/AppIcon.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 import { nextFormId } from '@/utils/formId'
 

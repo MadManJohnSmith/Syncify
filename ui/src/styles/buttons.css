@@ -37,7 +37,7 @@
   .btn--icon { width: var(--target-min); height: var(--target-min); padding: 0; }
   .btn:disabled,
   .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
-  .btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .btn:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); box-shadow: var(--focus-ring); }
 
   .btn--primary { background: var(--accent); color: var(--on-accent); }
   .btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
@@ -80,5 +80,5 @@
     background: var(--accent-tint);
   }
   .choice-card:disabled { opacity: 0.5; cursor: not-allowed; }
-  .choice-card:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .choice-card:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); box-shadow: var(--focus-ring); }
 }

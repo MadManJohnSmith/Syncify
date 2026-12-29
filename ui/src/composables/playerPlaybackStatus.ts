@@ -6,6 +6,8 @@
  * `isBuffering`.
  */
 
+import type { IconName } from '@/design/icons'
+
 export type PlaybackStatus =
     | 'idle'
     | 'loading'
@@ -58,7 +60,7 @@ export function derivePlaybackStatus(input: PlaybackStatusInput): PlaybackStatus
 export interface PlaybackStatusView {
     label: string;
     /** Material Symbols icon; `null` cuando el estado se pinta con spinner. */
-    icon: string | null;
+    icon: IconName | null;
     spinner: boolean;
 }
 

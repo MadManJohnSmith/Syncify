@@ -5,8 +5,9 @@
     data-testid="lyrics-pane"
     :data-reduced-motion="reducedMotion ? 'true' : 'false'"
   >
-    <div
-      ref="scroller"
+    <ScrollRegion
+      :ref="setScrollerRef"
+      label="Lyrics"
       class="lyrics-scroll h-full overflow-y-auto"
       data-testid="lyrics-scroll"
       @wheel.passive="onUserGesture"
@@ -85,7 +86,7 @@
           <span v-for="(text, lIdx) in stanza" :key="lIdx" class="lyrics-plain__line" :dir="textDirection(text)">{{ text }}</span>
         </p>
       </article>
-    </div>
+    </ScrollRegion>
 
     <Transition name="lyrics-resume">
       <button
@@ -106,6 +107,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ScrollRegion from '../ui/ScrollRegion.vue'
 import { useLyricsAutoScroll } from '../../composables/useLyricsAutoScroll'
 import { useReducedMotion } from '../../composables/useReducedMotion'
 import { findActiveWordIndex } from '../../utils/lrcParser'
@@ -143,6 +145,12 @@ const emit = defineEmits<{ (e: 'seek', sec: number): void }>()
 const reducedMotion = useReducedMotion()
 const scroller = ref<HTMLElement | null>(null)
 const itemElements: Record<number, HTMLElement> = {}
+
+function setScrollerRef(inst: unknown) {
+  scroller.value = inst instanceof HTMLElement
+    ? inst
+    : (inst as { el?: HTMLElement | null } | null)?.el ?? null
+}
 
 // #823: `displayPos` es la posición con la que se pinta. Sigue al tick real y,
 // mientras suena, el bucle de frames la adelanta solo cuando cambia la línea o

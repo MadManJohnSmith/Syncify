@@ -6,12 +6,12 @@
  * etiqueta de la barra lateral (decisión de diseño «titles match sidebar»).
  */
 
-import { ICONS } from '@/design/icons'
+import { ICONS, type IconName } from '@/design/icons'
 
 export interface NavItem {
   to: string
   label: string
-  icon: string
+  icon: IconName
   /** Canonical keyboard shortcut for this view (e.g. 'Ctrl+1', 'Ctrl+,'). */
   shortcut: string
   /** Prefijos de ruta que cuentan como esta sección (p. ej. /album/:id en Library). */
@@ -124,6 +124,21 @@ export function breadcrumbFor(path: string): Crumb[] {
   crumbs.push(sub ? { label: where.item.label, to: where.item.to } : { label: where.item.label })
   if (sub) crumbs.push({ label: sub })
   return crumbs
+}
+
+/**
+ * Canonical view title for a route path, derived from NAV_GROUPS, UTILITY_ITEMS,
+ * and SUBPAGES so document.title stays aligned with the sidebar and breadcrumbs.
+ */
+export function routeTitleFor(path: string): string {
+  const where = locate(path)
+  if (!where) return ''
+  if (path === where.item.to) return where.item.label
+  const sub = SUBPAGES.find(([re]) => re.test(path))?.[1]
+  if (sub) {
+    return path.startsWith(`${where.item.to}/`) ? `${sub} - ${where.item.label}` : sub
+  }
+  return where.item.label
 }
 
 /** La barra de progreso global pide a la barra de estado que abra «Background Processes». */

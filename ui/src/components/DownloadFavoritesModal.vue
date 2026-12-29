@@ -293,7 +293,7 @@ import { JOB_QUALITY_OPTIONS, isAboveCeiling, qualityName, type JobQuality } fro
 import { accountsApi } from '../api/accounts'
 import type { Account } from '../api/types'
 import { useToast } from '../composables/useToast'
-import { formatServiceName } from '../composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { nextFormId } from '@/utils/formId'
 
 const formId = nextFormId('download-favorites')
@@ -345,20 +345,16 @@ const accounts = ref<Account[]>([])
 
 const sourceOptions = [
   { value: 'all', label: 'All services' },
-  { value: 'qobuz', label: 'Qobuz' },
-  { value: 'tidal', label: 'Tidal' },
-  { value: 'deezer', label: 'Deezer' },
-  { value: 'soundcloud', label: 'SoundCloud' },
-  { value: 'spotify', label: 'Spotify' },
-  { value: 'apple_music', label: 'Apple Music' },
+  ...(['qobuz', 'tidal', 'deezer', 'soundcloud', 'spotify', 'apple_music'] as const).map((value) => ({
+    value,
+    label: formatServiceName(value),
+  })),
 ]
 
-const destinationOptions = [
-  { value: 'qobuz', label: 'Qobuz' },
-  { value: 'tidal', label: 'Tidal' },
-  { value: 'soundcloud', label: 'SoundCloud' },
-  { value: 'amazon', label: 'Amazon Music' },
-]
+const destinationOptions = (['qobuz', 'tidal', 'soundcloud', 'amazon'] as const).map((value) => ({
+  value,
+  label: formatServiceName(value),
+}))
 
 const typeOptions = [
   { value: 'all', label: 'All items' },

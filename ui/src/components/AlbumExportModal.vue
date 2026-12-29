@@ -5,6 +5,8 @@
     subtitle="Review every folder, file name and tag before anything is moved."
     size="xl"
     card-testid="album-export-modal"
+    :persistent="busy"
+    :hide-close="busy"
   >
     <fieldset class="flex flex-wrap gap-4 mb-4" :disabled="busy">
       <legend class="sr-only">Layout</legend>
@@ -22,12 +24,24 @@
       <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
       Building the preview…
     </p>
-    <p v-else-if="error" class="notice-banner" role="alert" data-testid="export-error">{{ error }}</p>
+    <div v-else-if="error" class="notice-banner is-error items-center" role="alert" data-testid="export-error">
+      <p class="flex-1">{{ error }}</p>
+      <button
+        type="button"
+        class="btn btn--ghost btn--compact target-min"
+        data-testid="export-retry"
+        :disabled="loading"
+        @click="preview()"
+      >Retry</button>
+    </div>
     <template v-else-if="plan">
       <ul v-if="plan.warnings.length" class="notice-banner block mb-3" data-testid="export-warnings">
         <li v-for="warning in plan.warnings" :key="warning">{{ warning }}</li>
       </ul>
-      <p v-if="plan.items.length === 0" class="text-sm text-ink-2" data-testid="export-nothing">
+      <p v-if="plan.items.length === 0 && plan.unchanged === 0" class="text-sm text-ink-2" data-testid="export-nothing">
+        No downloaded files exist for this album yet. Download tracks first before exporting or organizing them.
+      </p>
+      <p v-else-if="plan.items.length === 0" class="text-sm text-ink-2" data-testid="export-nothing">
         Nothing to move or retag: the downloaded files are already laid out this way.
       </p>
       <template v-else>
@@ -44,7 +58,7 @@
             <p class="text-ink-2 break-all">{{ relative(item.oldPath) }}</p>
             <p class="text-ink break-all">→ {{ relative(item.newPath) }}</p>
             <p v-for="change in item.tagChanges" :key="change.tag" class="text-xs text-ink-2">
-              {{ change.tag }}: {{ change.from ?? '(empty)' }} → {{ change.to }}
+              {{ tagLabel(change.tag) }}: {{ change.from ?? '(empty)' }} → {{ change.to }}
             </p>
           </li>
         </ul>
@@ -56,26 +70,32 @@
       <button
         v-if="lastExport"
         type="button"
-        class="btn btn--secondary target-min mr-auto"
+        class="btn btn--secondary target-min mr-auto flex items-center gap-2"
         data-testid="export-undo"
         :disabled="busy"
         @click="undo"
-      >Undo last export ({{ lastExport.files }} files)</button>
+      >
+        <AppIcon v-if="busyAction === 'undo'" :name="ICONS.status.loading" size="sm" class="animate-spin" />
+        {{ busyAction === 'undo' ? 'Undoing export...' : `Undo last export (${lastExport.files} files)` }}
+      </button>
       <button type="button" class="btn btn--ghost target-min" :disabled="busy" @click="open = false">Close</button>
       <button
         type="button"
-        class="btn btn--primary target-min"
+        class="btn btn--primary target-min flex items-center gap-2"
         data-testid="export-apply"
         :disabled="busy || loading || !plan || plan.items.length === 0"
         @click="apply"
-      >Move and retag</button>
+      >
+        <AppIcon v-if="busyAction === 'apply'" :name="ICONS.status.loading" size="sm" class="animate-spin" />
+        {{ busyAction === 'apply' ? 'Moving and retagging...' : 'Move and retag' }}
+      </button>
     </template>
   </BaseModal>
 </template>
 
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   applyAlbumExport,
   previewAlbumExport,
@@ -104,9 +124,27 @@ const toast = useToast()
 const layout = ref<ExportLayout>('unified')
 const plan = ref<ExportPlan | null>(null)
 const loading = ref(false)
-const busy = ref(false)
+const busyAction = ref<'apply' | 'undo' | null>(null)
+const busy = computed(() => busyAction.value !== null)
 const error = ref<string | null>(null)
 let request = 0
+
+const TAG_LABELS: Record<string, string> = {
+  ALBUM: 'Album',
+  ALBUMARTIST: 'Album artist',
+  TRACKNUMBER: 'Track number',
+  DISCNUMBER: 'Disc number',
+}
+
+function tagLabel(tag: string): string {
+  const key = tag.trim().toUpperCase()
+  if (TAG_LABELS[key]) return TAG_LABELS[key]
+  return key
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((word) => word[0] + word.slice(1).toLowerCase())
+    .join(' ') || tag
+}
 
 const message = (e: unknown) => formatActionError(e)
 
@@ -143,8 +181,14 @@ function relative(path: string): string {
   return root && path.startsWith(root) ? path.slice(root.length).replace(/^[\\/]/, '') : path
 }
 
-async function run(action: () => Promise<{ files: number; warnings: string[] }>, done: string, failed: string) {
-  busy.value = true
+async function run(
+  kind: 'apply' | 'undo',
+  action: () => Promise<{ files: number; warnings: string[] }>,
+  done: string,
+  failed: string,
+) {
+  if (busy.value) return
+  busyAction.value = kind
   try {
     const result = await action()
     if (result.warnings.length > 0) toast.warning(done, result.warnings.join('\n'))
@@ -152,7 +196,7 @@ async function run(action: () => Promise<{ files: number; warnings: string[] }>,
   } catch (e) {
     toast.error(failed, message(e))
   } finally {
-    busy.value = false
+    busyAction.value = null
     emit('changed')
     await preview()
   }
@@ -161,12 +205,12 @@ async function run(action: () => Promise<{ files: number; warnings: string[] }>,
 function apply() {
   const token = plan.value?.token
   if (!token) return
-  void run(() => applyAlbumExport(props.albumId, layout.value, token), 'Album exported', 'Could not export the album')
+  void run('apply', () => applyAlbumExport(props.albumId, layout.value, token), 'Album exported', 'Could not export the album')
 }
 
 function undo() {
   const operation = props.lastExport
   if (!operation) return
-  void run(() => undoAlbumExport(operation.id), 'Export undone', 'Could not undo the export')
+  void run('undo', () => undoAlbumExport(operation.id), 'Export undone', 'Could not undo the export')
 }
 </script>

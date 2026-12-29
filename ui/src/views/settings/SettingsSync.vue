@@ -193,7 +193,7 @@ import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import DownloadConcurrencySection from '@/components/settings/DownloadConcurrencySection.vue'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { STREAMING_SERVICE_IDS, formatServiceName } from '@/utils/serviceMetadata'
 import { syncSchedulerApi } from '@/api/syncScheduler'
 import { reportSaveError } from '@/api/saveStatus'
 import { formatActionError } from '@/composables/useActionError'
@@ -318,14 +318,10 @@ async function toggleSchedulerPause() {
 }
 
 // Service list for sync settings UI
-const syncServicesList = [
-  { key: 'spotify' as const, label: 'Spotify' },
-  { key: 'qobuz' as const, label: 'Qobuz' },
-  { key: 'tidal' as const, label: 'Tidal' },
-  { key: 'deezer' as const, label: 'Deezer' },
-  { key: 'soundcloud' as const, label: 'SoundCloud' },
-  { key: 'apple_music' as const, label: 'Apple Music' },
-]
+const syncServicesList = STREAMING_SERVICE_IDS.map((key) => ({
+  key,
+  label: formatServiceName(key),
+}))
 
 // Pausas, próxima corrida y errores del scheduler avanzan con la vista oculta.
 useRefreshOnReactivate(loadSchedulerState)

@@ -236,19 +236,14 @@
 
       <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
 
-      <!-- Cola: resumen compacto; el detalle (estado, hilos, conciliación)
-           se abre debajo de la barra. -->
+      <!-- Cola: pastilla de estado compacta que abre /downloads -->
       <button
         type="button"
-        @click="showQueueDetails = !showQueueDetails"
-        :aria-expanded="showQueueDetails"
-        aria-controls="library-queue-panel"
-        data-testid="library-queue-toggle"
-        :class="[
-          'h-8 shrink-0 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-          showQueueDetails ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line-control text-ink-2 hover:text-ink'
-        ]"
-        title="Toggle queue reconciliation and telemetry details"
+        @click="router.push('/downloads')"
+        :aria-label="`Downloads queue: ${queueActiveCount} active, ${queueStats?.queued ?? 0} queued. Open Downloads`"
+        data-testid="library-queue-pill"
+        class="h-8 shrink-0 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap bg-elevated border-line-control text-ink-2 hover:text-ink hover:border-line-strong"
+        title="Open Downloads queue"
       >
         <span
           :class="['material-symbols-outlined text-[16px]', queueActiveCount > 0 ? 'text-accent animate-spin-slow' : 'text-ink-3']"
@@ -317,18 +312,6 @@
           <span v-else>Starting...</span>
         </button>
 
-        <!-- MB Dump Catalog Button (#264 punto 1): importación local del mbdump -->
-        <button
-          type="button"
-          @click="toggleMbDumpPanel(); showMoreMenu = false"
-          :aria-pressed="mbDumpPanelOpen"
-          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
-          title="Import a local MusicBrainz mbdump catalog"
-        >
-          <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">storage</span>
-          <span>MB Catalog</span>
-        </button>
-
         <!-- Download Favorites Button -->
         <button
           type="button"
@@ -350,18 +333,6 @@
         >
           <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">download</span>
           <span>Download whole library</span>
-        </button>
-
-        <!-- MF-BULK-15: no complete account/playlist inventory or safe preview API is exposed yet. -->
-        <button
-          type="button"
-          disabled
-          aria-label="Download complete library including playlists unavailable"
-          title="Unavailable: requires a complete paginated per-account playlist inventory, dry-run preview, confirmation and resumable idempotent batches"
-          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink-3 disabled:opacity-60 cursor-not-allowed"
-        >
-          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_download</span>
-          <span>Download complete library (unavailable)</span>
         </button>
 
         <div class="my-1 h-px bg-line" aria-hidden="true"></div>
@@ -425,104 +396,6 @@
     </div>
 
 
-    <!-- Collapsible Queue Details Panel (estado, hilos y conciliación) -->
-    <div
-      v-show="showQueueDetails"
-      id="library-queue-panel"
-      class="rounded-[12px] bg-surface border border-line px-3 py-2.5 flex flex-col gap-2.5"
-    >
-      <div class="flex items-center gap-2 flex-wrap text-xs">
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Active downloads">
-          <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">sync</span>
-          Active: <strong class="text-ink tabular-nums">{{ queueActiveCount }}</strong>
-        </span>
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Queued tracks">
-          <span class="material-symbols-outlined text-[14px] text-warn" aria-hidden="true">schedule</span>
-          Queued: <strong class="text-ink tabular-nums">{{ queueStats?.queued ?? 0 }}</strong>
-        </span>
-        <button
-          type="button"
-          @click="toggleFilter('downloaded')"
-          class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line-control text-ink-2 hover:text-ink cursor-pointer target-min"
-          title="Completed downloads (click to filter)"
-        >
-          <span class="material-symbols-outlined text-[14px] text-ok" aria-hidden="true">check_circle</span>
-          Completed: <strong class="text-ink tabular-nums">{{ queueStats?.completed ?? 0 }}</strong>
-        </button>
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Failed downloads">
-          <span class="material-symbols-outlined text-[14px] text-error" aria-hidden="true">cancel</span>
-          Failed: <strong class="text-ink tabular-nums">{{ queueStats?.failed ?? 0 }}</strong>
-        </span>
-        <span class="flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-elevated border border-line text-ink-2" title="Selected tracks">
-          <span class="material-symbols-outlined text-[14px] text-ink-3" aria-hidden="true">checklist</span>
-          Selected: <strong class="text-ink tabular-nums">{{ selectedCount }}</strong>
-        </span>
-
-        <!-- Concurrency Selector -->
-        <div class="flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-elevated border border-line ml-auto" title="Concurrent download threads">
-          <span class="material-symbols-outlined text-[14px] text-accent mr-0.5" aria-hidden="true">bolt</span>
-          <span class="text-[11px] font-semibold text-ink-2 mr-1">{{ currentConcurrency }} Threads</span>
-          <button
-            v-for="t in [1, 2, 3, 4, 5, 6, 8, 10]"
-            :key="t"
-            type="button"
-            @click="setConcurrency(t)"
-            :aria-pressed="currentConcurrency === t"
-            :title="`Set ${t} concurrent download thread${t > 1 ? 's' : ''}`"
-            :class="[
-              'w-8 h-8 rounded-[4px] text-xs font-bold transition-colors flex items-center justify-center cursor-pointer',
-              currentConcurrency === t ? 'bg-accent text-on-accent' : 'text-ink-2 hover:bg-surface'
-            ]"
-          >
-            {{ t }}
-          </button>
-        </div>
-      </div>
-
-      <div class="reconciliation-strip flex items-center gap-3 flex-wrap text-[11px] text-ink-2 border-t border-line pt-2">
-        <span class="flex items-center gap-2 font-semibold text-ink-3 uppercase tracking-wider text-[10px]">
-          <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">analytics</span>
-          Queue Reconciliation:
-        </span>
-        <span title="Tracks requested across download jobs">Selected: <strong class="text-ink">{{ queueStats?.job_selected ?? selectedCount }}</strong></span>
-        <span title="Requested tracks that entered the queue">Eligible: <strong class="text-ink">{{ queueStats?.job_eligible ?? selectedCount }}</strong></span>
-        <span title="Excluded before queuing due to preflight filter">Excluded Preflight: <strong class="text-warn">{{ (queueStats?.job_selected ?? 0) - (queueStats?.job_eligible ?? 0) }}</strong></span>
-        <span title="Tracks currently in queued state">Pending: <strong class="text-warn">{{ queueStats?.queued ?? 0 }}</strong></span>
-        <span title="Tracks currently downloading concurrently">Active: <strong class="text-accent">{{ queueActiveCount }}</strong></span>
-        <span title="Finished downloads in queue">Completed: <strong class="text-ok">{{ queueStats?.completed ?? 0 }}</strong></span>
-        <span title="Failed downloads in queue">Failed: <strong class="text-error">{{ queueStats?.failed ?? 0 }}</strong></span>
-        <span title="Cancelled downloads in queue">Cancelled: <strong class="text-ink">{{ queueStats?.cancelled ?? 0 }}</strong></span>
-      </div>
-    </div>
-    </div>
-
-    <!-- MB dump catalog import (#264 punto 1): panel mínimo colapsable -->
-    <div v-if="mbDumpPanelOpen" class="page-gutter pt-(--lp-gap)">
-      <div class="p-3 bg-surface border border-line rounded-[12px] space-y-2.5">
-        <div class="flex items-center gap-2 flex-wrap">
-          <input
-            v-model="mbDumpPath"
-            type="text"
-            aria-label="Path to the MusicBrainz mbdump"
-            placeholder="Path to the MusicBrainz mbdump (tar with recording/isrc/artist/artist_credit_name)"
-            class="flex-1 min-w-[220px] h-8 px-3 bg-elevated border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent transition-all"
-            :disabled="mbDumpImporting"
-          >
-          <button
-            @click="startMbDumpImport"
-            :disabled="mbDumpImporting || !mbDumpPath.trim()"
-            class="h-8 flex items-center gap-2 px-3 rounded-[8px] text-xs font-semibold bg-accent text-on-accent hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span :class="['material-symbols-outlined text-[16px]', mbDumpImporting && 'animate-spin']" aria-hidden="true">{{ mbDumpImporting ? 'progress_activity' : 'upload_file' }}</span>
-            <span>{{ mbDumpImporting ? 'Importing…' : 'Import catalog' }}</span>
-          </button>
-        </div>
-        <p v-if="mbDumpProgressLine" class="text-xs text-ink-2" role="status">{{ mbDumpProgressLine }}</p>
-        <p v-if="mbDumpMessage" :class="['text-xs', mbDumpError ? 'text-error' : 'text-ok']">{{ mbDumpMessage }}</p>
-        <p v-if="!mbDumpMessage && mbDumpState" class="select-text text-xs text-ink-2">
-          Last import: {{ mbDumpState.status }} · {{ mbDumpState.recording_rows }} recordings · {{ mbDumpState.artist_credit_name_rows }} artist credits · {{ mbDumpState.isrc_rows }} isrcs<template v-if="mbDumpState.error"> · {{ mbDumpState.error }}</template>
-        </p>
-      </div>
     </div>
 
     <!-- Active Filters Bar -->
@@ -632,11 +505,11 @@
           <strong>{{ bulkDialog.preview.eligible }}</strong> of
           <strong>{{ bulkDialog.preview.total }}</strong> selected tracks are eligible.
         </p>
-        <ul v-if="bulkDialog.preview.omissions.length" class="max-h-40 space-y-1 overflow-y-auto text-xs text-ink-2">
+        <ScrollRegion v-if="bulkDialog.preview.omissions.length" as="ul" label="Omitted tracks" class="max-h-40 space-y-1 overflow-y-auto text-xs text-ink-2">
           <li v-for="omission in bulkDialog.preview.omissions" :key="omission.reason">
             {{ omission.count }} · {{ omission.message }}
           </li>
-        </ul>
+        </ScrollRegion>
         <p class="form-hint">
           The server re-checks the selection when it runs. If sync changed the library, the summary is recalculated.
         </p>
@@ -724,13 +597,13 @@
             <strong>{{ metadataEditPreview.total }}</strong> selected tracks are eligible.
           </p>
           <div v-if="metadataEditPreview.omissions.length" class="space-y-1" data-testid="metadata-edit-omissions">
-            <p class="text-xs font-semibold text-ink">Omitted tracks</p>
-            <ul class="text-xs text-ink-2 space-y-1 max-h-40 overflow-y-auto">
+            <p id="metadata-edit-omissions-heading" class="text-xs font-semibold text-ink">Omitted tracks</p>
+            <ScrollRegion as="ul" labelled-by="metadata-edit-omissions-heading" class="text-xs text-ink-2 space-y-1 max-h-40 overflow-y-auto">
               <li v-for="omission in metadataEditPreview.omissions" :key="omission.reason" class="flex items-start justify-between gap-3" :data-testid="`metadata-edit-omission-${omission.reason}`">
                 <span>{{ omission.message }}</span>
                 <span class="shrink-0 font-mono text-[10px] text-ink-2">{{ omission.count }} · {{ omission.reason }}</span>
               </li>
-            </ul>
+            </ScrollRegion>
             <p class="form-hint">Each omitted track stays untouched; the count and the reason come from the server-side classification.</p>
           </div>
           <p v-else class="text-xs text-ink-2">No tracks omitted.</p>
@@ -758,20 +631,20 @@
             The library changed while previewing; the summary was recalculated.
           </p>
           <div v-if="metadataEditSummary.errors.length" class="space-y-1" data-testid="metadata-edit-summary-errors">
-            <p class="text-xs font-semibold text-ink">Block errors</p>
-            <ul class="text-xs text-error space-y-1 max-h-32 overflow-y-auto">
+            <p id="metadata-edit-summary-errors-heading" class="text-xs font-semibold text-ink">Block errors</p>
+            <ScrollRegion as="ul" labelled-by="metadata-edit-summary-errors-heading" class="text-xs text-error space-y-1 max-h-32 overflow-y-auto">
               <li class="select-text" v-for="error in metadataEditSummary.errors" :key="`${error.block}-${error.message}`">
                 Block {{ error.block }}: {{ error.message }} ({{ error.tracks }} tracks)
               </li>
-            </ul>
+            </ScrollRegion>
           </div>
           <div v-if="metadataEditSummary.omissions.length" class="space-y-1" data-testid="metadata-edit-summary-omissions">
-            <p class="text-xs font-semibold text-ink">Omitted after the run</p>
-            <ul class="text-xs text-ink-2 space-y-1 max-h-32 overflow-y-auto">
+            <p id="metadata-edit-summary-omissions-heading" class="text-xs font-semibold text-ink">Omitted after the run</p>
+            <ScrollRegion as="ul" labelled-by="metadata-edit-summary-omissions-heading" class="text-xs text-ink-2 space-y-1 max-h-32 overflow-y-auto">
               <li v-for="omission in metadataEditSummary.omissions" :key="omission.reason" :data-testid="`metadata-edit-summary-omission-${omission.reason}`">
                 {{ omission.count }} · {{ omission.message }} <span class="font-mono text-[10px]">({{ omission.reason }})</span>
               </li>
-            </ul>
+            </ScrollRegion>
           </div>
         </template>
 
@@ -836,7 +709,7 @@
     >
       <div class="space-y-4">
         <div class="space-y-3">
-          <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Playback</h4>
+          <SectionHeading class="text-xs font-bold uppercase tracking-wider text-ink-3">Playback</SectionHeading>
             <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Play / Pause</span>
               <kbd class="keyboard-key">Space</kbd>
@@ -847,7 +720,7 @@
             </div>
         </div>
         <div class="space-y-3">
-          <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Library</h4>
+          <SectionHeading class="text-xs font-bold uppercase tracking-wider text-ink-3">Library</SectionHeading>
             <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Download Track</span>
               <span class="flex gap-1"><kbd class="keyboard-key">D</kbd><kbd class="keyboard-key">Q</kbd></span>
@@ -880,7 +753,7 @@
         <div class="w-11 h-11 rounded-[12px] bg-accent-soft border border-accent/30 flex items-center justify-center text-accent mb-4" aria-hidden="true">
           <span class="material-symbols-outlined text-[28px] animate-spin">sync</span>
         </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">Syncing your music collection...</h3>
+        <SectionHeading class="text-lg font-semibold text-ink mb-1">Syncing your music collection...</SectionHeading>
         <p class="text-sm text-ink-2 mb-6 max-w-md">Importing albums, playlists, and favorites from your connected services. Your tracks and albums will appear here automatically when sync completes.</p>
         <button
           type="button"
@@ -897,7 +770,7 @@
         <div class="w-11 h-11 rounded-[12px] bg-elevated border border-line flex items-center justify-center text-ink-3 mb-4" aria-hidden="true">
           <span class="material-symbols-outlined text-[28px]">library_music</span>
         </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">Your library is empty</h3>
+        <SectionHeading class="text-lg font-semibold text-ink mb-1">Your library is empty</SectionHeading>
         <p class="text-sm text-ink-2 mb-6 max-w-md">Import music from streaming services or scan local files to get started</p>
         <div class="flex gap-2 flex-wrap justify-center">
           <button
@@ -923,7 +796,7 @@
         <div class="w-11 h-11 rounded-[12px] bg-elevated border border-line flex items-center justify-center text-ink-3 mb-4" aria-hidden="true">
           <span class="material-symbols-outlined text-[28px]">filter_list_off</span>
         </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">No tracks match your filters</h3>
+        <SectionHeading class="text-lg font-semibold text-ink mb-1">No tracks match your filters</SectionHeading>
         <p class="text-sm text-ink-2 mb-6">Try adjusting your search or filters</p>
         <button type="button" @click="clearAllFilters" class="h-9 px-4 bg-elevated border border-line-control hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer">
           Clear All Filters
@@ -976,7 +849,7 @@
               @drop="onColDrop(colIdx, $event)"
               @dragend="onColDragEnd"
               :class="[
-                'column-header relative group flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all rounded outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                'column-header relative group flex items-center gap-1 cursor-grab active:cursor-grabbing hover:text-ink transition-all rounded focus-visible:focus-ring',
                 col.widthClass,
                 col.hideBreakpoint || '',
                 col.align === 'center' ? 'justify-center text-center' : col.align === 'right' ? 'justify-end text-right' : 'justify-start text-left',
@@ -1131,7 +1004,7 @@
                     role="img"
                     :aria-label="formatServiceName(service)"
                     class="service-badge min-w-5 h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold bg-elevated border border-line text-ink-2"
-                  ><ServiceLogo v-if="hasServiceLogo(service)" :service="service" size="xs" /><template v-else>{{ getServiceIcon(service) }}</template></span>
+                  ><ServiceLogo v-if="hasServiceLogo(service)" :service="service" size="xs" /><template v-else>{{ getServiceInitial(service) }}</template></span>
                   <span v-if="track.availableServices.length > 3" class="text-[10px] text-ink-3 font-medium">+{{ track.availableServices.length - 3 }}</span>
                 </template>
                 <template v-else>
@@ -1166,7 +1039,7 @@
                     :title="getEffectiveDownloadTooltip(track.downloadedFrom)"
                   >
                     <ServiceLogo v-if="hasServiceLogo(track.downloadedFrom)" :service="track.downloadedFrom" size="xs" />
-                    <template v-else>{{ getServiceIcon(track.downloadedFrom) }}</template>
+                    <template v-else>{{ getServiceInitial(track.downloadedFrom) }}</template>
                   </span>
                   <span 
                     v-else 
@@ -1324,16 +1197,22 @@
 
                   <!-- Info Area: altura fija para que la ventana virtual sea exacta -->
                   <div class="tile-info p-3 space-y-1 overflow-hidden" :style="{ height: GRID_INFO_PX + 'px' }">
-                    <h4 class="text-sm font-semibold text-ink line-clamp-2 leading-tight">{{ album.title }}</h4>
+                    <SectionHeading class="text-sm font-semibold text-ink line-clamp-2 leading-tight">{{ album.title }}</SectionHeading>
                     <p class="text-xs text-ink-2 truncate">{{ album.artist }}</p>
-                    <div class="flex items-center justify-between pt-1">
-                      <div class="flex items-center gap-1">
+                    <div class="flex items-center justify-between gap-2 pt-1">
+                      <div class="flex items-center gap-1 min-w-0">
                         <span v-for="service in album.services.slice(0, 3)" :key="service" role="img" :aria-label="formatServiceName(service)" class="min-w-4 h-4 px-0.5 rounded-full flex items-center justify-center text-[8px] font-semibold bg-surface border border-line text-ink-2">
                           <ServiceLogo v-if="hasServiceLogo(service)" :service="service" size="xs" />
-                          <template v-else>{{ getServiceIcon(service) }}</template>
+                          <template v-else>{{ getServiceInitial(service) }}</template>
                         </span>
                       </div>
-                      <span role="img" :aria-label="`Metadata score ${album.metadataScore}`" :class="['w-2.5 h-2.5 rounded-full', album.metadataScore >= 90 ? 'bg-ok' : album.metadataScore >= 70 ? 'bg-warn' : 'bg-error']"></span>
+                      <AppBadge
+                        :tone="getAlbumMetadataScoreTone(album.metadataScore)"
+                        :icon="getAlbumMetadataScoreIcon(album.metadataScore)"
+                        :title="`Metadata score ${album.metadataScore}`"
+                        data-testid="album-metadata-score"
+                        class="shrink-0"
+                      ><span class="sr-only">Metadata score </span>{{ album.metadataScore }}</AppBadge>
                     </div>
                   </div>
                 </div>
@@ -1392,7 +1271,7 @@
 
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2">
-                      <h3 class="text-sm font-semibold text-ink truncate">{{ row.header.label }}</h3>
+                      <SectionHeading class="text-sm font-semibold text-ink truncate">{{ row.header.label }}</SectionHeading>
                       <button
                         v-if="row.groupKind === 'album' && row.header.album?.albumId"
                         type="button"
@@ -1566,7 +1445,7 @@
                 <li v-for="source in detailData.sources" :key="source.serviceId" class="flex items-center justify-between gap-2 text-xs">
                   <span class="flex items-center gap-2 min-w-0">
                     <span v-if="hasServiceLogo(source.serviceName)" class="w-4 h-4 rounded-full flex items-center justify-center bg-elevated border border-line shrink-0"><ServiceLogo :service="source.serviceName" size="xs" /></span>
-                    <span v-else :class="['w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold border shrink-0', getServiceStyle(source.serviceName)]">{{ getServiceIcon(source.serviceName) }}</span>
+                    <span v-else :class="['w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold border shrink-0', getServiceSolidBadgeClass(source.serviceName)]">{{ getServiceInitial(source.serviceName) }}</span>
                     <span class="font-medium truncate">{{ source.serviceName }}</span>
                   </span>
                   <span class="text-ink-2 text-right" :title="source.availabilityReason ?? undefined">
@@ -1726,6 +1605,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
@@ -1754,7 +1635,7 @@ import { favoriteState } from '@/composables/favoriteState'
 import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
-import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
+import { libraryApi, queryLibrary, reconcileQueue, type TrackDetail, type TrackDetailError }  from '@/api/library'
 import type {
   LibraryQuery,
   LibraryQueryCounts,
@@ -1778,7 +1659,7 @@ import type { JobQuality } from '@/utils/downloadQuality'
 import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
-import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
+import type { LibraryTrack, Playlist, LyricsType, QueueStats, EffectiveDownloadPreferences } from '@/api/types'
 import { useToast, confirm as askConfirm, prompt } from '@/composables/useToast'
 import { formatActionError, reportActionError } from '@/composables/useActionError'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
@@ -1805,8 +1686,8 @@ import BulkDownloadDialog from '@/components/BulkDownloadDialog.vue'
 import TrackCover from '@/components/TrackCover.vue'
 import { getArtGradient } from '@/utils/artGradient'
 import { deriveActiveLyricsType } from '@/utils/lyricsType'
-import { formatServiceName } from '@/composables/useGlobalTasks';
-import { getServiceStyle, getServiceIcon, getQualityStyle } from '@/utils/serviceBadges';
+import { formatServiceName, getServiceInitial, getServiceSolidBadgeClass } from '@/utils/serviceMetadata';
+import { getQualityStyle } from '@/utils/serviceBadges';
 
 const router = useRouter()
 const entityActions = useEntityActions()
@@ -3044,46 +2925,16 @@ const SCROLL_THROTTLE_MS = 120
 const END_OF_LIST_FOOTER_PX = 48
 
 // ==============================================
-// DOWNLOAD QUEUE STATS & CONCURRENCY (L-12)
-// Réplica del panel de la cola de DownloadsView; la ventana virtual de esa
-// vista ya no se duplica: vive en el kernel useVirtualWindow (ADR-0025).
+// DOWNLOAD QUEUE STATS (compact toolbar status pill)
+// Queue concurrency and reconciliation live in DownloadsView.vue.
 // ==============================================
 const queueStats = ref<QueueStats>({ total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 })
 const queueActiveCount = computed(() => queueStats.value?.active ?? queueStats.value?.downloading ?? 0)
-const workerStatus = ref<WorkerStatus>({ running: true, paused: false, active_downloads: 0, max_concurrent: 3 })
-const showQueueDetails = ref(false)
-
-const currentConcurrency = computed(() => {
-  return workerStatus.value?.max_concurrent ?? 3
-})
-
-async function setConcurrency(threads: number) {
-  try {
-    // El backend expone `set_max_concurrent_downloads(max: usize)`; el wrapper
-    // de la API es la unica via (el nombre anterior, `set_max_concurrency`, no
-    // existia en Rust y el fallo se tragaba en el catch).
-    await settingsApi.setMaxConcurrentDownloads(threads)
-    workerStatus.value.max_concurrent = threads
-    toast.success('Concurrency Updated', `Max concurrent downloads set to ${threads}`)
-  } catch (err) {
-    reportActionError({
-      title: 'Could not update download concurrency',
-      error: err,
-      context: 'Failed to set worker live concurrency:',
-      logLevel: 'warn',
-      retry: () => setConcurrency(threads),
-    })
-  }
-}
 
 async function fetchQueueStats() {
   try {
-    const [stats, worker] = await Promise.all([
-      queueApi.getQueueStats().catch(() => null),
-      queueApi.getWorkerStatus().catch(() => null),
-    ])
+    const stats = await queueApi.getQueueStats().catch(() => null)
     if (stats) queueStats.value = stats
-    if (worker) workerStatus.value = worker
   } catch {
     // Non-blocking in Library
   }
@@ -3806,6 +3657,7 @@ const libraryTrackMenu = computed<MenuItem[]>(() => {
   }
   const base = entityActions.trackHandlers(track)
   return trackMenu(track, {
+    showShortcuts: true,
     playNow: () => handlePlayNow(track),
     // #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta.
     playFromHere: groupBy.value === 'none' ? () => handlePlayFromHere(track) : undefined,
@@ -4029,6 +3881,18 @@ function getMetadataScoreStyle(score: number): string {
   if (score >= 80) return 'text-ok border-ok/40';
   if (score >= 60) return 'text-warn border-warn/40';
   return 'text-error border-error/40';
+}
+
+function getAlbumMetadataScoreTone(score: number): 'ok' | 'warn' | 'error' {
+  if (score >= 90) return 'ok';
+  if (score >= 70) return 'warn';
+  return 'error';
+}
+
+function getAlbumMetadataScoreIcon(score: number) {
+  if (score >= 90) return ICONS.status.success;
+  if (score >= 70) return ICONS.status.warning;
+  return ICONS.status.error;
 }
 
 function getLyricsTypeIcon(type: string | null): { icon: string; class: string; title: string } {
@@ -4836,44 +4700,6 @@ async function confirmDeleteAudio(track: Track): Promise<boolean> {
 // Lifecycle
 let queueStatsInterval: ReturnType<typeof setInterval> | null = null
 
-// MB dump catalog import (#264 punto 1)
-const mbDumpPanelOpen = ref(false)
-const mbDumpPath = ref('')
-const mbDumpImporting = ref(false)
-const mbDumpProgressLine = ref('')
-const mbDumpMessage = ref('')
-const mbDumpError = ref(false)
-const mbDumpState = ref<MbDumpImportState | null>(null)
-
-function toggleMbDumpPanel() {
-  mbDumpPanelOpen.value = !mbDumpPanelOpen.value
-  if (mbDumpPanelOpen.value) {
-    getMbDumpImportState()
-      .then((s) => { mbDumpState.value = s })
-      .catch(() => { mbDumpState.value = null })
-  }
-}
-
-async function startMbDumpImport() {
-  if (mbDumpImporting.value || !mbDumpPath.value.trim()) return
-  mbDumpImporting.value = true
-  mbDumpError.value = false
-  mbDumpMessage.value = ''
-  mbDumpProgressLine.value = ''
-  try {
-    const counts = await importMbDump(mbDumpPath.value.trim())
-    mbDumpMessage.value = `Catalog imported: ${counts.recording} recordings · ${counts.artist_credit_name} artist credits · ${counts.isrc} isrcs · ${counts.artist} artists`
-  } catch (e) {
-    mbDumpError.value = true
-    mbDumpMessage.value = `Import failed: ${formatActionError(e)}`
-  } finally {
-    mbDumpImporting.value = false
-    getMbDumpImportState()
-      .then((s) => { mbDumpState.value = s })
-      .catch(() => { mbDumpState.value = null })
-  }
-}
-
 onMounted(async () => {
   document.addEventListener('click', closeContextMenu)
   document.addEventListener('click', closeMenusOnOutsideClick)
@@ -4917,9 +4743,6 @@ onMounted(async () => {
   })
   eventBus.on(TauriEvents.SYNC_COMPLETE, async () => {
     refreshDetailIfOpen()
-  })
-  eventBus.on(TauriEvents.MB_DUMP_PROGRESS, (progress: MbDumpProgress) => {
-    mbDumpProgressLine.value = `${progress.table}: ${progress.rows}/${progress.expected} rows`
   })
   // Un tick de bytes no cambia los contadores; el sondeo de 4 s cubre el
   // avance en vivo. Oculta, ni eso: onActivated relee.

@@ -564,7 +564,7 @@
                   type="text"
                   aria-label="Streaming track URL"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
-                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent text-sm"
+                  class="w-full px-4 py-3 bg-lowest border border-line-control rounded-lg text-ink placeholder:text-ink-3 focus-visible:focus-ring text-sm"
                   :disabled="importUrlLoading"
                   @keyup.enter="handleImportUrl"
                 >
@@ -754,39 +754,33 @@
               <p class="text-xs text-ink-2">Sync events, imports and folder scans will appear here</p>
             </div>
 
-            <table v-else class="w-full">
-              <thead>
-                <tr class="border-b border-line bg-elevated/50">
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide w-24">Time</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide w-32">Service</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Action</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Result</th>
-                  <th class="px-4 py-3 text-center text-xs font-semibold text-ink-2 uppercase tracking-wide w-16">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr 
-                  v-for="entry in activityLog" 
-                  :key="entry.id"
-                  class="activity-entry border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
-                >
-                  <td class="px-4 py-3 text-sm text-ink-2" data-testid="activity-time">{{ formatRelativeTime(new Date(entry.at), activityNow) }}</td>
-                  <td class="px-4 py-3">
-                    <div class="flex items-center gap-2">
-                      <ServiceLogo :service="entry.service" size="sm" :fallback-icon="entry.serviceIcon" />
-                      <span class="text-sm text-ink-2" data-testid="activity-service">{{ formatServiceName(entry.service) }}</span>
-                    </div>
-                  </td>
-                  <td class="px-4 py-3 text-sm text-ink">{{ entry.action }}</td>
-                  <td class="px-4 py-3 text-sm" :class="entry.success ? 'text-ok' : 'text-error'">{{ entry.result }}</td>
-                  <td class="px-4 py-3 text-center">
-                    <span :class="['material-symbols-outlined text-[18px]', entry.success ? 'text-ok' : 'text-error']">
-                      {{ entry.success ? 'check_circle' : 'cancel' }}
-                    </span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+            <DataTable
+              v-else
+              caption="Recent account activity"
+              :columns="activityColumns"
+              :rows="activityLog"
+              :row-key="(entry) => entry.id"
+              header-row-class="border-b border-line bg-elevated/50"
+              header-cell-class="px-4 py-3 text-xs font-semibold text-ink-2 uppercase tracking-wide"
+              row-class="activity-entry border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
+            >
+              <template #cell-time="{ row: entry }">
+                {{ formatRelativeTime(new Date(entry.at), activityNow) }}
+              </template>
+              <template #cell-service="{ row: entry }">
+                <div class="flex items-center gap-2">
+                  <ServiceLogo :service="entry.service" size="sm" :fallback-icon="entry.serviceIcon" />
+                  <span class="text-sm text-ink-2" data-testid="activity-service">{{ formatServiceName(entry.service) }}</span>
+                </div>
+              </template>
+              <template #cell-action="{ row: entry }">{{ entry.action }}</template>
+              <template #cell-result="{ row: entry }">{{ entry.result }}</template>
+              <template #cell-status="{ row: entry }">
+                <span :class="['material-symbols-outlined text-[18px]', entry.success ? 'text-ok' : 'text-error']">
+                  {{ entry.success ? 'check_circle' : 'cancel' }}
+                </span>
+              </template>
+            </DataTable>
           </div>
         </Transition>
       </section>
@@ -824,7 +818,7 @@
               <!-- General Tab (C-09 / Q-01: Manage accounts & add accounts directly from service tab) -->
               <div v-if="activeSettingsTab === 'general'" v-bind="modalSettingsTabs.getPanelAttrs('general')" class="space-y-6">
                 <div>
-                  <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
+                  <SectionHeading class="text-sm font-semibold text-ink mb-3">Account</SectionHeading>
                   <div class="p-4 bg-elevated/60 rounded-lg space-y-3 min-w-0 overflow-x-hidden">
                     <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <span class="text-sm text-ink-2">Connected as:</span>
@@ -850,7 +844,7 @@
                             type="text"
                             aria-label="Account name"
                             maxlength="128"
-                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus:outline-none focus:border-accent"
+                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line-control bg-surface text-ink text-xs focus-visible:focus-ring focus:border-accent"
                             placeholder="Account name"
                             :data-testid="`account-rename-input-${acct.id}`"
                             @keyup.enter="saveAccountRename(acct.id)"
@@ -1169,7 +1163,7 @@
                   >Retry</button>
                 </div>
                 <div v-else class="space-y-4">
-                  <h4 class="text-sm font-semibold text-ink">What will be imported:</h4>
+                  <SectionHeading class="text-sm font-semibold text-ink">What will be imported:</SectionHeading>
                   <p class="text-xs text-ink-2">An account's Sync profile can override favorites, playlists, albums and artists.</p>
                   <div class="space-y-2.5">
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1613,10 +1607,12 @@ import { parseSqliteUtc, formatRelativeTime } from '@/utils/statusTelemetry'
 import AccountEmail from '@/components/AccountEmail.vue'
 import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -1645,9 +1641,10 @@ import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { useGlobalTasks, formatServiceName } from '@/composables/useGlobalTasks'
+import { useGlobalTasks } from '@/composables/useGlobalTasks'
+import { formatServiceName, getServiceMaterialIcon } from '@/utils/serviceMetadata'
 import { useSyncSettings } from '@/composables/useSyncSettings'
-import { useAccountsStatus, SERVICE_ICON_SYMBOLS, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
+import { useAccountsStatus, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
@@ -1659,6 +1656,19 @@ import { libraryRootsApi, type LibraryRoot } from '@/api/libraryRoots'
 
 const toast = useToast()
 const eventBus = useEventBus()
+
+const activityColumns: DataTableColumn<ActivityItem>[] = [
+  { key: 'time', label: 'Time', align: 'left', headerClass: 'w-24', cellClass: 'px-4 py-3 text-sm text-ink-2', cellTestid: 'activity-time' },
+  { key: 'service', label: 'Service', align: 'left', headerClass: 'w-32', cellClass: 'px-4 py-3' },
+  { key: 'action', label: 'Action', align: 'left', cellClass: 'px-4 py-3 text-sm text-ink' },
+  {
+    key: 'result',
+    label: 'Result',
+    align: 'left',
+    cellClass: (entry) => (entry.success ? 'px-4 py-3 text-sm text-ok' : 'px-4 py-3 text-sm text-error'),
+  },
+  { key: 'status', label: 'Status', align: 'center', headerClass: 'w-16', cellClass: 'px-4 py-3 text-center' },
+]
 
 // ---- SyncRun: corridas con estado (issue #65/#68, ADR-0006) ----
 // La ficha de cuenta muestra la corrida en vivo (cuenta, fase, progreso,
@@ -2331,11 +2341,6 @@ function formatAccountUser(service?: any): string {
  * for the template.
  */
 
-/** Canonical icon (Material Symbols) for a service by its display name. */
-function getServiceIconForName(serviceName: string): string {
-  return SERVICE_ICON_SYMBOLS[String(serviceName || '').toLowerCase()] || 'cloud'
-}
-
 /**
  * Reautentica UNA cuenta (87b, #449; S-29): todo «Reconnect» de una cuenta.
  *
@@ -2944,7 +2949,7 @@ async function handleImportUrl() {
       id: Date.now(),
       at: Date.now(),
       service: serviceName,
-      serviceIcon: getServiceIconForName(serviceName),
+      serviceIcon: getServiceMaterialIcon(serviceName, 'cloud'),
       action: 'Imported from URL',
       result: `Added ${contentType} (${result.id}) to download queue`,
       success: true,

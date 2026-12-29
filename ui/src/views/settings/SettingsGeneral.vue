@@ -35,7 +35,7 @@
     </section>
 
     <section class="space-y-4">
-       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Storage & Database</h3>
+       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Storage</h3>
        <!-- #197 (SB02): la KV `db_location` se oculta — el motor gestiona la
             ubicación de la BD él mismo y la KV no tenía lector (AJ-01). -->
        <PathSelector 
@@ -58,39 +58,17 @@
          subtitle="Derived automatically as .staging inside download directory for atomic file operations" 
          disabled
        />
-       
-       <!-- Reset Database Button -->
-       <div class="pt-4 border-t border-line">
-         <div class="flex items-center justify-between gap-4">
-           <div>
-<h4 class="text-sm font-medium text-ink">Reset Database</h4>
-            <p class="text-xs text-ink-2 mt-0.5">Delete all library data (tracks, albums, artists, playlists). Your service accounts and every settings value are kept. This cannot be undone.</p>
-           </div>
-           <button 
-             @click="confirmResetDatabase"
-             :disabled="resettingDatabase"
-             :aria-busy="resettingDatabase"
-             data-testid="reset-database"
-             class="btn btn--danger-solid shrink-0 disabled:cursor-progress"
-           >
-             <span v-if="resettingDatabase" class="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
-             {{ resettingDatabase ? 'Resetting…' : 'Reset Database' }}
-           </button>
-         </div>
-       </div>
 </section>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { resetLibraryDatabase } from '@/api/library'
-// R13: unified confirm/alert (previously native plugin-dialog, outside the window).
-import { confirm, alert } from '@/composables/useToast'
 import { useGeneralSettings } from '@/composables/useGeneralSettings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useToast } from '@/composables/useToast'
 import { reportActionError } from '@/composables/useActionError'
+import { trackSave } from '@/api/saveStatus'
 import { trayApi, type TraySettings } from '@/api/tray'
 import { deriveStagingRoot, settingsApi } from '@/api/settings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
@@ -114,9 +92,12 @@ async function setNotificationPreference(
   // copia llevaba un «Start on boot» viejo y el guardado lo revertía.
   // Sin leer lo guardado no se escribe: una copia por defecto lo pisaría.
   try {
-    const current = await trayApi.getTraySettings()
-    const next = { ...current, [key]: !trayNotifications.value[key] }
-    await trayApi.updateTraySettings(next)
+    const next = await trackSave((async () => {
+      const current = await trayApi.getTraySettings()
+      const updated = { ...current, [key]: !trayNotifications.value[key] }
+      await trayApi.updateTraySettings(updated)
+      return updated
+    })())
     trayNotifications.value = next
     // S-03: las ventanas emergentes siguen lo guardado sin reiniciar.
     applyPopupPreferences(next)
@@ -209,28 +190,4 @@ watch(() => downloadSettings.downloadDto.library_root, (newRoot) => {
     generalSettings.settings.temp_dir = deriveStagingRoot(newRoot)
   }
 })
-
-const resettingDatabase = ref(false)
-
-// Reset database with confirmation (R13: unified guard in the app)
-async function confirmResetDatabase() {
-  const confirmed = await confirm('Are you sure you want to reset your library? This will delete all tracks, albums, artists, and playlists. Your accounts and settings will be PRESERVED.', {
-    title: 'Reset Database',
-    variant: 'warning'
-  })
-
-  if (confirmed !== true) return
-
-  // #490: con ~20k pistas el borrado tarda; el botón muestra que sigue trabajando.
-  resettingDatabase.value = true
-  try {
-    const result = await resetLibraryDatabase()
-    await alert(result, { title: 'Database Reset', variant: 'info' })
-  } catch (err) {
-    console.error('Failed to reset database:', err)
-    await alert('Failed to reset database: ' + err, { title: 'Error', variant: 'danger' })
-  } finally {
-    resettingDatabase.value = false
-  }
-}
 </script>

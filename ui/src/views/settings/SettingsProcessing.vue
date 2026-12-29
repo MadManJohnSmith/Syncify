@@ -169,6 +169,7 @@
               aria-describedby="rg-lufs-tip"
               min="-23" max="-9" step="0.5"
               :value="audioProcessing.target_loudness_lufs"
+              :aria-valuetext="formatLufsValuetext(audioProcessing.target_loudness_lufs)"
               @input="setTargetLoudness(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -226,6 +227,7 @@
               step="1"
               :value="playbackGain.target_lufs"
               aria-label="Playback gain target loudness"
+              :aria-valuetext="formatLufsValuetext(playbackGain.target_lufs)"
               @input="setPlaybackGainTarget(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -297,6 +299,7 @@
                   step="0.5"
                   :value="eqGraphicGains[index]"
                   :aria-label="`${frequency} Hz gain`"
+                  :aria-valuetext="formatDecibelsValuetext(eqGraphicGains[index])"
                   :data-testid="`eq-graphic-${index}`"
                   class="flex-1 h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent"
                   @change="setEqGraphicGain(index, $event)"
@@ -420,6 +423,7 @@
               step="0.5"
               :value="crossfadeSeconds"
               aria-label="Crossfade duration"
+              :aria-valuetext="formatCrossfadeValuetext(crossfadeSeconds)"
               @input="setCrossfade(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -464,6 +468,11 @@ import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
 import { nextFormId } from '@/utils/formId'
+import {
+  formatCrossfadeValuetext,
+  formatDecibelsValuetext,
+  formatLufsValuetext,
+} from '@/utils/sliderValuetext'
 
 const formId = nextFormId('settings-processing')
 

@@ -42,6 +42,7 @@ fn create_test_app_state(pool: SqlitePool) -> AppState {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     }
 }
 
