@@ -173,6 +173,9 @@ prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
   automática al bajar (2026-12-22).
 - En móvil, la barra inferior tiene Dashboard, Library, Playlists, Downloads y
   More.
+- En Playlists, las copias en las cuentas ocupan una línea con su resumen y el
+  detalle se despliega a demanda. Sin pulsarlo, solo se abre si un envío falló
+  (2026-12-29).
 
 **Calidad y conteos**
 
@@ -211,5 +214,11 @@ prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
   sobre la portada, y «Up next» va junto a «Back to Library» (2026-12-22).
 - Por debajo de 1024 px, la portada y los datos van dentro del dock de
   controles (informe 2, 2026-12-22).
+- La portada animada o estática se elige solo en la barra superior del
+  reproductor completo, no bajo la portada. El mismo botón mueve o para el fondo
+  y recuerda la elección; si la pista no tiene portada animada, el botón dice que
+  solo afecta al fondo (2026-12-29).
+- Las letras sincronizadas por línea y por palabra o sílaba usan la misma
+  tipografía y los mismos estados (2026-12-29).
 - El cambio Cozy/Compact es un fundido corto; con «reducir movimiento» es
   inmediato (informe 1, 2026-12-22).
