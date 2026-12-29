@@ -34,7 +34,6 @@ for (let i = 0; i < N; i++) {
   raw.value.push(item)
   byId.set(item.id, item)
 }
-if (!useShallow) raw.value = raw.value
 
 function current(): any[] {
   if (useShallow) void structureTick.value

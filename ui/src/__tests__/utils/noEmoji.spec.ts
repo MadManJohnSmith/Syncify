@@ -9,7 +9,7 @@ const SRC = resolve(__dirname, '../..')
 // pintan como emoji por defecto, banderas, keycap, el selector de emoji y las
 // marcas de verificación y aspa.
 const EMOJI =
-  /\p{Emoji_Presentation}|(?![\u0000-\u25FF])\p{Extended_Pictographic}|[\p{Regional_Indicator}\u20E3\uFE0F\u2713-\u2718]/u
+  /\p{Emoji_Presentation}|(?![\u0020-\u25FF])\p{Extended_Pictographic}|[\p{Regional_Indicator}\u20E3\uFE0F\u2713-\u2718]/u
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap(name => {
