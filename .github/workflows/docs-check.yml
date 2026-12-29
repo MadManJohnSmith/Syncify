@@ -41,3 +41,7 @@ jobs:
       run: python -m unittest discover -s scripts/tests -p 'test_readme_claims.py' -v
     - name: Cifras del AGENTS.md
       run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
+    - name: Ratchet D-06 de escrituras silenciosas
+      run: python -m unittest -v scripts/tests/test_silent_write_ratchet.py
+    - name: Verificar freeze del protocolo de audio
+      run: PYTHONPATH=tools python -m identity_audio_bench freeze --check
