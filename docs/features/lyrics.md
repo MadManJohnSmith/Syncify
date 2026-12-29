@@ -12,7 +12,9 @@ declara como tal en §9. La evidencia de red de las Fuentes no se re-ejecutó en
 esta revisión: se cita la del spike LY00 (`docs/LYRICS_PROVIDER_MATRIX.md` §4,
 2026-11-14) y se mantienen sus límites. Sin sesión gráfica real ni red viva.
 
-**Último cambio:** 2026-12-24 — cierre de LY16 (#194): el auto-fetch y los
+**Último cambio:** 2026-12-29 — voces y coros (ADR-0030), saneado único y tiempos
+coherentes (§2.8), motivo por Fuente también en las descargas (§2.5) y limpieza
+de lo ya guardado (§2.10). Antes, 2026-12-24 — cierre de LY16 (#194): el auto-fetch y los
 reintentos (#190, #191) están en el árbol desde #761; el barrido informa de
 cuántas pistas quedan en Ajustes → Letras y §9 deja solo lo que falta. Antes,
 2026-12-23 — reglas del dueño para elegir y limpiar la letra
@@ -58,6 +60,9 @@ decisiones en `docs/adr/0017-motor-de-letras-v2.md` y
   cliente HTTP, el limitador global y el token de Apple Music.
 - `src-tauri/src/commands/lyrics.rs` — comandos IPC: resolución, lectura,
   guardado, borrado, búsqueda, lotes, sonda local, cosecha y re-fetch karaoke.
+- `crates/syncify-lyrics-domain/src/cleanup.rs` — saneado único de una letra,
+  nueva o guardada.
+- `src-tauri/src/services/lyrics_cleanup.rs` — limpieza de lo ya guardado.
 - `src-tauri/src/services/lyrics_negative_cache.rs` — caché negativa persistente
   sobre `lyrics_resolution_failures`.
 - `src-tauri/src/commands/settings.rs` — ajustes de Fuentes y configuración
@@ -178,7 +183,8 @@ en `crates/syncify-lyrics-engine/src/quality.rs`:
   también a las Fuentes de sílaba que pueden traerlas (`unison`, `lyricsplus`).
 - Una Fuente de letra plana entrega letra plana: no se le inventan tiempos.
 - Tope de tiempo (`CASCADE_LIMITS`): 45 s de presupuesto total y 20 s por
-  Fuente. Una Fuente colgada se registra como fallo de esa Fuente (`… request
+  Fuente. Una Fuente colgada, o a la que no llega el turno sin que haya letra,
+  se registra como fallo de esa Fuente (`… request
   timed out after Ns`, clasificado como `source_unavailable`) y no bloquea al
   resto; al agotar el presupuesto se conserva la mejor candidata ya obtenida.
 - Las Fuentes con un fallo vigente en la caché negativa (§2.5) se registran como
@@ -222,6 +228,13 @@ devuelve el motor (que no conoce la base de datos) a la tabla
   1 h, `daily` 24 h, `weekly` y los valores desconocidos 168 h (una semana).
 - Un resultado positivo **no** se guarda aquí: limpia toda la evidencia
   negativa de la pista.
+- Un fallo **temporal** (`rate_limited`, `source_unavailable`) no dice nada de la
+  pista: solo aparta a la Fuente diez minutos, y el barrido la reintenta a las
+  seis horas sin esperar a `retry_frequency`. Ese reintento salta las Fuentes con
+  un «no hay» vigente. Un 404 es una respuesta (`not_found`), no un fallo temporal.
+- Las **descargas** también anotan qué contestó cada Fuente
+  (`DownloadLyricsAttempt`), cuando ya se sabe la pista. La caché de identidad en
+  memoria olvida a los diez minutos un resultado vacío con fallos temporales.
 - Una Marca de borrado vigente no se registra como fallo: la voluntad del
   usuario y la evidencia del proveedor no se mezclan.
 - Si la lectura o la escritura de la caché falla, se registra un `warn` y la
@@ -270,18 +283,32 @@ incorporar letras que ya estaban en disco. La cosecha es manual y limitada.
 ### 2.8 Limpieza de la letra elegida
 
 `crates/syncify-lyrics-engine/src/refine.rs` aplica las funciones puras de
-`syncify-lyrics-domain` a cada letra recién resuelta. **No toca letras ya
-guardadas ni editadas a mano**: solo cambian cuando se vuelven a buscar.
+`syncify-lyrics-domain` a cada letra recién resuelta, venga de la Fuente que
+venga. Los puntos 1 a 3 son el saneado (`cleanup.rs`), el mismo que usa la acción
+de §2.10 con las letras ya guardadas.
 
-1. **Cabeceras** (`song_header.rs`): fuera las líneas de título, artista y
+1. **Entidades HTML**: `&apos;`, `&amp;#39;` y las demás pasan a su carácter.
+2. **Cabeceras** (`song_header.rs`): fuera las líneas de título, artista y
    créditos del principio, también en las sincronizadas. Los tiempos del resto no
    se mueven.
-2. **Descensura** (`censorship.rs`): una palabra tapada (`f**k`, `****`, `[__]`)
+   - «Título - Artista» cuenta aunque lleve paréntesis, «feat.» o una versión
+     entre guiones, pero cada lado tiene que ser el nombre **entero**.
+   - Un crédito es una etiqueta hecha solo de oficios («Mixing Engineer: X»,
+     «录音师：X») o un aviso legal.
+   - Una línea que no se reconoce se queda y no tapa los créditos que siguen; con
+     dos ha empezado la canción y ya no se borra nada. «Boy: …» o «X - Y» solo son
+     cabecera si justo debajo hay un crédito.
+3. **Tiempos**: una línea con las palabras fuera de orden (más de 100 ms hacia
+   atrás) pierde sus marcas de palabra. Con más de una de cada diez así, la letra
+   pasa a ser por línea y compite como tal. Si la última línea empieza más de 8 s
+   después del final del audio, los tiempos son de otra grabación: queda el texto.
+   En los dos casos gana cualquier otra Fuente con buenos tiempos.
+4. **Descensura** (`censorship.rs`): una palabra tapada (`f**k`, `****`, `[__]`)
    se rellena solo si otra Fuente trae la misma línea sin tapar y lo visible
    encaja. Nunca se adivina ni se usa diccionario; sin fuente que la traiga, la
    letra se queda como está. Si la mejor sigue tapada se consulta a las demás
    Fuentes solo por esas palabras.
-3. **Pausas** (`pauses.rs`): en letra por palabra o sílaba, si tras acabar la
+5. **Pausas** (`pauses.rs`): en letra por palabra o sílaba, si tras acabar la
    última palabra pasan 5 s o más hasta la línea siguiente, se escribe una línea
    `[mm:ss.xx]…` en ese punto. El fin de la última palabra viaja como una marca
    final sin texto (`<mm:ss.xx>`). La copia plana no lleva los «…».
@@ -298,6 +325,23 @@ Qobuz y Tidal en una descarga (`recording.rs`):
   dura lo mismo gana a una por sílaba de otra duración.
 - **Instrumental:** no se contacta a ninguna Fuente ni se anota un fallo; la
   respuesta lleva `is_instrumental`.
+
+### 2.10 Limpiar las letras guardadas
+
+`clean_stored_lyrics` (`src-tauri/src/services/lyrics_cleanup.rs`) aplica el
+saneado de §2.8 a lo ya guardado, sin red. Está en Lyrics → Quality Report
+(«Clean saved lyrics») y es el primer paso de «Auto-Fix All». Va en lotes de 200
+pistas.
+
+- Cambia `lyrics`, `lyrics_versions` (también el TTML), el `.lrc` y las etiquetas
+  del FLAC. Las etiquetas de un M4A no se reescriben.
+- No toca una pista cuya letra activa editó o fijó el usuario, ni un fichero cuyo
+  texto no sea el guardado.
+- Escribe antes los ficheros que la base: si uno falla, la pista cuenta como
+  fallida y la siguiente pasada la repite.
+- Una letra con tiempos más allá del final pasa a plana y su `.lrc` se borra. La
+  duración es la mayor entre la de la base y la del propio FLAC.
+- Una letra que solo tenía créditos se deja como está y se cuenta.
 
 ## 3. Almacenamiento y lectura
 
@@ -393,6 +437,7 @@ embebidas, omitidas y fallidas.
 | `harvest_missing_lyrics` | Pistas descargadas sin fila, límite 500 (1–5000) | No | No | Total al listar, formato al guardar |
 | `refetch_karaoke_lyrics` | Descargadas o ids, límite 2000 (1–20000) | Evento propio; estados por pista | `cancel_karaoke_refetch` | Total por pista, formato al guardar |
 | `batch_embed_lyrics` | Pistas con letra guardada | No (contadores al volver) | No | No aplica |
+| `clean_stored_lyrics` | Pistas con letra guardada, en lotes de 200 | Totales por lote | No; se puede repetir | No escribe un formato marcado |
 
 Detalles que importan:
 
@@ -498,8 +543,8 @@ Estado real de las credenciales y las sondas de Fuente:
     total), las más recientes primero; no hay ventana de antigüedad, así que
     una biblioteca existente se va rellenando al ritmo del tope por tick.
     Reintentos: pistas sin letra cuyos fallos de la caché negativa ya
-    caducaron todos (`retry_frequency`; `never` lo apaga), la más antigua
-    primero.
+    caducaron todos (`retry_frequency`; `never` lo apaga) o con alguno temporal
+    de hace más de seis horas (§2.5), la más antigua primero.
   - La caché negativa sigue usando `retry_frequency` para su caducidad. Cambiar
     idioma, nivel mínimo, frecuencia o las Fuentes la borra (y con ella la
     lista de reintentos); los interruptores y el formato no.
@@ -552,6 +597,7 @@ la UI no la anuncia. El re-enriquecimiento de ficheros no consulta Tidal.
 - **Tests offline que cubren este documento**:
   `src-tauri/tests/lyrics_pipeline_test.rs`,
   `src-tauri/tests/lyrics_negative_cache_test.rs`,
+  `src-tauri/tests/lyrics_cleanup_test.rs`,
   `src-tauri/tests/batch_cache_optimization_and_parity_test.rs`, los tests del
   crate `syncify-lyrics-domain`, y en la UI
   `ui/src/__tests__/views/LyricsView.spec.ts` y

@@ -22,6 +22,23 @@ cantantes) y coros (voces de fondo) y que las prefiera al descargar.
   la nueva añade voces al mismo nivel. El recheck no toca, ni en la base ni en
   el fichero, la que el usuario editó o fijó.
 
+## Letra limpia y con tiempos fiables
+
+Pedido por el dueño el mismo día, tras auditar los ficheros descargados: arreglar
+la causa para cualquier usuario, no una lista de los casos vistos.
+
+- **Un solo saneado** para las letras nuevas y las guardadas: entidades HTML,
+  cabecera, créditos y tiempos. Un verso que nombra la canción no se borra: ante la
+  duda, la línea se queda.
+- **Tiempos incoherentes** (palabras desordenadas o más allá del final) nunca se
+  guardan. La letra baja de nivel, así que gana otra Fuente si la hay.
+- **Sin letra, con motivo.** Las descargas anotan qué contestó cada Fuente. Lo
+  temporal se reintenta a las seis horas.
+- **Lo ya guardado** se limpia con una acción del usuario, sin red, y sin tocar lo
+  que el usuario editó o fijó. No se hace solo: reescribe ficheros.
+
+El detalle está en `docs/features/lyrics.md`, §2.5, §2.8 y §2.10.
+
 ## Fuentes
 
 | Fuente | Decisión | Motivo |
