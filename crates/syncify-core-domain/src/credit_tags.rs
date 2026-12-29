@@ -61,6 +61,13 @@ const NON_PERFORMER_ROLES: &[&str] = &[
     "recordlabel",
 ];
 
+/// Rol de negocio (editorial, sello, representante…): no toca ni canta, así que
+/// no es un intérprete. Los proveedores califican el de editorial («Music
+/// Publisher», «Original Publisher»), por eso no basta la igualdad.
+fn is_business_role(key: &str) -> bool {
+    NON_PERFORMER_ROLES.contains(&key) || key.contains("publisher")
+}
+
 /// Créditos de una pista repartidos por etiqueta.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CreditTags {
@@ -181,7 +188,7 @@ fn add_credit(tags: &mut CreditTags, name: &str, role: &str) {
         return;
     }
 
-    if GENERIC_ROLES.contains(&key.as_str()) || NON_PERFORMER_ROLES.contains(&key.as_str()) {
+    if GENERIC_ROLES.contains(&key.as_str()) || is_business_role(&key) {
         return;
     }
     let instrument = instrument_label(role);
@@ -215,6 +222,29 @@ pub fn credit_tags_from_string(raw: &str) -> CreditTags {
         tags.performer.clear();
     }
     tags
+}
+
+/// La cadena «Nombre, Rol - Nombre, Rol» sin las personas o entidades cuyo único
+/// papel es de negocio. El escritor la usa cuando no hay ningún crédito que
+/// repartir y guarda la cadena entera: sin esto, la editorial acabaría igual en
+/// `PERFORMER`. Una cadena sin esos roles se devuelve intacta.
+pub fn credits_without_business_roles(raw: &str) -> String {
+    let segments: Vec<&str> = raw.split(" - ").collect();
+    let kept: Vec<&str> = segments
+        .iter()
+        .copied()
+        .filter(|segment| {
+            let mut fields = segment.split(',').map(str::trim).filter(|f| !f.is_empty());
+            fields.next();
+            let mut roles = fields.map(normalize_role).peekable();
+            roles.peek().is_none() || !roles.all(|role| is_business_role(&role))
+        })
+        .collect();
+    if kept.len() == segments.len() {
+        raw.to_string()
+    } else {
+        kept.join(" - ")
+    }
 }
 
 /// Compositores del reparto, unidos para el campo `COMPOSER`/`©wrt`. `None`
@@ -379,6 +409,31 @@ mod tests {
         );
         assert!(credit_tags_from_string("Ana Prueba, Publisher").is_empty());
         assert!(credit_tags_from_string("").is_empty());
+    }
+
+    /// Las editoriales llegan como «Music Publisher» o «MusicPublisher»: son
+    /// empresas, no intérpretes.
+    #[test]
+    fn music_publishers_are_not_performers() {
+        for role in ["MusicPublisher", "Music Publisher", "Original Publisher"] {
+            let raw =
+                format!("Editorial Falsa, {role} - Ana Prueba, Guitar - Beto Ejemplo, Producer");
+            assert_eq!(
+                credit_tags_from_string(&raw).performer,
+                strings(&["Ana Prueba (guitar)"]),
+                "rol {role}"
+            );
+        }
+        assert_eq!(
+            credits_without_business_roles(
+                "Ana Prueba, MainArtist - Editorial Falsa, MusicPublisher"
+            ),
+            "Ana Prueba, MainArtist"
+        );
+        // Quien además interpreta se queda; una lista plana no se toca.
+        for raw in ["Ana Prueba, MusicPublisher, Guitar", "Ana Prueba, Soloist"] {
+            assert_eq!(credits_without_business_roles(raw), raw);
+        }
     }
 
     #[test]

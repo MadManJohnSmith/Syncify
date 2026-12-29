@@ -53,7 +53,7 @@ Las notas de instalación (FUSE 2, audio, SmartScreen) están en [Instalación](
 | Métrica | En el repositorio |
 |---|---|
 | Servicios | 6 servicios de streaming + carpetas locales |
-| Cascada de letras | 12 fuentes ordenables en 10 redes |
+| Cascada de letras | 13 fuentes ordenables en 11 redes |
 | Temas en runtime | 11 paletas (contraste WCAG verificado, incl. `riso` en papel cálido) |
 | Esquema | 145 migraciones SQLite (base WAL local) |
 | Verificación automática | 3118 tests Rust, 230 ficheros de test UI, 333 tests Python, 30 módulos de escenarios E2E sin red |
@@ -78,7 +78,7 @@ Las notas de instalación (FUSE 2, audio, SmartScreen) están en [Instalación](
     </td>
     <td width="33%" align="center" valign="top">
       <img src="docs/media/syncify-karaoke-stage.gif" alt="Animación de letras karaoke sincronizadas por sílaba" width="100%">
-      <br><sub><b>Letras karaoke por sílaba.</b> Cascada <code>sílabas &gt; palabra &gt; línea &gt; plano</code> en 12 fuentes, guardadas como Enhanced LRC en <code>.lrc</code>.</sub>
+      <br><sub><b>Letras karaoke por sílaba.</b> Cascada <code>sílabas &gt; palabra &gt; línea &gt; plano</code> en 13 fuentes, guardadas como Enhanced LRC en <code>.lrc</code>.</sub>
     </td>
     <td width="33%" align="center" valign="top">
       <img src="docs/media/syncify-themes-live.gif" alt="Animación del selector de temas en vivo de Syncify" width="100%">
@@ -91,7 +91,7 @@ Las notas de instalación (FUSE 2, audio, SmartScreen) están en [Instalación](
 |---|---|
 | **Biblioteca** | Sesiones aisladas multicuentas, importación de carpetas locales, identidad canónica (ISRC, AcoustID), navegador virtualizado para 30,000+ pistas, fusión reversible de duplicados, cola de revisión (`/reviews`), smart playlists v2 |
 | **Descargas** | Motores nativos Qobuz y Tidal, reglas de edición, piso de 320 kbps, verificación de formato/bits en disco, etiquetado FLAC no destructivo, portadas HD y folletos `.pdf` |
-| **Letras y metadatos** | Cascada por sílaba en 12 fuentes con credenciales opcionales cifradas, enriquecimiento MusicBrainz / Last.fm / AcoustID, BPM/tonalidad/energía y campos manuales protegidos |
+| **Letras y metadatos** | Cascada por sílaba en 13 fuentes con credenciales opcionales cifradas, enriquecimiento MusicBrainz / Last.fm / AcoustID, BPM/tonalidad/energía y campos manuales protegidos |
 | **Migración y sync** | Emparejamiento entre servicios por ISRC, revisión de coincidencias dudosas, lotes reanudables con límite de ritmo, diario de migración con deshacer best-effort y planificador solo-importación |
 | **Reproductor y plataforma** | Motor nativo en Rust, pantalla completa, 11 temas, densidad Cómodo/Compacto, backup manifest v2 (sin secretos), logs estructurados y `ffmpeg`/`ffprobe`/`fpcalc` + Python privados empaquetados |
 

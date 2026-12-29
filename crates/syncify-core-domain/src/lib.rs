@@ -44,7 +44,7 @@ pub use concurrency::{
 pub use cover_rules::{CoverPreservationPolicy, CoverType, CoverUpdateDecision};
 pub use credit_tags::{
     composer_from_credit_string, credit_string_from_tidal_json, credit_tags_from_string,
-    CreditTags, CREDIT_VORBIS_KEYS,
+    credits_without_business_roles, CreditTags, CREDIT_VORBIS_KEYS,
 };
 pub use errors::{ErrorTaxonomy, PipelineError, RequiresAuthReason};
 pub use events::{PipelineProgressEvent, PipelineStepStatus};
@@ -88,6 +88,9 @@ pub use version_derivation::{
 
 // Declared at the END of the file so the test-support module does not shift the
 // line numbers cited by `docs/auditoria/` and existing tests.
+pub mod playlist;
+pub use playlist::{playlist_display_name, UNTITLED_PLAYLIST_NAME};
+
 #[cfg(feature = "reqwest-guard")]
 pub mod reqwest_guard;
 

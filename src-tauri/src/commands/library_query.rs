@@ -1963,13 +1963,21 @@ pub async fn get_track_detail(
                             AND pt_d.track_id = lm.track_id))) \
          ORDER BY service_name COLLATE NOCASE, collection, collection_name, account_id"
     );
-    let memberships = sqlx::query_as::<_, TrackDetailMembership>(&memberships_sql)
+    let mut memberships = sqlx::query_as::<_, TrackDetailMembership>(&memberships_sql)
         .bind(track_id)
         .fetch_all(db)
         .await
         .map_err(|e| TrackDetailError::Database {
             message: format!("get_track_detail: error leyendo pertenencias: {e}"),
         })?;
+    for membership in &mut memberships {
+        if membership.collection == "playlist" {
+            membership.collection_name = Some(
+                syncify_core_domain::playlist_display_name(membership.collection_name.as_deref())
+                    .to_string(),
+            );
+        }
+    }
 
     // Descarga: servicio efectivo, calidad y ruta de la fila `downloads`.
     // `status` viene de la fila canónica ya verificada contra el disco.
@@ -2021,14 +2029,24 @@ pub async fn get_track_detail(
         })?
         .into_iter()
         .next()
-        .map(|evidence| TrackDetailQuarantine {
-            reason: evidence.reason,
-            collection: evidence.collection,
-            collection_id: evidence.collection_id,
-            account_id: evidence.account_id,
-            service_name: evidence.service_name,
-            collection_name: evidence.collection_name,
-            last_seen_at: evidence.last_seen_at,
+        .map(|evidence| {
+            let collection_name = if evidence.collection == "playlist" {
+                Some(
+                    syncify_core_domain::playlist_display_name(evidence.collection_name.as_deref())
+                        .to_string(),
+                )
+            } else {
+                evidence.collection_name
+            };
+            TrackDetailQuarantine {
+                reason: evidence.reason,
+                collection: evidence.collection,
+                collection_id: evidence.collection_id,
+                account_id: evidence.account_id,
+                service_name: evidence.service_name,
+                collection_name,
+                last_seen_at: evidence.last_seen_at,
+            }
         });
 
     Ok(TrackDetail {
