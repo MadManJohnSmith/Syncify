@@ -7,29 +7,11 @@
 //! conservan sin marca, el trigger quita la marca al reescribir la ruta y el
 //! índice existe.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
-use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn apply_migrations(pool: &Pool<Sqlite>, versions: std::ops::RangeInclusive<i64>) {
-    for migration in MIGRATOR.iter().filter(|m| versions.contains(&m.version)) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
+use syncify_tauri_lib::db::{run_test_migrations_through, test_memory_pool_through};
 
 #[tokio::test]
 async fn el_upgrade_a_0135_y_0136_conserva_las_descargas_y_crea_el_indice() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    apply_migrations(&pool, 1..=134).await;
+    let pool = test_memory_pool_through(Some(134), false).await;
 
     sqlx::raw_sql(
         "INSERT INTO tracks (id, title, library_added_at) VALUES \
@@ -41,7 +23,7 @@ async fn el_upgrade_a_0135_y_0136_conserva_las_descargas_y_crea_el_indice() {
     .await
     .unwrap();
 
-    apply_migrations(&pool, 135..=136).await;
+    run_test_migrations_through(&pool, Some(136)).await;
 
     let rows: Vec<(i64, String, Option<i64>, Option<String>)> = sqlx::query_as(
         "SELECT track_id, file_path, bit_depth, missing_since FROM downloads ORDER BY track_id",

@@ -13,23 +13,10 @@
 //! base); L02 (#306) fusionó antes su 0107_library_fts_v2.sql y esta se
 //! renumeró a 0110 en el rebase, sin editar migraciones aplicadas.
 
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 const NEW_VERSION: i64 = 110;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 /// Siembra el esquema vigente antes del upgrade: una cuenta de Qobuz (el
 /// servicio ya viene sembrado por las migraciones) y playlists de ambos tipos.
@@ -142,19 +129,13 @@ async fn assert_unique_playlist_position_index(pool: &Pool<Sqlite>) {
 
 #[tokio::test]
 async fn el_upgrade_a_0110_sobre_base_0107_deja_el_modelo_de_playlist_operativo() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
     // 1. Base vigente: migraciones reales 0001–0106.
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
     let (account_id, remote_pl, local_pl, track_a, track_b) = seed_pre_upgrade(&pool).await;
 
     // 2. El upgrade: el fichero real de la migración nueva, sin editar las
     //    aplicadas ni reutilizar números.
-    let new_migration = MIGRATOR
+    let new_migration = syncify_tauri_lib::db::test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0110 está en el árbol");
@@ -162,10 +143,7 @@ async fn el_upgrade_a_0110_sobre_base_0107_deja_el_modelo_de_playlist_operativo(
         new_migration.description, "pl00 local playlist model",
         "el número 0110 es nuevo y describe el modelo local de playlists"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0110 aplica sobre la base 0107");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // 3. Nada previo se pierde: la cuenta, la remota y su fuente siguen ahí.
     let remote_row: (Option<i64>, Option<String>, Option<String>, Option<String>) =
@@ -383,8 +361,5 @@ async fn el_upgrade_a_0110_sobre_base_0107_deja_el_modelo_de_playlist_operativo(
         .connect("sqlite::memory:")
         .await
         .expect("segunda BD en memoria");
-    MIGRATOR
-        .run(&fresh)
-        .await
-        .expect("migración completa desde cero con 0110 incluida");
+    syncify_tauri_lib::db::run_test_migrations_through(&fresh, None).await;
 }

@@ -14,33 +14,21 @@
 //! También deja una compilación genuina como control: sin posiciones de disco
 //! repetidas no se toca.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 const NEW_VERSION: i64 = 133;
 
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
-
-/// Aplica el fichero REAL de 0133 sobre la base sembrada.
-async fn apply_0133(pool: &Pool<Sqlite>) {
-    let migration = MIGRATOR
+/// Re-ejecuta el SQL crudo de 0133 para comprobar idempotencia a nivel de SQL
+/// (sqlx omitiría una segunda pasada de `run_test_migrations_through`).
+async fn reapply_0133_sql(pool: &Pool<Sqlite>) {
+    let migration = syncify_tauri_lib::db::test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0133 está en el árbol");
     sqlx::raw_sql(&migration.sql)
         .execute(pool)
         .await
-        .expect("el upgrade a 0133 aplica sobre la base 0132");
+        .expect("0133 es idempotente sobre una BD reparada");
 }
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
@@ -116,7 +104,7 @@ async fn snapshot(pool: &Pool<Sqlite>) -> DbSnapshot {
 
 async fn assert_reapply_is_noop(pool: &Pool<Sqlite>) {
     let before = snapshot(pool).await;
-    apply_0133(pool).await;
+    reapply_0133_sql(pool).await;
     let after = snapshot(pool).await;
     assert_eq!(
         before, after,
@@ -215,25 +203,14 @@ INSERT INTO albums (id, title, is_stub) VALUES (1040, 'Lithium', 1);
 INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (1040, 106, 1);
 "#;
 
-async fn new_pool() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("FK activas");
-    pool
+async fn pre_0133_pool() -> Pool<Sqlite> {
+    syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), true).await
 }
 
 #[tokio::test]
 async fn el_upgrade_a_0133_repara_los_tres_casos_sin_perder_pistas_ni_descargas() {
-    let pool = new_pool().await;
-
     // 1. Base vigente: migraciones reales hasta 0132 (0133 aún no existe).
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = pre_0133_pool().await;
     sqlx::raw_sql(SEED).execute(&pool).await.expect("siembra");
 
     let before: (i64, i64, i64) = sqlx::query_as(
@@ -246,7 +223,7 @@ async fn el_upgrade_a_0133_repara_los_tres_casos_sin_perder_pistas_ni_descargas(
     .expect("recuentos previos");
 
     // 2. El upgrade: el fichero real de la migración nueva.
-    let new_migration = MIGRATOR
+    let new_migration = syncify_tauri_lib::db::test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0133 está en el árbol");
@@ -254,10 +231,7 @@ async fn el_upgrade_a_0133_repara_los_tres_casos_sin_perder_pistas_ni_descargas(
         new_migration.description, "repair merged albums",
         "el número 0133 es nuevo y describe la reparación de álbumes fundidos"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0133 aplica sobre la base 0132");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // A. La fila fundida desaparece y cada artista recupera su «best of».
     let fused: Option<i64> = sqlx::query_scalar("SELECT id FROM albums WHERE id = 1000")
@@ -504,20 +478,12 @@ INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (3021, 305, 1
 
 #[tokio::test]
 async fn el_upgrade_a_0133_respeta_colaboraciones_favoritos_multiples_y_upc_distintos() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = pre_0133_pool().await;
     sqlx::raw_sql(SEED_REVIEW)
         .execute(&pool)
         .await
         .expect("siembra");
-    let new_migration = MIGRATOR
-        .iter()
-        .find(|m| m.version == NEW_VERSION)
-        .expect("0133");
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("upgrade");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     let duets: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM tracks WHERE album_id = 3000 ORDER BY id")
@@ -630,10 +596,9 @@ async fn el_upgrade_a_0133_casos_de_reparacion() {
     ];
 
     for (caso, seed) in casos {
-        let pool = new_pool().await;
-        apply_migrations_through(&pool, NEW_VERSION - 1).await;
+        let pool = pre_0133_pool().await;
         sqlx::raw_sql(seed).execute(&pool).await.expect("siembra");
-        apply_0133(&pool).await;
+        syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
         match caso {
             Caso::ColaboracionSinTestigos => {
@@ -1073,13 +1038,12 @@ INSERT INTO favorites (service_id, item_type, service_item_id, title, artist_nam
 
 #[tokio::test]
 async fn el_upgrade_a_0133_exige_upc_coincidente_para_retener_el_favorito_de_b() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = pre_0133_pool().await;
     sqlx::raw_sql(SEED_B_UPC_FAVORITE)
         .execute(&pool)
         .await
         .expect("siembra");
-    apply_0133(&pool).await;
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     let mismatched: (i64, Option<String>) =
         sqlx::query_as("SELECT is_favorite, favorite_at FROM albums WHERE id = 5810")

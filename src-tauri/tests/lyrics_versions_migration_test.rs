@@ -14,77 +14,24 @@
 //! siembra letras del esquema vigente y después aplica 0121 con el `MIGRATOR`
 //! completo, que revalida los checksums registrados.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
+use syncify_tauri_lib::db::{
+    run_test_migrations_through, test_memory_pool_through,
+    test_migrated_memory_pool_with_foreign_keys,
+};
 use syncify_tauri_lib::services::lyrics_versions::{
     content_hash, list_versions, record_version, NewLyricsVersion, UNKNOWN_LANGUAGE,
 };
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 const PREVIOUS_VERSION: i64 = 120;
 const NEW_VERSION: i64 = 121;
 
-/// Migrador real truncado en `max_version`: ejecuta la misma ruta de producción
-/// que el arranque (incluida `_sqlx_migrations`), no `raw_sql` suelto.
-fn migrator_through(max_version: i64) -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    }
-}
-
-/// Memoria con nombre único por pool: `sqlite::memory:` sin nombre comparte el
-/// mismo espacio de BD entre pools del proceso, y este test necesita un
-/// esquema PREVIO (0001-0120) limpio.
-fn unique_memory_uri() -> String {
-    format!(
-        "sqlite:file:ly08a_upgrade_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    )
-}
-
 async fn setup_pre_upgrade_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&unique_memory_uri())
-        .await
-        .expect("conectar BD :memory:");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("foreign keys");
-    migrator_through(PREVIOUS_VERSION)
-        .run(&pool)
-        .await
-        .expect("migraciones reales hasta 0120");
-    pool
+    test_memory_pool_through(Some(PREVIOUS_VERSION), true).await
 }
 
 async fn setup_migrated_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&unique_memory_uri())
-        .await
-        .expect("conectar BD :memory:");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("foreign keys");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("migraciones reales hasta 0121");
-    pool
+    test_migrated_memory_pool_with_foreign_keys().await
 }
 
 async fn seed_track(pool: &Pool<Sqlite>, title: &str) -> i64 {
@@ -162,10 +109,7 @@ async fn test_0121_upgrade_keeps_legacy_lyrics_readable() {
         "el esquema previo no tiene almacén de versiones"
     );
 
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("la ruta real de migración aplica 0121");
+    run_test_migrations_through(&pool, None).await;
 
     let applied: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = ? AND success = 1",

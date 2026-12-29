@@ -16,11 +16,8 @@
 //! negativa no la sustituye; el número 0114 no se reutiliza (0113 lo ocupa
 //! migration_item_kinds).
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use syncify_lyrics_domain::ResolutionStatus;
 use syncify_lyrics_engine::{
@@ -41,59 +38,15 @@ use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::AppState;
 use tauri::Manager;
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 const PREVIOUS_VERSION: i64 = 113;
 const NEW_VERSION: i64 = 114;
 
-/// Migrador real truncado en `max_version`: ejecuta la misma ruta de producción
-/// que el arranque (incluida `_sqlx_migrations`), no `raw_sql` suelto. El
-/// `MIGRATOR` completo revalida los checksums ya registrados y aplica 0114.
-fn migrator_through(max_version: i64) -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|migration| migration.version <= max_version)
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    }
-}
-
 async fn apply_pending_migrations(pool: &Pool<Sqlite>) {
-    MIGRATOR
-        .run(pool)
-        .await
-        .expect("la ruta real de migración aplica 0114");
-}
-
-/// Memoria con nombre único por pool: `sqlite::memory:` sin nombre comparte el
-/// mismo espacio de BD entre pools del proceso, y este test necesita un
-/// esquema PREVIO (0001-0113) limpio.
-fn unique_memory_uri() -> String {
-    format!(
-        "sqlite:file:ly03_upgrade_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    )
+    syncify_tauri_lib::db::run_test_migrations_through(pool, None).await;
 }
 
 async fn setup_pre_upgrade_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&unique_memory_uri())
-        .await
-        .expect("Failed to connect to in-memory database");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .unwrap();
-    migrator_through(PREVIOUS_VERSION)
-        .run(&pool)
-        .await
-        .expect("migraciones reales hasta 0113");
-    pool
+    syncify_tauri_lib::db::test_memory_pool_through(Some(PREVIOUS_VERSION), true).await
 }
 
 /// Siembra el esquema vigente antes del upgrade: una pista con su letra ya
@@ -168,7 +121,7 @@ async fn test_0114_upgrade_adds_failure_registry_without_touching_history() {
         (1, 1),
         "0114 queda registrada como aplicada por la ruta real de sqlx"
     );
-    let expected_previous = MIGRATOR
+    let expected_previous = syncify_tauri_lib::db::test_migrator()
         .iter()
         .filter(|migration| migration.version <= PREVIOUS_VERSION)
         .count() as i64;
@@ -212,19 +165,7 @@ async fn test_0114_upgrade_adds_failure_registry_without_touching_history() {
 /// BD migrada de verdad (0001–0114) para los tests de comportamiento: la tabla
 /// de la caché negativa es la misma que verá la app, no una copia a mano.
 async fn setup_migrated_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&unique_memory_uri())
-        .await
-        .expect("Failed to connect to in-memory database");
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .unwrap();
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("migraciones reales sobre una BD limpia");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool_with_foreign_keys().await;
     sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Song'), (2, 'Other')")
         .execute(&pool)
         .await

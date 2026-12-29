@@ -6,8 +6,6 @@
 //! los conflictos en `needs_review` sin sobrescribir. También fija el default
 //! por servicio para las playlists nuevas y la persistencia de la elección.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::upsert_playlist_and_source;
 use syncify_tauri_lib::services::playlist_canonical::{
@@ -16,8 +14,6 @@ use syncify_tauri_lib::services::playlist_canonical::{
     list_playlist_conflict_reviews, set_playlist_conflict_mode,
     set_service_playlist_conflict_default, PlaylistConflictMode, PlaylistConflictOutcome,
 };
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 async fn migrated_pool() -> SqlitePool {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
@@ -482,17 +478,7 @@ async fn editable_applies_provider_changes_when_local_was_not_edited() {
 
 #[tokio::test]
 async fn migration_0120_upgrades_populated_databases_without_touching_rows() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    for migration in MIGRATOR.iter().filter(|migration| migration.version < 120) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(&pool)
-            .await
-            .unwrap_or_else(|error| panic!("migración {} falló: {error}", migration.version));
-    }
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(119), false).await;
 
     let account_id = seed_account(&pool, "spotify", "Upgrade Spotify").await;
     let playlist_id: i64 = sqlx::query_scalar(
@@ -514,12 +500,7 @@ async fn migration_0120_upgrades_populated_databases_without_touching_rows() {
     .await
     .expect("fuente previa a 0120");
 
-    for migration in MIGRATOR.iter().filter(|migration| migration.version == 120) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(&pool)
-            .await
-            .unwrap_or_else(|error| panic!("migración 0120 falló: {error}"));
-    }
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(120)).await;
 
     let (name, mode): (String, String) =
         sqlx::query_as("SELECT name, conflict_mode FROM playlists WHERE id = ?")

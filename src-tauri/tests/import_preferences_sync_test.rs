@@ -12,7 +12,6 @@
 //! `test_0092_defaults_apply_to_new_rows_and_preserve_existing_user_rows` de este
 //! mismo fichero. La comprobación equivalente a nivel de semilla de 0008 está en
 //! `src-tauri/tests/service_sync_settings_migration_test.rs::new_services_sync_albums_and_artists_by_default_without_resetting_users`.
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     perform_get_service_import_preferences, perform_sync_service,
     perform_update_service_import_preferences, ImportPreferences,
@@ -101,31 +100,8 @@ async fn test_import_preferences_persistence_and_defaults() {
 ///    reescribe las filas cuyo `last_synced` es NULL.
 #[tokio::test]
 async fn test_0092_defaults_apply_to_new_rows_and_preserve_existing_user_rows() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
     // Apply migrations up to 0091 only: state BEFORE 0092 existed.
-    let migrator = sqlx::migrate!("./migrations");
-    let mut pre_0092_migrations = Vec::new();
-    for m in migrator.migrations.iter() {
-        if m.version <= 91 {
-            pre_0092_migrations.push(m.clone());
-        }
-    }
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(pre_0092_migrations),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Failed to apply migrations up to 0091");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(91), false).await;
 
     // A row that existed BEFORE 0092 and was actually used by a user:
     // it chose not to import albums nor artists, and it did sync at least once.
@@ -160,10 +136,7 @@ async fn test_0092_defaults_apply_to_new_rows_and_preserve_existing_user_rows() 
     assert!(!pre_0092.favorite_artists);
 
     // Now apply 0092 (and anything after it).
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to apply migration 0092");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 1. Existing (pre-0092, user-configured) row keeps its values: no reset.
     let after_0092 = perform_get_service_import_preferences(&pool, "pre0092_service")

@@ -22,11 +22,7 @@ async fn test_migration_0064_on_real_user_db_copy() {
         .expect("Failed to connect to copied user DB");
 
     // Run canonical migrator (will apply 0064 on the existing 0063 db)
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&pool)
-        .await
-        .expect("Migrator must successfully upgrade real user db from 0063 to 0064");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // Verify foreign key integrity
     let fk_violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
@@ -75,24 +71,7 @@ async fn test_migration_0064_upgrade_stepwise_with_existing_data() {
         .expect("Failed to connect to test DB");
 
     // 1. Run migrations up to 63
-    let migrator = sqlx::migrate!("./migrations");
-    let initial_migrations: Vec<_> = migrator
-        .migrations
-        .iter()
-        .filter(|m| m.version <= 63)
-        .cloned()
-        .collect();
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(initial_migrations),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Migrations 1..=63 must succeed");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(63)).await;
 
     // Populate existing data at schema v63
     sqlx::query("INSERT INTO services (id, name) VALUES (999, 'test_svc') ON CONFLICT DO NOTHING")
@@ -158,10 +137,7 @@ async fn test_migration_0064_upgrade_stepwise_with_existing_data() {
     .unwrap();
 
     // 2. Now run all migrations (including 0064)
-    migrator
-        .run(&pool)
-        .await
-        .expect("Canonical migrator must upgrade from 63 to 64 with existing data");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 3. Verify existing playlist tracks preserved and repointed
     let pt_count: (i64,) =

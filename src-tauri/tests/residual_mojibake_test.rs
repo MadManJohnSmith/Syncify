@@ -11,7 +11,6 @@
 //!    - Recurrence prevention triggers on albums and tracks
 //!    - Foreign key check and SQLite integrity check pass with 0 errors
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::metadata::{clean_mojibake, sanitize_album_title, sanitize_track_title};
 
 #[test]
@@ -61,38 +60,8 @@ fn test_clean_mojibake_and_sanitization() {
 
 #[tokio::test]
 async fn test_sqlite_migration_0071_repair_and_triggers() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    // Enable foreign keys
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
     // 1. Apply all migrations through 0070 first to set up pre-migration dirty state
-    let migrator = sqlx::migrate!("./migrations");
-    let migrations: Vec<_> = migrator.iter().collect();
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrations
-                .iter()
-                .filter(|m| m.version <= 70)
-                .map(|m| (*m).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Run migrations 0001..=0070");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(70), true).await;
 
     // 2. Seed dirty records:
     // Artist for Buena Vista Social Club
@@ -144,8 +113,7 @@ async fn test_sqlite_migration_0071_repair_and_triggers() {
     .expect("Insert additional dirty track");
 
     // 3. Now apply migration 0071
-    let full_migrator = sqlx::migrate!("./migrations");
-    full_migrator.run(&pool).await.expect("Run migration 0071");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 4. Verify Track 4037 was repaired
     let track_4037_title: String = sqlx::query_scalar("SELECT title FROM tracks WHERE id = 4037")

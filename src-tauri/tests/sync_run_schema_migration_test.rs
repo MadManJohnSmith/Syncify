@@ -8,23 +8,10 @@
 //! comprobando que el esquema nuevo queda operativo y que nada previo se
 //! pierde. Las migraciones aplicadas nunca se editan ni se reutilizan números.
 
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 const NEW_VERSION: i64 = 106;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 /// Siembra el esquema vigente antes del upgrade: una cuenta de Qobuz (el
 /// servicio ya viene sembrado por las migraciones), la unidad mínima sobre la
@@ -45,19 +32,13 @@ async fn seed_account(pool: &Pool<Sqlite>) -> i64 {
 
 #[tokio::test]
 async fn el_upgrade_a_0106_sobre_base_0105_deja_el_esquema_operativo() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
     // 1. Base vigente: migraciones reales 0001–0105.
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
     let account_id = seed_account(&pool).await;
 
     // 2. El upgrade: el fichero real de la migración nueva, sin editar las
     //    aplicadas ni reutilizar números.
-    let new_migration = MIGRATOR
+    let new_migration = syncify_tauri_lib::db::test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0106 está en el árbol");
@@ -65,10 +46,7 @@ async fn el_upgrade_a_0106_sobre_base_0105_deja_el_esquema_operativo() {
         new_migration.description, "sync runs",
         "el número 0106 es nuevo y describe las corridas"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0106 aplica sobre la base 0105");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // 3. Nada previo se pierde: la cuenta sembrada sigue ahí.
     let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = ?")
@@ -169,8 +147,5 @@ async fn el_upgrade_a_0106_sobre_base_0105_deja_el_esquema_operativo() {
         .connect("sqlite::memory:")
         .await
         .expect("segunda BD en memoria");
-    MIGRATOR
-        .run(&fresh)
-        .await
-        .expect("migración completa desde cero con 0106 incluida");
+    syncify_tauri_lib::db::run_test_migrations_through(&fresh, None).await;
 }

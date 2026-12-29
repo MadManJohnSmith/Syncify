@@ -5,35 +5,16 @@
 //! de fábrica antiguos y, en algunos casos, ediciones del usuario) y después
 //! la 0139: solo debe cambiar lo que sigue en su valor de fábrica anterior.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 const NEW_VERSION: i64 = 139;
 
-async fn apply_migrations(pool: &Pool<Sqlite>, keep: impl Fn(i64) -> bool) {
-    for migration in MIGRATOR.iter().filter(|m| keep(m.version)) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
-
 async fn pool_before_0139() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    apply_migrations(&pool, |version| version < NEW_VERSION).await;
-    pool
+    syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), false).await
 }
 
 async fn apply_0139(pool: &Pool<Sqlite>) {
-    apply_migrations(pool, |version| version >= NEW_VERSION).await;
+    syncify_tauri_lib::db::run_test_migrations_through(pool, None).await;
 }
 
 async fn priorities(pool: &Pool<Sqlite>) -> Vec<(String, i64)> {

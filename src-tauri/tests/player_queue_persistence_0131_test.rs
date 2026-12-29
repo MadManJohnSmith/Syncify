@@ -21,7 +21,7 @@
 //! Las migraciones aplicadas nunca se editan ni se reutilizan números.
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{migrate::Migrator, Pool, Sqlite};
+use sqlx::{Pool, Sqlite};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -33,33 +33,12 @@ use syncify_tauri_lib::commands::playback_queue::{
     perform_set_modes, perform_set_position, perform_set_volume,
 };
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const NEW_VERSION: i64 = 109;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 /// Pool `:memory:` de UNA conexión con FK activa y migraciones completas,
 /// igual que la producción (db.rs activa `PRAGMA foreign_keys` por conexión).
 async fn memory_pool() -> Pool<Sqlite> {
-    let opts = SqliteConnectOptions::from_str("sqlite::memory:")
-        .expect("cadena en memoria")
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(30));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(opts)
-        .await
-        .expect("pool en memoria");
-    MIGRATOR.run(&pool).await.expect("migraciones frescas");
-    pool
+    syncify_tauri_lib::db::test_memory_pool_through(None, true).await
 }
 
 /// Pool en FICHERO desechable (para el test de reinicio) con FK activa.
@@ -92,17 +71,13 @@ async fn seed_track(pool: &Pool<Sqlite>, title: &str) -> i64 {
 
 #[tokio::test]
 async fn el_upgrade_a_0109_sobre_base_vigente_deja_el_esquema_operativo() {
-    let pool = Pool::<Sqlite>::connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
     // 1. Base vigente: migraciones reales hasta la vigente (0107)
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), true).await;
     let track_id = seed_track(&pool, "Antes del upgrade").await;
 
     // 2. El upgrade: el fichero real de la migración nueva, sin editar las
     //    aplicadas ni reutilizar números.
-    let new_migration = MIGRATOR
+    let new_migration = syncify_tauri_lib::db::test_migrator()
         .iter()
         .find(|m| m.version == NEW_VERSION)
         .expect("la migración 0109 está en el árbol");
@@ -110,10 +85,7 @@ async fn el_upgrade_a_0109_sobre_base_vigente_deja_el_esquema_operativo() {
         new_migration.description, "player queue",
         "el número 0109 es nuevo y describe la cola del reproductor"
     );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0109 aplica sobre la base vigente");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // 3. Nada previo se pierde: el track sembrado sigue ahí.
     let title: String = sqlx::query_scalar("SELECT title FROM tracks WHERE id = ?")
@@ -211,10 +183,7 @@ async fn la_cola_y_los_modos_sobreviven_al_reinicio() {
 
     // -- Primera sesión de la app: migra, siembra y escribe el agregado.
     let pool = file_pool(&db_path).await;
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("migraciones primera sesión");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
     let t1 = seed_track(&pool, "Una").await;
     let t2 = seed_track(&pool, "Dos").await;
     let t3 = seed_track(&pool, "Tres").await;

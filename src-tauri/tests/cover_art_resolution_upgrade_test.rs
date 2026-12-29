@@ -15,7 +15,6 @@
 //!    - Animated WebP sidecars (`cover.webp`, `folder.webp`) and CoverFront 0x03 image/webp
 //!      remain strictly preserved and untouched.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::services::tidal::{get_tidal_cover_url, TidalAlbum, TidalArtist};
 
 #[test]
@@ -97,37 +96,8 @@ fn test_tidal_cover_url_construction_defaults_to_1280x1280() {
 
 #[tokio::test]
 async fn test_migration_0073_cover_art_url_upgrade_and_recurrence_prevention() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .expect("Enable foreign keys");
-
     // 1. Apply all migrations through 0071 first
-    let migrator = sqlx::migrate!("./migrations");
-    let migrations: Vec<_> = migrator.iter().collect();
-
-    let partial_migrator = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrations
-                .iter()
-                .filter(|m| m.version <= 71)
-                .map(|m| (*m).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    partial_migrator
-        .run(&pool)
-        .await
-        .expect("Run migrations through 0071");
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(71), true).await;
 
     // 2. Seed albums with low-resolution 320x320 URLs and various test cases
     sqlx::query(
@@ -193,11 +163,7 @@ async fn test_migration_0073_cover_art_url_upgrade_and_recurrence_prevention() {
     );
 
     // 3. Apply full migrations including 0073
-    let full_migrator = sqlx::migrate!("./migrations");
-    full_migrator
-        .run(&pool)
-        .await
-        .expect("Run all migrations through 0073");
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 
     // 4. Post-migration verification: exactly 0 albums maintain 320x320
     let count_320_post: i64 =

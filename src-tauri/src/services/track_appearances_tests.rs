@@ -2,45 +2,21 @@
 //! `:memory:` y, para el upgrade, el migrador truncado en 0124 con datos ya
 //! escritos antes de aplicar 0125.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
 use crate::commands::accounts::perform_logout_account;
 use crate::commands::auth::upsert_service_account;
+use crate::db::{run_test_migrations_through, test_memory_pool_through, test_migrated_memory_pool};
 use crate::services::library_membership::{
     record_membership, MembershipCollection, MembershipWrite,
 };
 use crate::services::sync_quarantine::reconcile_playlists;
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migraciones reales");
-    pool
-}
-
 async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
+    test_migrated_memory_pool().await
 }
 
 async fn seed_account(pool: &Pool<Sqlite>, service: &str, label: &str) -> i64 {
@@ -366,7 +342,7 @@ async fn el_cierre_de_importacion_registra_las_apariciones() {
 
 #[tokio::test]
 async fn el_upgrade_traslada_la_evidencia_ya_observada() {
-    let pool = pool_through(Some(124)).await;
+    let pool = test_memory_pool_through(Some(124), false).await;
     let account = seed_account(&pool, "deezer", "dz1").await;
     let (snap_playlist, _) = seed_remote_playlist(&pool, account, "con-huella").await;
     let (member_playlist, _) = seed_remote_playlist(&pool, account, "sin-huella").await;
@@ -413,7 +389,7 @@ async fn el_upgrade_traslada_la_evidencia_ya_observada() {
     .await
     .unwrap();
 
-    MIGRATOR.run(&pool).await.expect("upgrade a 0125");
+    run_test_migrations_through(&pool, None).await;
 
     let snap_b = all(&pool, b).await;
     assert_eq!(snap_b.len(), 1);

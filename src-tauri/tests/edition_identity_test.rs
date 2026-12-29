@@ -1,20 +1,13 @@
 use sqlx::{sqlite::SqlitePoolOptions, Row};
+use syncify_tauri_lib::db::{
+    run_test_migrations_through, test_migrated_memory_pool_with_foreign_keys,
+};
 use syncify_tauri_lib::download::resolver::{
     bridge_provider_item, EditionBridgeOutcome, ProviderItemLock,
 };
 
 async fn pool() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-    pool
+    test_migrated_memory_pool_with_foreign_keys().await
 }
 async fn seed(pool: &sqlx::SqlitePool) {
     sqlx::query("INSERT INTO tracks(id,title) VALUES (101,'First'),(102,'Second')")
@@ -154,20 +147,7 @@ async fn upgrade_audits_legacy_collision_without_merging() {
         .execute(&pool)
         .await
         .unwrap();
-    let all = sqlx::migrate!("./migrations");
-    let before = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            all.migrations
-                .iter()
-                .filter(|m| m.version < 97)
-                .cloned()
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    before.run(&pool).await.unwrap();
+    run_test_migrations_through(&pool, Some(96)).await;
     seed(&pool).await;
     // Simulate a damaged legacy DB with its global index missing; no real library is used.
     sqlx::query("DROP INDEX idx_track_sources_service_track_unique")
@@ -176,7 +156,7 @@ async fn upgrade_audits_legacy_collision_without_merging() {
         .unwrap();
     sqlx::query("INSERT INTO track_sources(track_id,service_id,service_track_id) VALUES(101,2,'collision'),(102,2,'collision')")
         .execute(&pool).await.unwrap();
-    all.run(&pool).await.unwrap();
+    run_test_migrations_through(&pool, None).await;
     let audit: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM edition_legacy_collisions WHERE service_track_id='collision'",
     )
@@ -205,7 +185,7 @@ async fn upgrade_audits_legacy_collision_without_merging() {
             reason: "identity_collision"
         }
     );
-    all.run(&pool).await.unwrap();
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
 }
 #[tokio::test]
 async fn globally_unique_item_and_foreign_keys() {

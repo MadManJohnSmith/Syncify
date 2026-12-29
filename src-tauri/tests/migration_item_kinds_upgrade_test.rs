@@ -11,59 +11,13 @@
 //! 0017 aplicada no se edita; el número 0113 no se reutiliza (0112 lo ocupa
 //! library_memberships).
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 const PREVIOUS_VERSION: i64 = 112;
 const NEW_VERSION: i64 = 113;
 
-/// Aplica SOLO el fichero real de la migración nueva sobre la base previa.
-/// Re-ejecutar 0001-0112 sobre el esquema ya actualizado fallaría en sus
-/// propias sentencias históricas (p. ej. el índice de 0001 sobre
-/// downloads(status), columna que la 0002 reconstruida ya no tiene): el
-/// upgrade es únicamente 0113.
-fn new_migration_sql() -> std::borrow::Cow<'static, str> {
-    MIGRATOR
-        .iter()
-        .find(|m| m.version == NEW_VERSION)
-        .expect("la migración 0113 existe")
-        .sql
-        .clone()
-}
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
-
-/// Memoria con nombre único por pool: `sqlite::memory:` sin nombre comparte
-/// el mismo espacio de BD entre pools del proceso, y este test necesita un
-/// esquema PREVIO (0001-0112) limpio — un resto del esquema final de otro
-/// test rompería la 0001 (su índice sobre downloads(status) choca con la
-/// downloads reconstruida por 0002, que ya no tiene esa columna).
-fn unique_memory_uri() -> String {
-    format!(
-        "sqlite:file:m01_upgrade_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    )
-}
-
 async fn setup_pre_upgrade_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&unique_memory_uri())
-        .await
-        .expect("Failed to connect to in-memory database");
-    apply_migrations_through(&pool, PREVIOUS_VERSION).await;
-    pool
+    syncify_tauri_lib::db::test_memory_pool_through(Some(PREVIOUS_VERSION), false).await
 }
 
 /// Siembra el esquema vigente antes del upgrade: un job legado de pistas y
@@ -121,10 +75,7 @@ async fn test_0113_upgrade_preserves_legacy_items_as_tracks() {
         "the previous schema has no collections column"
     );
 
-    sqlx::raw_sql(&new_migration_sql())
-        .execute(&pool)
-        .await
-        .unwrap();
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(NEW_VERSION)).await;
 
     // Las filas históricas sobreviven, marcadas como pistas.
     let rows: Vec<(String, String, String)> = sqlx::query_as(

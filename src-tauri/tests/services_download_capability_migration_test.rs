@@ -6,22 +6,9 @@
 //! El fixture aplica las migraciones REALES anteriores a 0138 sobre una BD
 //! limpia y después la 0138.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 const NEW_VERSION: i64 = 138;
-
-async fn apply_migrations(pool: &Pool<Sqlite>, keep: impl Fn(i64) -> bool) {
-    for migration in MIGRATOR.iter().filter(|m| keep(m.version)) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
 
 async fn supports_download(pool: &Pool<Sqlite>, service: &str) -> i64 {
     sqlx::query_scalar("SELECT supports_download FROM services WHERE name = ?")
@@ -33,13 +20,7 @@ async fn supports_download(pool: &Pool<Sqlite>, service: &str) -> i64 {
 
 #[tokio::test]
 async fn el_upgrade_a_0138_retira_la_descarga_de_deezer_y_soundcloud() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
-    apply_migrations(&pool, |version| version < NEW_VERSION).await;
+    let pool = syncify_tauri_lib::db::test_memory_pool_through(Some(NEW_VERSION - 1), false).await;
     assert_eq!(
         supports_download(&pool, "deezer").await,
         1,
@@ -51,7 +32,7 @@ async fn el_upgrade_a_0138_retira_la_descarga_de_deezer_y_soundcloud() {
         "semilla previa"
     );
 
-    apply_migrations(&pool, |version| (NEW_VERSION..156).contains(&version)).await;
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, Some(155)).await;
 
     assert_eq!(supports_download(&pool, "deezer").await, 0);
     assert_eq!(supports_download(&pool, "soundcloud").await, 0);
@@ -60,7 +41,7 @@ async fn el_upgrade_a_0138_retira_la_descarga_de_deezer_y_soundcloud() {
     assert_eq!(supports_download(&pool, "tidal").await, 1);
 
     // 0159 (D12, #124): el adaptador de SoundCloud aterriza y solo él vuelve.
-    apply_migrations(&pool, |version| version >= 156).await;
+    syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
     assert_eq!(supports_download(&pool, "soundcloud").await, 1);
     assert_eq!(supports_download(&pool, "deezer").await, 0);
 }

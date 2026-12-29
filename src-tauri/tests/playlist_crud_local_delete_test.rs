@@ -13,30 +13,15 @@
 //!
 //! Las migraciones aplicadas nunca se editan ni se reutilizan números.
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 use syncify_tauri_lib::commands::{
     create_playlist_core, delete_playlist_core, perform_delete_account, update_playlist_core,
     upsert_playlist_and_source,
 };
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 /// BD `:memory:` con TODAS las migraciones reales aplicadas en orden.
 async fn migrated_pool() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    for migration in MIGRATOR.iter() {
-        sqlx::raw_sql(&migration.sql)
-            .execute(&pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-    pool
+    syncify_tauri_lib::db::test_migrated_memory_pool().await
 }
 
 /// Cuenta activa de Qobuz (el servicio ya viene sembrado por las migraciones).
