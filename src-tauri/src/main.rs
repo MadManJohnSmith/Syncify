@@ -1472,6 +1472,8 @@ fn main() {
             commands::retry_scrobble_queue,
             commands::clear_scrobble_queue,
             commands::delete_lyrics,
+            commands::batch_delete_lyrics,
+            commands::batch_export_lyrics,
             commands::search_lyrics,
             commands::fetch_and_save_lyrics,
             commands::batch_fetch_lyrics,

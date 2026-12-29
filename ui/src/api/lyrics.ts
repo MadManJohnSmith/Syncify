@@ -6,7 +6,15 @@
 
 import { invokeCommand } from './tauri';
 import { asArray, asNumber, asRecord, asString } from './normalize';
-import type { BatchLyricsResult, Lyrics, LyricsSearchResult, LyricsVersion } from './types';
+import type {
+    BatchDeleteLyricsResult,
+    BatchDeleteTrackError,
+    BatchExportLyricsResult,
+    BatchLyricsResult,
+    Lyrics,
+    LyricsSearchResult,
+    LyricsVersion,
+} from './types';
 
 /**
  * Normalize a raw provider hit from `search_lyrics` into the documented wire
@@ -39,6 +47,7 @@ function normalizeBatchResult(raw: unknown): BatchLyricsResult {
         failed: asNumber(rec?.failed),
         skipped: asNumber(rec?.skipped),
         cancelled: rec?.cancelled === true,
+        pruned: asNumber(rec?.pruned),
     };
 }
 
@@ -158,12 +167,18 @@ export async function batchFetchLyricsWithProgress(
     trackIds: number[],
     runId: number,
     minSyncLevel?: 'none' | 'line' | 'word' | 'syllable',
+    options?: {
+        syncedOnly?: boolean;
+        upgradeUnsynced?: boolean;
+    },
 ): Promise<BatchLyricsResult> {
     return normalizeBatchResult(
         await invokeCommand<unknown>('batch_fetch_lyrics_with_progress', {
             trackIds,
             runId,
             minSyncLevel: minSyncLevel ?? null,
+            syncedOnly: options?.syncedOnly ?? false,
+            upgradeUnsynced: options?.upgradeUnsynced ?? false,
         }),
     );
 }
@@ -234,6 +249,56 @@ export async function saveLyrics(params: {
  */
 export async function deleteLyrics(trackId: number, format?: string): Promise<void> {
     return invokeCommand<void>('delete_lyrics', { trackId, format });
+}
+
+/**
+ * Batch delete lyrics for multiple tracks in one backend transaction
+ */
+export async function batchDeleteLyrics(
+    trackIds: number[],
+    format?: string,
+): Promise<BatchDeleteLyricsResult> {
+    const raw = asRecord(await invokeCommand<unknown>('batch_delete_lyrics', {
+        trackIds,
+        format: format ?? null,
+    }));
+    const errors: BatchDeleteTrackError[] = asArray<unknown>(raw?.errors)
+        .map((item) => {
+            const rec = asRecord(item);
+            return {
+                track_id: asNumber(rec?.track_id),
+                error: asString(rec?.error),
+            };
+        });
+    return {
+        deleted: asNumber(raw?.deleted),
+        failed: asNumber(raw?.failed),
+        errors,
+    };
+}
+
+/**
+ * Batch export lyrics for multiple tracks to a dialog-granted directory in one IPC call
+ */
+export async function batchExportLyrics(
+    trackIds: number[],
+    format: 'lrc' | 'txt' | 'ttml',
+    directoryPath: string,
+    grantToken?: string | null,
+): Promise<BatchExportLyricsResult> {
+    const raw = asRecord(await invokeCommand<unknown>('batch_export_lyrics', {
+        trackIds,
+        format,
+        directoryPath,
+        grantToken: grantToken ?? null,
+    }));
+    return {
+        written: asNumber(raw?.written),
+        skipped: asNumber(raw?.skipped),
+        failed: asNumber(raw?.failed),
+        errors: asArray<unknown>(raw?.errors)
+            .filter((item): item is string => typeof item === 'string'),
+    };
 }
 
 /**
@@ -576,6 +641,8 @@ export const lyricsApi = {
     saveLyrics,
     importLyricsFile,
     deleteLyrics,
+    batchDeleteLyrics,
+    batchExportLyrics,
     embedLyrics,
     batchEmbedLyrics,
     getLyricsStats,
