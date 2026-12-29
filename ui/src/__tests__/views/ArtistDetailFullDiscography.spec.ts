@@ -54,7 +54,7 @@ describe('ArtistDetailView — full discography on demand', () => {
         });
         const wrapper = mount(ArtistDetailView);
         await flushPromises();
-        expect(wrapper.find('[data-testid="artist-albums"] h4').text()).toBe('First');
+        expect(wrapper.find('[data-testid="artist-albums"] h3').text()).toBe('First');
         expect(wrapper.find('[data-testid="artist-discography-loading"]').exists()).toBe(true);
         expect(wrapper.find('[data-testid="artist-missing-release"]').exists()).toBe(false);
 
@@ -90,7 +90,7 @@ describe('ArtistDetailView — full discography on demand', () => {
         });
         const wrapper = mount(ArtistDetailView);
         await flushPromises();
-        expect(wrapper.find('[data-testid="artist-albums"] h4').text()).toBe('First');
+        expect(wrapper.find('[data-testid="artist-albums"] h3').text()).toBe('First');
         expect(wrapper.find('[data-testid="artist-discography-notice"]').exists()).toBe(true);
 
         await wrapper.find('[data-testid="artist-discography-retry"]').trigger('click');
@@ -147,7 +147,7 @@ describe('ArtistDetailView — full discography on demand', () => {
         await flushPromises();
         const add = calls.find((c) => c.cmd === 'add_missing_artist_album');
         expect(add?.args).toEqual({ artistId: 5, service: 'tidal', serviceAlbumId: 't2' });
-        expect(wrapper.findAll('[data-testid="artist-albums"] h4').map((h) => h.text())).toEqual(['First', 'Second']);
+        expect(wrapper.findAll('[data-testid="artist-albums"] h3').map((h) => h.text())).toEqual(['First', 'Second']);
         expect(wrapper.find('[data-testid="artist-missing-release"]').exists()).toBe(false);
         expect(push).not.toHaveBeenCalled();
     });

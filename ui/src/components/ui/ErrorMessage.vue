@@ -15,6 +15,7 @@ import { useCopy } from '@/composables/useCopy'
 
 const props = withDefaults(
   defineProps<{
+    id?: string
     title: string
     message?: string
     /** Raw error text (stack, HTTP body); hidden behind "Show details". */
@@ -36,7 +37,7 @@ const fullText = computed(() => [props.title, props.message, props.detail].filte
 </script>
 
 <template>
-  <div class="error-message" :class="`is-${variant}`" role="alert">
+  <div :id="id" class="error-message" :class="`is-${variant}`" role="alert">
     <span class="error-tile"><AppIcon :name="ICONS.status.error" :size="variant === 'inline' ? 'sm' : 'lg'" /></span>
     <div class="error-body">
       <p class="error-title select-text">{{ title }}</p>

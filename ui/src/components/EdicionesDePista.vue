@@ -94,7 +94,7 @@
 
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { computed, ref, watch } from 'vue'
 import { AppIcon } from '@/components/ui'
 import { ICONS } from '@/design/icons'
@@ -108,16 +108,8 @@ const error = ref<string | null>(null)
 const resolviendo = ref<number | null>(null)
 const abierto = ref(false)
 
-const NOMBRES: Record<string, string> = {
-  qobuz: 'Qobuz',
-  spotify: 'Spotify',
-  tidal: 'Tidal',
-  apple_music: 'Apple Music',
-  deezer: 'Deezer',
-}
-
 function nombreDelServicio(service: string): string {
-  return NOMBRES[service] ?? formatServiceName(service)
+  return formatServiceName(service)
 }
 
 /** Cuenta álbumes, no apariciones: tres ítems del mismo recopilatorio son uno. */

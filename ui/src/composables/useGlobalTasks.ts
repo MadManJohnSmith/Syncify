@@ -8,6 +8,7 @@
 import { formatActionError } from './useActionError'
 import { ref, computed, readonly } from 'vue'
 import { useEventBus, TauriEvents } from './useEventBus'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { trayApi } from '@/api/tray'
 import { syncService } from '@/api/accounts'
 import { queueApi } from '@/api/queue'
@@ -157,30 +158,6 @@ function pruneExcessFailedDownloads(map: Map<string, GlobalTask>): void {
             toEvict -= 1
         }
     }
-}
-
-/**
- * Format a service ID into a friendly display name
- */
-/**
- * C-24: el único formateador de nombres de servicio. Acepta el nombre crudo de
- * la base («apple_music», «qobuz», «Apple Music») y devuelve el nombre de marca.
- */
-export function formatServiceName(serviceStr: string): string {
-    const s = (serviceStr || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
-    if (!s) return ''
-    if (s === 'spotify') return 'Spotify'
-    if (s === 'qobuz') return 'Qobuz'
-    if (s === 'tidal') return 'Tidal'
-    if (s === 'deezer') return 'Deezer'
-    if (s === 'soundcloud') return 'SoundCloud'
-    if (s === 'apple' || s === 'apple_music' || s === 'applemusic') return 'Apple Music'
-    if (s === 'musicbrainz') return 'MusicBrainz'
-    if (s === 'lastfm' || s === 'last_fm' || s === 'last.fm') return 'Last.fm'
-    if (s === 'youtube' || s === 'youtube_music') return s === 'youtube' ? 'YouTube' : 'YouTube Music'
-    if (s === 'amazon' || s === 'amazon_music') return 'Amazon Music'
-    if (s === 'local') return 'Local'
-    return s.split('_').filter(Boolean).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ')
 }
 
 /**

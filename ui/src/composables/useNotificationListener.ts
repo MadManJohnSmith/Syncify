@@ -1,4 +1,4 @@
-import { formatServiceName } from '@/composables/useGlobalTasks';
+import { formatServiceName } from '@/utils/serviceMetadata';
 import { ref, onUnmounted, getCurrentInstance } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriEvents } from '@/api/tauri';

@@ -40,7 +40,7 @@
         >
         <button
           type="button"
-          class="min-h-8 px-3 py-1 rounded border border-line hover:bg-elevated"
+          class="min-h-8 px-3 py-1 rounded border border-line-control hover:bg-elevated"
           data-testid="tidal-login-copy"
           @click="copyLink"
         >

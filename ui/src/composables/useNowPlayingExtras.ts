@@ -10,11 +10,13 @@ import { computed, onScopeDispose, shallowReactive, watch, type Ref } from 'vue'
 import { getPlaybackAnimatedCover, getTrackMetadata } from '../api/library';
 import { getLyrics, resolveTrackLyrics, type LyricsResolutionPayload } from '../api/lyrics';
 import type { Lyrics } from '../api/types';
+import { formatActionError } from './useActionError';
 import { projectMetadata, usePlayer, type PlaybackQueueEntry, type PlayerTrack } from './usePlayer';
 
 interface LyricsLookup {
     searching: boolean;
     lyrics: Lyrics | null;
+    error: string | null;
 }
 
 const MAX_LOOKUPS = 200;
@@ -114,15 +116,20 @@ export function ensureLyrics(track: PlayerTrack, force = false): Promise<Lyrics 
     const known = lookups.get(key)?.lyrics ?? null;
     if (!force && known && track.id <= 0) return Promise.resolve(known);
 
-    storeLookup(key, { searching: true, lyrics: known });
+    storeLookup(key, { searching: true, lyrics: known, error: null });
     const search = lookUpLyrics(track, force)
-        .catch((error: unknown) => {
-            console.warn('[player] lyrics lookup failed:', error);
-            return known;
-        })
         .then((lyrics) => {
-            storeLookup(key, { searching: false, lyrics });
+            storeLookup(key, { searching: false, lyrics, error: null });
             return lyrics;
+        })
+        .catch((err: unknown) => {
+            console.warn('[player] lyrics lookup failed:', err);
+            storeLookup(key, {
+                searching: false,
+                lyrics: known,
+                error: formatActionError(err, 'Lyrics lookup failed'),
+            });
+            return known;
         })
         .finally(() => lyricsInFlight.delete(key));
     lyricsInFlight.set(key, search);
@@ -135,6 +142,7 @@ export function useTrackLyricsLookup(track: Ref<PlayerTrack | null | undefined>)
     return {
         lyrics: computed(() => lookup.value?.lyrics ?? null),
         searching: computed(() => lookup.value?.searching ?? false),
+        error: computed(() => lookup.value?.error ?? null),
     };
 }
 

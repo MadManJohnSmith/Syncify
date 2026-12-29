@@ -295,6 +295,39 @@ describe('L13 — virtualización de lista, grid y grupos', () => {
         wrapper.unmount()
     })
 
+    it('el grid muestra la puntuación de metadatos en un AppBadge con icono y texto accesible', async () => {
+        const tracks = [
+            createTestTrack(1, { album_name: 'High Score Album', album_id: 101, metadata_score: 95 }),
+            createTestTrack(2, { album_name: 'Mid Score Album', album_id: 102, metadata_score: 75 }),
+            createTestTrack(3, { album_name: 'Low Score Album', album_id: 103, metadata_score: 40 }),
+        ]
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library') {
+                return { tracks, total: tracks.length, offset: 0, limit: 100, has_more: false, counts: counts(tracks.length) }
+            }
+            return null
+        })
+
+        const { wrapper } = await mountLibrary()
+        await wrapper.findAll('.view-toggle button')[1].trigger('click')
+        await flushPromises()
+
+        const badges = wrapper.findAll('[data-testid="album-metadata-score"]')
+        expect(badges).toHaveLength(3)
+        expect(badges.map((b) => b.get('.app-icon').text())).toEqual(['check_circle', 'warning', 'error'])
+        expect(badges.map((b) => b.attributes('title'))).toEqual([
+            'Metadata score 95',
+            'Metadata score 75',
+            'Metadata score 40',
+        ])
+        expect(badges.map((b) => b.get('.sr-only').text().trim())).toEqual([
+            'Metadata score',
+            'Metadata score',
+            'Metadata score',
+        ])
+        wrapper.unmount()
+    })
+
     it('los grupos se virtualizan: 200 artistas no renderizan 200 cabeceras', async () => {
         const tracks = Array.from({ length: 200 }, (_, index) =>
             createTestTrack(index + 1, {

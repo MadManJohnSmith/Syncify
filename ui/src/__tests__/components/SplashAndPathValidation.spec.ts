@@ -74,7 +74,6 @@ describe('SplashScreen.vue & App.vue Startup Lifecycle (TASK-64)', () => {
             ToastNotifications: true,
             CommandPalette: true,
             KeyboardShortcuts: true,
-            OnboardingWizard: true,
           },
         },
       })

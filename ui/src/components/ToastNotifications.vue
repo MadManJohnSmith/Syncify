@@ -22,6 +22,7 @@
         <div class="toast-body">
           <AppIcon
             :name="iconFor(toast.type)"
+            size="md"
             class="toast-icon"
             :class="{ 'animate-spin': toast.type === 'progress' }"
           />
@@ -55,6 +56,7 @@
             class="toast-close"
             label="Dismiss notification"
             icon="close"
+            icon-size="sm"
             @click="dismissToast(toast.id)"
           />
         </div>
@@ -75,7 +77,7 @@
             class="toast-link"
             @click="copyToast(toast)"
           >
-            <AppIcon :name="copiedId === toast.id ? 'check' : 'content_copy'" />
+            <AppIcon :name="copiedId === toast.id ? 'check' : 'content_copy'" size="xs" />
             {{ copiedId === toast.id ? 'Copied' : 'Copy full message' }}
           </button>
           <span class="toast-actions-spacer"></span>
@@ -142,7 +144,8 @@ import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast } from '@/composabl
 import { useCopy, fullMessage } from '@/composables/useCopy'
 import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { TOAST_POLICY } from '@/design/system'
-import AppIcon from '@/components/AppIcon.vue'
+import type { IconName } from '@/design/icons'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
@@ -240,7 +243,7 @@ const expanded = ref(new Set<string>())
 const copiedId = ref<string | null>(null)
 const { copy } = useCopy()
 
-function iconFor(type: Toast['type']): string {
+function iconFor(type: Toast['type']): IconName {
   if (type === 'success') return 'check_circle'
   if (type === 'error') return 'error'
   if (type === 'warning') return 'warning'
@@ -352,7 +355,7 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   padding: var(--space-2-5, 10px) var(--space-3, 12px);
 }
 
-.toast-icon { font-size: var(--icon-size-md, 18px); margin-top: 1px; flex-shrink: 0; }
+.toast-icon { margin-top: 1px; flex-shrink: 0; }
 .toast-success .toast-icon { color: var(--ok); }
 .toast-error .toast-icon { color: var(--error); }
 .toast-warning .toast-icon { color: var(--warn); }
@@ -394,7 +397,6 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   color: var(--text-2);
 }
 .toast-close:hover { background: var(--surface-2); color: var(--text-1); }
-.toast-close :deep(.material-symbols-outlined) { font-size: var(--icon-size-sm, 16px); }
 
 .toast-actions {
   display: flex;
@@ -414,7 +416,6 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   color: var(--text-2);
 }
 .toast-link:hover { color: var(--text-1); text-decoration: underline; }
-.toast-link .material-symbols-outlined { font-size: var(--icon-size-xs, 14px); }
 .toast-button {
   min-height: var(--target-min, 32px);
   padding: 0 var(--space-3, 12px);
@@ -475,7 +476,8 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   font-size: 13px;
 }
 .dialog-input:focus-visible {
-  outline: none;
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
 }

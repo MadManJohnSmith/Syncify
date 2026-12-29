@@ -46,7 +46,7 @@
       </PageHeader>
     </div>
 
-    <div class="flex-1 min-h-0 overflow-y-auto">
+    <ScrollRegion label="Dashboard content" class="flex-1 min-h-0 overflow-y-auto">
     <div class="page-body">
     <div class="w-full max-w-[1440px] flex flex-col gap-(--tp-gutter)">
       <!-- Persistent live regions for loading and error transitions (WCAG 4.1.3) -->
@@ -108,7 +108,7 @@
               <button
                 type="button"
                 class="w-full h-full text-left p-3 rounded-lg border transition-colors flex flex-col justify-between gap-2"
-                :class="step.done ? 'border-ok/40 bg-ok/5 hover:border-ok/60' : 'border-line hover:border-line-strong'"
+                :class="step.done ? 'border-ok/40 bg-ok/5 hover:border-ok/60' : 'border-line-control hover:border-line-strong'"
                 :data-testid="`setup-${step.id}`"
                 :data-completed="String(step.done)"
                 @click="router.push(step.to)"
@@ -297,13 +297,13 @@
               </div>
 
               <!-- Continue listening -->
-              <div
+              <ScrollRegion
                 v-show="activeTab === 'continue'"
                 id="listening-panel-continue"
-                ref="continuePanel"
+                :ref="(inst) => setCarouselPanelRef('continue', inst)"
                 @scroll.passive="updateChevrons"
                 role="tabpanel"
-                aria-labelledby="listening-tab-continue"
+                labelled-by="listening-tab-continue"
                 class="tp-carousel"
                 data-testid="continue-listening"
               >
@@ -339,16 +339,16 @@
                   <p class="text-xs text-ink-2">Tracks you play show up here so you can pick up where you left off.</p>
                   <button type="button" class="tp-btn-secondary mt-1" @click="router.push('/library')">Go to Library</button>
                 </div>
-              </div>
+              </ScrollRegion>
 
               <!-- Most played tracks -->
-              <div
+              <ScrollRegion
                 v-show="activeTab === 'tracks'"
                 id="listening-panel-tracks"
-                ref="tracksPanel"
+                :ref="(inst) => setCarouselPanelRef('tracks', inst)"
                 @scroll.passive="updateChevrons"
                 role="tabpanel"
-                aria-labelledby="listening-tab-tracks"
+                labelled-by="listening-tab-tracks"
                 class="tp-carousel"
                 data-testid="top-tracks"
               >
@@ -384,16 +384,16 @@
                   <p class="text-sm font-medium text-ink">No plays counted yet</p>
                   <p class="text-xs text-ink-2">Plays of downloaded tracks are counted here; streaming plays are not.</p>
                 </div>
-              </div>
+              </ScrollRegion>
 
               <!-- Most played artists -->
-              <div
+              <ScrollRegion
                 v-show="activeTab === 'artists'"
                 id="listening-panel-artists"
-                ref="artistsPanel"
+                :ref="(inst) => setCarouselPanelRef('artists', inst)"
                 @scroll.passive="updateChevrons"
                 role="tabpanel"
-                aria-labelledby="listening-tab-artists"
+                labelled-by="listening-tab-artists"
                 class="tp-carousel"
                 data-testid="top-artists"
               >
@@ -429,7 +429,7 @@
                   <p class="text-sm font-medium text-ink">No artists played yet</p>
                   <p class="text-xs text-ink-2">Artists rank here once their downloaded tracks are played.</p>
                 </div>
-              </div>
+              </ScrollRegion>
             </section>
 
             <!-- Storage by format -->
@@ -575,13 +575,14 @@
                     @click="toggleProvider(group.key)"
                   >
                     <span class="flex items-center gap-2 min-w-0">
-                      <span
-                        class="w-2 h-2 rounded-full shrink-0"
-                        :class="group.status === 'ok' ? 'bg-ok' : group.status === 'warn' ? 'bg-warn' : 'bg-ink-3'"
-                        role="img"
-                        :aria-label="group.statusLabel"
-                      ></span>
                       <span class="text-sm font-medium text-ink truncate" data-testid="provider-name">{{ group.name }}</span>
+                      <StatusIndicator
+                        :tone="providerStatusTone(group.status)"
+                        :label="group.statusLabel"
+                        size="xs"
+                        class="shrink-0"
+                        data-testid="provider-status"
+                      />
                       <span class="text-xs text-ink-3 shrink-0">{{ group.accounts.length }} {{ group.accounts.length === 1 ? 'account' : 'accounts' }}</span>
                     </span>
                     <span class="flex items-center gap-1 shrink-0">
@@ -609,11 +610,13 @@
                         data-testid="provider-account"
                       >
                         <span class="flex items-center gap-2 min-w-0">
-                          <span
-                            class="w-1.5 h-1.5 rounded-full shrink-0"
-                            :class="account.status === 'ok' ? 'bg-ok' : account.status === 'warn' ? 'bg-warn' : 'bg-ink-3'"
-                            aria-hidden="true"
-                          ></span>
+                          <StatusIndicator
+                            :tone="providerStatusTone(account.status)"
+                            :label="account.statusLabel"
+                            size="xs"
+                            class="shrink-0"
+                            data-testid="provider-account-status"
+                          />
                           <span class="text-ink truncate">{{ account.label }}</span>
                           <span v-if="account.note" class="shrink-0" :class="account.status === 'warn' ? 'text-warn' : 'text-ink-3'">· {{ account.note }}</span>
                         </span>
@@ -712,7 +715,7 @@
       </template>
     </div>
     </div>
-    </div>
+    </ScrollRegion>
     <ContextMenu
       :open="!!dashboardMenu"
       :x="dashboardMenu?.x ?? 0"
@@ -731,6 +734,7 @@ import { formatClock } from '@/utils/clock'
 import { formatBytes } from '@/utils/downloadRow'
 import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
@@ -753,11 +757,12 @@ import { getStorageStats, type StorageStats } from '@/api/storage'
 import { getDownloadSettings } from '@/api/settings'
 import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import StatusIndicator, { type StatusTone } from '@/components/ui/StatusIndicator.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import type {
@@ -1058,11 +1063,16 @@ const STREAMING_SERVICES = new Set(['spotify', 'qobuz', 'tidal', 'deezer', 'soun
 
 type ProviderStatus = 'ok' | 'warn' | 'off'
 
+function providerStatusTone(status: ProviderStatus): StatusTone {
+  return status === 'ok' ? 'ok' : status === 'warn' ? 'warn' : 'neutral'
+}
+
 interface ProviderAccountRow {
   id: number
   label: string
   note: string | null
   status: ProviderStatus
+  statusLabel: string
   trackCount: number | null
 }
 
@@ -1088,11 +1098,13 @@ function accountRow(account: Account, counts: LibraryQueryCounts | null): Provid
   const invalid = account.credentials_invalid === true
   const disabled = account.state === 'disabled' || !account.is_active
   const count = counts?.byAccount.find(a => a.accountId === account.id)
+  const status: ProviderStatus = invalid ? 'warn' : disabled ? 'off' : 'ok'
   return {
     id: account.id,
     label: account.display_name || account.email || `Account ${account.id}`,
     note: invalid ? 'Needs sign-in' : disabled ? 'Disabled' : null,
-    status: invalid ? 'warn' : disabled ? 'off' : 'ok',
+    status,
+    statusLabel: status === 'ok' ? 'Connected' : status === 'warn' ? 'Needs attention' : 'Not connected',
     trackCount: counts ? (count?.count ?? 0) : null,
   }
 }
@@ -1160,6 +1172,15 @@ const tabRefs = new Map<ListeningTab, HTMLElement>()
 const continuePanel = ref<HTMLElement | null>(null)
 const tracksPanel = ref<HTMLElement | null>(null)
 const artistsPanel = ref<HTMLElement | null>(null)
+
+function setCarouselPanelRef(tab: ListeningTab, inst: unknown) {
+  const el = inst instanceof HTMLElement
+    ? inst
+    : (inst as { el?: HTMLElement | null } | null)?.el ?? null
+  if (tab === 'continue') continuePanel.value = el
+  else if (tab === 'tracks') tracksPanel.value = el
+  else artistsPanel.value = el
+}
 
 function setTabRef(id: ListeningTab, el: Element | ComponentPublicInstance | null) {
   if (el instanceof HTMLElement) tabRefs.set(id, el)
@@ -1379,7 +1400,10 @@ async function loadProviders() {
   try {
     // El recuento por cuenta es la lectura más lenta (#622): las cuentas se
     // pintan en cuanto llegan y las cifras se rellenan después.
-    const counts = libraryApi.queryLibraryCounts(unfilteredLibraryQuery()).catch(() => null)
+    const counts = libraryApi.queryLibraryCounts({
+      ...unfilteredLibraryQuery(),
+      includeDuplicates: false,
+    }).catch(() => null)
     const [accountList, serviceList] = await Promise.all([
       accountsApi.getAccounts(),
       accountsApi.getServices(),
@@ -1707,7 +1731,10 @@ const figuresRefresh = throttled(FIGURES_REFRESH_GAP_MS, async () => {
     const [snapRead, storage, counts] = await Promise.all([
       dashboardApi.getDashboardSnapshot(SNAPSHOT_DAYS),
       getStorageStats(),
-      libraryApi.queryLibraryCounts(unfilteredLibraryQuery()),
+      libraryApi.queryLibraryCounts({
+        ...unfilteredLibraryQuery(),
+        includeDuplicates: false,
+      }),
     ])
     libraryStats.value = snapRead.stats
     metadataStats.value = snapRead.metadata

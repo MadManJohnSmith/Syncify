@@ -421,4 +421,44 @@ describe('usePlayer — cada transición deja un estado final distinto de buffer
         await flushPromises();
         expect(player.playbackStatus.value).toBe('playing');
     });
+
+    it('retryCurrent() clears error and streamError and reloads currentEntry when loadedPath is null', async () => {
+        const player = usePlayer();
+        player.current.value = A;
+        player.error.value = 'Network timeout';
+        player.streamError.value = 'HTTP 503';
+        expect(player.playbackStatus.value).toBe('error');
+
+        engine.playerLoadTrack.mockClear();
+        await player.retryCurrent();
+
+        expect(engine.playerLoadTrack).toHaveBeenCalledTimes(1);
+        expect(engine.playerLoadTrack).toHaveBeenCalledWith(A.id, true, expect.any(Number));
+        expect(player.error.value).toBeNull();
+        expect(player.streamError.value).toBeNull();
+        expect(player.playbackStatus.value).toBe('playing');
+    });
+
+    it('toggle() reloads currentEntry when loadedPath is null and remains a no-op with no current track', async () => {
+        const player = usePlayer();
+        engine.playerLoadTrack.mockClear();
+
+        // No current track: toggle is a no-op
+        player.toggle();
+        await flushPromises();
+        expect(engine.playerLoadTrack).not.toHaveBeenCalled();
+
+        // Current track set while loadedPath is null (e.g. failed initial load)
+        player.current.value = A;
+        player.error.value = 'No playable source';
+        expect(player.playbackStatus.value).toBe('unavailable');
+
+        player.toggle();
+        await flushPromises();
+
+        expect(engine.playerLoadTrack).toHaveBeenCalledTimes(1);
+        expect(engine.playerLoadTrack).toHaveBeenCalledWith(A.id, true, expect.any(Number));
+        expect(player.error.value).toBeNull();
+        expect(player.playbackStatus.value).toBe('playing');
+    });
 });

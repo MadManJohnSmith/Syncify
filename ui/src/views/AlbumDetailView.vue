@@ -19,7 +19,7 @@
     </div>
 
     <!-- Main content -->
-    <main class="flex-1 overflow-y-auto">
+    <div class="flex-1 overflow-y-auto">
       <!-- Loading state -->
       <div v-if="isLoading" class="page-body" data-testid="album-loading">
         <SkeletonRows :count="8" label="Loading album…" />
@@ -101,6 +101,8 @@
                 class="btn btn--secondary target-min p-2"
                 :title="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
                 :aria-label="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+                :aria-pressed="isFavorite"
+                :disabled="busy"
                 @click="handleToggleFavorite"
               >
                 <AppIcon
@@ -152,7 +154,7 @@
             <template v-if="editions && editions.editions.length > 1">
               <label class="flex items-center gap-2 text-sm text-ink-2">
                 Editions
-                <select class="filter-field target-min text-sm" data-testid="album-edition-mode" :value="editions.mode" @change="chooseMode">
+                <select class="filter-field target-min text-sm" data-testid="album-edition-mode" :value="editions.mode" :disabled="savingEditions" @change="chooseMode">
                   <option value="unified_auto">Combined (automatic)</option>
                   <option value="single_edition">Single edition</option>
                   <option value="mixed">Mixed editions</option>
@@ -165,6 +167,7 @@
                   class="filter-field target-min text-sm max-w-64"
                   data-testid="album-base-edition"
                   :value="editions.baseAlbumId === null ? '' : String(editions.baseAlbumId)"
+                  :disabled="savingEditions"
                   @change="chooseBase"
                 >
                   <option v-if="editions.mode !== 'single_edition'" value="">Most complete</option>
@@ -258,6 +261,7 @@
                 data-testid="album-track-version"
                 :aria-label="`Version of ${row.title}`"
                 :value="row.chosen ? String(row.ownId) : ''"
+                :disabled="savingEditions"
                 @change="chooseVersion(row, $event)"
               >
                 <option value="">Automatic</option>
@@ -359,6 +363,7 @@
                 data-testid="album-track-version"
                 :aria-label="`Version of ${row.title}`"
                 :value="row.chosen ? String(row.ownId) : ''"
+                :disabled="savingEditions"
                 @change="chooseVersion(row, $event)"
               >
                 <option value="">Automatic</option>
@@ -389,7 +394,7 @@
           </div>
         </section>
       </div>
-    </main>
+    </div>
     <ContextMenu
       :open="!!trackMenuAt"
       :x="trackMenuAt?.x ?? 0"
@@ -428,7 +433,7 @@ import {
   type ExportLayout,
 } from '@/api/albumEditions'
 import AlbumExportModal from '@/components/AlbumExportModal.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
@@ -444,7 +449,8 @@ import { usePageTitle } from '@/composables/usePageTitle'
 import { formatTrackDuration, toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
-import { favoriteState } from '@/composables/favoriteState'
+import { favoriteState, recordFavorite } from '@/composables/favoriteState'
+import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { AlbumDetail } from '@/api/types'
 
@@ -458,9 +464,11 @@ const { density } = useDensity()
 const album = ref<AlbumDetail | null>(null)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
+const favorites = useFavoriteToggle()
 const isFavorite = ref(false)
 /** L-65: el corazón no llegó a ningún servicio. */
 const isLocalFavorite = ref(false)
+const busy = ref(false)
 
 // C-04: el id sigue a la ruta; ir de /album/1 a /album/2 reutiliza la vista.
 const albumIdRef = computed(() => Number(route.params.id))
@@ -473,8 +481,12 @@ usePageTitle(() => {
 })
 
 async function downloadAlbum(quality?: JobQuality) {
-  if (!album.value?.tracks || album.value.tracks.length === 0) return
-  const trackIds = album.value.tracks.map(t => t.id)
+  if (!album.value) return
+  const trackIds = ownedRows.value.map(r => r.ownId)
+  if (trackIds.length === 0) {
+    toast.warning('No tracks to download', 'This album has no owned tracks in your library to download.')
+    return
+  }
   try {
     const res = await enqueueDownloads({
       target: 'tracks',
@@ -627,6 +639,8 @@ async function loadFullTracklist(forceRefresh = false) {
 /** Elección de edición del álbum (0167); `null` mientras no llega. */
 const editions = ref<AlbumEditionSettings | null>(null)
 const exportOpen = ref(false)
+const savingEditionsCount = ref(0)
+const savingEditions = computed(() => savingEditionsCount.value > 0)
 
 async function loadEditions() {
   const albumId = albumIdRef.value
@@ -638,34 +652,47 @@ async function saveEditions(change: { mode?: EditionMode; baseAlbumId?: number |
   const current = editions.value
   if (!current) return
   const next = { ...current, ...change }
+  savingEditionsCount.value += 1
   try {
-    await setAlbumEditionSettings(current.albumId, next.mode, next.baseAlbumId, next.exportLayout)
-  } catch (e) {
-    toast.error('Could not save the edition choice', formatActionError(e))
+    try {
+      await setAlbumEditionSettings(current.albumId, next.mode, next.baseAlbumId, next.exportLayout)
+    } catch (e) {
+      toast.error('Could not save the edition choice', formatActionError(e))
+    }
+    await loadEditions()
+    if (change.exportLayout === undefined) await loadFullTracklist()
+  } finally {
+    savingEditionsCount.value = Math.max(0, savingEditionsCount.value - 1)
   }
-  await loadEditions()
-  if (change.exportLayout === undefined) await loadFullTracklist()
 }
 
 function chooseMode(event: Event) {
+  if (savingEditions.value) return
   const mode = (event.target as HTMLSelectElement).value as EditionMode
   void saveEditions({ mode })
 }
 
 function chooseBase(event: Event) {
+  if (savingEditions.value) return
   const value = (event.target as HTMLSelectElement).value
   void saveEditions({ baseAlbumId: value ? Number(value) : null })
 }
 
 async function chooseVersion(row: AlbumRow, event: Event) {
+  if (savingEditions.value) return
   const value = (event.target as HTMLSelectElement).value
+  savingEditionsCount.value += 1
   try {
-    await setAlbumTrackVersion(albumIdRef.value, row.slotKey, value ? Number(value) : null)
-  } catch (e) {
-    toast.error('Could not switch the version', formatActionError(e))
+    try {
+      await setAlbumTrackVersion(albumIdRef.value, row.slotKey, value ? Number(value) : null)
+    } catch (e) {
+      toast.error('Could not switch the version', formatActionError(e))
+    }
+    await loadEditions()
+    await loadFullTracklist()
+  } finally {
+    savingEditionsCount.value = Math.max(0, savingEditionsCount.value - 1)
   }
-  await loadEditions()
-  await loadFullTracklist()
 }
 
 function versionLabel(version: TrackVersion): string {
@@ -803,7 +830,6 @@ const albumTrackMenuItems = computed<MenuItem[]>(() => {
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playFromRow(row),
     playFromHere: () => playFromRow(row),
     download: () => downloadTrack(row.ownId, row.title),
     showMetadata: () => showMetadata(row.ownId),
@@ -877,23 +903,28 @@ watch(() => favoriteState('album', albumIdRef.value), (value) => {
 })
 
 async function handleToggleFavorite() {
+  if (busy.value) return
+  const albumId = albumIdRef.value
   const previousState = isFavorite.value
-  isFavorite.value = !previousState
+  const nextState = !previousState
+  const name = album.value?.title || 'this album'
+  busy.value = true
+  isFavorite.value = nextState
   try {
     // C-01 / L-65: se fija el estado pedido y se lleva a los servicios.
-    const result = await setFavorite('album', albumIdRef.value, !previousState)
-    isFavorite.value = result.isFavorite
-    isLocalFavorite.value = result.isFavorite && result.localOnly
-    if (result.failed.length > 0) {
-      toast.warning(
-        result.isFavorite ? 'Saved as a local favorite' : 'Removed here only',
-        result.failed.map(f => `${f.service}: ${f.message}`).join('\n'),
-      )
+    const result = await favorites.apply('album', albumId, nextState, name)
+    if (albumId !== albumIdRef.value) return
+    if (result) {
+      isFavorite.value = result.isFavorite
+      isLocalFavorite.value = result.isFavorite && result.localOnly
+      if (result.isFavorite !== nextState) {
+        recordFavorite('album', albumId, result.isFavorite)
+      }
+    } else {
+      isFavorite.value = previousState
     }
-  } catch (err) {
-    isFavorite.value = previousState
-    console.error('Failed to toggle album favorite:', err)
-    toast.error('Could not update the favorite', formatActionError(err))
+  } finally {
+    busy.value = false
   }
 }
 

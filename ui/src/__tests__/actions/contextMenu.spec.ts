@@ -89,4 +89,30 @@ describe('menú contextual central (#49)', () => {
         }
     })
 
+    it('omite los atajos de teclado por defecto y los añade solo con showShortcuts: true', () => {
+        const handlers = {
+            playNow: () => {},
+            playFromHere: () => {},
+            playNext: () => {},
+            addToPlayQueue: () => {},
+            download: () => {},
+            toggleFavorite: () => {},
+        }
+
+        const defaultItems = trackMenu({ id: 1, title: 'Song' }, handlers)
+        expect(defaultItems.filter(i => 'shortcut' in i || i.shortcut !== undefined)).toEqual([])
+
+        const disabledItems = trackMenu({ id: 1, title: 'Song' }, { ...handlers, showShortcuts: false })
+        expect(disabledItems.filter(i => 'shortcut' in i || i.shortcut !== undefined)).toEqual([])
+
+        const shortcutItems = trackMenu({ id: 1, title: 'Song' }, { ...handlers, showShortcuts: true })
+        const byId = Object.fromEntries(shortcutItems.map(i => [i.id, i]))
+        expect(byId['play-now'].shortcut).toBe('Space')
+        expect(byId['play-next'].shortcut).toBe('N')
+        expect(byId['download'].shortcut).toBe('D')
+        expect(byId['favorite'].shortcut).toBe('F')
+        expect(byId['play-from-here'].shortcut).toBeUndefined()
+        expect(byId['add-to-queue'].shortcut).toBeUndefined()
+    })
+
 })

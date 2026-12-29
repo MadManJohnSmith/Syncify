@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import StatusBar from '@/components/StatusBar.vue'
 import FullscreenPlayer from '@/components/player/FullscreenPlayer.vue'
 import { usePlayer } from '@/composables/usePlayer'
@@ -1035,5 +1036,180 @@ describe('Reduced motion & animated cover video controls (WCAG 2.2 SC 2.2.2 / 2.
     } finally {
       Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: originalMatchMedia })
     }
+  })
+})
+
+describe('Inline error recovery in FullscreenPlayer (playback, queue, lyrics)', () => {
+  const player = usePlayer()
+
+  beforeEach(() => {
+    player.stop()
+    player.closeFullscreen()
+    mockInvoke((cmd: string, args: Record<string, unknown> | undefined) => {
+      if (cmd === 'get_track_metadata') {
+        const trackId = (args?.trackId as number) ?? 101
+        return {
+          track_id: trackId,
+          title: `Track ${trackId}`,
+          artist_name: 'Artist',
+          album_name: 'Album',
+          duration_ms: 180_000,
+          sources: [],
+        }
+      }
+      if (cmd === 'player_load_track') {
+        return { seq: 1, duration_sec: 180, stream: null }
+      }
+      if (cmd === 'get_lyrics') return null
+      if (cmd === 'resolve_track_lyrics') return { status: 'not_found', provider: '', strategy: '' }
+      if (cmd === 'get_lyrics_versions') return []
+      return null
+    })
+  })
+
+  it('renders a ShellBanner for playback error/unavailable with working Retry and Skip buttons', async () => {
+    const push = vi.fn()
+    const wrapper = mount(FullscreenPlayer, {
+      global: { provide: { [Symbol.for('router')]: { push } } },
+    })
+    player.current.value = { ...sampleTrack, id: 501 }
+    player.queue.value = [{ entryId: 'q-next', trackId: 502, track: { ...sampleTrack, id: 502, title: 'Next Track' } }]
+    player.error.value = 'Audio output unavailable: device busy'
+    player.openFullscreen()
+    await paint()
+
+    const banner = docQuery('[data-testid="fullscreen-playback-error"]')
+    expect(banner).not.toBeNull()
+    expect(banner!.textContent).toContain('Audio output unavailable: device busy')
+
+    const retryBtn = docQuery('[data-testid="fullscreen-playback-retry"]') as HTMLButtonElement
+    expect(retryBtn).not.toBeNull()
+    retryBtn.click()
+    await paint()
+
+    expect(player.error.value).toBeNull()
+    expect(docQuery('[data-testid="fullscreen-playback-error"]')).toBeNull()
+
+    // Unavailable state with Skip button advances to next queued track
+    player.error.value = 'No playable source found'
+    await paint()
+    expect(docQuery('[data-testid="fullscreen-playback-error"]')?.textContent).toContain('Source unavailable')
+    const skipBtn = docQuery('[data-testid="fullscreen-playback-skip"]') as HTMLButtonElement
+    skipBtn.click()
+    await paint()
+    expect(player.current.value?.id).toBe(502)
+
+    wrapper.unmount()
+  })
+
+  it('displays queue row promotionError with an inline Retry button and keeps row height stable', async () => {
+    const wrapper = mount(FullscreenPlayer)
+    player.current.value = { ...sampleTrack, id: 503 }
+    player.queue.value = [
+      {
+        entryId: 'q-failed',
+        trackId: 504,
+        promotionError: 'Provider rate limit exceeded',
+        track: { ...sampleTrack, id: 504, title: 'Blocked Track' },
+      },
+    ]
+    player.openFullscreen()
+    await paint()
+
+    ;(docQuery('[data-testid="tab-queue"]') as HTMLButtonElement).click()
+    await paint()
+
+    const row = docQuery('[data-testid="queue-row"]')
+    expect(row).not.toBeNull()
+    expect(row!.style.height).toBe('56px')
+    expect(docQuery('[data-testid="queue-row-error"]')?.textContent).toContain('Provider rate limit exceeded')
+
+    const retryBtn = docQuery('[data-testid="queue-row-retry"]') as HTMLButtonElement
+    expect(retryBtn).not.toBeNull()
+    retryBtn.click()
+    await paint()
+
+    expect(player.current.value?.id).toBe(504)
+    wrapper.unmount()
+  })
+
+  it('shows empty queue guidance and a working Go to Library button', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', name: 'Home', component: { template: '<div />' } },
+        { path: '/library', name: 'Library', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(FullscreenPlayer, {
+      global: { plugins: [router] },
+    })
+    player.current.value = { ...sampleTrack, id: 505 }
+    player.queue.value = []
+    player.openFullscreen()
+    await paint()
+
+    ;(docQuery('[data-testid="tab-queue"]') as HTMLButtonElement).click()
+    await paint()
+
+    const queueScroll = docQuery('[data-testid="queue-scroll"]')
+    expect(queueScroll?.textContent).toContain('No more tracks in the queue')
+    expect(queueScroll?.textContent).toContain('Add tracks from your library to keep the music going.')
+    const goBtn = Array.from(queueScroll?.querySelectorAll('button') ?? []).find(
+      (btn) => btn.textContent?.trim() === 'Go to Library',
+    )
+    expect(goBtn).toBeDefined()
+    goBtn!.click()
+    await paint()
+    expect(player.isFullscreenOpen.value).toBe(false)
+    expect(router.currentRoute.value.name).toBe('Library')
+
+    wrapper.unmount()
+  })
+
+  it('renders a dedicated lyrics error state with Retry distinct from empty lyrics', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let shouldFail = true
+    mockInvoke((cmd: string, args: Record<string, unknown> | undefined) => {
+      if (cmd === 'get_track_metadata') {
+        const trackId = (args?.trackId as number) ?? 506
+        return {
+          track_id: trackId,
+          title: `Track ${trackId}`,
+          artist_name: 'Artist',
+          album_name: 'Album',
+          duration_ms: 180_000,
+          sources: [],
+        }
+      }
+      if (cmd === 'get_lyrics') return null
+      if (cmd === 'resolve_track_lyrics') {
+        if (shouldFail) throw new Error('Lyrics service unreachable')
+        return { status: 'not_found', provider: '', strategy: '' }
+      }
+      if (cmd === 'get_lyrics_versions') return []
+      return null
+    })
+
+    const wrapper = mount(FullscreenPlayer)
+    player.current.value = { ...sampleTrack, id: 506, title: 'Lyrics Error Track' }
+    player.openFullscreen()
+    await paint()
+
+    const errorPanel = docQuery('[data-testid="lyrics-error"]')
+    expect(errorPanel).not.toBeNull()
+    expect(errorPanel!.textContent).toContain('Lyrics service unreachable')
+
+    // Retry when service recovers with no lyrics -> shows standard empty lyrics state
+    shouldFail = false
+    ;(docQuery('[data-testid="lyrics-error-retry"]') as HTMLButtonElement).click()
+    await paint()
+
+    expect(docQuery('[data-testid="lyrics-error"]')).toBeNull()
+    expect(docQuery('[data-testid="panel-lyrics"]')?.textContent).toContain('No lyrics available for this track')
+
+    wrapper.unmount()
   })
 })

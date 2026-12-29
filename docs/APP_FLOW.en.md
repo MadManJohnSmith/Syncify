@@ -28,11 +28,11 @@ SQLite → queue → worker → Qobuz/Tidal/Amazon → staging → verification 
 
 ---
 
-## 1. Account: from the wizard to `accounts`
+## 1. Account: from Dashboard setup to `accounts`
 
 ### 1.1 What the user sees
 
-The first-run wizard (`ui/src/components/OnboardingWizard.vue`) has these steps:
+First-run setup happens inline on the Dashboard (`ui/src/views/DashboardView.vue`) and in **Accounts** (`ui/src/views/AccountsView.vue`), covering:
 
 1. Welcome.
 2. Choose a music folder.
@@ -325,7 +325,7 @@ also available from the Downloads view (ADR-0022).
 
 | Phase | Entry points |
 |---|---|
-| Account | `ui/src/components/OnboardingWizard.vue`, `ui/src/api/accounts.ts`, `src-tauri/src/commands/auth.rs`, `scripts/auth_bridge.py`, `src-tauri/src/crypto.rs` |
+| Account | `ui/src/views/DashboardView.vue`, `ui/src/views/AccountsView.vue`, `ui/src/api/accounts.ts`, `src-tauri/src/commands/auth.rs`, `scripts/auth_bridge.py`, `src-tauri/src/crypto.rs` |
 | Import | `src-tauri/src/commands/service.rs`, `src-tauri/src/services/import_pagination.rs`, `http_retry.rs`, `operation_recovery.rs`, `services/enrichment.rs`, `sync_scheduler.rs` |
 | Download | `src-tauri/src/commands/queue.rs`, `src-tauri/src/worker.rs`, `src-tauri/src/download/{orchestrator,resolver,qobuz,tidal,amazon,songlink,audio_inspector}.rs`, `crates/syncify-core-domain/src/{quality,layout}.rs` |
 | UI/IPC | `ui/src/api/*`, `ui/src/views/{LibraryView,DownloadsView,AccountsView}.vue`, `ui/src/App.vue` |

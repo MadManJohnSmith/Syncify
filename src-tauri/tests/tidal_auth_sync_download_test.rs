@@ -53,6 +53,7 @@ fn create_test_app_state(pool: SqlitePool, concurrency: usize) -> AppState {
         worker_state: DownloadWorkerState::new(concurrency),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     }
 }
 

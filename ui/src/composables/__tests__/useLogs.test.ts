@@ -6,11 +6,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   useLogs,
   resetLogs,
+  flushPendingLogs,
   redactSecretString,
   redactSensitiveData,
   redactLogEntry,
   persistToSessionStorage,
   SESSION_STORAGE_KEY,
+  PERSIST_DEBOUNCE_MS,
   type LogEntry
 } from '../useLogs'
 
@@ -179,11 +181,15 @@ describe('useLogs Secret Redaction & SessionStorage Hardening (SEC-017)', () => 
         }
       })
 
-      // Before timer advances, debounce is active
+      // Before frame flush and trailing debounce advance, nothing is persisted yet
       expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull()
 
-      // Advance debounce timer (50ms)
+      // Still not persisted at 60ms (old 50ms throttle is replaced by 750ms trailing debounce)
       vi.advanceTimersByTime(60)
+      expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+
+      // Advance past trailing debounce + idle callback fallback
+      vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS + 50)
 
       const storedRaw = sessionStorage.getItem(SESSION_STORAGE_KEY)
       expect(storedRaw).not.toBeNull()
@@ -196,6 +202,106 @@ describe('useLogs Secret Redaction & SessionStorage Hardening (SEC-017)', () => 
       expect(parsed[0].message).toContain('api_key=[REDACTED]')
       expect(parsed[0].message).toContain('Bearer [REDACTED]')
       expect(parsed[0].details.cookie).toBe('[REDACTED]')
+    })
+
+    it('fires persistToSessionStorage once after burst activity settles and redacts all secrets', () => {
+      const { addLog } = useLogs()
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+      // Simulate an active burst of logs arriving every 100ms over 1 second
+      for (let burst = 0; burst < 10; burst++) {
+        for (let i = 0; i < 20; i++) {
+          addLog({
+            level: 'info',
+            provider: 'Qobuz',
+            category: 'Downloads',
+            message: `Burst ${burst}-${i} token=secret_burst_${burst}_${i}`,
+            rawCategory: 'downloads',
+            details: {
+              apiKey: `api_key_secret_${burst}_${i}`,
+              safeIndex: i,
+            },
+          })
+        }
+        // Flush the frame batch
+        vi.advanceTimersByTime(100)
+        // Trailing debounce keeps resetting during active burst: zero writes so far
+        expect(setItemSpy).not.toHaveBeenCalled()
+      }
+
+      // Still no writes right before the trailing debounce elapses
+      vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS - 150)
+      expect(setItemSpy).not.toHaveBeenCalled()
+
+      // Once burst settles past trailing debounce + idle scheduling, writes exactly once
+      vi.advanceTimersByTime(250)
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
+
+      const storedRaw = sessionStorage.getItem(SESSION_STORAGE_KEY)
+      expect(storedRaw).not.toBeNull()
+      expect(storedRaw).not.toContain('secret_burst_')
+      expect(storedRaw).not.toContain('api_key_secret_')
+
+      const parsed = JSON.parse(storedRaw!)
+      expect(parsed).toHaveLength(200)
+      expect(parsed[0].message).toContain('token=[REDACTED]')
+      expect(parsed[0].details.apiKey).toBe('[REDACTED]')
+    })
+
+    it('uses requestIdleCallback when available and supports immediate persistence on page unload', async () => {
+      const idleCallbacks: Array<() => void> = []
+      const mockRic = vi.fn((cb: IdleRequestCallback) => {
+        idleCallbacks.push(() => cb({ didTimeout: false, timeRemaining: () => 50 }))
+        return idleCallbacks.length
+      })
+      const mockCic = vi.fn()
+      const origRic = window.requestIdleCallback
+      const origCic = window.cancelIdleCallback
+      window.requestIdleCallback = mockRic
+      window.cancelIdleCallback = mockCic
+
+      try {
+        const { addLog, initLogListeners } = useLogs()
+        await initLogListeners()
+        const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+        addLog({
+          level: 'warn',
+          provider: 'Spotify',
+          category: 'Auth',
+          message: 'Bearer secret_idle_token_999',
+          rawCategory: 'security',
+        })
+        flushPendingLogs()
+
+        vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS)
+        expect(mockRic).toHaveBeenCalledTimes(1)
+        expect(setItemSpy).not.toHaveBeenCalled()
+
+        // Fire idle callback -> writes redacted entry
+        idleCallbacks[0]()
+        expect(setItemSpy).toHaveBeenCalledTimes(1)
+        expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).not.toContain('secret_idle_token_999')
+
+        // Queue another entry and fire beforeunload before debounce expires -> immediate flush + persist
+        setItemSpy.mockClear()
+        addLog({
+          level: 'error',
+          provider: 'Tidal',
+          category: 'Auth',
+          message: 'password="unload_secret_value"',
+          rawCategory: 'security',
+        })
+        window.dispatchEvent(new Event('beforeunload'))
+        expect(setItemSpy).toHaveBeenCalledTimes(1)
+        const afterUnload = sessionStorage.getItem(SESSION_STORAGE_KEY)!
+        expect(afterUnload).not.toContain('unload_secret_value')
+        const parsedUnload = JSON.parse(afterUnload)
+        expect(parsedUnload[0].message).toBe('password="[REDACTED]"')
+      } finally {
+        window.requestIdleCallback = origRic
+        window.cancelIdleCallback = origCic
+      }
     })
   })
 })

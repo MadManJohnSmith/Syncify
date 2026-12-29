@@ -11,7 +11,7 @@
         id="fallback-action-select"
         v-model="downloadSettings.folderSettings.fallback_action"
         data-testid="fallback-action-select"
-        class="w-full px-3 py-2.5 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none cursor-pointer"
+        class="w-full px-3 py-2.5 bg-shell border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent cursor-pointer"
         @change="onChange"
       >
         <option value="try_next">Try the next available service or a lower quality (fallback enabled)</option>
