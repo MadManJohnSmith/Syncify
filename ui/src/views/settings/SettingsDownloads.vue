@@ -34,8 +34,9 @@
         :disabled="!sidecars.dl_generate_animated_cover || !embedAnimatedCover"
       >
         <legend class="text-xs font-medium text-ink-2 px-1">Animated &amp; static cover placement</legend>
-        <label class="flex items-start gap-3 cursor-pointer">
+        <label :for="`${formId}-coexistence-animated_in_static_out`" class="flex items-start gap-3 cursor-pointer">
           <input
+            :id="`${formId}-coexistence-animated_in_static_out`"
             type="radio"
             name="dl_animated_cover_coexistence"
             value="animated_in_static_out"
@@ -48,8 +49,9 @@
             <span class="text-xs text-ink-2 block">Keeps only the animated WebP inside the FLAC (recommended for Symfonium, which hides animation if any static image is embedded) and saves the static cover as cover.jpg in the album folder.</span>
           </span>
         </label>
-        <label class="flex items-start gap-3 cursor-pointer">
+        <label :for="`${formId}-coexistence-both_embedded`" class="flex items-start gap-3 cursor-pointer">
           <input
+            :id="`${formId}-coexistence-both_embedded`"
             type="radio"
             name="dl_animated_cover_coexistence"
             value="both_embedded"

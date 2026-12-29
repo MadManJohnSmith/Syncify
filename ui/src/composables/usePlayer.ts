@@ -1804,23 +1804,24 @@ async function loadReplacementQueue(
     const currentEntryId = firstEntry.entryId;
     let ids: string[] | null = null;
     try {
-        await enqueueSerializedQueueWrite(async () => {
-            await playbackQueueSetCurrent(currentEntryId, tracks[0].id);
-            await playbackQueueClear();
-            await playbackHistoryClear();
-            ids = tracks.length > 1
-                ? await playbackQueueEnqueue(
-                    tracks.slice(1).map(t => t.id),
-                    false,
-                )
-                : [];
-        });
+        await playbackQueueSetCurrent(currentEntryId, tracks[0].id);
+        await playbackQueueClear();
+        await playbackHistoryClear();
+        ids = tracks.length > 1
+            ? await playbackQueueEnqueue(
+                tracks.slice(1).map(t => t.id),
+                false,
+            )
+            : [];
     } catch (err) {
         console.warn(`[player] queue replacement not persisted: ${messageOf(err)}`);
     }
     // Mientras se persistía, otra reproducción pudo tomar el relevo (p. ej. un
     // Shuffle seguido de un clic en otra fila): esta ya no debe pisar su cola.
     if (transition.aborted) return;
+    // Start a fresh FIFO chain for this authoritative queue generation so any
+    // slow superseded replacement cannot stall follow-up reorders/enqueues.
+    queueWriteChain = Promise.resolve();
     skipFailedTracks = skipFailures;
     queueFeeder = options.loadMore ?? null;
     const rest: PlaybackQueueEntry[] = tracks.slice(1).map((t, i) => ({

@@ -580,6 +580,33 @@ pub async fn upsert_qobuz_album(
     Ok(album_id)
 }
 
+/// Looks up an existing album by title constrained to the SAME artist (or
+/// canonical compilation identity via [`find_compilation_album`]). Never merges
+/// homonymous titles from unrelated artists.
+pub async fn find_album_by_title_and_artist(
+    conn: &mut sqlx::SqliteConnection,
+    title: &str,
+    artist_id: i64,
+    compilation: Option<&ReleaseIdentity<'_>>,
+) -> Result<Option<i64>, sqlx::Error> {
+    if let Some(release) = compilation {
+        return find_compilation_album(conn, title, artist_id, release).await;
+    }
+    sqlx::query_scalar(
+        "SELECT a.id FROM albums a JOIN album_artists aa ON aa.album_id = a.id
+         WHERE LOWER(a.title) = LOWER(?) AND aa.artist_id = ?
+         GROUP BY a.id
+         ORDER BY MAX(aa.is_primary) DESC,
+                  (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = a.id) DESC,
+                  (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC, a.id ASC
+         LIMIT 1",
+    )
+    .bind(title)
+    .bind(artist_id)
+    .fetch_optional(conn)
+    .await
+}
+
 async fn find_album_candidates(
     db: &SqlitePool,
     title: &str,

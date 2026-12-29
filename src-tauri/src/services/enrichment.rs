@@ -2787,57 +2787,33 @@ impl EnrichmentEngine {
                 }
             }
 
-            // Strategy C: Only unidentified releases may use weak title matching.
-            // Different UPCs or provider release IDs must retain separate albums.
+            // Strategy C/D/E: Only unidentified releases may use title matching,
+            // and NEVER across unrelated artists — reuse `catalog_upsert`'s album
+            // identity rules (same artist, or compilation identity under VA).
             let has_release_identity = enriched.barcode.value().is_some()
                 || enriched.musicbrainz_release_id.value().is_some()
                 || input.album_provider_track_id.is_some();
             if album_row.is_none() && !has_release_identity {
-                album_row = sqlx::query_as(
-                    r#"
-                    SELECT a.id FROM albums a
-                    JOIN album_artists aa ON aa.album_id = a.id
-                    WHERE a.title = ? COLLATE NOCASE AND aa.artist_id = ?
-                    LIMIT 1
-                    "#,
+                let release_identity = crate::services::catalog_upsert::ReleaseIdentity {
+                    spotify_id: None,
+                    tidal_id: None,
+                    upc: enriched.barcode.value().map(|s| s.as_str()),
+                    release_date: enriched.release_date.value().map(|s| s.as_str()),
+                    total_tracks: enriched
+                        .track_total
+                        .value()
+                        .and_then(|s| s.parse::<i32>().ok()),
+                };
+                album_row = crate::services::catalog_upsert::find_album_by_title_and_artist(
+                    &mut **tx,
+                    &album_title,
+                    album_artist_id,
+                    is_compilation.then_some(&release_identity),
                 )
-                .bind(&album_title)
-                .bind(album_artist_id)
-                .fetch_optional(&mut **tx)
                 .await
                 .ok()
-                .flatten();
-            }
-
-            // Strategy D: If compilation, match existing album with title and "Various Artists" / "Various" / variants
-            if album_row.is_none() && is_compilation && !has_release_identity {
-                album_row = sqlx::query_as(
-                    r#"
-                    SELECT a.id FROM albums a
-                    JOIN album_artists aa ON aa.album_id = a.id
-                    JOIN artists ar ON ar.id = aa.artist_id
-                    WHERE a.title = ? COLLATE NOCASE
-                      AND (ar.name IN ('Various Artists', 'Various', 'Various Interprets', 'Various Interpret', 'V.A.', 'VA') COLLATE NOCASE)
-                    LIMIT 1
-                    "#
-                )
-                .bind(&album_title)
-                .fetch_optional(&mut **tx)
-                .await
-                .ok()
-                .flatten();
-            }
-
-            // Strategy E: Match existing album by title if it belongs to the same provider release
-            if album_row.is_none() && !has_release_identity {
-                album_row = sqlx::query_as(
-                    "SELECT a.id FROM albums a WHERE a.title = ? COLLATE NOCASE LIMIT 1",
-                )
-                .bind(&album_title)
-                .fetch_optional(&mut **tx)
-                .await
-                .ok()
-                .flatten();
+                .flatten()
+                .map(|id| (id,));
             }
 
             let aid = if let Some((existing_aid,)) = album_row {
@@ -5234,6 +5210,73 @@ mod tests {
         assert!(!FieldValidator::is_valid_artist("Voices - Unparsed"));
         assert!(FieldValidator::is_valid_artist("DJ Shadow"));
         assert!(FieldValidator::is_valid_artist("Unknown Mortal Orchestra"));
+    }
+
+    #[tokio::test]
+    async fn unidentified_album_same_title_different_artist_creates_separate_album() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let service_id = servicio_de_prueba(&pool, "qobuz").await;
+        let account_id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active, state) VALUES (?, 'Test Account', 1, 'enabled') RETURNING id",
+        )
+        .bind(service_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let engine = EnrichmentEngine::with_db(pool.clone());
+        let make_input = |id: &str, artist: &str, title: &str| SyncTrackInput {
+            origin_meta: OriginTrackMetadata {
+                title: Some(title.to_string()),
+                artist: Some(artist.to_string()),
+                album: Some("Greatest Hits".to_string()),
+                source_name: "qobuz".to_string(),
+                ..Default::default()
+            },
+            service_track_id: id.to_string(),
+            service_name: "qobuz".to_string(),
+            service_id,
+            account_id,
+            query_musicbrainz: false,
+            album_provider_track_id: None,
+            ..Default::default()
+        };
+
+        let a1 = engine
+            .enrich_and_persist_sync_track(&pool, make_input("t-alpha-1", "Alpha Band", "Track 1"))
+            .await
+            .unwrap();
+        let b1 = engine
+            .enrich_and_persist_sync_track(&pool, make_input("t-beta-1", "Beta Band", "Track 2"))
+            .await
+            .unwrap();
+        let a2 = engine
+            .enrich_and_persist_sync_track(&pool, make_input("t-alpha-2", "Alpha Band", "Track 3"))
+            .await
+            .unwrap();
+
+        let album_of = |tid: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT album_id FROM tracks WHERE id = ?")
+                    .bind(tid)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let album_a1 = album_of(a1.track_id).await;
+        let album_b1 = album_of(b1.track_id).await;
+        let album_a2 = album_of(a2.track_id).await;
+        assert_ne!(
+            album_a1, album_b1,
+            "homonymous albums from different artists must never merge by title alone"
+        );
+        assert_eq!(
+            album_a1, album_a2,
+            "tracks from the same artist and unidentified album must still share one album"
+        );
     }
 
     /// ED-04c: rellenar el ISRC que falta en una pista no puede chocar con otra

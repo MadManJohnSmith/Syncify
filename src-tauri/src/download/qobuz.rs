@@ -3087,18 +3087,22 @@ impl QobuzDownloader {
                     }
                 }
 
-                // #623: one shared decision for the FLAC CoverFront payload.
+                // #623 / ADR-0032: one shared decision for the FLAC PICTURE payload(s).
                 // Embedding the animated WebP depends on the animated sidecar being enabled.
-                let selected_cover = crate::download::cover_embed::select_flac_cover(
+                let selected_cover = crate::download::cover_embed::select_flac_cover_with_mode(
                     raw_jpeg_bytes.as_deref(),
                     animated_cover_bytes.as_deref(),
                     request.artifact_policy.animated_cover
                         && request.artifact_policy.embed_animated_cover,
+                    request.artifact_policy.animated_cover_coexistence,
                     "Qobuz Cover Art",
                     "Apple Music Animated Cover",
                 );
                 flac_meta.cover_data = selected_cover.cover_data;
                 flac_meta.embed_animated_cover = selected_cover.embed_animated_cover;
+                flac_meta.secondary_static_cover_data = selected_cover.secondary_static_cover_data;
+                flac_meta.clear_secondary_static_cover =
+                    selected_cover.clear_secondary_static_cover;
                 flac_meta.cover_source = selected_cover.cover_source;
 
                 // 7b. ResolveLyrics phase
@@ -3685,11 +3689,15 @@ impl QobuzDownloader {
 
             // 9. Promote sidecars (lyrics, cover artwork, booklets)
             // The tagging-phase guard remains held through this promotion.
-            // #760: con el ajuste activo, el .lrc y cover.jpg aparte no se
-            // escriben si lo incrustado ya los cubre.
+            // #760 / ADR-0032: con el ajuste activo, el .lrc y cover.jpg aparte no se
+            // escriben si lo incrustado ya los cubre (respetando animated_in_static_out).
             let artifact_policy = request
                 .artifact_policy
-                .without_embedded_duplicates(lyrics_embedded_in_tags, cover_embedded_in_tags);
+                .without_embedded_duplicates_with_cover(
+                    lyrics_embedded_in_tags,
+                    cover_embedded_in_tags,
+                    flac_meta.embed_animated_cover,
+                );
             if request.artifact_policy.lyrics_lrc {
                 if let Some(ref lrc_staged) = staged_lrc_path {
                     let final_lrc = layout.lyrics_path_for_track(&final_path);
@@ -4762,16 +4770,16 @@ mod tests {
 
     /// Si la copia no se puede escribir, el fichero de la biblioteca queda
     /// intacto: antes se escribía directamente encima (#563 lo conserva). El
-    /// fallo se provoca con un directorio en la ruta del temporal, que falla
-    /// también como root (el CI corre en un namespace como root).
+    /// fallo se provoca pasando un directorio como origen de staging, que falla
+    /// al leer también como root (el CI corre en un namespace como root) y sin
+    /// depender de un nombre fijo para el temporal.
     #[tokio::test]
     async fn failed_verified_copy_keeps_the_library_file_intact() {
         let dir = tempfile::tempdir().unwrap();
-        let staging = dir.path().join("staged.flac");
+        let staging = dir.path().join("staged_as_dir.flac");
         let library = dir.path().join("01 - Song.flac");
-        std::fs::write(&staging, b"fLaC new").unwrap();
+        std::fs::create_dir(&staging).unwrap();
         std::fs::write(&library, b"fLaC old").unwrap();
-        std::fs::create_dir(dir.path().join("01 - Song.flac.promote.tmp")).unwrap();
         let result = promote_by_verified_copy(&staging, &library).await;
         assert!(result.is_err());
         assert_eq!(
@@ -4779,6 +4787,12 @@ mod tests {
             b"fLaC old",
             "la copia local sigue igual"
         );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".promote."))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp leftovers after failed copy");
     }
 
     /// El catálogo publica `田中 望` donde Spotify guardó la anotación de

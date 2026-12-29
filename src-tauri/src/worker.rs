@@ -3289,7 +3289,7 @@ impl DownloadWorker {
     ) -> Result<crate::download::progress::ArtifactPolicy, String> {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%' \
-             OR key IN ('dl_embed_animated_cover', 'dl_skip_lrc_when_embedded', 'dl_skip_cover_when_embedded')",
+             OR key IN ('dl_embed_animated_cover', 'dl_animated_cover_coexistence', 'dl_skip_lrc_when_embedded', 'dl_skip_cover_when_embedded')",
         )
         .fetch_all(&self.db)
         .await
@@ -3302,6 +3302,10 @@ impl DownloadWorker {
                 "dl_generate_cover_art" => policy.cover_art = enabled,
                 "dl_generate_animated_cover" => policy.animated_cover = enabled,
                 "dl_embed_animated_cover" => policy.embed_animated_cover = enabled,
+                "dl_animated_cover_coexistence" => {
+                    policy.animated_cover_coexistence =
+                        crate::download::cover_embed::AnimatedCoverCoexistence::parse(&value);
+                }
                 "dl_generate_booklet" => policy.booklet = enabled,
                 "dl_generate_artist_sidecars" => policy.artist_sidecars = enabled,
                 "dl_skip_lrc_when_embedded" => policy.skip_lrc_when_lyrics_embedded = enabled,
