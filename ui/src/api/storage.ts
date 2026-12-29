@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { onLibraryPagesInvalidated } from "@/composables/libraryCacheInvalidation";
 import { asArray, asNumber, asRecord, asString } from "./normalize";
 
 export interface StorageFormatCount {
@@ -24,6 +25,9 @@ export const STORAGE_STATS_CACHE_TTL_MS = 5_000;
 let cachedStats: { value: StorageStats; expiresAt: number } | null = null;
 let inFlightRequest: Promise<StorageStats> | null = null;
 let cacheGeneration = 0;
+
+// Downloads and deletions change what the disk holds.
+onLibraryPagesInvalidated(() => invalidateStorageStatsCache());
 
 function normalizeStorageStats(raw: unknown): StorageStats {
     const rec = asRecord(raw);

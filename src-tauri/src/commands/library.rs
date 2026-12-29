@@ -800,7 +800,9 @@ pub async fn delete_track_audio(
     track_id: i64,
 ) -> Result<DeleteTrackAudioResult, String> {
     tracing::info!("delete_track_audio called: track_id={}", track_id);
-    delete_track_audio_inner(&state.db, track_id).await
+    let result = delete_track_audio_inner(&state.db, track_id).await;
+    state.storage_stats_cache.invalidate_all();
+    result
 }
 
 /// Resumen de la restauración manual de una pista desde cuarentena (L09,
