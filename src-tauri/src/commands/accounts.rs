@@ -2806,9 +2806,15 @@ pub async fn perform_get_service_auth_status(
             download_auth_failed: false,
             display_name,
             email,
-            error_message: invalid_reason.or(Some(
-                "Account credentials marked invalid. Please re-authenticate.".to_string(),
-            )),
+            error_message: if invalid_reason.as_deref()
+                == Some(crate::services::session_verdict::ACCOUNT_BLOCKED_REASON)
+            {
+                Some("The provider blocked this account. Contact their support.".to_string())
+            } else {
+                invalid_reason.or(Some(
+                    "Account credentials marked invalid. Please re-authenticate.".to_string(),
+                ))
+            },
             last_auth_error: last_auth_err,
             last_auth_error_at: last_auth_err_at,
             last_checked: Some(now_iso),

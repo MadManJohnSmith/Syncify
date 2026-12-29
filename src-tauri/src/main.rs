@@ -1135,6 +1135,11 @@ fn main() {
                 db_pool_clone.clone(),
             );
 
+            // Los bloqueos que vean los clientes HTTP se anotan en esta base.
+            rt.block_on(syncify_tauri_lib::services::session_verdict::install(
+                &db_pool_clone,
+            ));
+
             // Start background download worker with supervisor
             let handle = app.handle().clone();
             let db = db_pool_clone.clone();

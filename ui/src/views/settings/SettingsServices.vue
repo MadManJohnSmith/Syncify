@@ -88,7 +88,7 @@
                      <div class="flex min-w-0 items-center gap-2">
                        <span class="truncate font-medium text-ink">{{ formatAccountLabel(acct) }}</span>
                        <span v-if="acct.is_active" class="shrink-0 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide">Active</span>
-                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">Reauth</span>
+                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">{{ isAccountBlocked(acct) ? 'Blocked' : 'Reauth' }}</span>
                      </div>
                      <div v-if="accountRowEmail(acct)" class="truncate text-ink-2">{{ accountRowEmail(acct) }}</div>
                      <!-- Masked stored-credential state (kind + booleans from the
@@ -103,7 +103,7 @@
                      </div>
                      <!-- LAST_AUTH_ERROR is never rendered here: raw provider strings can
                           carry credentials/cookies, so only the classification is shown. -->
-                     <div v-if="acct.credentials_invalid" class="text-error">Reconnect required</div>
+                     <div v-if="acct.credentials_invalid" class="text-error">{{ isAccountBlocked(acct) ? 'Account blocked. Contact the provider\'s support.' : 'Reconnect required' }}</div>
                    </div>
                    <div class="flex shrink-0 items-center gap-0.5">
                      <button
@@ -249,7 +249,7 @@
 </template>
 
 <script setup lang="ts">
-import { serviceConnectionLabel } from '@/utils/serviceConnection'
+import { isAccountBlocked, serviceConnectionLabel } from '@/utils/serviceConnection'
 import {
   formatServiceName,
   getServiceMaterialIcon,
@@ -447,7 +447,7 @@ function getServiceStatusText(serviceName: string): string {
   // C-28: el vocabulario común (Connected / Reconnect required / Not connected).
   if (status) return serviceConnectionLabel(status)
   const acct = getCurrentAccount(norm)
-  return serviceConnectionLabel(acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid } : null)
+  return serviceConnectionLabel(acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid, invalid_reason: acct.invalid_reason } : null)
 }
 
 function getServiceStatusType(serviceName: string): 'success' | 'warning' | 'error' {

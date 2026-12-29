@@ -89,7 +89,7 @@ export interface DownloadRow {
     /** El servicio tal como lo guarda el backend, en minúsculas. */
     serviceId: string
     /** D-04: por qué una fila en cola no avanza aunque haya hueco. */
-    blocked: 'auth' | 'provider_down' | null
+    blocked: 'auth' | 'account_blocked' | 'provider_down' | null
     /** D-29: completada, pero el fichero ya no está. */
     missing: boolean
     requestedLabel: string
@@ -288,6 +288,9 @@ function queuedNote(item: EnrichedQueueItem, context: RowContext): string {
     const service = itemService(item)
     const name = service ? formatServiceName(service) : 'The provider'
     if (item.blocked_reason === 'auth') return `Waiting: ${name} sign-in expired`
+    if (item.blocked_reason === 'account_blocked') {
+        return `Stopped: ${name} blocked your account. Contact ${name} support`
+    }
     if (item.blocked_reason === 'provider_down') return `Waiting: ${name} is not responding, retrying shortly`
     const retryAt = scheduledRetryAt(item)
     if (retryAt) return `Retrying at ${retryAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`

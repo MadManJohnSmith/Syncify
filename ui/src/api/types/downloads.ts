@@ -74,7 +74,7 @@ export interface QueueItem {
     /** D-29: el fichero entregado ya no está en disco. */
     missing_since?: string | null;
     /** D-04: por qué el worker no puede reclamar la fila. */
-    blocked_reason?: 'auth' | 'provider_down' | null;
+    blocked_reason?: 'auth' | 'account_blocked' | 'provider_down' | null;
 }
 
 export interface QueueStats {

@@ -1,4 +1,5 @@
 use super::perform_get_service_auth_status;
+use crate::services::session_verdict;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -1033,6 +1034,41 @@ pub async fn save_auth_result_with(
     save_auth_result_inner(service, data, db, subscription_reader, None).await
 }
 
+/// ¿La comprobación dice que la cuenta recién guardada no sirve? Devuelve el
+/// motivo para la persona y deja la cuenta marcada.
+async fn account_refusal(
+    db: &sqlx::SqlitePool,
+    service: &str,
+    account_id: i64,
+    error: &str,
+) -> Option<String> {
+    let blocked = session_verdict::is_blocked_response(error);
+    if !blocked && !session_verdict::mentions_unauthorized(error) {
+        return None;
+    }
+    let verdict = if blocked {
+        session_verdict::mark_blocked(db, account_id).await;
+        session_verdict::Verdict::Blocked
+    } else {
+        let transport = crate::commands::account_refresh::ProductionRefreshTransport::default();
+        session_verdict::verify(db, service, Some(account_id), &transport).await
+    };
+    let name = if service.eq_ignore_ascii_case("tidal") {
+        "Tidal"
+    } else {
+        "Qobuz"
+    };
+    match verdict {
+        session_verdict::Verdict::Blocked => Some(format!(
+            "{name} blocked this account. Contact {name} support; reconnecting will not fix it."
+        )),
+        session_verdict::Verdict::Expired => Some(format!(
+            "{name} rejected this session. Sign in to {name} again."
+        )),
+        _ => None,
+    }
+}
+
 async fn save_auth_result_inner(
     service: &str,
     data: serde_json::Value,
@@ -1040,6 +1076,10 @@ async fn save_auth_result_inner(
     subscription_reader: &dyn crate::commands::account_subscription_refresh::SubscriptionReader,
     target_account_id: Option<i64>,
 ) -> Result<AuthResult, String> {
+    let has_session =
+        service.eq_ignore_ascii_case("qobuz") || service.eq_ignore_ascii_case("tidal");
+    // Hasta comprobar la cuenta, la cola no usa el servicio.
+    let _verifying = has_session.then(|| session_verdict::hold(service));
     let mut credentials_payload = data.clone();
 
     if service.eq_ignore_ascii_case("qobuz") {
@@ -1279,14 +1319,39 @@ async fn save_auth_result_inner(
     // #444: reautenticar refresca la suscripción de la cuenta guardada, sin
     // esperar al intervalo del sync (ADR-0007 decisión 8). Va antes del
     // re-encolado para que una cuenta que el proveedor da por caducada ya no
-    // reciba las descargas que se re-encolan. Best effort: nunca falla el login.
-    crate::commands::account_subscription_refresh::refresh_subscription_best_effort(
+    // reciba las descargas que se re-encolan. Esa lectura es además la
+    // comprobación de la cuenta: nada se da por reconectado sin ella.
+    if has_session {
+        session_verdict::forget_refusal(db, account_id).await;
+    }
+    let reading = crate::commands::account_subscription_refresh::refresh_account_subscription(
         db,
         account_id,
         crate::commands::account_subscription_refresh::RefreshTrigger::Reauth,
         subscription_reader,
+        chrono::Utc::now(),
     )
     .await;
+    let check_error = match reading {
+        Ok(crate::commands::account_subscription_refresh::SubscriptionRefresh::Unavailable(
+            error,
+        ))
+        | Err(error) => {
+            tracing::warn!(account_id, "account check after login failed: {error}");
+            Some(error)
+        }
+        Ok(_) => None,
+    };
+    if let Some(error) = check_error.as_deref().filter(|_| has_session) {
+        if let Some(refusal) = account_refusal(db, service, account_id, error).await {
+            return Ok(AuthResult {
+                success: false,
+                data: None,
+                error: Some(refusal),
+            });
+        }
+    }
+    let checked = check_error.is_none() && !session_verdict::is_provider_blocked(db, service).await;
 
     // Re-queue de descargas: por SERVICIO, no por cuenta — download_queue no
     // tiene dimensión de cuenta en esta iteración, así que las descargas
@@ -1295,19 +1360,24 @@ async fn save_auth_result_inner(
     // re-login de la cuenta A puede re-encolar descargas que eran de la B.
 
     // Auto-retry downloads stuck in requires_auth / failed for this service
-    let re_queued = sqlx::query(&format!(
-        "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
-         retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
-        crate::download::job::retryable_rows_sql(
-            "f.status IN ('requires_auth', 'failed') \
-             AND (LOWER(f.service_name) = LOWER(?) OR f.service_name IS NULL)"
-        )
-    ))
-    .bind(service)
-    .execute(db)
-    .await
-    .map(|r| r.rows_affected())
-    .unwrap_or(0);
+    // Sin comprobación correcta no se re-encola: las filas volverían a fallar.
+    let re_queued = if checked {
+        sqlx::query(&format!(
+            "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
+             retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
+            crate::download::job::retryable_rows_sql(
+                "f.status IN ('requires_auth', 'failed') \
+                 AND (LOWER(f.service_name) = LOWER(?) OR f.service_name IS NULL)"
+            )
+        ))
+        .bind(service)
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
+        .unwrap_or(0)
+    } else {
+        0
+    };
 
     if re_queued > 0 {
         tracing::info!(
