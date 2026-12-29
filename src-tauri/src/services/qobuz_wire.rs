@@ -323,6 +323,13 @@ impl QobuzGenre {
             .as_deref()
             .map(syncify_metadata_domain::canonicalize_genre)
     }
+
+    /// [`Self::english_name`], o nada si el nombre no es un género («Varios»):
+    /// es lo que se escribe cuando el enriquecimiento no da otro.
+    pub fn tag_genre(&self) -> Option<String> {
+        self.english_name()
+            .filter(|genre| syncify_metadata_domain::is_valid_genre(genre))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

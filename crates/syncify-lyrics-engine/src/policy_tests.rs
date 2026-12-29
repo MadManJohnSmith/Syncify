@@ -18,6 +18,7 @@ fn response(text: &str, sync_type: &str) -> LyricsResponse {
         source: "test".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     }
 }
 

@@ -113,7 +113,7 @@ lo que devuelve el motor de enriquecimiento.
 | `album.genre.name` | Escrito | `GENRE` (el enriquecimiento puede ampliarlo) |
 | `bpm` | Escrito | `BPM` |
 | `album.release_type` | Obtenido, solo clasifica | decide el tipo de edición (`release_kind`); `RELEASETYPE` sale del enriquecimiento, no de este campo |
-| `version` | Obtenido, no escrito | solo se añade al título del candidato al emparejar el catálogo; el `TITLE` escrito es `title` |
+| `version` | Escrito | `VERSION`; además va entre paréntesis en `TITLE` si es un remaster o si el catálogo nombra esa versión (`download/tag_title.rs`) |
 | `album.released_at` | Obtenido, no escrito | — |
 | `album.goodies` (folleto PDF) | Obtenido, no etiqueta | el PDF se guarda aparte |
 | `album.image` | Obtenido | portada incrustada (`METADATA_BLOCK_PICTURE`), no una etiqueta de texto |
@@ -137,16 +137,20 @@ y `tidal_origin_metadata` pasa al enriquecimiento lo que Tidal aporta
 | `title`, `artist`/`artists`, `album.title`, `album.artist` | Escrito | `TITLE`, `ARTIST`, `ALBUM`, `ALBUMARTIST` |
 | `trackNumber`, `volumeNumber`, `album.numberOfTracks`, `album.numberOfVolumes` | Escrito | `TRACKNUMBER`, `DISCNUMBER`, `TRACKTOTAL`, `DISCTOTAL` |
 | `isrc` | Escrito | `ISRC` |
-| `album.releaseDate` | Escrito | fecha y año; `ORIGINALDATE` se fija a `AAAA-01-01` salvo que el enriquecimiento dé otra |
+| `album.releaseDate` | Escrito | `DATE`, `RELEASEDATE`, `YEAR` y `ORIGINALDATE` (salvo que el enriquecimiento dé otra); sin fecha del proveedor ni del catálogo no se escribe ninguna |
 | `copyright` (pista, o el del álbum si falta) | Escrito, sin repetición | `COPYRIGHT` (FLAC) / `cprt` (M4A), ambos con `dedupe_copyright` |
 | `album.label` | Escrito | `LABEL`, `RECORDLABEL`, `ORGANIZATION` |
 | `album.upc` | Escrito | `BARCODE`, `UPC` |
 | `explicit` | Escrito | `EXPLICIT` |
 | `bpm` | Escrito | `BPM` |
 | `audioQuality`, `mediaMetadata` | Obtenido | calidad del flujo → `BITDEPTH`, `SAMPLINGRATE`, `COMMENT` |
-| `version` | Obtenido, no escrito | — |
+| `version` | Escrito | como en Qobuz: `VERSION` (FLAC) y, si procede, en el título |
 | `album.type` | Obtenido, solo clasifica | detección de recopilación (`COMPILATION`) |
 | Créditos por rol (compositor, letrista, productor, ingeniero, …) | Escrito, repartido (#857) | `PRODUCER`, `MIXER`, `ENGINEER`, `LYRICIST`, `ARRANGER`, `CONDUCTOR`, `REMIXER`, `PERFORMER` (FLAC) y los mismos átomos libres de iTunes (M4A); `COMPOSER`/`©wrt` si falta compositor |
+
+El álbum incrustado en la pista viene sin total, UPC ni sello: se completa con
+`GET /v1/albums/{id}` y, si tampoco los da, con lo que la biblioteca sabe de ese
+mismo álbum. El género, que Tidal no sirve, sale de la biblioteca.
 
 ### Créditos de Tidal (#857)
 
@@ -164,6 +168,19 @@ de un nombre no parte la lista.
 Un fallo de la consulta (red, autenticación, 404, cuerpo ilegible, diez segundos
 sin respuesta) **nunca** falla la descarga: se registra con `warn!` y la pista
 sale como antes, con `PERFORMER` igual al artista.
+
+## Contenedor FLAC y fila de `downloads`
+
+Vale para todos los servicios. Antes del gate, `services/flac_container.rs`
+rellena el MD5 de `STREAMINFO` y el `SEEKTABLE` que falten; un audio cuyas
+muestras no cuadran con `STREAMINFO` se deja sin certificar. Con la descarga ya
+registrada, y tras cada enriquecimiento, `refresh_download_record` calcula
+`metadata_completeness` con los pesos del usuario y rellena `file_hash`, por el
+que la biblioteca reconoce un fichero movido.
+
+Volver a enriquecer una pista aplica lo mismo a su fichero ya descargado, y
+además recorta espacios, quita las editoriales de `PERFORMER` y normaliza el
+género. En los ficheros importados solo rellena lo que falta.
 
 ## MusicBrainz (enriquecimiento)
 

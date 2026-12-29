@@ -581,7 +581,7 @@ pub async fn favorite_track_playlists(
             |(playlist_id, name, service_name, track_count, favorite_tracks, missing_tracks)| {
                 FavoritePlaylistOption {
                     playlist_id,
-                    name,
+                    name: syncify_core_domain::playlist_display_name(Some(&name)).to_string(),
                     service_name,
                     track_count,
                     favorite_tracks,
