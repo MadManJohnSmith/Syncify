@@ -2698,7 +2698,7 @@ pub async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, 
 
 /// Núcleo testeable de `get_playlists`.
 pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, String> {
-    let playlists = sqlx::query_as::<_, Playlist>(&format!(
+    let mut playlists = sqlx::query_as::<_, Playlist>(&format!(
         r#"
         SELECT
             p.id,
@@ -2760,6 +2760,11 @@ pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, 
     .fetch_all(db)
     .await
     .map_err(|e| format!("Database error: {}", e))?;
+
+    for playlist in &mut playlists {
+        playlist.name =
+            syncify_core_domain::playlist_display_name(Some(&playlist.name)).to_string();
+    }
 
     Ok(playlists)
 }

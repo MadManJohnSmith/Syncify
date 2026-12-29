@@ -405,10 +405,14 @@ pub async fn search_library(
             LEFT JOIN accounts a ON a.id = p.account_id
             LEFT JOIN services s ON s.id = a.service_id
             WHERE p.deleted_at IS NULL
-            AND (p.name LIKE ? ESCAPE '\' OR p.description LIKE ? ESCAPE '\')
+            AND (
+                CASE WHEN TRIM(COALESCE(p.name, '')) = '' THEN ? ELSE p.name END LIKE ? ESCAPE '\'
+                OR p.description LIKE ? ESCAPE '\'
+            )
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             "#,
         )
+        .bind(syncify_core_domain::UNTITLED_PLAYLIST_NAME)
         .bind(&pattern)
         .bind(&pattern)
         .bind(service_filter)
@@ -432,12 +436,16 @@ pub async fn search_library(
             LEFT JOIN accounts a ON a.id = p.account_id
             LEFT JOIN services s ON s.id = a.service_id
             WHERE p.deleted_at IS NULL
-            AND (p.name LIKE ? ESCAPE '\' OR p.description LIKE ? ESCAPE '\')
+            AND (
+                CASE WHEN TRIM(COALESCE(p.name, '')) = '' THEN ? ELSE p.name END LIKE ? ESCAPE '\'
+                OR p.description LIKE ? ESCAPE '\'
+            )
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             ORDER BY p.name ASC
             LIMIT ? OFFSET ?
             "#,
             )
+            .bind(syncify_core_domain::UNTITLED_PLAYLIST_NAME)
             .bind(&pattern)
             .bind(&pattern)
             .bind(service_filter)
@@ -453,7 +461,7 @@ pub async fn search_library(
             .map(
                 |(id, name, description, track_count, service_name)| SearchResultPlaylist {
                     id,
-                    name,
+                    name: syncify_core_domain::playlist_display_name(Some(&name)).to_string(),
                     description,
                     track_count,
                     service_name,

@@ -323,8 +323,16 @@ pub struct SpotifyPlaylistTracks {
 pub struct SpotifyPlaylistItem {
     #[serde(default)]
     pub added_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "item")]
     pub track: Option<SpotifyTrack>,
+}
+
+impl SpotifyPlaylistItem {
+    /// Returns the normalized UTC RFC 3339 playlist `added_at` timestamp when
+    /// Spotify supplied a real date, or `None` for missing / 1970-sentinel values.
+    pub fn normalized_added_at(&self) -> Option<String> {
+        crate::services::import_pagination::normalize_optional_added_at(self.added_at.as_deref())
+    }
 }
 
 /// Default scopes for Syncify

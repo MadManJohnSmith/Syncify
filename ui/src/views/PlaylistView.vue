@@ -1691,9 +1691,11 @@ import SendPlaylistDialog from '@/components/playlists/SendPlaylistDialog.vue'
 import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import {
     aggregatePlaylists,
+    displayPlaylistName,
     formatPlaylistServiceName,
     getPlaylistServiceKey,
     reconcilePlaylistMosaic,
+    UNTITLED_PLAYLIST_NAME,
     type PlaylistMosaicCache,
     type PlaylistCoverTrack,
     type PlaylistPresentation,
@@ -3528,7 +3530,7 @@ function closeDownloadModal() {
 }
 
 function sanitizeFileBaseName(name: string): string {
-  return name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'playlist'
+  return displayPlaylistName(name).replace(/[\\/:*?"<>|]/g, '_').trim() || UNTITLED_PLAYLIST_NAME
 }
 
 /**
@@ -3543,7 +3545,7 @@ async function downloadExistingAsM3u() {
   try {
     const target = await toolsApi.pickSaveFilePath({
       title: 'Export Playlist (.m3u)',
-      defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? 'playlist')}.m3u`,
+      defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? '')}.m3u`,
       filters: [{ name: 'Playlist M3U', extensions: ['m3u'] }],
     })
     if (!target) return // cancelled by the user
@@ -3589,7 +3591,7 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
   try {
     const target = await toolsApi.pickSaveFilePath({
       title: `Export Playlist (.${format})`,
-      defaultPath: `${sanitizeFileBaseName(targetPlaylist?.name ?? 'playlist')}.${format}`,
+      defaultPath: `${sanitizeFileBaseName(targetPlaylist?.name ?? '')}.${format}`,
       filters: [{ name: filterLabels[format], extensions: [format] }],
     })
     if (!target) return

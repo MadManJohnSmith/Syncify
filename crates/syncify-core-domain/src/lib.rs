@@ -88,6 +88,9 @@ pub use version_derivation::{
 
 // Declared at the END of the file so the test-support module does not shift the
 // line numbers cited by `docs/auditoria/` and existing tests.
+pub mod playlist;
+pub use playlist::{playlist_display_name, UNTITLED_PLAYLIST_NAME};
+
 #[cfg(feature = "reqwest-guard")]
 pub mod reqwest_guard;
 
