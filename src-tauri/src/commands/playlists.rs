@@ -1330,7 +1330,7 @@ pub async fn clone_playlist_core(
         .unwrap_or_else(|| {
             format!(
                 "{} (Copy)",
-                syncify_core_domain::playlist_display_name(Some(&source.name))
+                syncify_core_domain::playlist_display_name(Some(source.name.trim()))
             )
         });
 
@@ -1556,8 +1556,12 @@ pub async fn merge_playlists_core(
                     if source_names.len() == 2 {
                         format!(
                             "{} + {}",
-                            syncify_core_domain::playlist_display_name(Some(&source_names[0])),
-                            syncify_core_domain::playlist_display_name(Some(&source_names[1]))
+                            syncify_core_domain::playlist_display_name(Some(
+                                source_names[0].trim()
+                            )),
+                            syncify_core_domain::playlist_display_name(Some(
+                                source_names[1].trim()
+                            ))
                         )
                     } else {
                         "Merged Playlist".to_string()
@@ -1698,7 +1702,7 @@ pub async fn split_playlist_core(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| {
-            syncify_core_domain::playlist_display_name(Some(&source.name)).to_string()
+            syncify_core_domain::playlist_display_name(Some(source.name.trim())).to_string()
         });
     let total_parts = chunks.len();
     let mut parts: Vec<SplitPlaylistPart> = Vec::with_capacity(total_parts);

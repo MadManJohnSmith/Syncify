@@ -6,15 +6,16 @@
 /// Display fallback for a playlist whose name is missing, empty, or whitespace-only.
 pub const UNTITLED_PLAYLIST_NAME: &str = "Untitled playlist";
 
-/// Returns the trimmed playlist name when non-empty, or [`UNTITLED_PLAYLIST_NAME`]
-/// when the raw name is missing, empty, or contains only whitespace.
+/// Returns the playlist name as-is when it contains non-whitespace characters,
+/// or [`UNTITLED_PLAYLIST_NAME`] when the raw name is missing, empty, or
+/// contains only whitespace.
 ///
 /// Use this on display surfaces, file/M3U8 naming, and derived local titles
 /// (clone/merge/split defaults). Never write its return value back into
 /// `playlists.name` during sync or send it to a remote provider.
 pub fn playlist_display_name(raw: Option<&str>) -> &str {
-    match raw.map(str::trim) {
-        Some(trimmed) if !trimmed.is_empty() => trimmed,
+    match raw {
+        Some(value) if !value.trim().is_empty() => value,
         _ => UNTITLED_PLAYLIST_NAME,
     }
 }
@@ -34,8 +35,11 @@ mod tests {
     }
 
     #[test]
-    fn preserves_and_trims_non_empty_names() {
+    fn preserves_non_empty_names_verbatim() {
         assert_eq!(playlist_display_name(Some("Roadtrip")), "Roadtrip");
-        assert_eq!(playlist_display_name(Some("  Late Night  ")), "Late Night");
+        assert_eq!(
+            playlist_display_name(Some("  Late Night  ")),
+            "  Late Night  "
+        );
     }
 }
