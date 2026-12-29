@@ -27,23 +27,30 @@ vi.mock('../../api/settings', () => ({
 const state = vi.hoisted(() => ({
   status: null as unknown as { value: string },
   detail: null as unknown as { value: string | null },
+  fullscreenOpen: null as unknown as { value: boolean },
   toggle: vi.fn(),
+  retryCurrent: vi.fn(),
+  next: vi.fn(),
 }))
 
 vi.mock('../../composables/usePlayer', async () => {
   const { ref } = await import('vue')
   state.status = ref('paused')
   state.detail = ref<string | null>(null)
+  state.fullscreenOpen = ref(false)
   return {
     usePlayer: () => ({
       current: ref({ id: 1, title: 'Song', artist: 'Artist', album: null, coverUrl: null }),
       isPlaying: ref(false),
       isBuffering: ref(false),
+      isFullscreenOpen: state.fullscreenOpen,
       positionSec: ref(0),
       durationSec: ref(0),
       playbackStatus: state.status,
       playbackStatusDetail: state.detail,
       toggle: state.toggle,
+      retryCurrent: state.retryCurrent,
+      next: state.next,
       restoreFromPersistence: vi.fn().mockResolvedValue(undefined),
     }),
   }
@@ -62,7 +69,10 @@ async function mountWith(status: PlaybackStatus, detail: string | null = null) {
 
 beforeEach(() => {
   resetGlobalTasks()
+  state.fullscreenOpen.value = false
   state.toggle.mockReset()
+  state.retryCurrent.mockReset()
+  state.next.mockReset()
 })
 
 describe('StatusBar — estados reales del mini reproductor (#799)', () => {
@@ -121,8 +131,41 @@ describe('StatusBar — estados reales del mini reproductor (#799)', () => {
     try {
       const wrapper = await mountWith('error', 'decoder failed')
       expect(wrapper.get('[data-testid="status-bar-toggle"]').attributes('data-status')).toBe('unavailable')
+      expect(wrapper.get('[data-testid="status-bar-playback-error-detail"]').text()).toBe('decoder failed')
     } finally {
       Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true })
     }
+  })
+
+  it('renders inline playback error recovery with Retry and Skip when fullscreen is closed and hides it when fullscreen opens', async () => {
+    const wrapper = await mountWith('error', 'Stream unavailable: connection lost')
+
+    const alert = wrapper.get('[data-testid="status-bar-playback-error"]')
+    expect(alert.attributes('role')).toBe('alert')
+    expect(wrapper.get('[data-testid="status-bar-playback-error-detail"]').text()).toBe(
+      'Stream unavailable: connection lost',
+    )
+
+    await wrapper.get('[data-testid="status-bar-playback-retry"]').trigger('click')
+    expect(state.retryCurrent).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-testid="status-bar-playback-skip"]').trigger('click')
+    expect(state.next).toHaveBeenCalledTimes(1)
+
+    state.status.value = 'unavailable'
+    state.detail.value = 'Offline: track not cached'
+    await flushPromises()
+    expect(wrapper.get('[data-testid="status-bar-playback-error-detail"]').text()).toBe(
+      'Offline: track not cached',
+    )
+
+    state.fullscreenOpen.value = true
+    await flushPromises()
+    expect(wrapper.find('[data-testid="status-bar-playback-error"]').exists()).toBe(false)
+
+    state.fullscreenOpen.value = false
+    state.status.value = 'playing'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="status-bar-playback-error"]').exists()).toBe(false)
   })
 })

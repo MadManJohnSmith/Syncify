@@ -18,7 +18,7 @@
     :class="[
       'status-bar fixed bottom-0 left-0 right-0 h-auto min-h-12 bg-shell border-t border-line',
       'flex items-center gap-x-2 gap-y-1 flex-wrap px-3 md:px-6 py-2 text-xs',
-      overlayActive ? 'z-0' : (showSyncPopover || showNetworkPopover || showStoragePopover) ? 'z-[160]' : 'z-[50]'
+      overlayActive ? 'z-0' : (showSyncPopover || showNetworkPopover || showStoragePopover || showOutputDevicePopover) ? 'z-[160]' : 'z-[50]'
     ]"
   >
     <!-- Left Section: Background Processes (BP-02/BP-04).
@@ -253,19 +253,48 @@ Open Accounts to Sync
       </div>
     </div>
     
-    <!-- PL-08: Status bar center — Current track and mini player -->
+    <!-- PL-08: Status bar center — Current track, error recovery, and mini player -->
     <div
-      v-if="current"
+      v-if="current || showPlaybackError"
       class="status-center-player flex-1 flex items-center justify-center gap-2 min-w-0 mx-2 text-xs"
       data-testid="status-bar-player"
       @contextmenu.prevent="openMiniTrackMenu"
     >
+      <div
+        v-if="showPlaybackError"
+        class="status-bar-playback-error basis-full sm:basis-auto flex items-center gap-2 px-2 py-1 rounded-lg border border-error/40 bg-error/10 min-w-0"
+        role="alert"
+        data-testid="status-bar-playback-error"
+      >
+        <AppIcon
+          :name="statusView.icon || 'warning'"
+          size="xs"
+          class="text-error shrink-0"
+        />
+        <span
+          class="text-xs text-ink truncate min-w-0 flex-1 sm:flex-initial sm:max-w-[240px] xl:max-w-[320px]"
+          :title="statusDetail || statusView.label"
+          data-testid="status-bar-playback-error-detail"
+        >{{ statusDetail || statusView.label }}</span>
+        <button
+          type="button"
+          class="btn btn--danger-solid btn--compact target-min text-xs shrink-0"
+          data-testid="status-bar-playback-retry"
+          @click="retryCurrent"
+        >Retry</button>
+        <button
+          type="button"
+          class="btn btn--secondary btn--compact target-min text-xs shrink-0"
+          data-testid="status-bar-playback-skip"
+          @click="next"
+        >Skip</button>
+      </div>
       <!-- Desde lg el reproductor vive en el dock de la barra lateral; aquí
            queda la calidad de lo que suena (Stitch «Estructura Base»), el
            volumen y el botón de pantalla completa. En ventanas estrechas, sin
            barra lateral, siguen aquí la carátula, el título y los controles. -->
       <button
-        v-if="qualityBadge"
+        v-if="current && qualityBadge"
         type="button"
         @click="openFullscreen"
         class="hidden lg:inline-flex items-center gap-2 h-8 px-3 rounded-full bg-surface border border-line-control text-xs font-medium text-ink-2 hover:border-line-strong hover:text-ink tabular-nums whitespace-nowrap transition-colors shrink-0"
@@ -278,6 +307,7 @@ Open Accounts to Sync
       </button>
       <!-- PL-09: Cover with hover affordance and click to expand -->
       <button
+        v-if="current"
         @click="openFullscreen"
         data-testid="status-bar-track-cover"
         class="group relative w-8 h-8 rounded overflow-hidden shrink-0 cursor-pointer focus-visible:focus-ring lg:hidden"
@@ -302,6 +332,7 @@ Open Accounts to Sync
 
       <!-- Title and artist (clickable to expand) -->
       <button
+        v-if="current"
         type="button"
         @click="openFullscreen"
         class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors rounded focus-visible:outline-2 focus-visible:outline-transparent focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
@@ -313,10 +344,10 @@ Open Accounts to Sync
         <span class="status-bar-track-artist text-ink-2 truncate text-[11px]">{{ current.artist }}</span>
       </button>
 
-      <FavoriteButton v-if="current" class="shrink-0" size="sm" :id="current.id" :name="current.title" :initial="current.isFavorite" />
+      <FavoriteButton v-if="current" class="shrink-0 lg:hidden" size="sm" :id="current.id" :name="current.title" :initial="current.isFavorite" />
 
       <!-- Mini transport: prev, play/pause, next -->
-      <div class="flex items-center gap-0.5 shrink-0 lg:hidden">
+      <div v-if="current" class="flex items-center gap-0.5 shrink-0 lg:hidden">
         <IconButton
           @click="previous"
           class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
@@ -360,16 +391,24 @@ Open Accounts to Sync
 
       <!-- Elapsed / total time -->
       <span
-        v-if="durationSec > 0"
+        v-if="current && durationSec > 0"
         class="font-mono text-[10px] text-ink-3 shrink-0 tabular-nums hidden sm:inline lg:hidden"
         data-testid="status-bar-time"
       >
         {{ formatClock(positionSec, { showHours: false }) }} / {{ formatClock(durationSec, { showHours: false }) }}
       </span>
 
+      <AudioOutputDeviceSwitcher
+        v-if="current"
+        variant="statusbar"
+        test-id-prefix="status-bar-output-device"
+        @open-change="showOutputDevicePopover = $event"
+      />
+
       <!-- #735: with the volume at 0 the track "plays" and nothing sounds. The
            state is always visible here and one click gets the sound back. -->
       <button
+        v-if="current"
         type="button"
         @click="toggleSilence"
         class="icon-btn-target status-bar-btn target-min inline-flex items-center justify-center gap-1 rounded hover:bg-elevated transition-colors shrink-0"
@@ -385,6 +424,7 @@ Open Accounts to Sync
 
       <!-- Explicit button to expand to fullscreen -->
       <IconButton
+        v-if="current"
         @click="openFullscreen"
         class="icon-btn-target status-bar-btn status-bar-expand target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
         label="Fullscreen"
@@ -580,6 +620,7 @@ import { saveSetting } from '../api/settings'
 import { open } from '@tauri-apps/plugin-dialog'
 import TrackCover from './TrackCover.vue'
 import FavoriteButton from './FavoriteButton.vue'
+import AudioOutputDeviceSwitcher from './player/AudioOutputDeviceSwitcher.vue'
 import FullscreenPlayer from './player/FullscreenPlayer.vue'
 import StatusBarDownloadSpeed from './StatusBarDownloadSpeed.vue'
 import { MOBILE_TABS, OPEN_BACKGROUND_PROCESSES_EVENT, UTILITY_ITEMS, isItemActive, type NavItem } from './shell/navigation'
@@ -602,6 +643,7 @@ const emit = defineEmits<{ (e: 'open-nav'): void }>()
 const showSyncPopover = ref(false)
 const showNetworkPopover = ref(false)
 const showStoragePopover = ref(false)
+const showOutputDevicePopover = ref(false)
 
 /**
  * UI-CORR-2 (10-oct-2026): the Network popover is anchored to the "Online" button,
@@ -726,9 +768,15 @@ const playbackStatus = computed<PlaybackStatus>(() =>
 )
 const statusDetail = computed(() => player.playbackStatusDetail?.value ?? playerError.value ?? null)
 const statusView = computed(() => describePlaybackStatus(playbackStatus.value, statusDetail.value))
+const fullscreenOpen = computed(() => player.isFullscreenOpen?.value === true)
+const hasPlaybackError = computed(() =>
+  playbackStatus.value === 'error' || playbackStatus.value === 'unavailable',
+)
+const showPlaybackError = computed(() => hasPlaybackError.value && !fullscreenOpen.value)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
 const toggle = player.toggle ?? (() => {})
+const retryCurrent = () => (player.retryCurrent ? player.retryCurrent() : toggle())
 const next = player.next ?? (() => {})
 const previous = player.previous ?? (() => {})
 const openFullscreen = player.openFullscreen ?? (() => {
@@ -1406,7 +1454,7 @@ defineExpose({ syncState })
     margin-inline: 0;
     justify-content: space-between;
     gap: var(--space-1);
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .status-center-player [data-testid="status-bar-track-info"] {
