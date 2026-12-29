@@ -1,5 +1,6 @@
 <template>
   <div
+    :title="disabled && disabledReason ? disabledReason : undefined"
     :class="[
       'inline-flex items-center gap-1',
       revealOnHover
@@ -12,7 +13,7 @@
       data-reorder-control="prev"
       :disabled="disabled || disablePrev"
       :aria-label="prevLabel"
-      :title="prevLabel"
+      :title="disabled && disabledReason ? disabledReason : prevLabel"
       class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:focus-ring disabled:opacity-30 disabled:hover:text-ink-2"
       @click.stop="emit('move-prev')"
     >
@@ -23,7 +24,7 @@
       data-reorder-control="next"
       :disabled="disabled || disableNext"
       :aria-label="nextLabel"
-      :title="nextLabel"
+      :title="disabled && disabledReason ? disabledReason : nextLabel"
       class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:focus-ring disabled:opacity-30 disabled:hover:text-ink-2"
       @click.stop="emit('move-next')"
     >
@@ -42,6 +43,7 @@ const props = withDefaults(
     disablePrev?: boolean
     disableNext?: boolean
     disabled?: boolean
+    disabledReason?: string
     revealOnHover?: boolean
   }>(),
   {
@@ -49,6 +51,7 @@ const props = withDefaults(
     disablePrev: false,
     disableNext: false,
     disabled: false,
+    disabledReason: undefined,
     revealOnHover: true,
   },
 )

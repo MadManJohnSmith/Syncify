@@ -117,7 +117,7 @@ async fn test_duplicate_tracks_preservation_in_playlist_query() {
     .unwrap();
 
     // Query via fetch_local_playlist_tracks_page directly
-    let raw_tracks = fetch_local_playlist_tracks_page(&pool, playlist_id, 0, 100)
+    let raw_tracks = fetch_local_playlist_tracks_page(&pool, playlist_id, 0, 100, None, None)
         .await
         .expect("fetch_local_playlist_tracks_page should succeed");
 
@@ -145,7 +145,7 @@ async fn test_duplicate_tracks_preservation_in_playlist_query() {
     app.manage(state);
     let app_state = app.state::<AppState>();
 
-    let page = get_local_playlist_tracks(app_state, playlist_id, Some(0), Some(100))
+    let page = get_local_playlist_tracks(app_state, playlist_id, Some(0), Some(100), None, None)
         .await
         .expect("get_local_playlist_tracks should succeed");
 
@@ -222,7 +222,7 @@ async fn test_duplicate_tracks_pagination() {
     let app_state = app.state::<AppState>();
 
     // Page 1: limit 1, offset 0 -> position 1
-    let page1 = get_playlist_tracks(app_state.clone(), playlist_id, Some(0), Some(1))
+    let page1 = get_playlist_tracks(app_state.clone(), playlist_id, Some(0), Some(1), None, None)
         .await
         .expect("Page 1 should succeed");
 
@@ -236,7 +236,7 @@ async fn test_duplicate_tracks_pagination() {
     );
 
     // Page 2: limit 1, offset 1 -> position 5
-    let page2 = get_playlist_tracks(app_state.clone(), playlist_id, Some(1), Some(1))
+    let page2 = get_playlist_tracks(app_state.clone(), playlist_id, Some(1), Some(1), None, None)
         .await
         .expect("Page 2 should succeed");
 
@@ -318,7 +318,7 @@ async fn test_duplicate_tracks_with_multiple_sources_not_cartesian_multiplied() 
     .await
     .unwrap();
 
-    let tracks = fetch_local_playlist_tracks_page(&pool, playlist_id, 0, 50)
+    let tracks = fetch_local_playlist_tracks_page(&pool, playlist_id, 0, 50, None, None)
         .await
         .expect("Fetch tracks page should succeed");
 

@@ -229,7 +229,7 @@ async fn playlist_rows_report_downloading_and_failed() {
         }
     }
 
-    let rows = fetch_local_playlist_tracks_page(&pool, playlist_id, 0, 10)
+    let rows = fetch_local_playlist_tracks_page(&pool, playlist_id, 0, 10, None, None)
         .await
         .expect("page");
 

@@ -205,6 +205,8 @@ export interface PlaylistMenuHandlers {
     canMerge?: boolean
     split?: () => unknown
     canSplit?: boolean
+    exportList?: () => unknown
+    canExportList?: boolean
     send?: () => unknown
     canSend?: boolean
     remove?: () => unknown
@@ -221,6 +223,7 @@ export function playlistMenu(h: PlaylistMenuHandlers): MenuItem[] {
         item('clone', 'Clone playlist', h.clone, { icon: 'content_copy', separatorBefore: true, disabled: h.canClone === false }),
         item('merge', 'Merge playlists…', h.merge, { icon: 'call_merge', disabled: h.canMerge === false }),
         item('split', 'Split playlist…', h.split, { icon: 'call_split', disabled: h.canSplit === false }),
+        item('export', 'Export track list…', h.exportList, { icon: 'download', separatorBefore: true, disabled: h.canExportList === false }),
         item('send', 'Send to account…', h.send, { icon: 'ios_share', separatorBefore: true, disabled: h.canSend === false }),
         item('delete', 'Delete', h.remove, { icon: 'delete', danger: true, separatorBefore: true, disabled: h.canRemove === false }),
     ])

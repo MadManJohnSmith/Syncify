@@ -580,8 +580,14 @@ export function useToast() {
         unreadCount,
         showHistoryPanel,
 
-        success: (title: string, description?: string) =>
-            addToast({ type: 'success', title, description }),
+        success: (title: string, description?: string, actions?: ToastAction[], duration?: number) =>
+            addToast({
+                type: 'success',
+                title,
+                description,
+                actions,
+                ...(duration !== undefined ? { duration } : {}),
+            }),
 
         error: (title: string, description?: string, actions?: ToastAction[]) =>
             addToast({ type: 'error', title, description, actions }),

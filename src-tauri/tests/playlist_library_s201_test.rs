@@ -190,7 +190,7 @@ async fn local_playlist_tracks_page_decodes_library_track_with_favorite_at() {
         .await
         .unwrap();
 
-    let page = fetch_local_playlist_tracks_page(&db, 1, 0, 50)
+    let page = fetch_local_playlist_tracks_page(&db, 1, 0, 50, None, None)
         .await
         .expect("playlist page must decode into LibraryTrack");
 
@@ -206,7 +206,7 @@ async fn local_playlist_tracks_page_decodes_library_track_with_favorite_at() {
     );
 
     // Pagination contract of the command: second page is empty.
-    let page2 = fetch_local_playlist_tracks_page(&db, 1, 1, 50)
+    let page2 = fetch_local_playlist_tracks_page(&db, 1, 1, 50, None, None)
         .await
         .expect("offset paging must decode as well");
     assert!(page2.is_empty());
@@ -528,10 +528,10 @@ async fn export_m3u_includes_more_than_500_occurrences_in_position_order() {
     .await
     .unwrap();
 
-    let page_one = fetch_local_playlist_tracks_page(&db, 42, 0, 500)
+    let page_one = fetch_local_playlist_tracks_page(&db, 42, 0, 500, None, None)
         .await
         .expect("first page");
-    let page_two = fetch_local_playlist_tracks_page(&db, 42, 500, 500)
+    let page_two = fetch_local_playlist_tracks_page(&db, 42, 500, 500, None, None)
         .await
         .expect("second page");
     assert_eq!(page_one.len(), 500);

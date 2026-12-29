@@ -70,15 +70,20 @@ describe('menú contextual central (#49)', () => {
     pl[3].run?.()
     expect(onRemove).toHaveBeenCalledTimes(1)
 
+    const onExport = vi.fn()
     const toolsPl = playlistMenu({
       play: () => {},
       clone: () => {},
       merge: () => {},
       split: () => {},
       canSplit: false,
+      exportList: onExport,
     })
-    expect(ids(toolsPl)).toEqual(['play', 'clone', 'merge', 'split'])
+    expect(ids(toolsPl)).toEqual(['play', 'clone', 'merge', 'split', 'export'])
     expect(toolsPl[3].disabled).toBe(true)
+    expect(toolsPl[4].label).toBe('Export track list…')
+    toolsPl[4].run?.()
+    expect(onExport).toHaveBeenCalledTimes(1)
   })
 
     it('C-39: álbum y artista dicen lo que hará el corazón', () => {
