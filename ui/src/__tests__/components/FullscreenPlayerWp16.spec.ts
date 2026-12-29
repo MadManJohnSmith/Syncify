@@ -332,3 +332,42 @@ describe('FullscreenPlayer output device switcher', () => {
         expect(trigger.getAttribute('aria-label')).toBe('Audio output: Sony WH-1000XM5');
     });
 });
+
+describe('Playback clock isolation (FullscreenPlayer)', () => {
+    it('does not re-render FullscreenPlayer or its overlay Transition across 20 playback ticks while updating clock and SeekBar', async () => {
+        player.isFullscreenOpen.value = true;
+        player.positionSec.value = 30;
+        player.durationSec.value = 120;
+
+        let rootUpdates = 0;
+        let transitionUpdates = 0;
+        wrapper = mount(FullscreenPlayer, {
+            attachTo: document.body,
+            global: {
+                mixins: [{
+                    updated() {
+                        const type = this.$?.type as { name?: string; __name?: string } | undefined;
+                        if (type === FullscreenPlayer || type?.__name === 'FullscreenPlayer') {
+                            rootUpdates += 1;
+                        } else if (type?.name === 'Transition' || type?.__name === 'transition' || type?.name === 'transition') {
+                            transitionUpdates += 1;
+                        }
+                    },
+                }],
+            },
+        });
+        await paint();
+        rootUpdates = 0;
+        transitionUpdates = 0;
+
+        for (let i = 1; i <= 20; i += 1) {
+            player.positionSec.value = 30 + i * 0.25;
+            await nextTick();
+        }
+
+        expect(rootUpdates).toBe(0);
+        expect(transitionUpdates).toBe(0);
+        expect(wrapper.findComponent(SeekBar).props('value')).toBe(35);
+        expect(document.body.textContent).toContain('0:35');
+    });
+});

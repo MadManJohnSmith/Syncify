@@ -390,13 +390,7 @@ Open Accounts to Sync
       </div>
 
       <!-- Elapsed / total time -->
-      <span
-        v-if="current && durationSec > 0"
-        class="font-mono text-[10px] text-ink-3 shrink-0 tabular-nums hidden sm:inline lg:hidden"
-        data-testid="status-bar-time"
-      >
-        {{ formatClock(positionSec, { showHours: false }) }} / {{ formatClock(durationSec, { showHours: false }) }}
-      </span>
+      <StatusBarClock v-if="current && durationSec > 0" :clock-source="playbackClockSource" />
 
       <AudioOutputDeviceSwitcher
         v-if="current"
@@ -623,6 +617,7 @@ import FavoriteButton from './FavoriteButton.vue'
 import AudioOutputDeviceSwitcher from './player/AudioOutputDeviceSwitcher.vue'
 import FullscreenPlayer from './player/FullscreenPlayer.vue'
 import StatusBarDownloadSpeed from './StatusBarDownloadSpeed.vue'
+import StatusBarClock from './StatusBarClock.vue'
 import { MOBILE_TABS, OPEN_BACKGROUND_PROCESSES_EVENT, UTILITY_ITEMS, isItemActive, type NavItem } from './shell/navigation'
 import {
   deriveSyncErrorMessage,
@@ -632,7 +627,6 @@ import {
   isTerminalDownloadStatus,
   parseSqliteUtc,
 } from '../utils/statusTelemetry'
-import { formatClock } from '@/utils/clock'
 import { formatBytes } from '@/utils/downloadRow'
 
 // The footer must not cover shell-level modals when one is open.
@@ -773,8 +767,11 @@ const hasPlaybackError = computed(() =>
   playbackStatus.value === 'error' || playbackStatus.value === 'unavailable',
 )
 const showPlaybackError = computed(() => hasPlaybackError.value && !fullscreenOpen.value)
-const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
+const playbackClockSource = {
+  positionSec: player.positionSec ?? ref(0),
+  durationSec,
+}
 const toggle = player.toggle ?? (() => {})
 const retryCurrent = () => (player.retryCurrent ? player.retryCurrent() : toggle())
 const next = player.next ?? (() => {})

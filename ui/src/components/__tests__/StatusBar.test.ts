@@ -18,6 +18,8 @@ import axe from 'axe-core'
 const routerPush = vi.fn()
 const mockPlayerState = {
   current: ref<Record<string, unknown> | null>(null),
+  positionSec: ref(0),
+  durationSec: ref(0),
   volume: ref(1),
   muted: ref(false),
   setVolume: vi.fn((v: number) => {
@@ -91,6 +93,8 @@ beforeEach(() => {
   resetGlobalTasks()
   routerPush.mockReset()
   mockPlayerState.current.value = null
+  mockPlayerState.positionSec.value = 0
+  mockPlayerState.durationSec.value = 0
   mockPlayerState.volume.value = 1
   mockPlayerState.muted.value = false
   mockPlayerState.setVolume.mockClear()
@@ -185,6 +189,36 @@ describe('StatusBar (FE-7 fake telemetry removal)', () => {
     await nextTick()
     expect(wrapper.text()).toContain('—')
     expect(statusBarUpdates).toBe(0)
+  })
+
+  it('does not re-render StatusBar across 20 consecutive playback clock ticks while updating StatusBarClock', async () => {
+    mockPlayerState.current.value = { id: 1, title: 'Track', artist: 'Artist' }
+    mockPlayerState.durationSec.value = 200
+    mockPlayerState.positionSec.value = 1
+
+    let statusBarUpdates = 0
+    const wrapper = mount(StatusBar, {
+      global: {
+        mixins: [{
+          updated() {
+            if (this.$?.type === StatusBar) {
+              statusBarUpdates += 1
+            }
+          },
+        }],
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="status-bar-time"]').text()).toBe('0:01 / 3:20')
+    statusBarUpdates = 0
+
+    for (let i = 1; i <= 20; i += 1) {
+      mockPlayerState.positionSec.value = 1 + i * 0.25
+      await nextTick()
+    }
+
+    expect(statusBarUpdates).toBe(0)
+    expect(wrapper.find('[data-testid="status-bar-time"]').text()).toBe('0:06 / 3:20')
   })
 
   it('drives the sync error state from a real failed sync task with its real message', async () => {

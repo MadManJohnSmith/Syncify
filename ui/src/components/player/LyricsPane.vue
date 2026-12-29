@@ -106,7 +106,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import ScrollRegion from '../ui/ScrollRegion.vue'
 import { useLyricsAutoScroll } from '../../composables/useLyricsAutoScroll'
 import { useReducedMotion } from '../../composables/useReducedMotion'
@@ -133,7 +133,9 @@ import {
 const props = defineProps<{
   lyricsDocument: LyricsDocument
   /** Último tick real de posición del motor (llega pocas veces por segundo). */
-  positionSec: number
+  positionSec?: number
+  /** Non-evaluated reactive source wrapper to avoid re-rendering parent templates on ticks. */
+  positionSource?: { positionSec: Ref<number> }
   /** Si suena: solo entonces se interpola el relleno entre ticks (#823). */
   playing?: boolean
   playbackRate?: number
@@ -156,8 +158,9 @@ function setScrollerRef(inst: unknown) {
 // mientras suena, el bucle de frames la adelanta solo cuando cambia la línea o
 // la palabra activa; el avance dentro de una palabra escribe `--word-fill`
 // directamente en el DOM, sin re-renderizar la línea por frame.
-const displayPos = ref(props.positionSec)
-let anchor: PositionAnchor = { positionSec: props.positionSec, atMs: nowMs() }
+const resolvedPositionSec = computed(() => props.positionSource?.positionSec.value ?? props.positionSec ?? 0)
+const displayPos = ref(resolvedPositionSec.value)
+let anchor: PositionAnchor = { positionSec: resolvedPositionSec.value, atMs: nowMs() }
 
 const isSynced = computed(() => props.lyricsDocument.lines.length > 0)
 const items = computed(() => buildLyricsItems(props.lyricsDocument.lines))
@@ -211,7 +214,7 @@ function nowMs(): number {
 
 // Cada tick real re-ancla la interpolación: cubre seek (también hacia atrás),
 // pausa y reanudación sin estado extra.
-watch(() => props.positionSec, (pos) => {
+watch(resolvedPositionSec, (pos) => {
   anchor = { positionSec: pos, atMs: nowMs() }
   displayPos.value = pos
 })
@@ -262,8 +265,8 @@ watch(
   (animate) => {
     if (animate) {
       // Reanudar sin tick nuevo: el reloj parte de ahora, no del tick viejo.
-      anchor = { positionSec: props.positionSec, atMs: nowMs() }
-      displayPos.value = props.positionSec
+      anchor = { positionSec: resolvedPositionSec.value, atMs: nowMs() }
+      displayPos.value = resolvedPositionSec.value
       startFrames()
     } else stopFrames()
   },

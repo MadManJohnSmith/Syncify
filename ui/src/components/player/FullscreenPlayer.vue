@@ -838,7 +838,7 @@
               v-else-if="lyricsDocument.quality !== 'none'"
               class="fullscreen-lyrics-stage"
               :lyrics-document="lyricsDocument"
-              :position-sec="positionSec"
+              :position-source="playbackClockSource"
               :playing="isPlaying"
               :playback-rate="playbackRate"
               @seek="seek"
@@ -938,7 +938,7 @@
             </div>
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
-              <span class="text-xs font-mono text-ink-2 tabular-nums w-10">{{ formatClockTime(positionSec) }}</span>
+              <FullscreenPlaybackProgress variant="elapsed" :clock-source="playbackClockSource" />
               <button
                 type="button"
                 data-testid="fullscreen-shuffle"
@@ -1008,10 +1008,9 @@
                   <AppIcon :name="ICONS.media.next" size="lg" />
                 </button>
               </div>
-              <SeekBar
-                :value="positionSec"
-                :max="durationSec || 0"
-                data-testid="fullscreen-seek"
+              <FullscreenPlaybackProgress
+                variant="seekbar"
+                :clock-source="playbackClockSource"
                 @seek="seek"
               />
             </div>
@@ -1089,7 +1088,8 @@ import { useReducedMotion } from '../../composables/useReducedMotion'
 import TrackCover from '../TrackCover.vue'
 import FavoriteButton from '../FavoriteButton.vue'
 import AudioOutputDeviceSwitcher from './AudioOutputDeviceSwitcher.vue'
-import { AppBadge, AppIcon, EmptyState, ExplicitBadge, SeekBar, SelectionBar, ServiceLogo, ShellBanner } from '../ui'
+import FullscreenPlaybackProgress from './FullscreenPlaybackProgress.vue'
+import { AppBadge, AppIcon, EmptyState, ExplicitBadge, SelectionBar, ServiceLogo, ShellBanner } from '../ui'
 import { useTablist } from '../../composables/useTablist'
 import { ICONS } from '../../design/icons'
 import { glideElements, morphSharedElements } from '../../design/motion'
@@ -1099,8 +1099,11 @@ const player = usePlayer()
 
 const current = player.current ?? ref(null)
 const isPlaying = player.isPlaying ?? ref(false)
-const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
+const playbackClockSource = {
+  positionSec: player.positionSec ?? ref(0),
+  durationSec,
+}
 const playbackRate = player.playbackRate ?? ref(1)
 const shuffle = player.shuffle ?? ref(false)
 const repeat = player.repeat ?? ref('off')

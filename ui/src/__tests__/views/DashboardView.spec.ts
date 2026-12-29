@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import DashboardView from '@/views/DashboardView.vue'
 import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import { useDialog } from '@/composables/useToast'
@@ -734,6 +735,47 @@ describe('DashboardView.vue — listening', () => {
     expect(playerMock.toggle).toHaveBeenCalledOnce()
     await items[2].trigger('click')
     expect(playerMock.play).toHaveBeenCalledWith({ id: 2, title: 'Older', artist: 'Beto' })
+  })
+
+  it('does not re-render DashboardView or rebuild continueItems across 20 playback ticks while updating progress leaf', async () => {
+    mockInvoke(baseHandler())
+    playerMock.state!.current.value = { id: 1, title: 'Now', artist: 'Ana' }
+    playerMock.state!.durationSec.value = 200
+    playerMock.state!.positionSec.value = 50
+    playerMock.state!.history.value = []
+
+    let dashboardUpdates = 0
+    let scrollRegionUpdates = 0
+    const wrapper = mount(DashboardView, {
+      global: {
+        mixins: [{
+          updated() {
+            const type = this.$?.type as { name?: string; __name?: string } | undefined
+            if (type === DashboardView || type?.name === 'DashboardView' || type?.__name === 'DashboardView') {
+              dashboardUpdates += 1
+            } else if (type?.__name === 'ScrollRegion' || type?.name === 'ScrollRegion') {
+              scrollRegionUpdates += 1
+            }
+          },
+        }],
+      },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="continue-item"]')[0].findAll('p')[1].text()).toBe('Ana · 2:30 left')
+    dashboardUpdates = 0
+    scrollRegionUpdates = 0
+
+    for (let i = 1; i <= 20; i += 1) {
+      playerMock.state!.positionSec.value = 50 + i * 0.25
+      await nextTick()
+    }
+
+    expect(dashboardUpdates).toBe(0)
+    expect(scrollRegionUpdates).toBe(0)
+    const activeItem = wrapper.findAll('[data-testid="continue-item"]')[0]
+    expect(activeItem.findAll('p')[1].text()).toBe('Ana · 2:25 left')
+    const progressFill = activeItem.find('.bg-accent.rounded-full')
+    expect(progressFill.attributes('style')).toBe('width: 28%;')
   })
 })
 
