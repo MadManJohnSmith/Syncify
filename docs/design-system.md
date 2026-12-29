@@ -49,7 +49,7 @@ servicio. Se definen igual que los estándar (bloque `[data-theme]` en
   (`--progress-track-h`) y workspaces divididos (`--split-rail-w`,
   `--split-inspector-w`).
 - `ui/src/design/system.ts`: defaults y políticas TypeScript (`MODAL_DEFAULTS`,
-  `MODAL_SIZES`, `TOAST_POLICY`, `OVERLAY_LAYERS`, `WORKSPACE_LAYOUT`).
+  `MODAL_SIZES`, `TOAST_POLICY`).
 - `ui/src/design/icons.ts`: catálogo único de Material Symbols Outlined.
 - `ui/src/components/ui/index.ts`: primitivas compartidas (`AppBadge`, `AppIcon`,
   `BaseModal`, `BrandMark`, `ConfirmDialog`, `EmptyState`, `ErrorMessage`,
