@@ -1,4 +1,4 @@
-//! Regression tests for migration 0172 (`idx_migration_items_job_kind_source`)
+//! Regression tests for migration 0173 (`idx_migration_items_job_kind_source`)
 //! and in-memory `migration_items.id` reuse across `execute_migration_job` and
 //! `resume_migration_job_inner`.
 
@@ -136,7 +136,7 @@ async fn migration_items_identity_queries_use_composite_covering_index() {
     assert_eq!(
         index_exists.as_deref(),
         Some("idx_migration_items_job_kind_source"),
-        "migration 0172 must create idx_migration_items_job_kind_source"
+        "migration 0173 must create idx_migration_items_job_kind_source"
     );
 
     let queries = [
