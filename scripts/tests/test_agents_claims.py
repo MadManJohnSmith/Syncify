@@ -115,16 +115,23 @@ class AgentsCountTests(unittest.TestCase):
                     message.format(claimed=claimed, measured=measured),
                 )
 
-    def test_eslint_floor_matches_the_ratchet_script(self):
+    def test_eslint_floors_match_the_ratchet_script(self):
         claimed = re.search(
-            r"suelo bidireccional (\d+)", (REPO_ROOT / "AGENTS.md").read_text("utf-8")
+            r"suelos bidireccionales por regla \(([^)]*)\)",
+            (REPO_ROOT / "AGENTS.md").read_text("utf-8"),
         )
-        floor = re.search(
-            r"^const WARNING_FLOOR = (\d+)$",
+        floors = re.search(
+            r"RULE_WARNING_FLOORS = Object\.freeze\(\{(.*?)\}\)",
             (REPO_ROOT / "ui/scripts/eslint-ratchet.mjs").read_text("utf-8"),
-            re.MULTILINE,
+            re.DOTALL,
         )
-        self.assertEqual(claimed.group(1), floor.group(1))
+        measured = dict(
+            re.findall(r"'@typescript-eslint/([\w-]+)': (\d+)", floors.group(1))
+        )
+        self.assertTrue(measured)
+        self.assertEqual(
+            dict(re.findall(r"([\w-]+): (\d+)", claimed.group(1))), measured
+        )
 
 
 if __name__ == "__main__":
