@@ -7678,7 +7678,7 @@ mod batch_lyrics_commands_tests {
     }
 
     #[tokio::test]
-    async fn batch_delete_lyrics_handles_db_sidecars_flac_partial_failures_and_symlinks() {
+    async fn batch_delete_lyrics_handles_db_sidecars_flac_and_partial_failures() {
         let db = setup_batch_db("sqlite::memory:").await;
         insert_track(&db, 1, "Artist A", "Track 1").await;
         insert_track(&db, 2, "Artist B", "Track 2").await;
@@ -7690,11 +7690,8 @@ mod batch_lyrics_commands_tests {
 
         let dir2 = tempfile::tempdir().unwrap();
         let audio2 = dir2.path().join("song2.flac");
-        let target_file = dir2.path().join("outside_target.txt");
-        std::fs::write(&target_file, "keep me").unwrap();
-        let sidecar2 = audio2.with_extension("lrc");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target_file, &sidecar2).unwrap();
+        // Write invalid FLAC bytes so track 2 deterministically fails FLAC tag cleanup on all OSes.
+        std::fs::write(&audio2, b"not a valid flac").unwrap();
 
         sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?), (?, ?)")
             .bind(1i64)
@@ -7729,17 +7726,11 @@ mod batch_lyrics_commands_tests {
             .expect("batch delete succeeds with partial errors");
 
         assert_eq!(res.deleted, 1);
-        #[cfg(unix)]
-        {
-            assert_eq!(res.failed, 2);
-            assert!(res
-                .errors
-                .iter()
-                .any(|e| e.track_id == 2 && e.error.contains("Sidecar simbólico")));
-            // Symlink and its target must not be deleted.
-            assert!(std::fs::symlink_metadata(&sidecar2).is_ok());
-            assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "keep me");
-        }
+        assert_eq!(res.failed, 2);
+        assert!(res
+            .errors
+            .iter()
+            .any(|e| e.track_id == 2 && e.error.contains("No se pudo leer FLAC")));
         assert!(res
             .errors
             .iter()
@@ -7770,6 +7761,44 @@ mod batch_lyrics_commands_tests {
         assert_eq!(remaining_versions.0, 0);
         assert_eq!(remaining_restored.0, 0);
         assert_eq!(marks.0, 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn batch_delete_lyrics_rejects_symlink_sidecars() {
+        let db = setup_batch_db("sqlite::memory:").await;
+        insert_track(&db, 1, "Artist A", "Track 1").await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("song.flac");
+        let target_file = dir.path().join("outside_target.txt");
+        std::fs::write(&target_file, "keep me").unwrap();
+        let sidecar = audio.with_extension("lrc");
+        std::os::unix::fs::symlink(&target_file, &sidecar).unwrap();
+
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
+            .bind(audio.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, source, content) VALUES (1, 'lrc', 'line', 'lrclib', '[00:01.00]Hi')")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let res = batch_delete_lyrics_with_files(&db, &[1], None)
+            .await
+            .expect("batch delete succeeds with partial symlink error");
+
+        assert_eq!(res.deleted, 0);
+        assert_eq!(res.failed, 1);
+        assert!(res
+            .errors
+            .iter()
+            .any(|e| e.track_id == 1 && e.error.contains("Sidecar simbólico")));
+        // Symlink and its target must not be deleted.
+        assert!(std::fs::symlink_metadata(&sidecar).is_ok());
+        assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "keep me");
     }
 
     #[tokio::test]
@@ -8070,8 +8099,7 @@ mod batch_lyrics_commands_tests {
                 .unwrap()
                 .unwrap();
             let content = build_export_content(&active.format, &active.content, "lrc").unwrap();
-            let target = baseline_export_dir
-                .path()
+            let target = std::path::Path::new(&baseline_grant.path)
                 .join(format!("Benchmark Artist - Track {id:04}.lrc"));
             let bases = grants
                 .resolve_allowed_bases(
