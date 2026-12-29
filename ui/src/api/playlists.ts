@@ -389,13 +389,18 @@ export async function getPlaylist(id: number): Promise<Playlist> {
 export async function getPlaylistTracks(
     playlistId: number,
     offset?: number,
-    limit?: number
+    limit?: number,
+    sortBy?: PlaylistTrackSortBy | null,
+    direction?: PlaylistTrackSortDirection | null
 ): Promise<PlaylistTrack[]> {
-    const raw = await invokeCommand<unknown>('get_playlist_tracks', {
+    const args: Record<string, unknown> = {
         playlistId,
         offset,
         limit,
-    });
+    };
+    if (sortBy) args.sortBy = sortBy;
+    if (direction) args.direction = direction;
+    const raw = await invokeCommand<unknown>('get_playlist_tracks', args);
     // Support direct array or paginated LibraryPage response
     if (Array.isArray(raw)) {
         return raw as PlaylistTrack[];
@@ -1077,6 +1082,7 @@ export type PlaylistTrackSortDirection = 'asc' | 'desc';
 export interface SortPlaylistTracksResult {
     playlistId: number;
     trackCount: number;
+    previousOrder: Array<{ trackId: number; newPosition: number }>;
 }
 
 export async function clonePlaylist(
@@ -1153,9 +1159,19 @@ export async function sortPlaylistTracks(
     });
     invalidateLibraryPages('playlist');
     const rec = asRecord(raw);
+    const previousOrder = asArray<unknown>(rec?.previousOrder)
+        .map((entry) => {
+            const item = asRecord(entry);
+            return {
+                trackId: asNumber(item?.trackId, asNumber(item?.track_id)),
+                newPosition: asNumber(item?.newPosition, asNumber(item?.new_position)),
+            };
+        })
+        .filter((item) => item.trackId > 0);
     return {
         playlistId: asNumber(rec?.playlistId, playlistId),
         trackCount: asNumber(rec?.trackCount),
+        previousOrder,
     };
 }
 

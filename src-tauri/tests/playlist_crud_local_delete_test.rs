@@ -464,9 +464,10 @@ async fn playlists_carry_duration_size_sync_and_added_date() {
     assert_eq!(p.last_synced.as_deref(), Some("2026-12-20 09:00:00"));
     assert_eq!(p.linked_services.as_deref(), Some("tidal"));
 
-    let rows = syncify_tauri_lib::commands::fetch_local_playlist_tracks_page(&pool, id, 0, 50)
-        .await
-        .expect("rows");
+    let rows =
+        syncify_tauri_lib::commands::fetch_local_playlist_tracks_page(&pool, id, 0, 50, None, None)
+            .await
+            .expect("rows");
     assert_eq!(
         rows[0].playlist_added_at.as_deref(),
         Some("2026-12-01 10:00:00")

@@ -1029,6 +1029,7 @@ pub enum PlaylistSortDirection {
 pub struct SortPlaylistTracksResult {
     pub playlist_id: i64,
     pub track_count: usize,
+    pub previous_order: Vec<PlaylistTrackPosition>,
 }
 
 struct LivePlaylistRow {
@@ -1551,6 +1552,7 @@ pub async fn sort_playlist_tracks(
 
 struct SortablePlaylistRow {
     pt_id: i64,
+    track_id: i64,
     position: i64,
     added_at: Option<String>,
     title: String,
@@ -1582,6 +1584,7 @@ pub async fn sort_playlist_tracks_core(
     let raw_rows: Vec<(
         i64,
         i64,
+        i64,
         Option<String>,
         String,
         Option<String>,
@@ -1591,6 +1594,7 @@ pub async fn sort_playlist_tracks_core(
         r#"
         SELECT
             pt.id,
+            pt.track_id,
             pt.position,
             pt.added_at,
             t.title,
@@ -1615,9 +1619,10 @@ pub async fn sort_playlist_tracks_core(
     let mut rows: Vec<SortablePlaylistRow> = raw_rows
         .into_iter()
         .map(
-            |(pt_id, position, added_at, title, artist_name, album_name, duration_ms)| {
+            |(pt_id, track_id, position, added_at, title, artist_name, album_name, duration_ms)| {
                 SortablePlaylistRow {
                     pt_id,
+                    track_id,
                     position,
                     added_at,
                     title,
@@ -1636,8 +1641,18 @@ pub async fn sort_playlist_tracks_core(
         return Ok(SortPlaylistTracksResult {
             playlist_id,
             track_count: 0,
+            previous_order: Vec::new(),
         });
     }
+
+    let previous_order: Vec<PlaylistTrackPosition> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| PlaylistTrackPosition {
+            track_id: row.track_id,
+            new_position: index as i64,
+        })
+        .collect();
 
     match sort_by {
         PlaylistSortBy::Shuffle => {
@@ -1725,6 +1740,7 @@ pub async fn sort_playlist_tracks_core(
     Ok(SortPlaylistTracksResult {
         playlist_id,
         track_count: rows.len(),
+        previous_order,
     })
 }
 
@@ -5802,6 +5818,50 @@ mod playlist_manipulation_tests {
         let mut expected = vec![tracks[0], tracks[0], tracks[1], tracks[2]];
         expected.sort();
         assert_eq!(multiset, expected);
+    }
+
+    #[tokio::test]
+    async fn sort_playlist_tracks_returns_previous_order_snapshot_for_undo() {
+        let (pool, tracks) = setup_pool_with_metadata_tracks().await;
+        // Include duplicate occurrences of tracks[0] at positions 0 and 3.
+        let pid = seed_local_playlist(
+            &pool,
+            "Undoable",
+            &[
+                (tracks[0], "2026-01-03 10:00:00"),
+                (tracks[1], "2026-01-01 10:00:00"),
+                (tracks[2], "2026-01-02 10:00:00"),
+                (tracks[0], "2026-01-04 10:00:00"),
+            ],
+            false,
+        )
+        .await;
+
+        let initial_order = ordered_track_ids(&pool, pid).await;
+        let sort_res = sort_playlist_tracks_core(
+            &pool,
+            pid,
+            PlaylistSortBy::Title,
+            PlaylistSortDirection::Asc,
+        )
+        .await
+        .expect("sort by title asc");
+
+        assert_eq!(sort_res.track_count, 4);
+        assert_eq!(
+            sort_res
+                .previous_order
+                .iter()
+                .map(|p| (p.new_position, p.track_id))
+                .collect::<Vec<_>>(),
+            initial_order
+        );
+        assert_ne!(ordered_track_ids(&pool, pid).await, initial_order);
+
+        reorder_playlist_tracks_core(&pool, pid, &sort_res.previous_order)
+            .await
+            .expect("undo via reorder_playlist_tracks_core");
+        assert_eq!(ordered_track_ids(&pool, pid).await, initial_order);
     }
 
     #[tokio::test]

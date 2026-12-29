@@ -103,11 +103,21 @@ export async function getLibrary(offset?: number, limit?: number): Promise<Libra
     return normalizeLibraryPage(await invokeCommand<unknown>('get_library', { offset, limit }), offset, limit);
 }
 
+import type { PlaylistTrackSortBy, PlaylistTrackSortDirection } from './playlists';
+
 /**
  * Get favorite tracks in the library (paginated)
  */
-export async function getFavoriteTracks(offset?: number, limit?: number): Promise<LibraryPage> {
-    return normalizeLibraryPage(await invokeCommand<unknown>('get_favorite_tracks', { offset, limit }), offset, limit);
+export async function getFavoriteTracks(
+    offset?: number,
+    limit?: number,
+    sortBy?: PlaylistTrackSortBy | null,
+    direction?: PlaylistTrackSortDirection | null
+): Promise<LibraryPage> {
+    const args: Record<string, unknown> = { offset, limit };
+    if (sortBy) args.sortBy = sortBy;
+    if (direction) args.direction = direction;
+    return normalizeLibraryPage(await invokeCommand<unknown>('get_favorite_tracks', args), offset, limit);
 }
 
 /**
@@ -487,14 +497,19 @@ export async function getPlaylists(): Promise<Playlist[]> {
 export async function getPlaylistTracks(
     playlistId: number,
     offset?: number,
-    limit?: number
+    limit?: number,
+    sortBy?: PlaylistTrackSortBy | null,
+    direction?: PlaylistTrackSortDirection | null
 ): Promise<LibraryPage> {
+    const args: Record<string, unknown> = {
+        playlistId: playlistId,
+        offset,
+        limit,
+    };
+    if (sortBy) args.sortBy = sortBy;
+    if (direction) args.direction = direction;
     return normalizeLibraryPage(
-        await invokeCommand<unknown>('get_local_playlist_tracks', {
-            playlistId: playlistId,
-            offset,
-            limit,
-        }),
+        await invokeCommand<unknown>('get_local_playlist_tracks', args),
         offset,
         limit
     );
