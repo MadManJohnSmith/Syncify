@@ -306,6 +306,9 @@ impl QobuzClient {
 
             if let Some(token) = &self.user_auth_token {
                 if !token.trim().is_empty() {
+                    if crate::services::session_verdict::refuses(token) {
+                        return Err(crate::services::session_verdict::blocked_error("qobuz"));
+                    }
                     request = request.header("X-User-Auth-Token", token);
                 } else if require_auth {
                     return Err("Authentication required".to_string());
@@ -387,6 +390,12 @@ impl QobuzClient {
                     status,
                     safe_body
                 );
+                if crate::services::session_verdict::is_blocked_response(&safe_body) {
+                    if let Some(token) = &self.user_auth_token {
+                        crate::services::session_verdict::report_blocked(token).await;
+                    }
+                    return Err(crate::services::session_verdict::blocked_error("qobuz"));
+                }
                 return Err(format!("Qobuz API error ({}): {}", status, safe_body));
             }
 
@@ -1725,7 +1734,7 @@ fn is_printable_text(text: &str) -> bool {
             .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
 }
 
-fn format_qobuz_error_body(
+pub(crate) fn format_qobuz_error_body(
     bytes: &[u8],
     content_encoding: Option<&str>,
     content_type: Option<&str>,

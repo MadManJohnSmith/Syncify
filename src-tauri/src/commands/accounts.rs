@@ -3487,6 +3487,16 @@ pub async fn mark_account_credentials_invalid(
     reason: &str,
     account_id: Option<i64>,
 ) -> Result<u64, String> {
+    if crate::services::session_verdict::is_blocked_response(reason) {
+        let account_id = match account_id {
+            Some(id) => Some(id),
+            None => crate::services::session_verdict::default_account(db, service_name).await,
+        };
+        if let Some(id) = account_id {
+            crate::services::session_verdict::mark_blocked(db, id).await;
+        }
+        return Ok(u64::from(account_id.is_some()));
+    }
     let reason = sanitize_auth_error_reason(reason);
     let rows_affected = match account_id {
         Some(aid) => {
@@ -3499,6 +3509,7 @@ pub async fn mark_account_credentials_invalid(
                     last_auth_error_at  = ?
                 WHERE id = ?
                   AND service_id = (SELECT id FROM services WHERE name = ? LIMIT 1)
+                  AND IFNULL(invalid_reason, '') <> 'account_blocked'
                 "#,
             )
             .bind(&reason)
@@ -3528,6 +3539,7 @@ pub async fn mark_account_credentials_invalid(
                 last_auth_error_at  = ?
             WHERE service_id = (SELECT id FROM services WHERE name = ? LIMIT 1)
               AND is_active = 1
+              AND IFNULL(invalid_reason, '') <> 'account_blocked'
             "#,
         )
         .bind(&reason)
