@@ -132,7 +132,6 @@ const favoritesContextMenuItems = computed<MenuItem[]>(() => {
   const base = entityActions.trackHandlers(subject)
   return trackMenu(subject, {
     ...base,
-    playNow: () => playTrack(t),
     playFromHere: () => playTrack(t),
     addToPlayQueue: () => queueTrack(t),
     toggleFavorite: async () => {

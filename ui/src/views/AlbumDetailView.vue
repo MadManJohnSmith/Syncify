@@ -795,7 +795,6 @@ const albumTrackMenuItems = computed<MenuItem[]>(() => {
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playFromRow(row),
     playFromHere: () => playFromRow(row),
     download: () => downloadTrack(row.ownId, row.title),
     showMetadata: () => showMetadata(row.ownId),
