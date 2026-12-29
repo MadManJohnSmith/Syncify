@@ -189,7 +189,7 @@
               type="button"
               data-testid="review-clear"
               :disabled="busyId !== null"
-              class="min-h-8 px-2.5 py-1 bg-elevated text-ink-2 border border-line hover:bg-highest hover:text-ink disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-2.5 py-1 bg-elevated text-ink-2 border border-line-control hover:bg-highest hover:text-ink disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="decide(item, 'clear')"
             >
               Undo
