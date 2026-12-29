@@ -125,7 +125,12 @@ describe('DashboardView without page scroll and with real free space', () => {
 
   it('shows a backend failure as an error, not as zeroed statistics', async () => {
     mockInvoke((command) => {
-      if (command === 'get_dashboard_snapshot') {
+      if (
+        command === 'get_dashboard_snapshot'
+        || command === 'get_queue_stats'
+        || command === 'get_service_statuses'
+        || command === 'get_storage_stats'
+      ) {
         throw new Error('Dashboard stats error (tracks): no such table: tracks')
       }
       return null
