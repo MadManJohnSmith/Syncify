@@ -14,6 +14,8 @@ mod concurrency_immediate_tx_test;
 mod controlled_favorites_sample_test;
 #[path = "../deezer_totals_pagination_test.rs"]
 mod deezer_totals_pagination_test;
+#[path = "../favorites_batch_persistence_test.rs"]
+mod favorites_batch_persistence_test;
 #[path = "../favorites_service_arms_test.rs"]
 mod favorites_service_arms_test;
 #[path = "../favorites_service_filtering_test.rs"]

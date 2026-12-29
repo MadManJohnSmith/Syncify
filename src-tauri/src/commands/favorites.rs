@@ -1599,52 +1599,128 @@ async fn flush_favorite_track_batch(
     }
 }
 
+async fn flush_favorites_batch(
+    batch: &mut crate::sync::batch::FavoritesBatch,
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    imported: &mut i64,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    match batch.flush(db).await {
+        Ok(report) => {
+            *imported += report.imported;
+        }
+        Err(e) => {
+            tracing::warn!(
+                context = "flush_favorites_batch",
+                error = %e,
+                "SQLite favorites batch write failed (non-fatal)"
+            );
+        }
+    }
+}
+
+/// Indexed SQL for matching an album by case-insensitive title scoped to an
+/// artist, breaking ties by track count (most tracks first, then lowest id).
+///
+/// Uses `idx_albums_title_search ON albums(title COLLATE NOCASE)` and
+/// `album_artists(album_id, artist_id)` instead of scanning `albums` with
+/// `LOWER(TRIM(a.title))`.
+pub const FIND_ALBUM_BY_TITLE_AND_ARTIST_SQL: &str = "SELECT a.id
+ FROM albums a
+ JOIN album_artists aa ON aa.album_id = a.id
+ WHERE a.title = ?1 COLLATE NOCASE AND aa.artist_id = ?2
+ GROUP BY a.id
+ ORDER BY (SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id) DESC, a.id ASC
+ LIMIT 1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderIdColumn {
+    Tidal,
+    Spotify,
+    Qobuz,
+}
+
+impl ProviderIdColumn {
+    fn from_service_name(service_name: Option<&str>) -> Option<Self> {
+        let svc = service_name?;
+        if svc.eq_ignore_ascii_case("tidal") {
+            Some(Self::Tidal)
+        } else if svc.eq_ignore_ascii_case("spotify") {
+            Some(Self::Spotify)
+        } else if svc.eq_ignore_ascii_case("qobuz") {
+            Some(Self::Qobuz)
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) fn canonical_artist_lookup_name(artist_name: &str) -> String {
+    let clean = syncify_core_domain::metadata::sanitize_artist_name(artist_name);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        artist_name.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Álbum con el mismo título (sin distinguir mayúsculas) enlazado al artista;
 /// si hay varios, el que más pistas tiene. `None` si el artista no tiene
 /// ninguno con ese título.
-async fn find_album_by_title_and_artist(
-    db: &sqlx::Pool<sqlx::Sqlite>,
+async fn find_album_by_title_and_artist_in_tx(
+    conn: &mut sqlx::SqliteConnection,
     title: &str,
     artist_id: i64,
 ) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT a.id
-         FROM albums a
-         JOIN album_artists aa ON aa.album_id = a.id
-         WHERE LOWER(TRIM(a.title)) = LOWER(TRIM(?)) AND aa.artist_id = ?
-         GROUP BY a.id
-         ORDER BY (SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id) DESC, a.id ASC
-         LIMIT 1",
-    )
-    .bind(title)
-    .bind(artist_id)
-    .fetch_optional(db)
-    .await
+    let trimmed = title.trim();
+    let target_title = if trimmed.is_empty() { title } else { trimmed };
+    sqlx::query_scalar::<_, i64>(FIND_ALBUM_BY_TITLE_AND_ARTIST_SQL)
+        .bind(target_title)
+        .bind(artist_id)
+        .fetch_optional(&mut *conn)
+        .await
 }
 
-pub async fn upsert_canonical_favorite_album(
-    db: &sqlx::Pool<sqlx::Sqlite>,
-    service_id: i64,
-    service_album_id: &str,
-    title: &str,
-    artist_name: &str,
-    upc: Option<&str>,
-    image_url: Option<&str>,
-) -> Result<i64, sqlx::Error> {
-    let clean_artist = syncify_core_domain::metadata::sanitize_artist_name(artist_name);
-    let target_artist = clean_artist.trim();
-    let target_artist = if target_artist.is_empty() {
-        artist_name.trim()
-    } else {
-        target_artist
-    };
+/// Input for [`upsert_canonical_favorite_album_in_tx`].
+pub(crate) struct CanonicalFavoriteAlbumInput<'a> {
+    pub service_name: Option<&'a str>,
+    pub service_album_id: &'a str,
+    pub title: &'a str,
+    pub artist_name: &'a str,
+    pub upc: Option<&'a str>,
+    pub image_url: Option<&'a str>,
+}
 
-    let artist_id: i64 = if let Ok(Some((aid,))) = sqlx::query_as::<_, (i64,)>(
+/// Transactional canonical favorite album upsert.
+///
+/// Runs inside the caller's connection/transaction with zero `services` table
+/// lookups, an indexed album title+artist match, and merged `is_stub` +
+/// provider-ID updates. Returns `(album_id, artist_id)`.
+pub(crate) async fn upsert_canonical_favorite_album_in_tx(
+    conn: &mut sqlx::SqliteConnection,
+    input: CanonicalFavoriteAlbumInput<'_>,
+    cached_artist_id: Option<i64>,
+) -> Result<(i64, i64), sqlx::Error> {
+    let CanonicalFavoriteAlbumInput {
+        service_name,
+        service_album_id,
+        title,
+        artist_name,
+        upc,
+        image_url,
+    } = input;
+    let target_artist = canonical_artist_lookup_name(artist_name);
+    let artist_id: i64 = if let Some(aid) = cached_artist_id {
+        aid
+    } else if let Some((aid,)) = sqlx::query_as::<_, (i64,)>(
         "SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1",
     )
-    .bind(target_artist)
-    .fetch_optional(db)
-    .await
+    .bind(&target_artist)
+    .fetch_optional(&mut *conn)
+    .await?
     {
         aid
     } else {
@@ -1653,8 +1729,8 @@ pub async fn upsert_canonical_favorite_album(
              ON CONFLICT (name COLLATE NOCASE) DO UPDATE SET id = id
              RETURNING id",
         )
-        .bind(target_artist)
-        .fetch_one(db)
+        .bind(&target_artist)
+        .fetch_one(&mut *conn)
         .await?
     };
 
@@ -1667,81 +1743,399 @@ pub async fn upsert_canonical_favorite_album(
         Some(code) => {
             sqlx::query_scalar::<_, i64>("SELECT id FROM albums WHERE upc = ? LIMIT 1")
                 .bind(code)
-                .fetch_optional(db)
+                .fetch_optional(&mut *conn)
                 .await?
         }
         None => None,
     };
     let existing = match by_upc {
         Some(aid) => Some(aid),
-        None => find_album_by_title_and_artist(db, title, artist_id).await?,
+        None => find_album_by_title_and_artist_in_tx(&mut *conn, title, artist_id).await?,
     };
+
+    let trimmed_title = title.trim();
+    let target_title = if trimmed_title.is_empty() {
+        title
+    } else {
+        trimmed_title
+    };
+    let provider_col = ProviderIdColumn::from_service_name(service_name);
+    let provider_id = (!service_album_id.trim().is_empty()).then_some(service_album_id);
 
     let album_id: i64 = if let Some(aid) = existing {
-        let has_tracks: bool =
-            sqlx::query_scalar("SELECT COUNT(*) > 0 FROM tracks WHERE album_id = ?")
+        match (provider_col, provider_id) {
+            (Some(ProviderIdColumn::Tidal), Some(pid)) => {
+                sqlx::query(
+                    "UPDATE albums
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now')),
+                         cover_art_url = COALESCE(cover_art_url, ?2),
+                         upc = COALESCE(upc, ?3),
+                         is_stub = CASE WHEN EXISTS (SELECT 1 FROM tracks WHERE album_id = ?1) THEN 0 ELSE 1 END,
+                         tidal_id = CASE
+                             WHEN (tidal_id IS NULL OR tidal_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM albums other WHERE other.tidal_id = ?4 AND other.id != ?1)
+                             THEN ?4
+                             ELSE tidal_id
+                         END
+                     WHERE id = ?1",
+                )
                 .bind(aid)
-                .fetch_one(db)
-                .await
-                .unwrap_or(false);
-        let is_stub = if has_tracks { 0 } else { 1 };
-        sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, datetime('now')), cover_art_url = COALESCE(cover_art_url, ?), upc = COALESCE(upc, ?), is_stub = ? WHERE id = ?")
-            .bind(image_url)
-            .bind(upc_val)
-            .bind(is_stub)
-            .bind(aid)
-            .execute(db)
-            .await?;
+                .bind(image_url)
+                .bind(upc_val)
+                .bind(pid)
+                .execute(&mut *conn)
+                .await?;
+            }
+            (Some(ProviderIdColumn::Spotify), Some(pid)) => {
+                sqlx::query(
+                    "UPDATE albums
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now')),
+                         cover_art_url = COALESCE(cover_art_url, ?2),
+                         upc = COALESCE(upc, ?3),
+                         is_stub = CASE WHEN EXISTS (SELECT 1 FROM tracks WHERE album_id = ?1) THEN 0 ELSE 1 END,
+                         spotify_id = CASE
+                             WHEN (spotify_id IS NULL OR spotify_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM albums other WHERE other.spotify_id = ?4 AND other.id != ?1)
+                             THEN ?4
+                             ELSE spotify_id
+                         END
+                     WHERE id = ?1",
+                )
+                .bind(aid)
+                .bind(image_url)
+                .bind(upc_val)
+                .bind(pid)
+                .execute(&mut *conn)
+                .await?;
+            }
+            (Some(ProviderIdColumn::Qobuz), Some(pid)) => {
+                sqlx::query(
+                    "UPDATE albums
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now')),
+                         cover_art_url = COALESCE(cover_art_url, ?2),
+                         upc = COALESCE(upc, ?3),
+                         is_stub = CASE WHEN EXISTS (SELECT 1 FROM tracks WHERE album_id = ?1) THEN 0 ELSE 1 END,
+                         qobuz_id = CASE
+                             WHEN (qobuz_id IS NULL OR qobuz_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM albums other WHERE other.qobuz_id = ?4 AND other.id != ?1)
+                             THEN ?4
+                             ELSE qobuz_id
+                         END
+                     WHERE id = ?1",
+                )
+                .bind(aid)
+                .bind(image_url)
+                .bind(upc_val)
+                .bind(pid)
+                .execute(&mut *conn)
+                .await?;
+            }
+            _ => {
+                sqlx::query(
+                    "UPDATE albums
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now')),
+                         cover_art_url = COALESCE(cover_art_url, ?2),
+                         upc = COALESCE(upc, ?3),
+                         is_stub = CASE WHEN EXISTS (SELECT 1 FROM tracks WHERE album_id = ?1) THEN 0 ELSE 1 END
+                     WHERE id = ?1",
+                )
+                .bind(aid)
+                .bind(image_url)
+                .bind(upc_val)
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
         aid
     } else {
-        sqlx::query_scalar(
-            "INSERT INTO albums (title, upc, cover_art_url, is_favorite, favorite_at, is_stub) VALUES (?, ?, ?, 1, datetime('now'), 1) RETURNING id"
-        )
-        .bind(title)
-        .bind(upc_val)
-        .bind(image_url)
-        .fetch_one(db)
-        .await?
+        match (provider_col, provider_id) {
+            (Some(ProviderIdColumn::Tidal), Some(pid)) => {
+                sqlx::query_scalar(
+                    "INSERT INTO albums (title, upc, cover_art_url, is_favorite, favorite_at, is_stub, tidal_id)
+                     VALUES (
+                         ?1, ?2, ?3, 1, datetime('now'), 1,
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM albums other WHERE other.tidal_id = ?4) THEN ?4 ELSE NULL END
+                     )
+                     RETURNING id",
+                )
+                .bind(target_title)
+                .bind(upc_val)
+                .bind(image_url)
+                .bind(pid)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            (Some(ProviderIdColumn::Spotify), Some(pid)) => {
+                sqlx::query_scalar(
+                    "INSERT INTO albums (title, upc, cover_art_url, is_favorite, favorite_at, is_stub, spotify_id)
+                     VALUES (
+                         ?1, ?2, ?3, 1, datetime('now'), 1,
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM albums other WHERE other.spotify_id = ?4) THEN ?4 ELSE NULL END
+                     )
+                     RETURNING id",
+                )
+                .bind(target_title)
+                .bind(upc_val)
+                .bind(image_url)
+                .bind(pid)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            (Some(ProviderIdColumn::Qobuz), Some(pid)) => {
+                sqlx::query_scalar(
+                    "INSERT INTO albums (title, upc, cover_art_url, is_favorite, favorite_at, is_stub, qobuz_id)
+                     VALUES (
+                         ?1, ?2, ?3, 1, datetime('now'), 1,
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM albums other WHERE other.qobuz_id = ?4) THEN ?4 ELSE NULL END
+                     )
+                     RETURNING id",
+                )
+                .bind(target_title)
+                .bind(upc_val)
+                .bind(image_url)
+                .bind(pid)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            _ => {
+                sqlx::query_scalar(
+                    "INSERT INTO albums (title, upc, cover_art_url, is_favorite, favorite_at, is_stub)
+                     VALUES (?1, ?2, ?3, 1, datetime('now'), 1)
+                     RETURNING id",
+                )
+                .bind(target_title)
+                .bind(upc_val)
+                .bind(image_url)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+        }
     };
 
-    let _ = crate::db::write_or_log("upsert_canonical_favorite_album", sqlx::query(
+    sqlx::query(
         "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)",
     )
     .bind(album_id)
     .bind(artist_id)
-    .execute(db)).await;
+    .execute(&mut *conn)
+    .await?;
 
+    Ok((album_id, artist_id))
+}
+
+pub async fn upsert_canonical_favorite_album(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service_id: i64,
+    service_album_id: &str,
+    title: &str,
+    artist_name: &str,
+    upc: Option<&str>,
+    image_url: Option<&str>,
+) -> Result<i64, sqlx::Error> {
     let service_name: Option<String> = sqlx::query_scalar("SELECT name FROM services WHERE id = ?")
         .bind(service_id)
         .fetch_optional(db)
         .await
         .unwrap_or(None);
 
-    if let Some(ref svc) = service_name {
-        match svc.to_lowercase().as_str() {
-            "tidal" => {
-                let _ = crate::db::write_or_log("upsert_canonical_favorite_album", sqlx::query("UPDATE albums SET tidal_id = ? WHERE id = ? AND (tidal_id IS NULL OR tidal_id = '')")
-                    .bind(service_album_id)
-                    .bind(album_id)
-                    .execute(db)).await;
-            }
-            "spotify" => {
-                let _ = crate::db::write_or_log("upsert_canonical_favorite_album", sqlx::query("UPDATE albums SET spotify_id = ? WHERE id = ? AND (spotify_id IS NULL OR spotify_id = '')")
-                    .bind(service_album_id)
-                    .bind(album_id)
-                    .execute(db)).await;
-            }
-            "qobuz" => {
-                let _ = crate::db::write_or_log("upsert_canonical_favorite_album", sqlx::query("UPDATE albums SET qobuz_id = ? WHERE id = ? AND (qobuz_id IS NULL OR qobuz_id = '')")
-                    .bind(service_album_id)
-                    .bind(album_id)
-                    .execute(db)).await;
-            }
-            _ => {}
-        }
-    }
-
+    let mut conn = db.acquire().await?;
+    let (album_id, _) = upsert_canonical_favorite_album_in_tx(
+        &mut conn,
+        CanonicalFavoriteAlbumInput {
+            service_name: service_name.as_deref(),
+            service_album_id,
+            title,
+            artist_name,
+            upc,
+            image_url,
+        },
+        None,
+    )
+    .await?;
     Ok(album_id)
+}
+
+/// Transactional canonical favorite artist upsert.
+///
+/// Runs inside the caller's connection/transaction with zero `services` table
+/// lookups and merged provider-ID updates.
+pub(crate) async fn upsert_canonical_favorite_artist_in_tx(
+    conn: &mut sqlx::SqliteConnection,
+    service_name: Option<&str>,
+    service_artist_id: &str,
+    name: &str,
+) -> Result<i64, sqlx::Error> {
+    let target_name = canonical_artist_lookup_name(name);
+    let provider_col = ProviderIdColumn::from_service_name(service_name);
+    let provider_id = (!service_artist_id.trim().is_empty()).then_some(service_artist_id);
+
+    let existing: Option<(i64,)> =
+        sqlx::query_as("SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1")
+            .bind(&target_name)
+            .fetch_optional(&mut *conn)
+            .await?;
+
+    let artist_id: i64 = if let Some((aid,)) = existing {
+        match (provider_col, provider_id) {
+            (Some(ProviderIdColumn::Tidal), Some(pid)) => {
+                sqlx::query(
+                    "UPDATE artists
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now')),
+                         tidal_id = CASE
+                             WHEN (tidal_id IS NULL OR tidal_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM artists other WHERE other.tidal_id = ?2 AND other.id != ?1)
+                             THEN ?2
+                             ELSE tidal_id
+                         END
+                     WHERE id = ?1",
+                )
+                .bind(aid)
+                .bind(pid)
+                .execute(&mut *conn)
+                .await?;
+            }
+            (Some(ProviderIdColumn::Spotify), Some(pid)) => {
+                sqlx::query(
+                    "UPDATE artists
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now')),
+                         spotify_id = CASE
+                             WHEN (spotify_id IS NULL OR spotify_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM artists other WHERE other.spotify_id = ?2 AND other.id != ?1)
+                             THEN ?2
+                             ELSE spotify_id
+                         END
+                     WHERE id = ?1",
+                )
+                .bind(aid)
+                .bind(pid)
+                .execute(&mut *conn)
+                .await?;
+            }
+            (Some(ProviderIdColumn::Qobuz), Some(pid)) => {
+                sqlx::query(
+                    "UPDATE artists
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now')),
+                         qobuz_id = CASE
+                             WHEN (qobuz_id IS NULL OR qobuz_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM artists other WHERE other.qobuz_id = ?2 AND other.id != ?1)
+                             THEN ?2
+                             ELSE qobuz_id
+                         END
+                     WHERE id = ?1",
+                )
+                .bind(aid)
+                .bind(pid)
+                .execute(&mut *conn)
+                .await?;
+            }
+            _ => {
+                sqlx::query(
+                    "UPDATE artists
+                     SET is_favorite = 1,
+                         favorite_at = COALESCE(favorite_at, datetime('now'))
+                     WHERE id = ?1",
+                )
+                .bind(aid)
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
+        aid
+    } else {
+        match (provider_col, provider_id) {
+            (Some(ProviderIdColumn::Tidal), Some(pid)) => {
+                sqlx::query_scalar(
+                    "INSERT INTO artists (name, is_favorite, favorite_at, tidal_id)
+                     VALUES (
+                         ?1, 1, datetime('now'),
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM artists other WHERE other.tidal_id = ?2) THEN ?2 ELSE NULL END
+                     )
+                     ON CONFLICT (name COLLATE NOCASE) DO UPDATE SET
+                         is_favorite = 1,
+                         favorite_at = COALESCE(artists.favorite_at, datetime('now')),
+                         tidal_id = CASE
+                             WHEN (artists.tidal_id IS NULL OR artists.tidal_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM artists other WHERE other.tidal_id = ?2 AND other.id != artists.id)
+                             THEN ?2
+                             ELSE artists.tidal_id
+                         END
+                     RETURNING id",
+                )
+                .bind(&target_name)
+                .bind(pid)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            (Some(ProviderIdColumn::Spotify), Some(pid)) => {
+                sqlx::query_scalar(
+                    "INSERT INTO artists (name, is_favorite, favorite_at, spotify_id)
+                     VALUES (
+                         ?1, 1, datetime('now'),
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM artists other WHERE other.spotify_id = ?2) THEN ?2 ELSE NULL END
+                     )
+                     ON CONFLICT (name COLLATE NOCASE) DO UPDATE SET
+                         is_favorite = 1,
+                         favorite_at = COALESCE(artists.favorite_at, datetime('now')),
+                         spotify_id = CASE
+                             WHEN (artists.spotify_id IS NULL OR artists.spotify_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM artists other WHERE other.spotify_id = ?2 AND other.id != artists.id)
+                             THEN ?2
+                             ELSE artists.spotify_id
+                         END
+                     RETURNING id",
+                )
+                .bind(&target_name)
+                .bind(pid)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            (Some(ProviderIdColumn::Qobuz), Some(pid)) => {
+                sqlx::query_scalar(
+                    "INSERT INTO artists (name, is_favorite, favorite_at, qobuz_id)
+                     VALUES (
+                         ?1, 1, datetime('now'),
+                         CASE WHEN NOT EXISTS (SELECT 1 FROM artists other WHERE other.qobuz_id = ?2) THEN ?2 ELSE NULL END
+                     )
+                     ON CONFLICT (name COLLATE NOCASE) DO UPDATE SET
+                         is_favorite = 1,
+                         favorite_at = COALESCE(artists.favorite_at, datetime('now')),
+                         qobuz_id = CASE
+                             WHEN (artists.qobuz_id IS NULL OR artists.qobuz_id = '')
+                                  AND NOT EXISTS (SELECT 1 FROM artists other WHERE other.qobuz_id = ?2 AND other.id != artists.id)
+                             THEN ?2
+                             ELSE artists.qobuz_id
+                         END
+                     RETURNING id",
+                )
+                .bind(&target_name)
+                .bind(pid)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            _ => {
+                sqlx::query_scalar(
+                    "INSERT INTO artists (name, is_favorite, favorite_at)
+                     VALUES (?1, 1, datetime('now'))
+                     ON CONFLICT (name COLLATE NOCASE) DO UPDATE SET
+                         is_favorite = 1,
+                         favorite_at = COALESCE(artists.favorite_at, datetime('now'))
+                     RETURNING id",
+                )
+                .bind(&target_name)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+        }
+    };
+
+    Ok(artist_id)
 }
 
 pub async fn upsert_canonical_favorite_artist(
@@ -1750,72 +2144,20 @@ pub async fn upsert_canonical_favorite_artist(
     service_artist_id: &str,
     name: &str,
 ) -> Result<i64, sqlx::Error> {
-    let clean_name = syncify_core_domain::metadata::sanitize_artist_name(name);
-    let target_name = clean_name.trim();
-    let target_name = if target_name.is_empty() {
-        name.trim()
-    } else {
-        target_name
-    };
-
-    let existing: Option<(i64,)> =
-        sqlx::query_as("SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1")
-            .bind(target_name)
-            .fetch_optional(db)
-            .await?;
-
-    let artist_id: i64 = if let Some((aid,)) = existing {
-        sqlx::query(
-            "UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, datetime('now')) WHERE id = ?",
-        )
-        .bind(aid)
-        .execute(db)
-        .await?;
-        aid
-    } else {
-        sqlx::query_scalar(
-            "INSERT INTO artists (name, is_favorite, favorite_at) VALUES (?, 1, datetime('now'))
-             ON CONFLICT (name COLLATE NOCASE) DO UPDATE SET
-                 is_favorite = 1,
-                 favorite_at = COALESCE(artists.favorite_at, datetime('now'))
-             RETURNING id",
-        )
-        .bind(target_name)
-        .fetch_one(db)
-        .await?
-    };
-
     let service_name: Option<String> = sqlx::query_scalar("SELECT name FROM services WHERE id = ?")
         .bind(service_id)
         .fetch_optional(db)
         .await
         .unwrap_or(None);
 
-    if let Some(ref svc) = service_name {
-        match svc.to_lowercase().as_str() {
-            "tidal" => {
-                let _ = crate::db::write_or_log("upsert_canonical_favorite_artist", sqlx::query("UPDATE artists SET tidal_id = ? WHERE id = ? AND (tidal_id IS NULL OR tidal_id = '')")
-                    .bind(service_artist_id)
-                    .bind(artist_id)
-                    .execute(db)).await;
-            }
-            "spotify" => {
-                let _ = crate::db::write_or_log("upsert_canonical_favorite_artist", sqlx::query("UPDATE artists SET spotify_id = ? WHERE id = ? AND (spotify_id IS NULL OR spotify_id = '')")
-                    .bind(service_artist_id)
-                    .bind(artist_id)
-                    .execute(db)).await;
-            }
-            "qobuz" => {
-                let _ = crate::db::write_or_log("upsert_canonical_favorite_artist", sqlx::query("UPDATE artists SET qobuz_id = ? WHERE id = ? AND (qobuz_id IS NULL OR qobuz_id = '')")
-                    .bind(service_artist_id)
-                    .bind(artist_id)
-                    .execute(db)).await;
-            }
-            _ => {}
-        }
-    }
-
-    Ok(artist_id)
+    let mut conn = db.acquire().await?;
+    upsert_canonical_favorite_artist_in_tx(
+        &mut conn,
+        service_name.as_deref(),
+        service_artist_id,
+        name,
+    )
+    .await
 }
 
 /// Page size used by the Apple Music favorites sync (its library endpoints cap
@@ -1941,6 +2283,12 @@ pub async fn perform_sync_favorites(
                 // F2-4: paginación completa (antes solo la página 0).
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_tracks(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_favorites(offset, 100).await?;
@@ -1972,33 +2320,20 @@ pub async fn perform_sync_favorites(
                         let isrc = track.isrc.clone();
                         let favorited_at: Option<String> = None;
 
-                        let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, isrc, favorited_at)
-                        VALUES (?, ?, 'track', ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name,
-                            album_name = excluded.album_name,
-                            isrc = COALESCE(excluded.isrc, favorites.isrc),
-                            favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&track_id_str)
-                    .bind(&title)
-                    .bind(&artist_name)
-                    .bind(&album_name)
-                    .bind(&isrc)
-                    .bind(&favorited_at)
-                    .execute(db)
-                    .await;
-
-                        if let Ok(r) = res {
-                            if r.rows_affected() > 0 {
-                                imported += 1;
-                            }
+                        fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                            item_type: "track",
+                            service_item_id: track_id_str.clone(),
+                            title: title.clone(),
+                            artist_name: Some(artist_name.clone()),
+                            album_name: album_name.clone(),
+                            isrc: isrc.clone(),
+                            upc: None,
+                            image_url: None,
+                            favorited_at,
+                            canonical: crate::sync::batch::FavoriteCanonicalOp::None,
+                        });
+                        if fav_batch.is_full() {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine (por lote)
@@ -2010,8 +2345,8 @@ pub async fn perform_sync_favorites(
                                 service_track_id: &track_id_str,
                                 title: &title,
                                 artist_name: &artist_name,
-                                album_name: album_name.clone(),
-                                isrc: isrc.clone(),
+                                album_name,
+                                isrc,
                                 duration_ms,
                             }),
                             track_id_str,
@@ -2021,7 +2356,6 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len as i32,
@@ -2032,6 +2366,8 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -2047,6 +2383,12 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 for item in collected.items {
                     let item: crate::services::tidal::TidalFavoriteAlbumItem =
                         serde_json::from_value(item)
@@ -2063,51 +2405,29 @@ pub async fn perform_sync_favorites(
                     let image_url = album.cover_url();
                     let favorited_at: Option<String> = None;
 
-                    let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, upc, image_url, favorited_at)
-                        VALUES (?, ?, 'album', ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name,
-                            upc = COALESCE(excluded.upc, favorites.upc),
-                            image_url = COALESCE(excluded.image_url, favorites.image_url),
-                            favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&album_id_str)
-                    .bind(&title)
-                    .bind(&artist_name)
-                    .bind(&title)
-                    .bind(&upc)
-                    .bind(&image_url)
-                    .bind(&favorited_at)
-                    .execute(db)
-                    .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "album",
+                        service_item_id: album_id_str.clone(),
+                        title: title.clone(),
+                        artist_name: Some(artist_name.clone()),
+                        album_name: Some(title.clone()),
+                        isrc: None,
+                        upc: upc.clone(),
+                        image_url: image_url.clone(),
+                        favorited_at,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Album {
+                            service_album_id: album_id_str,
+                            title,
+                            artist_name,
+                            upc,
+                            image_url,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    // Canonical library album synchronization with UPC deduplication
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_album",
-                        upsert_canonical_favorite_album(
-                            db,
-                            service_id,
-                            &album_id_str,
-                            &title,
-                            &artist_name,
-                            upc.as_deref(),
-                            image_url.as_deref(),
-                        ),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
             if type_filter == "all" || type_filter == "artists" {
                 let source = crate::sync::tidal_source::TidalLibrarySource::new(&client);
@@ -2120,6 +2440,12 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 for item in collected.items {
                     let item: crate::services::tidal::TidalFavoriteArtistItem =
                         serde_json::from_value(item)
@@ -2130,40 +2456,26 @@ pub async fn perform_sync_favorites(
                     let image_url: Option<String> = None;
                     let favorited_at: Option<String> = None;
 
-                    let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, image_url, favorited_at)
-                        VALUES (?, ?, 'artist', ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name,
-                            image_url = COALESCE(excluded.image_url, favorites.image_url),
-                            favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&artist_id_str)
-                    .bind(&name)
-                    .bind(&name)
-                    .bind(&image_url)
-                    .bind(&favorited_at)
-                    .execute(db)
-                    .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "artist",
+                        service_item_id: artist_id_str.clone(),
+                        title: name.clone(),
+                        artist_name: Some(name.clone()),
+                        album_name: None,
+                        isrc: None,
+                        upc: None,
+                        image_url,
+                        favorited_at,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Artist {
+                            service_artist_id: artist_id_str,
+                            name,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    // Canonical library artist synchronization
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_artist",
-                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
         }
         "qobuz" => {
@@ -2187,6 +2499,12 @@ pub async fn perform_sync_favorites(
                 // F2-4: paginación completa (antes solo la página 0).
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_tracks(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_favorites(offset, 100).await?;
@@ -2221,33 +2539,20 @@ pub async fn perform_sync_favorites(
                                 .and_then(|img| img.large.clone().or_else(|| img.small.clone()))
                         });
 
-                        let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, isrc, image_url)
-                        VALUES (?, ?, 'track', ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name,
-                            album_name = excluded.album_name,
-                            isrc = COALESCE(excluded.isrc, favorites.isrc),
-                            image_url = COALESCE(excluded.image_url, favorites.image_url)
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&track_id_str)
-                    .bind(&title)
-                    .bind(&artist_name)
-                    .bind(&album_name)
-                    .bind(&isrc)
-                    .bind(&image_url)
-                    .execute(db)
-                    .await;
-
-                        if let Ok(r) = res {
-                            if r.rows_affected() > 0 {
-                                imported += 1;
-                            }
+                        fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                            item_type: "track",
+                            service_item_id: track_id_str.clone(),
+                            title: title.clone(),
+                            artist_name: Some(artist_name.clone()),
+                            album_name: album_name.clone(),
+                            isrc: isrc.clone(),
+                            upc: None,
+                            image_url,
+                            favorited_at: None,
+                            canonical: crate::sync::batch::FavoriteCanonicalOp::None,
+                        });
+                        if fav_batch.is_full() {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine (por lote)
@@ -2259,8 +2564,8 @@ pub async fn perform_sync_favorites(
                                 service_track_id: &track_id_str,
                                 title: &title,
                                 artist_name: &artist_name,
-                                album_name: album_name.clone(),
-                                isrc: isrc.clone(),
+                                album_name,
+                                isrc,
                                 duration_ms,
                             }),
                             track_id_str,
@@ -2270,7 +2575,6 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len_q as i32,
@@ -2281,6 +2585,8 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -2297,6 +2603,12 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 for item in collected.items {
                     let album: crate::services::qobuz::QobuzAlbum = serde_json::from_value(item)
                         .map_err(|e| format!("Qobuz album decode error: {}", e))?;
@@ -2313,49 +2625,29 @@ pub async fn perform_sync_favorites(
                         .as_ref()
                         .and_then(|img| img.large.clone().or_else(|| img.small.clone()));
 
-                    let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, upc, image_url)
-                        VALUES (?, ?, 'album', ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name,
-                            upc = COALESCE(excluded.upc, favorites.upc),
-                            image_url = COALESCE(excluded.image_url, favorites.image_url)
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&album_id_str)
-                    .bind(&title)
-                    .bind(&artist_name)
-                    .bind(&title)
-                    .bind(&upc)
-                    .bind(&image_url)
-                    .execute(db)
-                    .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "album",
+                        service_item_id: album_id_str.clone(),
+                        title: title.clone(),
+                        artist_name: Some(artist_name.clone()),
+                        album_name: Some(title.clone()),
+                        isrc: None,
+                        upc: upc.clone(),
+                        image_url: image_url.clone(),
+                        favorited_at: None,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Album {
+                            service_album_id: album_id_str,
+                            title,
+                            artist_name,
+                            upc,
+                            image_url,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    // Canonical library album synchronization with UPC deduplication
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_album",
-                        upsert_canonical_favorite_album(
-                            db,
-                            service_id,
-                            &album_id_str,
-                            &title,
-                            &artist_name,
-                            upc.as_deref(),
-                            image_url.as_deref(),
-                        ),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
             if type_filter == "all" || type_filter == "artists" {
                 let source = crate::sync::qobuz_source::QobuzLibrarySource::new(&client);
@@ -2368,42 +2660,38 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 for item in collected.items {
                     let artist: crate::services::qobuz::QobuzArtist = serde_json::from_value(item)
                         .map_err(|e| format!("Qobuz artist decode error: {}", e))?;
                     let artist_id_str = artist.id.map(|n| n.to_string()).unwrap_or_default();
                     let name = artist.name.unwrap_or_else(|| "Unknown Artist".to_string());
 
-                    let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name)
-                        VALUES (?, ?, 'artist', ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&artist_id_str)
-                    .bind(&name)
-                    .bind(&name)
-                    .execute(db)
-                    .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "artist",
+                        service_item_id: artist_id_str.clone(),
+                        title: name.clone(),
+                        artist_name: Some(name.clone()),
+                        album_name: None,
+                        isrc: None,
+                        upc: None,
+                        image_url: None,
+                        favorited_at: None,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Artist {
+                            service_artist_id: artist_id_str,
+                            name,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    // Canonical library artist synchronization
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_artist",
-                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
         }
         "spotify" => {
@@ -2417,6 +2705,12 @@ pub async fn perform_sync_favorites(
                 // F2-4: paginación completa (antes solo la página 0).
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_tracks(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Overwrite,
+                );
                 let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_saved_tracks(offset, 50).await?;
@@ -2450,37 +2744,22 @@ pub async fn perform_sync_favorites(
                             .album
                             .as_ref()
                             .and_then(|al| al.images.first().map(|i| i.url.clone()));
-                        let favorited_at = saved.added_at;
+                        let favorited_at = Some(saved.added_at);
 
-                        let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, isrc, image_url, favorited_at)
-                        VALUES (?, ?, 'track', ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name,
-                            album_name = excluded.album_name,
-                            isrc = COALESCE(excluded.isrc, favorites.isrc),
-                            image_url = COALESCE(excluded.image_url, favorites.image_url),
-                            favorited_at = excluded.favorited_at
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&track_id_str)
-                    .bind(&title)
-                    .bind(&artist_name)
-                    .bind(&album_name)
-                    .bind(&isrc)
-                    .bind(&image_url)
-                    .bind(&favorited_at)
-                    .execute(db)
-                    .await;
-
-                        if let Ok(r) = res {
-                            if r.rows_affected() > 0 {
-                                imported += 1;
-                            }
+                        fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                            item_type: "track",
+                            service_item_id: track_id_str.clone(),
+                            title: title.clone(),
+                            artist_name: Some(artist_name.clone()),
+                            album_name: album_name.clone(),
+                            isrc: isrc.clone(),
+                            upc: None,
+                            image_url,
+                            favorited_at,
+                            canonical: crate::sync::batch::FavoriteCanonicalOp::None,
+                        });
+                        if fav_batch.is_full() {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine (por lote)
@@ -2492,8 +2771,8 @@ pub async fn perform_sync_favorites(
                                 service_track_id: &track_id_str,
                                 title: &title,
                                 artist_name: &artist_name,
-                                album_name: album_name.clone(),
-                                isrc: isrc.clone(),
+                                album_name,
+                                isrc,
                                 duration_ms,
                             }),
                             track_id_str,
@@ -2503,7 +2782,6 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
                         items_len_s as i32,
@@ -2514,6 +2792,8 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -2529,6 +2809,12 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Overwrite,
+                );
                 for item in collected.items {
                     let saved: crate::services::spotify::SpotifySavedAlbum =
                         serde_json::from_value(item)
@@ -2539,53 +2825,31 @@ pub async fn perform_sync_favorites(
                     let artist_name = album.favorite_artist_name();
                     let upc = album.external_ids.as_ref().and_then(|e| e.upc.clone());
                     let image_url = album.images.first().map(|i| i.url.clone());
-                    let favorited_at = saved.added_at;
+                    let favorited_at = Some(saved.added_at);
 
-                    let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, upc, image_url, favorited_at)
-                        VALUES (?, ?, 'album', ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name,
-                            upc = COALESCE(excluded.upc, favorites.upc),
-                            image_url = COALESCE(excluded.image_url, favorites.image_url),
-                            favorited_at = excluded.favorited_at
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&album_id_str)
-                    .bind(&title)
-                    .bind(&artist_name)
-                    .bind(&title)
-                    .bind(&upc)
-                    .bind(&image_url)
-                    .bind(&favorited_at)
-                    .execute(db)
-                    .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "album",
+                        service_item_id: album_id_str.clone(),
+                        title: title.clone(),
+                        artist_name: Some(artist_name.clone()),
+                        album_name: Some(title.clone()),
+                        isrc: None,
+                        upc: upc.clone(),
+                        image_url: image_url.clone(),
+                        favorited_at,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Album {
+                            service_album_id: album_id_str,
+                            title,
+                            artist_name,
+                            upc,
+                            image_url,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    // Canonical library album synchronization with UPC deduplication
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_album",
-                        upsert_canonical_favorite_album(
-                            db,
-                            service_id,
-                            &album_id_str,
-                            &title,
-                            &artist_name,
-                            upc.as_deref(),
-                            image_url.as_deref(),
-                        ),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
             if type_filter == "all" || type_filter == "artists" {
                 let source = crate::sync::spotify_source::SpotifyLibrarySource::new(&client);
@@ -2599,6 +2863,12 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 for item in collected.items {
                     let artist: crate::services::spotify::SpotifyArtist =
                         serde_json::from_value(item)
@@ -2606,36 +2876,26 @@ pub async fn perform_sync_favorites(
                     let artist_id_str = artist.id.clone();
                     let name = artist.name.clone();
 
-                    let res = sqlx::query(
-                        r#"
-                        INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name)
-                        VALUES (?, ?, 'artist', ?, ?, ?)
-                        ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                            title = excluded.title,
-                            artist_name = excluded.artist_name
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(service_id)
-                    .bind(&artist_id_str)
-                    .bind(&name)
-                    .bind(&name)
-                    .execute(db)
-                    .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "artist",
+                        service_item_id: artist_id_str.clone(),
+                        title: name.clone(),
+                        artist_name: Some(name.clone()),
+                        album_name: None,
+                        isrc: None,
+                        upc: None,
+                        image_url: None,
+                        favorited_at: None,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Artist {
+                            service_artist_id: artist_id_str,
+                            name,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    // Canonical library artist synchronization
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_artist",
-                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
         }
         "deezer" => {
@@ -2668,6 +2928,12 @@ pub async fn perform_sync_favorites(
             if type_filter == "all" || type_filter == "tracks" {
                 let mut offset: i32 = 0;
                 let mut reported_total: Option<i64> = None;
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_tracks(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let (page, total) = client
@@ -2695,33 +2961,20 @@ pub async fn perform_sync_favorites(
 
                         let favorited_at: Option<String> = None;
 
-                        let res = sqlx::query(
-                            r#"
-                            INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, isrc, favorited_at)
-                            VALUES (?, ?, 'track', ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                                title = excluded.title,
-                                artist_name = excluded.artist_name,
-                                album_name = excluded.album_name,
-                                isrc = COALESCE(excluded.isrc, favorites.isrc),
-                                favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)
-                            "#,
-                        )
-                        .bind(account_id)
-                        .bind(service_id)
-                        .bind(&track_id_str)
-                        .bind(&title)
-                        .bind(&artist_name)
-                        .bind(&album_name)
-                        .bind(&isrc)
-                        .bind(&favorited_at)
-                        .execute(db)
-                        .await;
-
-                        if let Ok(r) = res {
-                            if r.rows_affected() > 0 {
-                                imported += 1;
-                            }
+                        fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                            item_type: "track",
+                            service_item_id: track_id_str.clone(),
+                            title: title.clone(),
+                            artist_name: Some(artist_name.clone()),
+                            album_name: album_name.clone(),
+                            isrc: isrc.clone(),
+                            upc: None,
+                            image_url: None,
+                            favorited_at,
+                            canonical: crate::sync::batch::FavoriteCanonicalOp::None,
+                        });
+                        if fav_batch.is_full() {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                         }
 
                         track_batch.push(
@@ -2743,7 +2996,6 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
 
                     match crate::services::import_pagination::next_offset(
                         offset,
@@ -2755,6 +3007,8 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                 if let Some(total) = reported_total {
                     total_found += total;
                 }
@@ -2770,6 +3024,12 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 for item in collected.items {
                     let album: crate::services::deezer::DeezerAlbumSummary =
                         serde_json::from_value(item)
@@ -2784,48 +3044,29 @@ pub async fn perform_sync_favorites(
                     let image_url = album.cover.clone();
                     let favorited_at: Option<String> = None;
 
-                    let res = sqlx::query(
-                            r#"
-                            INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, image_url, favorited_at)
-                            VALUES (?, ?, 'album', ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                                title = excluded.title,
-                                artist_name = excluded.artist_name,
-                                image_url = COALESCE(excluded.image_url, favorites.image_url),
-                                favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)
-                            "#,
-                        )
-                        .bind(account_id)
-                        .bind(service_id)
-                        .bind(&album_id_str)
-                        .bind(&title)
-                        .bind(&artist_name)
-                        .bind(&title)
-                        .bind(&image_url)
-                        .bind(&favorited_at)
-                        .execute(db)
-                        .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "album",
+                        service_item_id: album_id_str.clone(),
+                        title: title.clone(),
+                        artist_name: Some(artist_name.clone()),
+                        album_name: Some(title.clone()),
+                        isrc: None,
+                        upc: None,
+                        image_url: image_url.clone(),
+                        favorited_at,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Album {
+                            service_album_id: album_id_str,
+                            title,
+                            artist_name,
+                            upc: None,
+                            image_url,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_album",
-                        upsert_canonical_favorite_album(
-                            db,
-                            service_id,
-                            &album_id_str,
-                            &title,
-                            &artist_name,
-                            None,
-                            image_url.as_deref(),
-                        ),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
 
             if type_filter == "all" || type_filter == "artists" {
@@ -2838,45 +3079,38 @@ pub async fn perform_sync_favorites(
                 if let Some(total) = collected.reported_total {
                     total_found += total;
                 }
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 for item in collected.items {
                     let (artist_id_str, name): (String, String) = serde_json::from_value(item)
                         .map_err(|e| format!("Deezer artist decode error: {}", e))?;
                     let image_url: Option<String> = None;
                     let favorited_at: Option<String> = None;
 
-                    let res = sqlx::query(
-                            r#"
-                            INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, image_url, favorited_at)
-                            VALUES (?, ?, 'artist', ?, ?, ?, ?, ?)
-                            ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                                title = excluded.title,
-                                artist_name = excluded.artist_name,
-                                image_url = COALESCE(excluded.image_url, favorites.image_url),
-                                favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)
-                            "#,
-                        )
-                        .bind(account_id)
-                        .bind(service_id)
-                        .bind(&artist_id_str)
-                        .bind(&name)
-                        .bind(&name)
-                        .bind(&image_url)
-                        .bind(&favorited_at)
-                        .execute(db)
-                        .await;
-
-                    if let Ok(r) = res {
-                        if r.rows_affected() > 0 {
-                            imported += 1;
-                        }
+                    fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                        item_type: "artist",
+                        service_item_id: artist_id_str.clone(),
+                        title: name.clone(),
+                        artist_name: Some(name.clone()),
+                        album_name: None,
+                        isrc: None,
+                        upc: None,
+                        image_url,
+                        favorited_at,
+                        canonical: crate::sync::batch::FavoriteCanonicalOp::Artist {
+                            service_artist_id: artist_id_str,
+                            name,
+                        },
+                    });
+                    if fav_batch.is_full() {
+                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                     }
-
-                    let _ = crate::db::write_or_log(
-                        "upsert_canonical_favorite_artist",
-                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
-                    )
-                    .await;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
         }
         "soundcloud" => {
@@ -2898,6 +3132,12 @@ pub async fn perform_sync_favorites(
                 // SoundCloud exposes exactly one liked collection (tracks), so
                 // there is nothing to fetch for the albums/artists filters.
                 let mut next: Option<String> = None;
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_tracks(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Overwrite,
+                );
                 let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client.get_likes(next.as_deref()).await?;
@@ -2936,35 +3176,20 @@ pub async fn perform_sync_favorites(
                         let image_url = track.cover_art_url();
                         let favorited_at = like.created_at.clone();
 
-                        let res = sqlx::query(
-                            r#"
-                            INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, isrc, image_url, favorited_at)
-                            VALUES (?, ?, 'track', ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                                title = excluded.title,
-                                artist_name = excluded.artist_name,
-                                album_name = excluded.album_name,
-                                isrc = COALESCE(excluded.isrc, favorites.isrc),
-                                image_url = COALESCE(excluded.image_url, favorites.image_url),
-                                favorited_at = excluded.favorited_at
-                            "#,
-                        )
-                        .bind(account_id)
-                        .bind(service_id)
-                        .bind(&track_id_str)
-                        .bind(&title)
-                        .bind(&artist_name)
-                        .bind(&album_name)
-                        .bind(&isrc)
-                        .bind(&image_url)
-                        .bind(&favorited_at)
-                        .execute(db)
-                        .await;
-
-                        if let Ok(r) = res {
-                            if r.rows_affected() > 0 {
-                                imported += 1;
-                            }
+                        fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                            item_type: "track",
+                            service_item_id: track_id_str.clone(),
+                            title: title.clone(),
+                            artist_name: Some(artist_name.clone()),
+                            album_name: album_name.clone(),
+                            isrc: isrc.clone(),
+                            upc: None,
+                            image_url,
+                            favorited_at,
+                            canonical: crate::sync::batch::FavoriteCanonicalOp::None,
+                        });
+                        if fav_batch.is_full() {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                         }
 
                         track_batch.push(
@@ -2986,13 +3211,14 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
 
                     if !has_next {
                         break;
                     }
                     next = page.next_href;
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
             } else {
                 tracing::warn!(
                     "SoundCloud only exposes liked tracks: ignoring fav_type '{}'",
@@ -3020,6 +3246,12 @@ pub async fn perform_sync_favorites(
 
             if type_filter == "all" || type_filter == "tracks" {
                 let mut offset: i32 = 0;
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_tracks(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Overwrite,
+                );
                 let mut track_batch = crate::sync::batch::SyncTrackBatch::<String>::new();
                 loop {
                     let page = client
@@ -3058,33 +3290,20 @@ pub async fn perform_sync_favorites(
                         let isrc = attrs.isrc.clone();
                         let favorited_at = attrs.date_added.clone();
 
-                        let res = sqlx::query(
-                            r#"
-                            INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, isrc, favorited_at)
-                            VALUES (?, ?, 'track', ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                                title = excluded.title,
-                                artist_name = excluded.artist_name,
-                                album_name = excluded.album_name,
-                                isrc = COALESCE(excluded.isrc, favorites.isrc),
-                                favorited_at = excluded.favorited_at
-                            "#,
-                        )
-                        .bind(account_id)
-                        .bind(service_id)
-                        .bind(&track_id_str)
-                        .bind(&title)
-                        .bind(&artist_name)
-                        .bind(&album_name)
-                        .bind(&isrc)
-                        .bind(&favorited_at)
-                        .execute(db)
-                        .await;
-
-                        if let Ok(r) = res {
-                            if r.rows_affected() > 0 {
-                                imported += 1;
-                            }
+                        fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                            item_type: "track",
+                            service_item_id: track_id_str.clone(),
+                            title: title.clone(),
+                            artist_name: Some(artist_name.clone()),
+                            album_name: album_name.clone(),
+                            isrc: isrc.clone(),
+                            upc: None,
+                            image_url: None,
+                            favorited_at,
+                            canonical: crate::sync::batch::FavoriteCanonicalOp::None,
+                        });
+                        if fav_batch.is_full() {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                         }
 
                         track_batch.push(
@@ -3106,7 +3325,6 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
 
                     let total = page.meta.as_ref().and_then(|m| m.total);
                     match crate::services::import_pagination::next_apple_music_offset(
@@ -3120,10 +3338,18 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
             }
 
             if type_filter == "all" || type_filter == "albums" {
                 let mut offset: i32 = 0;
+                let mut fav_batch = crate::sync::batch::FavoritesBatch::for_canonical(
+                    account_id,
+                    service_id,
+                    &service_lower,
+                    crate::sync::batch::FavoritedAtConflictPolicy::Coalesce,
+                );
                 loop {
                     let page = client
                         .get_library_albums(offset, APPLE_MUSIC_FAV_PAGE)
@@ -3145,47 +3371,27 @@ pub async fn perform_sync_favorites(
                         let upc = attrs.upc.clone();
                         let favorited_at = attrs.date_added.clone();
 
-                        let res = sqlx::query(
-                            r#"
-                            INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title, artist_name, album_name, upc, favorited_at)
-                            VALUES (?, ?, 'album', ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(account_id, item_type, service_item_id) DO UPDATE SET
-                                title = excluded.title,
-                                artist_name = excluded.artist_name,
-                                upc = COALESCE(excluded.upc, favorites.upc),
-                                favorited_at = COALESCE(excluded.favorited_at, favorites.favorited_at)
-                            "#,
-                        )
-                        .bind(account_id)
-                        .bind(service_id)
-                        .bind(&album_id_str)
-                        .bind(&title)
-                        .bind(&artist_name)
-                        .bind(&title)
-                        .bind(&upc)
-                        .bind(&favorited_at)
-                        .execute(db)
-                        .await;
-
-                        if let Ok(r) = res {
-                            if r.rows_affected() > 0 {
-                                imported += 1;
-                            }
+                        fav_batch.push(crate::sync::batch::FavoriteBatchItem {
+                            item_type: "album",
+                            service_item_id: album_id_str.clone(),
+                            title: title.clone(),
+                            artist_name: Some(artist_name.clone()),
+                            album_name: Some(title.clone()),
+                            isrc: None,
+                            upc: upc.clone(),
+                            image_url: None,
+                            favorited_at,
+                            canonical: crate::sync::batch::FavoriteCanonicalOp::Album {
+                                service_album_id: album_id_str,
+                                title,
+                                artist_name,
+                                upc,
+                                image_url: None,
+                            },
+                        });
+                        if fav_batch.is_full() {
+                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
                         }
-
-                        let _ = crate::db::write_or_log(
-                            "upsert_canonical_favorite_album",
-                            upsert_canonical_favorite_album(
-                                db,
-                                service_id,
-                                &album_id_str,
-                                &title,
-                                &artist_name,
-                                upc.as_deref(),
-                                None,
-                            ),
-                        )
-                        .await;
                     }
 
                     match crate::services::import_pagination::next_apple_music_offset(
@@ -3199,6 +3405,7 @@ pub async fn perform_sync_favorites(
                         None => break,
                     }
                 }
+                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
             }
         }
         _ => {
