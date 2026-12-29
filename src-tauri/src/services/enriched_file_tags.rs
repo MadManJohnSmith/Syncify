@@ -896,9 +896,9 @@ pub(crate) fn replace_atomically_checking(
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("{path:?} has no file name"))?;
     let tmp = path.with_file_name(format!(".{file_name}.syncify-retag"));
-    std::fs::copy(path, &tmp).map_err(|e| format!("Failed to stage a copy of {path:?}: {e}"))?;
-
     let outcome = (|| {
+        std::fs::copy(path, &tmp)
+            .map_err(|e| format!("Failed to stage a copy of {path:?}: {e}"))?;
         apply(&tmp)?;
         let after = std::fs::read(&tmp).map_err(|e| format!("Failed to re-read {tmp:?}: {e}"))?;
         if audio_hash(&after)? != audio_before {
@@ -909,6 +909,12 @@ pub(crate) fn replace_atomically_checking(
             sha256: compute_bytes_sha256(&after),
         };
         drop(after);
+        // En disco antes de sustituir al original: un corte no deja un fichero vacío.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| format!("Failed to flush {tmp:?}: {e}"))?;
         std::fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {path:?}: {e}"))?;
         Ok(fingerprint)
     })();
@@ -995,6 +1001,13 @@ pub async fn retag_file_from_db(db: &SqlitePool, track_id: i64) -> Result<RetagO
             "disabled"
         }));
     }
+    // El mismo guard que letras y portadas: un solo escritor por fichero.
+    let _guard = crate::commands::lyrics::acquire_lyrics_file_guard(
+        Some(track_id),
+        Some(&file.path),
+        "retag_file_from_db",
+    )
+    .await?;
     let Some(container) = container_of(&file.path) else {
         return Ok(RetagOutcome::Skipped("unsupported_format"));
     };
