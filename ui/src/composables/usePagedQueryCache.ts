@@ -128,8 +128,7 @@ export function usePagedQueryCache<TQuery extends PagedQuery, TPage>(
 
         const startedAt = generation.value
         stats.requests++
-        let request: Promise<CachedPage<TPage>>
-        request = fetchPage(query)
+        const request: Promise<CachedPage<TPage>> = fetchPage(query)
             .then((page) => {
                 if (startedAt !== generation.value) {
                     // La invalidación llegó mientras la petición estaba en

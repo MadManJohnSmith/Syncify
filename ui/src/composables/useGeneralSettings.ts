@@ -83,7 +83,9 @@ export function useGeneralSettings() {
             if (!canonicalDownloadPath) {
                 try {
                     canonicalDownloadPath = await settingsApi.getDefaultDownloadPath()
-                } catch {}
+                } catch {
+                    // Fallback to stored settings if default path cannot be resolved
+                }
             }
 
             const finalDownloadPath = canonicalDownloadPath || values['dl_download_path'] || values['download_dir'] || ''
@@ -186,7 +188,9 @@ export function useGeneralSettings() {
         try {
             settings.download_dir = await settingsApi.getDefaultDownloadPath()
             settings.temp_dir = deriveStagingRoot(settings.download_dir)
-        } catch {}
+        } catch {
+            // Keep current path if default path lookup fails
+        }
         await saveSettings()
         // S-10: tema y densidad viven en la KV; sin fila el backend no dice
         // nada, así que aquí se vuelve a fábrica.

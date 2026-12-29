@@ -12,7 +12,7 @@
           v-if="blockedReason"
           data-testid="preview-retry-preflight"
           type="button"
-          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
           @click="reload"
         >
           Re-check
@@ -168,7 +168,7 @@
           type="button"
           data-testid="preview-previous-page"
           :disabled="!canPreviousPage"
-          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line text-ink-2 hover:bg-elevated hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control text-ink-2 hover:bg-elevated hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="previousPage"
         >
           Earlier page

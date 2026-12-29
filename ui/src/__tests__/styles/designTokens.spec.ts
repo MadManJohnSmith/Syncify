@@ -226,18 +226,6 @@ function vueFiles(path: string): string[] {
   return readdirSync(full).flatMap((f) => vueFiles(join(path, f))).filter((f) => f.endsWith('.vue'))
 }
 
-function viewFilesExcludingPrototypes(dir = 'views'): string[] {
-  const full = join(SRC, dir)
-  const out: string[] = []
-  for (const entry of readdirSync(full)) {
-    if (dir === 'views' && entry === '__prototype__') continue
-    const rel = join(dir, entry)
-    if (statSync(join(SRC, rel)).isDirectory()) out.push(...viewFilesExcludingPrototypes(rel))
-    else if (entry.endsWith('.vue')) out.push(`src/${rel.replace(/\\/g, '/')}`)
-  }
-  return out.sort()
-}
-
 describe('redesigned screens', () => {
   it('have no hex or rgb colors in their templates', () => {
     for (const file of (CURRENT_SCREENS as string[]).flatMap(resolvePattern)) {
@@ -246,7 +234,7 @@ describe('redesigned screens', () => {
     }
   })
 
-  it('tracks every non-prototype view in either CURRENT_SCREENS or LEGACY_VIEWS', () => {
+  it('tracks every view under src/views/ in either CURRENT_SCREENS or LEGACY_VIEWS', () => {
     const currentSet = new Set(
       (CURRENT_SCREENS as string[])
         .flatMap(resolvePattern)
@@ -255,7 +243,7 @@ describe('redesigned screens', () => {
     const legacySet = new Set(LEGACY_VIEWS as string[])
 
     expect(legacySet.size).toBe((LEGACY_VIEWS as string[]).length)
-    for (const file of viewFilesExcludingPrototypes()) {
+    for (const file of vueFiles('views').map((f) => `src/${relative(SRC, f).replace(/\\/g, '/')}`).sort()) {
       const inCurrent = currentSet.has(file)
       const inLegacy = legacySet.has(file)
       expect(inCurrent !== inLegacy, `${file}: current=${inCurrent}, legacy=${inLegacy}`).toBe(true)

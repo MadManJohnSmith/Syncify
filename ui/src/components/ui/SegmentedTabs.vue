@@ -164,7 +164,8 @@ const { getTabAttrs, onKeydown } = useTablist({
 }
 
 .segmented-tab:focus-visible {
-  outline: none;
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
   box-shadow: var(--focus-ring);
 }
 

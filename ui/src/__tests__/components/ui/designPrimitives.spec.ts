@@ -186,4 +186,60 @@ describe('WorkspaceSplit', () => {
     })
     expect(withInspector.find('[data-pane="inspector"]').exists()).toBe(true)
   })
+
+  it('renders labeled aside landmarks when railLabel and inspectorLabel are provided', () => {
+    const wrapper = mount(WorkspaceSplit, {
+      props: {
+        showRail: true,
+        showInspector: true,
+        railLabel: 'Playlist sidebar',
+        inspectorLabel: 'Track inspector',
+      },
+      slots: {
+        rail: '<div data-pane="rail" />',
+        default: '<div data-pane="main" />',
+        inspector: '<div data-pane="inspector" />',
+      },
+    })
+
+    const rail = wrapper.get('.workspace-split__rail')
+    expect(rail.element.tagName).toBe('ASIDE')
+    expect(rail.attributes('aria-label')).toBe('Playlist sidebar')
+
+    const inspector = wrapper.get('.workspace-split__inspector')
+    expect(inspector.element.tagName).toBe('ASIDE')
+    expect(inspector.attributes('aria-label')).toBe('Track inspector')
+  })
+
+  it('renders non-landmark divs instead of unlabeled asides when labels are omitted or blank', () => {
+    const omitted = mount(WorkspaceSplit, {
+      props: { showRail: true, showInspector: true },
+      slots: {
+        rail: '<div data-pane="rail" />',
+        default: '<div data-pane="main" />',
+        inspector: '<div data-pane="inspector" />',
+      },
+    })
+
+    expect(omitted.findAll('aside')).toHaveLength(0)
+    expect(omitted.get('.workspace-split__rail').element.tagName).toBe('DIV')
+    expect(omitted.get('.workspace-split__rail').attributes('aria-label')).toBeUndefined()
+    expect(omitted.get('.workspace-split__inspector').element.tagName).toBe('DIV')
+    expect(omitted.get('.workspace-split__inspector').attributes('aria-label')).toBeUndefined()
+
+    const blank = mount(WorkspaceSplit, {
+      props: { showRail: true, showInspector: true, railLabel: '   ', inspectorLabel: '' },
+      slots: {
+        rail: '<div data-pane="rail" />',
+        default: '<div data-pane="main" />',
+        inspector: '<div data-pane="inspector" />',
+      },
+    })
+
+    expect(blank.findAll('aside')).toHaveLength(0)
+    expect(blank.get('.workspace-split__rail').element.tagName).toBe('DIV')
+    expect(blank.get('.workspace-split__rail').attributes('aria-label')).toBeUndefined()
+    expect(blank.get('.workspace-split__inspector').element.tagName).toBe('DIV')
+    expect(blank.get('.workspace-split__inspector').attributes('aria-label')).toBeUndefined()
+  })
 })

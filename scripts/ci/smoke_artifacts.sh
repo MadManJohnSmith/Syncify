@@ -4,7 +4,7 @@
 # Dos fallos pueden salir de aqui sin que ningun paso anterior los vea:
 #
 #   1. imports: el CPython montado en el tarball, el AppImage y el DEB debe
-#      importar los diez modulos canonicos. La lista y el env limpio (la app
+#      importar los nueve modulos canonicos. La lista y el env limpio (la app
 #      borra PYTHONHOME/PYTHONPATH al arrancar, main.rs) viven en el
 #      proveedor: dependency_manager.py, smoke-imports. Aqui solo se elige el
 #      interprete de cada artefacto; la lista no se duplica en bash.
