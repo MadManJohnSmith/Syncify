@@ -44,3 +44,9 @@ wiki (desde su creación el 2026-11-13):
   procesos huérfanos sobre el lock del target, máquinas enlazadas y dónde
   van los handoffs (borrador en la carpeta de estado, registro versionado
   en `docs/historico/`, 2026-11-22).
+
+## Subsistemas y problemas
+
+- [`auditoria-descargas-2026-12.md`](auditoria-descargas-2026-12.md) — por qué
+  fallaban o salían incompletas las descargas de la 0.6.6, decisiones del
+  dueño del 2026-12-29 y lecciones de la ola.
