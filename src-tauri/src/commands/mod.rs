@@ -155,6 +155,8 @@ pub use queue::*;
 // #891/#675: cuarentena de descargas rechazadas y sus límites.
 pub mod missing_downloads;
 pub use missing_downloads::*;
+pub mod trimmed_downloads;
+pub use trimmed_downloads::*;
 pub mod rejected_downloads;
 pub use rejected_downloads::*;
 pub mod download_reviews;

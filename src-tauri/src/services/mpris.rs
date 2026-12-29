@@ -368,7 +368,7 @@ impl MprisService {
         shared.metadata.title = Some(metadata.title.clone());
         shared.metadata.artist = metadata.artist_name.clone();
         shared.metadata.album = metadata.album_name.clone();
-        shared.metadata.art_url = metadata.cover_art_url.clone();
+        shared.metadata.art_url = resolve_static_art_url(metadata);
         if shared.metadata.duration_us.is_none() {
             shared.metadata.duration_us = metadata
                 .duration_ms
@@ -376,6 +376,41 @@ impl MprisService {
                 .map(|ms| ms * 1_000);
         }
     }
+}
+
+/// Choose a static artwork URL for OS media controls (MPRIS on Linux, SMTC on Windows).
+///
+/// Desktop media widgets expect a static image and break or freeze on animated WebP.
+/// Prefers `cover_art_url` when non-empty and not `.webp`, otherwise uses the resolved
+/// static `hd_cover_path` (`cover.jpg` in `animated_in_static_out`, or the materialized
+/// secondary static embedded picture in `both_embedded`, ADR-0032) as a `file://` URL.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn resolve_static_art_url(metadata: &crate::commands::library::TrackMetadata) -> Option<String> {
+    if let Some(url) = metadata.cover_art_url.as_deref().map(str::trim) {
+        if !url.is_empty() && !url.to_ascii_lowercase().ends_with(".webp") {
+            return Some(url.to_string());
+        }
+    }
+    if let Some(path) = metadata.hd_cover_path.as_deref().map(str::trim) {
+        if !path.is_empty() && !path.to_ascii_lowercase().ends_with(".webp") {
+            if let Ok(url) = reqwest::Url::from_file_path(path) {
+                return Some(url.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// `souvlaki` abre en Windows lo que sigue a `file://` como una ruta tal cual: sin
+/// decodificar `%20` y con la barra previa a la unidad. Le damos la ruta nativa.
+#[cfg(any(target_os = "windows", test))]
+fn smtc_cover_url(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .filter(|parsed| parsed.scheme() == "file")
+        .and_then(|parsed| parsed.to_file_path().ok())
+        .map(|path| format!("file://{}", path.display()))
+        .unwrap_or_else(|| url.to_string())
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -887,6 +922,7 @@ mod windows {
             .duration_us
             .and_then(|us| u64::try_from(us).ok())
             .map(Duration::from_micros);
+        let cover_url = meta.art_url.as_deref().map(super::smtc_cover_url);
         // `souvlaki` en Windows solo sobrescribe title/artist/album cuando son
         // `Some(...)`. Pasar `Some("")` limpia los metadatos de la pista anterior
         // antes de que `spawn_metadata_fetch` termine.
@@ -894,7 +930,7 @@ mod windows {
             title: Some(meta.title.as_deref().unwrap_or("")),
             artist: Some(meta.artist.as_deref().unwrap_or("")),
             album: Some(meta.album.as_deref().unwrap_or("")),
-            cover_url: meta.art_url.as_deref(),
+            cover_url: cover_url.as_deref(),
             duration,
         };
         if let Err(err) = controls.set_metadata(payload) {

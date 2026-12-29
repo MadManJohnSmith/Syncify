@@ -217,6 +217,7 @@ impl LyricsClient {
             source: "spotify.com".to_string(),
             elrc_content: if has_syllables { Some(elrc_buf) } else { None },
             matched: Some(spotify_matched(matched)),
+            vocals: None,
         })
     }
 }

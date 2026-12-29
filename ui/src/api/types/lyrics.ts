@@ -40,6 +40,8 @@ export interface Lyrics {
     created_at: string;
     /** #852: palabras que siguen tapadas tras descensurar (0 = ninguna). */
     censored_words?: number;
+    /** ADR-0031: TTML canónico con cantantes, coros y crédito; `content` sigue siendo LRC. */
+    vocal_ttml?: string | null;
 }
 
 /**
@@ -78,6 +80,7 @@ export interface LyricsSearchResult {
     plain_lyrics: string | null;    // Unsynced text fallback
     sync_type: string;              // 'LINE_SYNCED' | 'WORD_SYNCED' | 'NOT_SYNCED'
     instrumental: boolean;
+    vocal_ttml?: string | null;     // TTML con cantantes, coros y crédito
 }
 
 /**
@@ -91,6 +94,18 @@ export interface BatchLyricsResult {
     skipped: number;
     cancelled: boolean;
     pruned?: number;
+}
+
+/** Running totals of `clean_stored_lyrics` (services/lyrics_cleanup.rs). */
+export interface LyricsCleanupTotals {
+    checked: number;
+    cleaned: number;
+    files_updated: number;
+    /** Needed cleaning, but the user wrote or pinned them. */
+    kept_user: number;
+    /** Only credits or notices: cleaning would leave nothing. */
+    kept_empty: number;
+    failed: number;
 }
 
 export interface BatchDeleteTrackError {

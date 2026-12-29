@@ -171,6 +171,7 @@ const KNOWN_TECHNICAL_ROLE_PREFIXES: &[&str] = &[
     "backing vocals",
     "background vocals",
     "voice",
+    "voices",
     "singer",
     "soloist",
     "choir",
@@ -292,7 +293,8 @@ impl FieldValidator {
         !t.is_empty() && t != "???" && t != "null" && t != "None"
     }
 
-    /// Validate artist name: whitespace-only, strings with unparsed linebreaks, and technical role prefixes rejected.
+    /// Validate artist name: whitespace-only, placeholders/garbage rejected by DB triggers,
+    /// strings with unparsed control chars/linebreaks, and technical role prefixes rejected.
     /// 'Various Artists' and 'Various' are strictly VALID for compilation albums.
     pub fn is_valid_artist(val: &str) -> bool {
         let t = val.trim();
@@ -302,7 +304,23 @@ impl FieldValidator {
             || t == "None"
             || t.contains('\r')
             || t.contains('\n')
+            || t.contains('\t')
         {
+            return false;
+        }
+        let lower = t.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "unknown"
+                | "unknown artist"
+                | "\\p"
+                | "\\\\p"
+                | "various interprets"
+                | "various interpret"
+                | "v.a."
+                | "va"
+                | "v/a"
+        ) {
             return false;
         }
         if has_technical_role_prefix(t) {
@@ -1368,6 +1386,26 @@ mod tests {
         assert!(FieldValidator::is_valid_label("Warp Records"));
         assert!(!FieldValidator::is_valid_artist("Tony\nCastle"));
         assert!(!FieldValidator::is_valid_artist("Producer:Rick Rubin"));
+        for rejected in [
+            "Unknown",
+            "Unknown Artist",
+            "UNKNOWN ARTIST",
+            "\\p",
+            "\\\\p",
+            "Tab\tArtist",
+            "V.A.",
+            "VA",
+            "v/a",
+            "Various Interprets",
+            "Voices - Jane Doe",
+        ] {
+            assert!(
+                !FieldValidator::is_valid_artist(rejected),
+                "DB-trigger-rejected artist {rejected:?} must be rejected by FieldValidator"
+            );
+        }
+        assert!(FieldValidator::is_valid_artist("Various Artists"));
+        assert!(FieldValidator::is_valid_artist("Unknown Mortal Orchestra"));
     }
 
     /// AcoustID es hexadecimal con guiones; los marcadores de relleno y el

@@ -14,12 +14,61 @@
 use syncify_core_domain::byte_validators::WebpByteValidator;
 use syncify_flac_writer::MAX_EMBEDDED_ANIMATED_WEBP_BYTES;
 
-/// The cover payload chosen for the FLAC CoverFront block.
+/// KV setting key controlling how animated and static covers coexist when
+/// `dl_embed_animated_cover` is enabled (ADR-0032).
+pub const ANIMATED_COVER_COEXISTENCE_KEY: &str = "dl_animated_cover_coexistence";
+
+/// How animated and static artwork coexist when animated cover embedding is active (ADR-0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimatedCoverCoexistence {
+    /// Default (Symfonium-compatible): FLAC carries ONLY the animated WebP as
+    /// `CoverFront`; static cover is written outside as `cover.jpg` in the album folder.
+    #[default]
+    AnimatedInStaticOut,
+    /// FLAC carries the animated WebP as `CoverFront` AND the static cover as a
+    /// secondary `PictureType::Other` block (`Syncify Static Cover`).
+    BothEmbedded,
+}
+
+impl AnimatedCoverCoexistence {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AnimatedInStaticOut => "animated_in_static_out",
+            Self::BothEmbedded => "both_embedded",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "both_embedded" => Self::BothEmbedded,
+            _ => Self::AnimatedInStaticOut,
+        }
+    }
+
+    pub async fn load_from_db(db: &sqlx::SqlitePool) -> Self {
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+            .bind(ANIMATED_COVER_COEXISTENCE_KEY)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|v| Self::parse(&v))
+            .unwrap_or_default()
+    }
+}
+
+/// The cover payload chosen for the FLAC PICTURE block(s).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectedFlacCover {
     pub cover_data: Option<Vec<u8>>,
     pub embed_animated_cover: bool,
     pub cover_source: Option<String>,
+    /// Populated only in `BothEmbedded` mode when animated WebP is chosen for `CoverFront`.
+    pub secondary_static_cover_data: Option<Vec<u8>>,
+    /// Set in `AnimatedInStaticOut` mode when animated WebP is chosen for `CoverFront`
+    /// so any prior secondary static PICTURE block is stripped (Symfonium invariant).
+    pub clear_secondary_static_cover: bool,
 }
 
 fn is_valid_animated_webp(bytes: &[u8]) -> bool {
@@ -28,7 +77,7 @@ fn is_valid_animated_webp(bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-/// Choose the FLAC CoverFront payload from the available covers.
+/// Choose the FLAC CoverFront payload using the default `AnimatedInStaticOut` coexistence mode.
 ///
 /// `static_cover` is the provider JPEG/PNG; `animated_cover` is the Apple Music
 /// WebP when it was downloaded. `embed_animated_cover` is the user setting.
@@ -36,6 +85,26 @@ pub fn select_flac_cover(
     static_cover: Option<&[u8]>,
     animated_cover: Option<&[u8]>,
     embed_animated_cover: bool,
+    static_source: &str,
+    animated_source: &str,
+) -> SelectedFlacCover {
+    select_flac_cover_with_mode(
+        static_cover,
+        animated_cover,
+        embed_animated_cover,
+        AnimatedCoverCoexistence::default(),
+        static_source,
+        animated_source,
+    )
+}
+
+/// Choose the FLAC PICTURE payload(s) honouring both `embed_animated_cover` and
+/// the user's [`AnimatedCoverCoexistence`] mode (ADR-0032).
+pub fn select_flac_cover_with_mode(
+    static_cover: Option<&[u8]>,
+    animated_cover: Option<&[u8]>,
+    embed_animated_cover: bool,
+    coexistence: AnimatedCoverCoexistence,
     static_source: &str,
     animated_source: &str,
 ) -> SelectedFlacCover {
@@ -50,10 +119,20 @@ pub fn select_flac_cover(
                     "Animated cover exceeds the 8 MB embed limit; using the static cover"
                 );
             } else {
+                let (secondary_static_cover_data, clear_secondary_static_cover) = match coexistence
+                {
+                    AnimatedCoverCoexistence::AnimatedInStaticOut => (None, true),
+                    AnimatedCoverCoexistence::BothEmbedded => (
+                        static_cover.filter(|b| !b.is_empty()).map(|b| b.to_vec()),
+                        false,
+                    ),
+                };
                 return SelectedFlacCover {
                     cover_data: Some(bytes.to_vec()),
                     embed_animated_cover: true,
                     cover_source: Some(animated_source.to_string()),
+                    secondary_static_cover_data,
+                    clear_secondary_static_cover,
                 };
             }
         }
@@ -64,6 +143,8 @@ pub fn select_flac_cover(
             cover_data: Some(bytes.to_vec()),
             embed_animated_cover: false,
             cover_source: Some(static_source.to_string()),
+            secondary_static_cover_data: None,
+            clear_secondary_static_cover: false,
         };
     }
 
@@ -74,11 +155,15 @@ pub fn select_flac_cover(
             cover_data: Some(bytes.to_vec()),
             embed_animated_cover: false,
             cover_source: Some(animated_source.to_string()),
+            secondary_static_cover_data: None,
+            clear_secondary_static_cover: false,
         },
         None => SelectedFlacCover {
             cover_data: None,
             embed_animated_cover: false,
             cover_source: None,
+            secondary_static_cover_data: None,
+            clear_secondary_static_cover: false,
         },
     }
 }
@@ -181,5 +266,37 @@ mod tests {
         assert!(selected.cover_data.is_none());
         assert!(!selected.embed_animated_cover);
         assert!(selected.cover_source.is_none());
+    }
+
+    #[test]
+    fn coexistence_modes_choose_secondary_static_only_in_both_embedded() {
+        let animated = animated_webp(64);
+        let default_mode = select_flac_cover_with_mode(
+            Some(STATIC_JPEG),
+            Some(&animated),
+            true,
+            AnimatedCoverCoexistence::AnimatedInStaticOut,
+            "Static",
+            "Animated",
+        );
+        assert!(default_mode.embed_animated_cover);
+        assert!(default_mode.secondary_static_cover_data.is_none());
+        assert!(default_mode.clear_secondary_static_cover);
+
+        let both_mode = select_flac_cover_with_mode(
+            Some(STATIC_JPEG),
+            Some(&animated),
+            true,
+            AnimatedCoverCoexistence::BothEmbedded,
+            "Static",
+            "Animated",
+        );
+        assert!(both_mode.embed_animated_cover);
+        assert_eq!(both_mode.cover_data.as_deref(), Some(animated.as_slice()));
+        assert_eq!(
+            both_mode.secondary_static_cover_data.as_deref(),
+            Some(STATIC_JPEG)
+        );
+        assert!(!both_mode.clear_secondary_static_cover);
     }
 }

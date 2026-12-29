@@ -115,6 +115,7 @@ impl LyricsClient {
             source: "tekstowo.pl".to_string(),
             elrc_content: None,
             matched: None,
+            vocals: None,
         })
     }
 }
