@@ -64,6 +64,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+use syncify_core_domain::account_http::SendFailure as _;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};

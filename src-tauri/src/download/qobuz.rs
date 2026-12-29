@@ -906,7 +906,7 @@ impl QobuzDownloader {
 
         debug!("[Qobuz] Searching by ISRC: {}", isrc);
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())
@@ -1530,7 +1530,7 @@ impl QobuzDownloader {
             artist_name, track_name
         );
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())
@@ -1569,7 +1569,7 @@ impl QobuzDownloader {
 
         debug!("[Qobuz] Fetching track entity directly by ID: {}", track_id);
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())
@@ -1748,7 +1748,7 @@ impl QobuzDownloader {
 
         debug!("[Qobuz] Fetching album entity directly by ID: {}", album_id);
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())

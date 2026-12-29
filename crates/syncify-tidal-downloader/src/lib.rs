@@ -1309,7 +1309,7 @@ impl TidalDownloader {
 
             if let Ok(resp) = syncify_core_domain::account_http::send(
                 syncify_core_domain::account_http::Provider::Tidal,
-                &token,
+                token,
                 self.client.get(&url).header(
                     "User-Agent",
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -1416,7 +1416,7 @@ impl TidalDownloader {
         for token in &tokens {
             let sent = syncify_core_domain::account_http::send(
                 syncify_core_domain::account_http::Provider::Tidal,
-                &token,
+                token,
                 self.client
                     .get(&url)
                     .timeout(Duration::from_secs(10))
@@ -1479,7 +1479,7 @@ impl TidalDownloader {
 
             if let Ok(resp) = syncify_core_domain::account_http::send(
                 syncify_core_domain::account_http::Provider::Tidal,
-                &token,
+                token,
                 self.client.get(&url).header(
                     "User-Agent",
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -1549,7 +1549,7 @@ impl TidalDownloader {
             for official_url in &official_urls {
                 if let Ok(response) = syncify_core_domain::account_http::send(
                     syncify_core_domain::account_http::Provider::Tidal,
-                    &token,
+                    token,
                     self.client
                         .get(official_url)
                         .timeout(Duration::from_secs(5))
@@ -1943,7 +1943,7 @@ impl TidalDownloader {
 
                 match syncify_core_domain::account_http::send(
                     syncify_core_domain::account_http::Provider::Tidal,
-                    &user_tok,
+                    user_tok,
                     request,
                 )
                 .await
