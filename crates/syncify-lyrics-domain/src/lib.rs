@@ -72,6 +72,11 @@ pub struct LyricsResolution {
     pub plain_text: Option<String>,
     pub lines: Vec<LyricsLineDomain>,
     pub is_instrumental: bool,
+    /// TTML canónico cuando la letra distingue voces o coros, o lleva un crédito
+    /// que hay que mostrar (ADR-0031). Solo para la BD y el reproductor: nunca
+    /// entra en las etiquetas ni en el `.lrc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocal_ttml: Option<String>,
 }
 
 /// `format` con el que una resolución de karaoke por sílaba viaja desde el
@@ -118,6 +123,7 @@ impl LyricsResolution {
             plain_text,
             lines,
             is_instrumental,
+            vocal_ttml: None,
         }
     }
 
@@ -135,6 +141,7 @@ impl LyricsResolution {
             plain_text: None,
             lines: Vec::new(),
             is_instrumental: false,
+            vocal_ttml: None,
         }
     }
 
@@ -157,6 +164,7 @@ impl LyricsResolution {
             plain_text: None,
             lines: Vec::new(),
             is_instrumental: false,
+            vocal_ttml: None,
         }
     }
 
@@ -179,6 +187,7 @@ impl LyricsResolution {
             plain_text: None,
             lines: Vec::new(),
             is_instrumental: false,
+            vocal_ttml: None,
         }
     }
 
@@ -369,6 +378,33 @@ pub fn strip_lrc_timestamps(lrc: &str) -> String {
         .join("\n")
 }
 
+/// Moves every `[mm:ss.xx]` and `<mm:ss.xx>` by `delta_ms`, keeping the precision
+/// each one was written with. A time that would fall before the start stays at 0.
+pub fn shift_lrc_timestamps(lrc: &str, delta_ms: i64) -> String {
+    let re = regex::Regex::new(r"([\[<])(\d{1,3}):(\d{2})(?:([.:])(\d{2,3}))?([\]>])").unwrap();
+    re.replace_all(lrc, |time: &regex::Captures<'_>| {
+        let number = |group: usize| -> i64 {
+            time.get(group)
+                .and_then(|digits| digits.as_str().parse().ok())
+                .unwrap_or(0)
+        };
+        let decimals = time.get(5).map_or(0, |digits| digits.as_str().len());
+        // Milisegundos por unidad de la última cifra escrita.
+        let unit = 10i64.pow(3 - decimals as u32);
+        let ms = (number(2) * 60 + number(3)) * 1000 + number(5) * unit + delta_ms;
+        let units = (ms.max(0) + unit / 2) / unit;
+        let per_second = 1000 / unit;
+        let seconds = units / per_second;
+        let mut shifted = format!("{}{:02}:{:02}", &time[1], seconds / 60, seconds % 60);
+        if let Some(separator) = time.get(4) {
+            shifted.push_str(separator.as_str());
+            shifted.push_str(&format!("{:0decimals$}", units % per_second));
+        }
+        shifted + &time[6]
+    })
+    .into_owned()
+}
+
 /// Parse a single LRC line like `[01:23.45]Hello world`
 pub fn parse_lrc_line(line: &str) -> Option<LyricsLineDomain> {
     if !line.starts_with('[') {
@@ -428,10 +464,20 @@ pub fn parse_time_str_to_ms(t: &str) -> Option<i64> {
     }
 }
 
-/// Convert Apple Music TTML Timed Text XML into Enhanced Karaoke LRC (ELRC) format
+/// Convert Apple Music TTML Timed Text XML into Enhanced Karaoke LRC (ELRC) format.
+///
+/// A well-formed document goes through [`VocalLyrics`]: backing vocals in
+/// parentheses, translations and romanizations left out. The text scan below
+/// only serves loose fragments that are not a document.
 pub fn parse_ttml_to_elrc(input: &str) -> String {
     if !input.contains("<tt") && !input.contains("<p") {
         return input.to_string();
+    }
+    if let Some(elrc) = VocalLyrics::parse_ttml(input)
+        .ok()
+        .and_then(|lyrics| lyrics.to_elrc())
+    {
+        return elrc;
     }
     let mut out = String::new();
     for p_block in input.split("<p ").skip(1) {
@@ -952,6 +998,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shifting_moves_line_and_word_times_and_nothing_else() {
+        let lrc = "[ar:Someone]\n[length:03:20]\n[00:05.00]One <00:05.500>two\n\
+                   [01:00.10][02:00.10]Chorus\n[00:01.00]Intro\n[10:00]Plain [x] 3:20";
+        assert_eq!(
+            shift_lrc_timestamps(lrc, -3_350),
+            "[ar:Someone]\n[length:03:20]\n[00:01.65]One <00:02.150>two\n\
+             [00:56.75][01:56.75]Chorus\n[00:00.00]Intro\n[09:57]Plain [x] 3:20"
+        );
+        assert_eq!(shift_lrc_timestamps(lrc, 0), lrc);
+        assert_eq!(shift_lrc_timestamps("[00:59.90]a", 200), "[01:00.10]a");
+    }
+
+    #[test]
     fn test_simplify_track_name_is_utf8_safe_when_lowercase_shifts_length() {
         // Regresión: el índice venía de to_lowercase() (U+212A cambia de
         // longitud al lowercasear) y se aplicaba sobre el original →
@@ -1208,6 +1267,8 @@ pub use header::{
 // the top would shift every line number cited by `docs/auditoria/` and tests.
 /// Lectura de palabras tapadas y su restauración desde otra Fuente.
 pub mod censorship;
+/// Saneado único de una letra, nueva o guardada.
+pub mod cleanup;
 /// Porcentaje de coincidencia entre la pista y el resultado de una Fuente.
 pub mod matching;
 /// Fin de línea y pausas instrumentales del LRC mejorado.
@@ -1218,8 +1279,13 @@ pub mod selection;
 /// Cabeceras de la letra sincronizada, conociendo la pista.
 pub mod song_header;
 mod text;
+pub mod vocals;
 
 pub use censorship::{censored_word_count, restore_censored_words, wording, Wording};
+pub use cleanup::{
+    clean_lyrics_text, decode_html_entities, fits_the_audio, last_line_start_ms, repair_word_times,
+    without_word_times, WordTimeCheck,
+};
 pub use matching::{
     match_percent, MatchedTrack, EXACT_MATCH_PERCENT, MIN_MATCH_PERCENT, TRUSTED_MATCH_PERCENT,
 };
@@ -1231,6 +1297,9 @@ pub use selection::{
     native_candidate_wins, SelectionOutcome, SequentialSelection, SourceOutcome, SyncLevel,
 };
 pub use song_header::{is_no_lyrics_notice, song_header_lines, strip_song_header};
+pub use vocals::{
+    shift_ttml_timestamps, ttml_to_lrc, LyricsCredit, VocalAgent, VocalLine, VocalLyrics, VocalWord,
+};
 
 /// Robustez de los parsers de letras (LRC, TTML y UltraStar) ante texto externo
 /// arbitrario. Corpus acotado y sembrado: mismo barrido en cada ejecución.

@@ -318,6 +318,7 @@ impl LyricsClient {
                     source: "music.163.com".to_string(),
                     elrc_content: Some(elrc_buf),
                     matched: Some(netease_matched(song)),
+                    vocals: None,
                 });
             }
         }
@@ -371,6 +372,7 @@ impl LyricsClient {
             source: "music.163.com".to_string(),
             elrc_content: if is_karaoke { Some(sorted_buf) } else { None },
             matched: Some(netease_matched(song)),
+            vocals: None,
         })
     }
 }
