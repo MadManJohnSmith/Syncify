@@ -184,7 +184,7 @@ import { useRouteQuery } from '@/composables/useRouteQuery'
 import { settingsApi } from '@/api/settings'
 import { resetSaveStatus, useSaveStatus } from '@/api/saveStatus'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
-import { confirm } from '@/composables/useToast'
+import { confirmDestructive } from '@/composables/useToast'
 import { useToast } from '@/composables/useToast'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useLyricsSettings } from '@/composables/useLyricsSettings'
@@ -222,9 +222,9 @@ const { status: saveStatus, error: saveError } = useSaveStatus()
 
 
 async function handleResetToDefaults() {
-  const confirmed = await confirm('Reset all settings to their default values? This cannot be undone.', {
+  const confirmed = await confirmDestructive('Reset all settings to their default values? This cannot be undone.', {
     title: 'Reset all settings',
-    variant: 'warning'
+    confirmLabel: 'Reset all settings'
   })
   if (confirmed !== true) return
   isLoading.value = true

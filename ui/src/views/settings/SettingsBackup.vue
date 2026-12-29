@@ -391,7 +391,7 @@ import {
   type ReconciliationOptions,
 } from '@/api/library'
 import { open } from '@tauri-apps/plugin-dialog'
-import { confirm, useToast } from '@/composables/useToast'
+import { confirm, confirmDestructive, useToast } from '@/composables/useToast'
 import { reloadSettingsAfterRestore } from '@/composables/reloadSettings'
 import { copyText } from '@/utils/clipboard'
 import { nextFormId } from '@/utils/formId'
@@ -513,11 +513,16 @@ async function handleReconciliation() {
     || reconcileOptions.orphanPolicy === 'relink_if_exact_identity'
     || reconcileOptions.stagingPolicy !== 'report_only'
   if (!reconcileOptions.dryRun && changes) {
-    const ok = await confirm('Apply these changes to the library and its files?', {
-      title: 'Apply reconciliation',
-      variant: 'warning',
-      confirmLabel: 'Apply',
-    })
+    const ok = reconcileOptions.missingFilePolicy === 'delete_record'
+      ? await confirmDestructive('Permanently delete missing download records from the library database? This cannot be undone without restoring from a backup.', {
+          title: 'Apply reconciliation',
+          confirmLabel: 'Delete records',
+        })
+      : await confirm('Apply these changes to the library and its files?', {
+          title: 'Apply reconciliation',
+          variant: 'warning',
+          confirmLabel: 'Apply',
+        })
     if (ok !== true) return
   }
   isReconciling.value = true

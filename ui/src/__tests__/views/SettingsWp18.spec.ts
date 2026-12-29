@@ -15,6 +15,7 @@ const askConfirm = vi.hoisted(() => vi.fn())
 vi.mock('@/composables/useToast', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/composables/useToast')>()),
   confirm: askConfirm,
+  confirmDestructive: askConfirm,
 }))
 
 type Args = Record<string, any> | undefined

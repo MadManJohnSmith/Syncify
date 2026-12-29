@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import LogsView from '../../views/LogsView.vue'
 import { useLogs, resetLogs, flushPendingLogs, MAX_LOG_ENTRIES } from '@/composables/useLogs'
-import { useToast } from '@/composables/useToast'
+import { useToast, useDialog } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 import * as clipboard from '@/utils/clipboard'
 
@@ -237,6 +237,63 @@ describe('LogsView.vue', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-testid="log-details"]')).toHaveLength(0)
     expect(parseHeight()).toBeLessThan(expandedHeight + 52)
+
+    wrapper.unmount()
+  })
+
+  it('requires destructive confirmation before clearing logs, sessionStorage, and backend buffer', async () => {
+    let clearSystemCalls = 0
+    mockInvoke((command) => {
+      if (command === 'get_enrichment_status') {
+        return { is_paused: false, pending_count: 0, completed_count: 0, failed_count: 0 }
+      }
+      if (command === 'get_system_logs') return []
+      if (command === 'clear_system_logs') {
+        clearSystemCalls++
+        return null
+      }
+      return null
+    })
+
+    const { addLog, logs } = useLogs()
+    addLog({
+      id: 'clear-guard-1',
+      time: '12:00:00',
+      level: 'info',
+      provider: 'System',
+      category: 'Core',
+      message: 'Keep me until confirmed',
+      rawCategory: 'system',
+    })
+    flushPendingLogs()
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    const { activeDialog, resolveDialog } = useDialog()
+    const clearBtn = wrapper.findAll('button').find(b => b.attributes('title') === 'Clear system and console logs')
+    expect(clearBtn).toBeDefined()
+
+    // Cancelling leaves UI logs and backend buffer untouched.
+    await clearBtn!.trigger('click')
+    await flushPromises()
+    expect(activeDialog.value?.variant).toBe('danger')
+    expect(activeDialog.value?.confirmLabel).toBe('Clear logs')
+    resolveDialog(null)
+    await flushPromises()
+
+    expect(clearSystemCalls).toBe(0)
+    expect(logs.value).toHaveLength(1)
+
+    // Confirming clears both UI logs and backend buffer.
+    await clearBtn!.trigger('click')
+    await flushPromises()
+    expect(activeDialog.value?.variant).toBe('danger')
+    resolveDialog('confirm')
+    await flushPromises()
+
+    expect(clearSystemCalls).toBe(1)
+    expect(logs.value).toHaveLength(0)
 
     wrapper.unmount()
   })

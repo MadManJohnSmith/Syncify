@@ -12,6 +12,7 @@ vi.mock('@/composables/useToast', async (importOriginal) => {
   return {
     ...actual,
     confirm: vi.fn(async () => true),
+    confirmDestructive: vi.fn(async () => true),
     alert: vi.fn(async () => undefined),
   }
 })
