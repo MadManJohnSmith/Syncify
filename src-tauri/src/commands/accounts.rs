@@ -2806,9 +2806,15 @@ pub async fn perform_get_service_auth_status(
             download_auth_failed: false,
             display_name,
             email,
-            error_message: invalid_reason.or(Some(
-                "Account credentials marked invalid. Please re-authenticate.".to_string(),
-            )),
+            error_message: if invalid_reason.as_deref()
+                == Some(crate::services::session_verdict::ACCOUNT_BLOCKED_REASON)
+            {
+                Some("The provider blocked this account. Contact their support.".to_string())
+            } else {
+                invalid_reason.or(Some(
+                    "Account credentials marked invalid. Please re-authenticate.".to_string(),
+                ))
+            },
             last_auth_error: last_auth_err,
             last_auth_error_at: last_auth_err_at,
             last_checked: Some(now_iso),
@@ -3487,6 +3493,16 @@ pub async fn mark_account_credentials_invalid(
     reason: &str,
     account_id: Option<i64>,
 ) -> Result<u64, String> {
+    if crate::services::session_verdict::is_blocked_response(reason) {
+        let account_id = match account_id {
+            Some(id) => Some(id),
+            None => crate::services::session_verdict::default_account(db, service_name).await,
+        };
+        if let Some(id) = account_id {
+            crate::services::session_verdict::mark_blocked(db, id).await;
+        }
+        return Ok(u64::from(account_id.is_some()));
+    }
     let reason = sanitize_auth_error_reason(reason);
     let rows_affected = match account_id {
         Some(aid) => {
@@ -3499,6 +3515,7 @@ pub async fn mark_account_credentials_invalid(
                     last_auth_error_at  = ?
                 WHERE id = ?
                   AND service_id = (SELECT id FROM services WHERE name = ? LIMIT 1)
+                  AND IFNULL(invalid_reason, '') <> 'account_blocked'
                 "#,
             )
             .bind(&reason)
@@ -3528,6 +3545,7 @@ pub async fn mark_account_credentials_invalid(
                 last_auth_error_at  = ?
             WHERE service_id = (SELECT id FROM services WHERE name = ? LIMIT 1)
               AND is_active = 1
+              AND IFNULL(invalid_reason, '') <> 'account_blocked'
             "#,
         )
         .bind(&reason)

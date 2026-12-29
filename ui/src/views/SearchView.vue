@@ -418,6 +418,7 @@
  * It is now a modal layer opened from the navbar button and the `Ctrl+F`
  * shortcut, so it is the only possible entry point.
  */
+import { isAccountBlocked } from '@/utils/serviceConnection'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { queryLibraryAlbums, queryLibraryArtists, searchTracks } from '@/api/library'
@@ -822,6 +823,9 @@ function downloadBlockedReason(provider: CatalogProviderSearch): string | null {
   if (provider.account_id === null) return null
   const account = accounts.value.find(item => item.id === provider.account_id)
   if (!account) return null
+  if (isAccountBlocked(account)) {
+    return `${provider.provider} blocked this account. Contact ${provider.provider} support.`
+  }
   if (account.credentials_invalid) {
     return `${provider.provider} account needs to be reconnected before downloading.`
   }

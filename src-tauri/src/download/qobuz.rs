@@ -357,7 +357,47 @@ fn is_account_rejection(error: &anyhow::Error) -> bool {
 
 /// ¿El fallo del stream oficial es la sesión caducada o rechazada?
 fn rejects_the_session(error: &str) -> bool {
-    error.contains("RequiresAuth") || crate::download::resolver::mentions_auth_status(error)
+    crate::services::session_verdict::is_blocked_response(error)
+        || crate::services::session_verdict::expired_service(error).is_some()
+        || error.contains("RequiresAuth")
+        || crate::download::resolver::mentions_auth_status(error)
+}
+
+/// El cuerpo de una respuesta de error: si dice que la cuenta está bloqueada,
+/// se anota y ese es el error.
+async fn account_block(response: reqwest::Response, token: Option<&str>) -> Option<anyhow::Error> {
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    let encoding = header(reqwest::header::CONTENT_ENCODING);
+    let kind = header(reqwest::header::CONTENT_TYPE);
+    let bytes = response.bytes().await.ok()?;
+    let body = crate::services::qobuz::format_qobuz_error_body(
+        &bytes,
+        encoding.as_deref(),
+        kind.as_deref(),
+    );
+    if !crate::services::session_verdict::is_blocked_response(&body) {
+        return None;
+    }
+    if let Some(token) = token {
+        crate::services::session_verdict::report_blocked(token).await;
+    }
+    Some(anyhow!(crate::services::session_verdict::blocked_error(
+        "qobuz"
+    )))
+}
+
+/// Un token ya rechazado no se vuelve a enviar.
+fn refuse_rejected_token(token: Option<&str>) -> Result<()> {
+    match token.and_then(crate::services::session_verdict::refusal) {
+        Some(refused) => Err(anyhow!(refused)),
+        None => Ok(()),
+    }
 }
 
 /// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
@@ -375,6 +415,10 @@ fn record_candidate_failure(last_error: &mut Option<anyhow::Error>, error: anyho
 /// Quita las cuentas marcadas `credentials_invalid` mientras quede una sana. Si
 /// todas están marcadas (o no se pudo leer la marca) la lista no cambia.
 async fn without_rejected_accounts(pool: &sqlx::SqlitePool, ids: Vec<i64>) -> Vec<i64> {
+    // Cambiar de cuenta ante un bloqueo sería esquivarlo.
+    if crate::services::session_verdict::is_provider_blocked(pool, "qobuz").await {
+        return Vec::new();
+    }
     let rejected: Vec<i64> = match sqlx::query_scalar(
         "SELECT id FROM accounts WHERE IFNULL(credentials_invalid, 0) <> 0",
     )
@@ -480,6 +524,11 @@ impl QobuzDownloader {
         pool: &sqlx::SqlitePool,
         account_id: Option<i64>,
     ) -> Result<String, QobuzAuthStatus> {
+        if crate::services::session_verdict::is_provider_blocked(pool, "qobuz").await {
+            return Err(QobuzAuthStatus::RequiresAuth(
+                crate::services::session_verdict::blocked_error("qobuz"),
+            ));
+        }
         // Query Qobuz account from SQLite
         let account: Result<(i64, String), _> = if let Some(aid) = account_id {
             sqlx::query_as(
@@ -670,6 +719,7 @@ impl QobuzDownloader {
                 format_id, track_id_str
             );
 
+            refuse_rejected_token(Some(user_auth_token))?;
             let response = self
                 .client
                 .get(&get_url)
@@ -685,6 +735,12 @@ impl QobuzDownloader {
                         || status == reqwest::StatusCode::FORBIDDEN
                     {
                         let error_body = resp.text().await.unwrap_or_default();
+                        if crate::services::session_verdict::is_blocked_response(&error_body) {
+                            crate::services::session_verdict::report_blocked(user_auth_token).await;
+                            return Err(anyhow!(crate::services::session_verdict::blocked_error(
+                                "qobuz"
+                            )));
+                        }
                         warn!(
                             "[Qobuz] Token expired or unauthorized (HTTP {}): {}",
                             status, error_body
@@ -894,10 +950,15 @@ impl QobuzDownloader {
             }
         }
 
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
-        if !response.status().is_success() {
-            return Err(anyhow!("Qobuz search failed: HTTP {}", response.status()));
+        let status = response.status();
+        if !status.is_success() {
+            if let Some(blocked) = account_block(response, user_auth_token).await {
+                return Err(blocked);
+            }
+            return Err(anyhow!("Qobuz search failed: HTTP {}", status));
         }
 
         let result = decode_search(response.json().await?)?;
@@ -1523,10 +1584,15 @@ impl QobuzDownloader {
             }
         }
 
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
-        if !response.status().is_success() {
-            return Err(anyhow!("Qobuz search failed: HTTP {}", response.status()));
+        let status = response.status();
+        if !status.is_success() {
+            if let Some(blocked) = account_block(response, user_auth_token).await {
+                return Err(blocked);
+            }
+            return Err(anyhow!("Qobuz search failed: HTTP {}", status));
         }
 
         let result = decode_search(response.json().await?)?;
@@ -1567,13 +1633,18 @@ impl QobuzDownloader {
             }
         }
 
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
+            if let Some(blocked) = account_block(response, user_auth_token).await {
+                return Err(blocked);
+            }
             return Err(anyhow!(
                 "Qobuz track/get failed for ID {}: HTTP {}",
                 track_id,
-                response.status()
+                status
             ));
         }
 
@@ -1751,13 +1822,18 @@ impl QobuzDownloader {
             }
         }
 
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
+            if let Some(blocked) = account_block(response, user_auth_token).await {
+                return Err(blocked);
+            }
             return Err(anyhow!(
                 "Qobuz album/get failed for ID {}: HTTP {}",
                 album_id,
-                response.status()
+                status
             ));
         }
 
@@ -2354,6 +2430,11 @@ impl QobuzDownloader {
                                 Ok(t) => t,
                                 Err(e) => {
                                     warn!(account_id = cand_account_id, error = %e, "Qobuz get_track_by_id failed with candidate account");
+                                    if crate::services::session_verdict::is_blocked_response(
+                                        &e.to_string(),
+                                    ) {
+                                        return Err(e);
+                                    }
                                     record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
@@ -2369,6 +2450,11 @@ impl QobuzDownloader {
                                         error = %e,
                                         "Qobuz locked-source identity verification failed"
                                     );
+                                    if crate::services::session_verdict::is_blocked_response(
+                                        &e.to_string(),
+                                    ) {
+                                        return Err(e);
+                                    }
                                     record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
@@ -2396,6 +2482,11 @@ impl QobuzDownloader {
                             Ok(t) => t,
                             Err(e) => {
                                 warn!(account_id = cand_account_id, error = %e, "Qobuz edition discovery failed with candidate account");
+                                if crate::services::session_verdict::is_blocked_response(
+                                    &e.to_string(),
+                                ) {
+                                    return Err(e);
+                                }
                                 record_candidate_failure(&mut last_error, e);
                                 continue;
                             }
@@ -2421,6 +2512,10 @@ impl QobuzDownloader {
                             );
                             if is_account_scoped_payload_failure(&e) {
                                 record_delivery(pool, cand_account_id, track.id, true).await;
+                            }
+                            if crate::services::session_verdict::is_blocked_response(&e.to_string())
+                            {
+                                return Err(e);
                             }
                             record_candidate_failure(&mut last_error, e);
                             continue;
@@ -2471,6 +2566,10 @@ impl QobuzDownloader {
                                 "Qobuz candidate account served a preview/short payload; checking sibling account"
                             );
                             record_delivery(pool, cand_account_id, track.id, true).await;
+                            if crate::services::session_verdict::is_blocked_response(&e.to_string())
+                            {
+                                return Err(e);
+                            }
                             record_candidate_failure(&mut last_error, e);
                             continue;
                         }

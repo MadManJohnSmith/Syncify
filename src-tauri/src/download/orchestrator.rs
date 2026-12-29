@@ -12,6 +12,7 @@ use crate::download::qobuz::QobuzDownloader;
 use crate::download::songlink::SongLinkClient;
 use crate::download::soundcloud::SoundCloudDownloader;
 use crate::download::tidal::TidalDownloader;
+use crate::services::session_verdict;
 
 #[cfg(test)]
 use crate::services::enrichment::{
@@ -329,7 +330,164 @@ impl DownloadOrchestrator {
             account_id,
             routing,
         };
-        provider.download(&provider_request, cancel_token).await
+        match provider.download(&provider_request, cancel_token).await {
+            Ok(delivery) => Ok(delivery),
+            Err(error) => Err(Box::pin(self.judge_rejection(service, account_id, error)).await),
+        }
+    }
+
+    /// Un 401 se contrasta con el endpoint de usuario antes de decidir nada
+    /// sobre la pista: ver [`session_verdict`].
+    async fn judge_rejection(
+        &self,
+        service: &str,
+        account_id: Option<i64>,
+        error: ProviderError,
+    ) -> ProviderError {
+        let Some(db) = self.db.as_ref() else {
+            return error;
+        };
+        let message = Self::without_item_id(&error.message);
+        if session_verdict::is_blocked_response(&message) {
+            let account_id = match account_id {
+                Some(id) => Some(id),
+                None => session_verdict::default_account(db, service).await,
+            };
+            if let Some(account_id) = account_id {
+                session_verdict::mark_blocked(db, account_id).await;
+            }
+            return ProviderError::classify(service, &session_verdict::blocked_error(service));
+        }
+        if !crate::download::resolver::mentions_auth_status(&message)
+            || crate::worker::is_transport_failure(&message)
+            || message.contains(syncify_tidal_downloader::ASSET_NOT_READY)
+        {
+            return error;
+        }
+        match session_verdict::verify(db, service, account_id, self.refresh_transport.as_ref())
+            .await
+        {
+            session_verdict::Verdict::Expired => {
+                ProviderError::classify(service, &session_verdict::expired_error(service))
+            }
+            session_verdict::Verdict::Blocked => {
+                ProviderError::classify(service, &session_verdict::blocked_error(service))
+            }
+            session_verdict::Verdict::Unreachable
+                if session_verdict::mentions_unauthorized(&message) =>
+            {
+                ProviderError::classify(
+                    service,
+                    &format!(
+                        "NetworkError: the {service} session could not be verified; \
+                     the download will be retried"
+                    ),
+                )
+            }
+            session_verdict::Verdict::Unreachable
+            | session_verdict::Verdict::Valid
+            | session_verdict::Verdict::NotChecked => error,
+        }
+    }
+
+    /// ¿El rechazo habla de lo que se pidió y no de la sesión? Un 403 solo es
+    /// ambiguo (cuenta, región o derechos) y nunca se lee como sesión
+    /// caducada; un 401 lo es si el endpoint de usuario responde bien.
+    async fn refusal_is_about_the_item(
+        &self,
+        request: &DownloadRequest,
+        service: &str,
+        message: &str,
+    ) -> bool {
+        if !crate::download::resolver::mentions_auth_status(message) {
+            return false;
+        }
+        if !session_verdict::mentions_unauthorized(message) {
+            return true;
+        }
+        let Some(db) = self.db.as_ref() else {
+            return false;
+        };
+        let account_id = request
+            .resolution_plan
+            .as_ref()
+            .and_then(|plan| plan.primary())
+            .and_then(|candidate| candidate.account.as_ref())
+            .map(|account| account.account_id);
+        session_verdict::verify(db, service, account_id, self.refresh_transport.as_ref()).await
+            == session_verdict::Verdict::Valid
+    }
+
+    /// La sesión de `service` está caducada: primero otra cuenta sana del
+    /// mismo servicio, después el otro servicio si la fila lo permite, y si
+    /// no, la fila espera a la reconexión.
+    async fn continue_without_session(
+        &self,
+        request: &DownloadRequest,
+        service: &str,
+        is_lossless_or_hires: bool,
+        cancel_token: Option<&CancellationToken>,
+    ) -> Result<DownloadResult> {
+        let item_id = &request.item_id;
+        let primary = request
+            .resolution_plan
+            .as_ref()
+            .and_then(|plan| plan.primary())
+            .filter(|primary| primary.service_name.eq_ignore_ascii_case(service));
+        if let (Some(db), Some(primary)) = (self.db.as_ref(), primary) {
+            if !session_verdict::is_stopped(db, service).await {
+                let re_resolution = Box::pin(self.reresolve_after_classified_failure(
+                    request,
+                    crate::download::ReResolutionTrigger::RequiresAuth,
+                    primary.service_id,
+                    &primary.service_track_id,
+                    primary.account.as_ref().map(|account| account.account_id),
+                    is_lossless_or_hires,
+                    cancel_token,
+                ))
+                .await;
+                match re_resolution {
+                    Ok(mut res) => {
+                        Self::stamp_reresolved_auth_result(&mut res, request);
+                        PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
+                        return Ok(res);
+                    }
+                    Err(error) if !session_verdict::is_stopped(db, service).await => {
+                        return Err(error.into())
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        if request.allow_fallback {
+            let reason = format!("{service} session expired -> fallback to the other service");
+            match Box::pin(self.download_same_quality_elsewhere(
+                request,
+                reason,
+                is_lossless_or_hires,
+                cancel_token,
+            ))
+            .await
+            {
+                Ok(res) => {
+                    PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
+                    return Ok(res);
+                }
+                Err(error) if cancel_token.is_some_and(CancellationToken::is_cancelled) => {
+                    return Err(error)
+                }
+                Err(error) => warn!(
+                    "[Orchestrator] No other service can serve this track while {service} is \
+                     disconnected: {error}"
+                ),
+            }
+        }
+        let waiting = match self.db.as_ref() {
+            Some(db) => session_verdict::stop_error(db, service).await,
+            None => session_verdict::expired_error(service),
+        };
+        PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &waiting));
+        Err(anyhow!(waiting))
     }
 
     /// Sustituye o añade un proveedor en el registro. Seam de pruebas: los
@@ -578,6 +736,12 @@ impl DownloadOrchestrator {
                 return Err(format!(
                     "Downloads are turned off for {target_service_display} in Settings › Services"
                 ));
+            }
+        }
+
+        if let Some(ref db) = self.db {
+            if session_verdict::is_stopped(db, target_service).await {
+                return Err(session_verdict::stop_error(db, target_service).await);
             }
         }
 
@@ -1380,6 +1544,11 @@ impl DownloadOrchestrator {
         request: &DownloadRequest,
     ) -> Option<(i64, Option<String>)> {
         let duration_sec = (request.duration_ms / 1000) as i32;
+        if let Some(db) = self.db.as_ref() {
+            if session_verdict::is_stopped(db, "qobuz").await {
+                return None;
+            }
+        }
         let token = match self.qobuz.resolve_catalog_token(self.db.as_ref()).await {
             Ok(token) => token,
             Err(_) => {
@@ -2188,9 +2357,13 @@ impl DownloadOrchestrator {
         if request.allow_fallback {
             info!("[Orchestrator] Qobuz audio server unreachable; attempting cross-service fallback to Tidal...");
             PROGRESS_TRACKER.update(DownloadProgress::searching(item_id, "tidal"));
-            match self
-                .download_same_quality_on_tidal(request, is_lossless_or_hires, cancel_token)
-                .await
+            match Box::pin(self.download_same_quality_elsewhere(
+                request,
+                "Qobuz audio server unreachable -> Tidal fallback".to_string(),
+                is_lossless_or_hires,
+                cancel_token,
+            ))
+            .await
             {
                 Ok(res) => {
                     PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
@@ -2217,10 +2390,12 @@ impl DownloadOrchestrator {
         Err(anyhow!(failure))
     }
 
-    /// The confirmed Tidal equivalent at the requested quality, or an error.
-    async fn download_same_quality_on_tidal(
+    /// The confirmed equivalent on the other service at the requested quality,
+    /// or an error.
+    async fn download_same_quality_elsewhere(
         &self,
         request: &DownloadRequest,
+        reason: String,
         is_lossless_or_hires: bool,
         cancel_token: Option<&CancellationToken>,
     ) -> Result<DownloadResult> {
@@ -2230,25 +2405,26 @@ impl DownloadOrchestrator {
         let quality = matched.candidate_audio_quality.as_deref();
         if QualityPolicy::is_quality_inferior(Some(&request.quality), quality, quality, None) {
             return Err(anyhow!(
-                "RejectedQuality: Tidal candidate is inferior to the requested quality"
+                "RejectedQuality: the {} candidate is inferior to the requested quality",
+                matched.target_service
             ));
         }
 
         let target_id = matched.target_track_id.to_string();
-        let mut tidal_req = request.clone();
-        tidal_req.service_name = Some("tidal".to_string());
-        tidal_req.service_track_id = Some(target_id.clone());
+        let target = matched.target_service.clone();
+        let mut other_req = request.clone();
+        other_req.service_name = Some(target.clone());
+        other_req.service_track_id = Some(target_id.clone());
         if is_lossless_or_hires {
-            tidal_req.allow_fallback = false;
+            other_req.allow_fallback = false;
         }
-        // ED-04: the plan authenticated a Qobuz edition; re-resolve.
-        tidal_req.resolution_plan = None;
-        let reason = "Qobuz audio server unreachable -> Tidal fallback".to_string();
+        // ED-04: the plan authenticated the other edition; re-resolve.
+        other_req.resolution_plan = None;
         let origin_service = request.service_name.clone().or(Some("qobuz".to_string()));
         let mut res = self
             .download_via_provider(
-                "tidal",
-                &tidal_req,
+                &target,
+                &other_req,
                 ProviderRouting {
                     origin_service: origin_service.clone(),
                     origin_service_track_id: request.service_track_id.clone(),
@@ -2264,7 +2440,7 @@ impl DownloadOrchestrator {
             .map_err(anyhow::Error::new)?;
         res.origin_service = origin_service;
         res.origin_service_track_id = request.service_track_id.clone();
-        res.effective_service = Some("tidal".to_string());
+        res.effective_service = Some(target);
         res.effective_service_track_id = Some(target_id);
         res.fallback_reason = Some(reason);
         res.match_method = Some(matched.match_method);
@@ -2284,6 +2460,22 @@ impl DownloadOrchestrator {
             let item_id = &request.item_id;
             warn!("[Orchestrator] Qobuz download failed: {}", err.message);
             let err_msg = Self::without_item_id(&err.message);
+
+            if session_verdict::blocked_service(&err_msg) == Some("qobuz") {
+                PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));
+                return Err(anyhow!("{}", err_msg));
+            }
+            if session_verdict::expired_service(&err_msg) == Some("qobuz") {
+                return Box::pin(self.continue_without_session(
+                    request,
+                    "qobuz",
+                    is_lossless_or_hires,
+                    cancel_token,
+                ))
+                .await;
+            }
+            let item_refusal =
+                Box::pin(self.refusal_is_about_the_item(request, "qobuz", &err_msg)).await;
 
             // 1a. WF-RES-01: antes de abortar, comprobar si el rechazo puede
             // resolverse con otra cuenta del MISMO `service_track_id`. Un 401 es
@@ -2313,14 +2505,55 @@ impl DownloadOrchestrator {
                         // its rejection must outlive this success: leaving it valid
                         // would put it back in front of the sibling for every later
                         // track of the same service.
-                        self.persist_rejected_primary_account(attempted_account, "qobuz")
-                            .await;
+                        if !item_refusal {
+                            self.persist_rejected_primary_account(attempted_account, "qobuz")
+                                .await;
+                        }
                         Self::stamp_reresolved_auth_result(&mut res, request);
                         PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                         return Ok(res);
                     }
-                    Err(reresolution_err) => return Err(reresolution_err.into()),
+                    Err(reresolution_err) if !item_refusal => return Err(reresolution_err.into()),
+                    Err(_) => {}
                 }
+            }
+
+            // 1b. Qobuz rechazó la pista, no la sesión (o no se sabe: ficha de
+            // pista o álbum). Eso no corta el paso al otro servicio.
+            let entity_rejection = Self::is_entity_lookup_rejection(&err_msg);
+            if entity_rejection || (item_refusal && Self::is_provider_auth_error(&err)) {
+                if request.allow_fallback && self.db.is_some() {
+                    match Box::pin(self.download_same_quality_elsewhere(
+                        request,
+                        "Qobuz refused this track -> Tidal fallback".to_string(),
+                        is_lossless_or_hires,
+                        cancel_token,
+                    ))
+                    .await
+                    {
+                        Ok(res) => {
+                            PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
+                            return Ok(res);
+                        }
+                        Err(error)
+                            if cancel_token.is_some_and(CancellationToken::is_cancelled)
+                                || session_verdict::stopped_service(&error.to_string())
+                                    .is_some() =>
+                        {
+                            return Err(error)
+                        }
+                        Err(error) => {
+                            warn!("[Orchestrator] Tidal could not serve a refused track: {error}")
+                        }
+                    }
+                }
+                let reason = if entity_rejection {
+                    "ProviderEntityFailure: Qobuz entity lookup was rejected"
+                } else {
+                    "ProviderEntityFailure: Qobuz refused access to this track"
+                };
+                PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, reason));
+                return Err(anyhow!(reason));
             }
 
             // 1. Auth failure -> abort without cross-service fallback.
@@ -2435,6 +2668,18 @@ impl DownloadOrchestrator {
                             // The track is on Qobuz after all: this is a
                             // network failure to retry, not a missing track.
                             let refresh_msg = refresh_err.to_string();
+                            if session_verdict::blocked_service(&refresh_msg).is_some() {
+                                return Err(anyhow!("{}", refresh_msg));
+                            }
+                            if session_verdict::expired_service(&refresh_msg) == Some("qobuz") {
+                                return Box::pin(self.continue_without_session(
+                                    request,
+                                    "qobuz",
+                                    is_lossless_or_hires,
+                                    cancel_token,
+                                ))
+                                .await;
+                            }
                             if refresh_msg.contains("NetworkExhausted") {
                                 return self
                                     .finish_exhausted_qobuz_stream(
@@ -2458,16 +2703,6 @@ impl DownloadOrchestrator {
                 };
                 PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, fail_msg));
                 return Err(anyhow!("{}", fail_msg));
-            }
-
-            // A track/entity lookup 401/403 does not prove an invalid account or
-            // a missing edition. Do not relabel it as a 404 or retry a sibling.
-            // La taxonomía lo clasificaría como AuthInvalid, pero la clase no
-            // distingue el origen del status; se conserva el check de string.
-            if Self::is_entity_lookup_rejection(&err_msg) {
-                let reason = "ProviderEntityFailure: Qobuz entity lookup was rejected";
-                PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, reason));
-                return Err(anyhow!(reason));
             }
 
             // 3.5 WF-RES-01: re-resolución EXPLÍCITA antes de cambiar de servicio.
@@ -2521,6 +2756,11 @@ impl DownloadOrchestrator {
 
                 let fallback_res = Box::pin(self.resolve_edition_identity_fallback(request)).await;
 
+                if let Err(error) = &fallback_res {
+                    if session_verdict::stopped_service(error).is_some() {
+                        return Err(anyhow!("{}", error));
+                    }
+                }
                 match fallback_res {
                     Ok(fallback_match) => {
                         // First: check if Tidal candidate has the requested quality
@@ -2595,6 +2835,12 @@ impl DownloadOrchestrator {
                                         );
                                     PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                                     return Ok(tidal_res);
+                                }
+                                Err(tidal_err)
+                                    if session_verdict::stopped_service(&tidal_err.to_string())
+                                        .is_some() =>
+                                {
+                                    return Err(tidal_err)
                                 }
                                 Err(tidal_err) if is_preview => {
                                     let combined = format!(
@@ -3169,6 +3415,22 @@ impl DownloadOrchestrator {
             let err_msg = err.message.clone();
             warn!("[Orchestrator] Tidal download failed: {}", err_msg);
 
+            if session_verdict::blocked_service(&err_msg) == Some("tidal") {
+                PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));
+                return Err(anyhow!("{}", err_msg));
+            }
+            if session_verdict::expired_service(&err_msg) == Some("tidal") {
+                return Box::pin(self.continue_without_session(
+                    request,
+                    "tidal",
+                    is_lossless_or_hires,
+                    cancel_token,
+                ))
+                .await;
+            }
+            let item_refusal =
+                Box::pin(self.refusal_is_about_the_item(request, "tidal", &err_msg)).await;
+
             // 1a. WF-RES-01: antes de abortar, comprobar si el rechazo puede
             // resolverse con otra cuenta del MISMO `service_track_id`. Igual que
             // en Qobuz: nunca se cruza de servicio, y sin plan se conserva el
@@ -3192,19 +3454,22 @@ impl DownloadOrchestrator {
                         // Same contract as Qobuz: the rejection belongs to the
                         // account the provider refused, so it is persisted even
                         // though a sibling completed the download.
-                        self.persist_rejected_primary_account(attempted_account, "tidal")
-                            .await;
+                        if !item_refusal {
+                            self.persist_rejected_primary_account(attempted_account, "tidal")
+                                .await;
+                        }
                         Self::stamp_reresolved_auth_result(&mut res, request);
                         PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                         return Ok(res);
                     }
-                    Err(reresolution_err) => return Err(reresolution_err.into()),
+                    Err(reresolution_err) if !item_refusal => return Err(reresolution_err.into()),
+                    Err(_) => {}
                 }
             }
 
             // 1. Auth failure -> abort without cross-service fallback.
             // A bare "401" in edition metadata is not an auth verdict.
-            if Self::is_provider_auth_error(&err) {
+            if Self::is_provider_auth_error(&err) && !item_refusal {
                 PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));
                 let abort_reason =
                     "RequiresAuth: Tidal account authentication required. Automatic fallback aborted.";
@@ -3224,6 +3489,11 @@ impl DownloadOrchestrator {
             PROGRESS_TRACKER.update(DownloadProgress::searching(item_id, "qobuz"));
 
             let fallback_res = Box::pin(self.resolve_edition_identity_fallback(request)).await;
+            if let Err(error) = &fallback_res {
+                if session_verdict::stopped_service(error).is_some() {
+                    return Err(anyhow!("{}", error));
+                }
+            }
             match fallback_res {
                 Ok(fallback_match) => {
                     let is_inferior = QualityPolicy::is_quality_inferior(
@@ -3271,6 +3541,9 @@ impl DownloadOrchestrator {
                             .map(|delivery| delivery.result)
                             .map_err(anyhow::Error::new);
                         if let Err(qobuz_err) = &qobuz_fallback_result {
+                            if session_verdict::stopped_service(&qobuz_err.to_string()).is_some() {
+                                return Err(anyhow!("{}", qobuz_err));
+                            }
                             if request.strict_quality && Self::is_stale_provider_error(&err) {
                                 let failure = Self::failed_equivalent(&err_msg, qobuz_err);
                                 PROGRESS_TRACKER

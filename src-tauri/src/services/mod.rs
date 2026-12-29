@@ -73,6 +73,7 @@ pub mod rate_limiter;
 pub mod repair_guardrail;
 pub mod repair_history;
 pub mod scrobbler;
+pub mod session_verdict;
 pub mod silence_trimmer;
 pub mod soundcloud;
 pub mod spotify;

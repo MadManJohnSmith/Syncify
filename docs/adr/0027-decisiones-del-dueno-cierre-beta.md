@@ -291,3 +291,20 @@ envío están en la enmienda de `docs/adr/0012-playlists-entidad-y-escritura.md`
   decisiones → #1008 → #1009/ediciones → corazones y UPC → auditoría QA
   (WP-9..25) → instalador Linux → limpieza de ramas remotas al final, solo con
   aprobación explícita del dueño.
+
+## Sesión caducada y cuenta bloqueada (2026-12-29)
+
+- Un 401 es un veredicto sobre la cuenta: se comprueba una vez en el endpoint
+  de usuario y, confirmado, no sale ninguna petición más con esa sesión, ni
+  las de descargas ya en vuelo. Las filas prueban otro servicio si
+  `allow_fallback` lo permite o esperan la reconexión sin gastar reintentos.
+- `USER_BLOCKED` de Qobuz es un veredicto propio: reconectar no lo arregla. No
+  se envía nada más con esa cuenta, no se rota a otra del mismo servicio y la
+  cola de Qobuz se para entera (tampoco se vuelca a Tidal). Solo se vuelve a
+  comprobar cuando la persona lo pide.
+- Al reconectar no se re-encola nada sin que la comprobación de la cuenta haya
+  salido bien.
+- Un 403 sin ese código sigue siendo ambiguo: no marca la cuenta ni corta el
+  paso al otro servicio.
+- Nada de esto sube los límites de ritmo ni añade comportamiento pensado para
+  pasar desapercibido.

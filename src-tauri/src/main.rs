@@ -1005,7 +1005,8 @@ fn main() {
                                     r#"UPDATE accounts
                                        SET credentials_json = ?, credentials_invalid = 0, invalid_reason = NULL, last_auth_error = NULL
                                        WHERE service_id = (SELECT id FROM services WHERE name = 'qobuz')
-                                         AND (credentials_invalid = 1 OR credentials_json IS NULL OR credentials_json NOT LIKE '%user_auth_token%')"#
+                                         AND (credentials_invalid = 1 OR credentials_json IS NULL OR credentials_json NOT LIKE '%user_auth_token%')
+                                         AND IFNULL(invalid_reason, '') <> 'account_blocked'"#
                                 )
                                 .bind(&encrypted)
                                 .execute(&db_for_migration),
@@ -1134,6 +1135,11 @@ fn main() {
                 app.handle().clone(),
                 db_pool_clone.clone(),
             );
+
+            // Los bloqueos que vean los clientes HTTP se anotan en esta base.
+            rt.block_on(syncify_tauri_lib::services::session_verdict::install(
+                &db_pool_clone,
+            ));
 
             // Start background download worker with supervisor
             let handle = app.handle().clone();
