@@ -883,12 +883,12 @@ pub async fn import_spotify_library(
                 let album_key = format!("{}:{}", effective_primary_artist_id, album.name);
                 let image_url = album.images.first().map(|i| i.url.as_str());
                 let album_id = cache
-                    .get_or_create_album_with_compilation(
+                    .get_or_create_release_album(
                         &state.db,
                         &album_key,
                         &album.name,
                         effective_primary_artist_id,
-                        album.release_date.as_deref(),
+                        &album.release_identity(),
                         image_url,
                         is_compilation,
                     )
@@ -1188,12 +1188,12 @@ pub async fn import_spotify_playlists(
                         let album_key = format!("{}:{}", effective_artist_id, album.name);
                         let image_url = album.images.first().map(|i| i.url.as_str());
                         let album_id = cache
-                            .get_or_create_album_with_compilation(
+                            .get_or_create_release_album(
                                 &state.db,
                                 &album_key,
                                 &album.name,
                                 effective_artist_id,
-                                album.release_date.as_deref(),
+                                &album.release_identity(),
                                 image_url,
                                 is_compilation,
                             )
