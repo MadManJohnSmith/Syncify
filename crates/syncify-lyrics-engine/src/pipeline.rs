@@ -15,7 +15,7 @@ use crate::client::{response_sync_level, LyricsClient};
 use crate::config::{LyricsEngineConfig, LyricsStoragePolicy};
 use crate::native::{fetch_tidal_native_lyrics, TidalNativeAccess};
 use crate::refine::restore_censored_resolution;
-use crate::types::LyricsResponse;
+use crate::types::{LyricsResponse, ReleaseHints};
 
 /// Generate sidecar `.lrc` file content (only for valid synced lyrics)
 pub fn generate_sidecar_lrc(resolution: &LyricsResolution) -> Option<String> {
@@ -49,14 +49,14 @@ impl LyricsPipelineService {
     }
 
     /// Resolve lyrics and extract optional sidecar LRC content without touching audio files.
-    pub async fn resolve_lyrics_and_sidecar(
+    pub async fn resolve_lyrics_and_sidecar<'a>(
         &self,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
     ) -> Result<(LyricsResolution, Option<String>), String> {
-        self.resolve_generic(artist, title, album, duration_sec)
+        self.resolve_generic(artist, title, release.into(), duration_sec)
             .await
             .map(|resolved| self.apply_storage_policy(resolved))
     }
@@ -65,12 +65,12 @@ impl LyricsPipelineService {
     /// (unless the user switched it off) and lets the candidate compete with
     /// the generic engine. A failed or empty request is logged and the generic
     /// result stands, so enabling the native source can never cost a lyric.
-    pub async fn resolve_lyrics_and_sidecar_with_tidal(
+    pub async fn resolve_lyrics_and_sidecar_with_tidal<'a>(
         &self,
         access: &TidalNativeAccess,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
     ) -> Result<(LyricsResolution, Option<String>), String> {
         // Una instrumental no pregunta a nadie, tampoco al propio servicio.
@@ -91,7 +91,7 @@ impl LyricsPipelineService {
         } else {
             None
         };
-        self.resolve_lyrics_and_sidecar_competing(artist, title, album, duration_sec, native)
+        self.resolve_lyrics_and_sidecar_competing(artist, title, release, duration_sec, native)
             .await
     }
 
@@ -108,16 +108,16 @@ impl LyricsPipelineService {
     /// source keeps its priority. `None`, a policy rejection or a coarser
     /// payload yields exactly what `resolve_lyrics_and_sidecar` returns, so a
     /// provider without a confirmed native endpoint cannot change resolution.
-    pub async fn resolve_lyrics_and_sidecar_competing(
+    pub async fn resolve_lyrics_and_sidecar_competing<'a>(
         &self,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
         native: Option<LyricsResponse>,
     ) -> Result<(LyricsResolution, Option<String>), String> {
         let (generic, _) = self
-            .resolve_generic(artist, title, album, duration_sec)
+            .resolve_generic(artist, title, release.into(), duration_sec)
             .await?;
         let native = native.map(|mut lyrics| {
             lyrics.refine(artist, title);
@@ -151,14 +151,14 @@ impl LyricsPipelineService {
         &self,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: ReleaseHints<'_>,
         duration_sec: f64,
     ) -> Result<(LyricsResolution, Option<String>), String> {
         let cache_key = format!(
             "{}:::{}:::{}",
             artist.to_lowercase().trim(),
             title.to_lowercase().trim(),
-            album.unwrap_or("").to_lowercase().trim()
+            release.album.unwrap_or("").to_lowercase().trim()
         );
 
         // Check identity cache and snapshot generation before any async probe.
@@ -181,7 +181,7 @@ impl LyricsPipelineService {
 
         let (resolution, _latency) = self
             .client
-            .orchestrate_resolution(artist, title, album, duration_sec)
+            .orchestrate_resolution(artist, title, release, duration_sec)
             .await;
 
         let sidecar_content = if resolution.status == ResolutionStatus::Resolved {

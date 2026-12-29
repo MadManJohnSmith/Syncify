@@ -9,8 +9,8 @@
 //! 2. una Fuente se salta cuando ya no puede mejorar lo que se tiene: ni su
 //!    nivel máximo supera al mejor candidato, ni empata con algo a su favor;
 //! 3. entre candidatos del mismo nivel gana la mejor coincidencia con la pista;
-//!    después la explícita sobre la censurada; al final, la prioridad de usuario
-//!    (ADR-0027 §4.1). Una coincidencia dudosa pierde contra cualquier fiable,
+//!    después la que distingue voces y coros (ADR-0030); después la explícita
+//!    sobre la censurada; al final, la prioridad de usuario (ADR-0027 §4.1). Una coincidencia dudosa pierde contra cualquier fiable,
 //!    aunque tenga mejor sincronía: es probable que sea otra canción.
 //!
 //! El módulo es puro: no hace E/S ni conoce HTTP.
@@ -42,7 +42,7 @@ pub enum SyncQuality {
 /// un payload de palabra no detiene la cascada mientras quede otra fuente de sílaba.
 pub fn source_best_quality(provider_id: &str) -> SyncQuality {
     match provider_id {
-        "apple_music_ttml" | "ultrastar" | "spotify_color" | "lyricsplus" | "kugou"
+        "apple_music_ttml" | "ultrastar" | "spotify_color" | "lyricsplus" | "unison" | "kugou"
         | "netease_synced" => SyncQuality::Syllable,
         "musixmatch_richsync" | "qqmusic" => SyncQuality::Word,
         "lrclib_synced" => SyncQuality::Line,
@@ -55,8 +55,13 @@ pub fn source_best_quality(provider_id: &str) -> SyncQuality {
 fn detects_syllables_in_payload(provider_id: &str) -> bool {
     matches!(
         provider_id,
-        "lyricsplus" | "spotify_color" | "kugou" | "netease_synced"
+        "lyricsplus" | "unison" | "spotify_color" | "kugou" | "netease_synced"
     )
+}
+
+/// Fuentes que distinguen cantantes y coros (ADR-0030).
+pub fn source_has_vocal_roles(provider_id: &str) -> bool {
+    matches!(provider_id, "lyricsplus" | "unison")
 }
 
 /// `true` si dos tokens consecutivos de una línea van pegados, sin espacio
@@ -122,6 +127,8 @@ pub struct CandidateScore {
     /// Coincidencia con la pista pedida; `None` si la Fuente no dice qué encontró,
     /// y entonces no cuenta en contra.
     pub match_percent: Option<u8>,
+    /// Distingue cantantes o coros: gana a igual calidad de sincronía.
+    pub vocal_roles: bool,
     pub wording: Wording,
     /// Prioridad de usuario: menor gana.
     pub priority: i64,
@@ -143,11 +150,12 @@ impl CandidateScore {
         self.matches_at_least(EXACT_MATCH_PERCENT)
     }
 
-    fn rank(&self) -> (bool, SyncQuality, bool, Wording, Reverse<i64>) {
+    fn rank(&self) -> (bool, SyncQuality, bool, bool, Wording, Reverse<i64>) {
         (
             self.is_trusted(),
             self.quality,
             self.is_exact(),
+            self.vocal_roles,
             self.wording,
             Reverse(self.priority),
         )
@@ -195,6 +203,15 @@ impl<T> QualitySelection<T> {
         })
     }
 
+    /// Si una Fuente que distingue voces aún podría dar esta misma calidad con
+    /// ellas. [`Self::can_improve`] no lo mira: compara sincronía y prioridad.
+    pub fn can_add_roles(&self, provider_id: &str) -> bool {
+        source_has_vocal_roles(provider_id)
+            && self.best_score().is_some_and(|best| {
+                !best.vocal_roles && source_best_quality(provider_id) >= best.quality
+            })
+    }
+
     pub fn best_score(&self) -> Option<CandidateScore> {
         self.candidates.first().map(|(score, _)| *score)
     }
@@ -226,6 +243,7 @@ mod tests {
         CandidateScore {
             quality,
             match_percent: Some(100),
+            vocal_roles: false,
             wording: Wording::Neutral,
             priority,
         }
@@ -252,6 +270,7 @@ mod tests {
             ("musixmatch_richsync", Word),
             ("kugou", Syllable),
             ("lyricsplus", Syllable),
+            ("unison", Syllable),
             ("qqmusic", Word),
             ("netease_synced", Syllable),
             ("lrclib_synced", Line),
@@ -432,6 +451,7 @@ mod tests {
         let finer = CandidateScore {
             quality: Syllable,
             match_percent: Some(75),
+            vocal_roles: false,
             wording: Wording::Censored,
             priority: 9,
         };

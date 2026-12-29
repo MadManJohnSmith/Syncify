@@ -72,6 +72,7 @@ fn sync_and_language_policy_reject_unmatched_candidates() {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     };
     assert!(!client.policy_accepts(&candidate, "Canción"));
     candidate.sync_type = "LINE_SYNCED".into();
@@ -103,6 +104,7 @@ fn cascade_keeps_below_target_candidates_but_search_filters_them() {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     };
 
     assert_eq!(response_sync_level(&line), SyncLevel::Line);
@@ -1513,6 +1515,7 @@ mod quality_cascade {
                 source: provider.into(),
                 elrc_content: Some(elrc),
                 matched: None,
+                vocals: None,
             },
             Delivery::Line => LyricsResponse {
                 lines,
@@ -1523,6 +1526,7 @@ mod quality_cascade {
                 source: provider.into(),
                 elrc_content: None,
                 matched: None,
+                vocals: None,
             },
             Delivery::Plain => LyricsResponse {
                 lines: vec![],
@@ -1533,6 +1537,7 @@ mod quality_cascade {
                 source: provider.into(),
                 elrc_content: None,
                 matched: None,
+                vocals: None,
             },
         }
     }
@@ -2102,6 +2107,7 @@ fn fixture_response_in(plain: &str) -> LyricsResponse {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     }
 }
 
@@ -2165,6 +2171,7 @@ fn synced_string_keeps_the_enhanced_lrc_and_falls_back_to_line_timing() {
         source: "fixture".into(),
         elrc_content: Some("[00:01.00]<00:01.00>sung <00:01.50>line\n".into()),
         matched: None,
+        vocals: None,
     };
     assert_eq!(
         LyricsClient::to_synced_string(&karaoke),
@@ -2215,6 +2222,7 @@ fn line_lrc_keeps_the_end_of_a_line_before_a_pause() {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     };
     assert_eq!(
         LyricsClient::to_lrc_string(&response),
@@ -2833,6 +2841,7 @@ mod owner_rules {
             source: "fixture".into(),
             elrc_content: Some(elrc.into()),
             matched,
+            vocals: None,
         }
     }
 
@@ -2846,6 +2855,7 @@ mod owner_rules {
             source: "fixture".into(),
             elrc_content: None,
             matched,
+            vocals: None,
         }
     }
 

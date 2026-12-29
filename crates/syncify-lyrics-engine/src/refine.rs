@@ -9,7 +9,7 @@ use serde_json::Value;
 use syncify_lyrics_domain::{
     close_lines_and_mark_pauses, is_no_lyrics_notice, karaoke_timings_apply, match_percent,
     restore_censored_words, song_header_lines, strip_lrc_timestamps, strip_song_header,
-    LyricsResolution, MatchedTrack,
+    LyricsResolution, MatchedTrack, VocalLyrics,
 };
 
 use crate::types::LyricsResponse;
@@ -95,6 +95,9 @@ impl LyricsResponse {
             .take()
             .map(|plain| strip_song_header(&plain, title, artist))
             .filter(|plain| !plain.trim().is_empty());
+        if let Some(vocals) = self.vocals.as_mut() {
+            vocals.strip_header(title, artist);
+        }
     }
 
     /// Restaura las palabras tapadas con lo que digan las demás letras.
@@ -121,6 +124,9 @@ impl LyricsResponse {
                 line.words = words.to_string();
             }
         }
+        if let Some(vocals) = self.vocals.as_mut() {
+            vocals.restore_censored(references);
+        }
     }
 
     /// Una karaoke toma la letra de la original: con sus tiempos solo si las dos
@@ -128,6 +134,14 @@ impl LyricsResponse {
     pub(crate) fn lend_to_karaoke(&mut self, track_sec: f64) {
         let original_sec = self.matched.as_ref().and_then(|m| m.duration_sec);
         if karaoke_timings_apply(track_sec, original_sec) {
+            return;
+        }
+        // Sin tiempos no hay TTML, y con él se iría el crédito que la Fuente
+        // obliga a mostrar: esa letra no se presta.
+        if self.vocals.take().is_some_and(|v| v.credit.is_some()) {
+            self.lines.clear();
+            self.elrc_content = None;
+            self.plain_lyrics = None;
             return;
         }
         let plain = self
@@ -156,6 +170,14 @@ pub(crate) fn restore_censored_resolution(resolution: &mut LyricsResolution, ref
         .flatten()
     {
         *text = restore_censored_words(text, &[reference]);
+    }
+    if let Some(mut vocals) = resolution
+        .vocal_ttml
+        .as_deref()
+        .and_then(|ttml| VocalLyrics::parse_ttml(ttml).ok())
+    {
+        vocals.restore_censored(&[reference]);
+        resolution.vocal_ttml = Some(vocals.to_ttml());
     }
     let joined = resolution
         .lines

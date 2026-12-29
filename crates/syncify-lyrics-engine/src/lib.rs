@@ -43,10 +43,13 @@ pub use quality::{
     delivered_quality, plan_probe_order, source_best_quality, CandidateScore, SyncQuality,
 };
 pub use sources::lrclib::LRCLibResponse;
-pub use types::{LyricsLine, LyricsResponse};
+pub use types::{LyricsLine, LyricsResponse, ReleaseHints};
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod policy_tests;
+
+#[cfg(test)]
+mod vocal_tests;

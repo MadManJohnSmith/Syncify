@@ -26,7 +26,7 @@ use crate::quality::{
 };
 use crate::refine::ProbeTarget;
 use crate::sources::musixmatch::MxmToken;
-use crate::types::LyricsResponse;
+use crate::types::{LyricsResponse, ReleaseHints};
 use syncify_lyrics_domain::{
     censored_word_count, detect_language_heuristic, lyrics_query, ms_to_lrc_timestamp,
     restore_censored_words, wording, LyricsResolution, RecordingKind, SyncLevel, Wording,
@@ -261,18 +261,7 @@ impl LyricsClient {
         id: &str,
         artist: &str,
         track: &str,
-        duration: f64,
-    ) -> Result<LyricsResponse> {
-        self.fetch_source_with_album(id, artist, track, None, duration)
-            .await
-    }
-
-    pub(crate) async fn fetch_source_with_album(
-        &self,
-        id: &str,
-        artist: &str,
-        track: &str,
-        album: Option<&str>,
+        release: ReleaseHints<'_>,
         duration: f64,
     ) -> Result<LyricsResponse> {
         match id {
@@ -287,9 +276,10 @@ impl LyricsClient {
             "qqmusic" => self.fetch_qqmusic_lyrics(artist, track, duration).await,
             "netease_synced" => self.fetch_netease_lyrics(artist, track, duration).await,
             "lyricsplus" => {
-                self.fetch_lyricsplus_with_album(artist, track, album, duration)
+                self.fetch_lyricsplus_with_album(artist, track, release, duration)
                     .await
             }
+            "unison" => self.fetch_unison(artist, track, release, duration).await,
             "lrclib_synced" => self.search_lyrics_for_track(artist, track, duration).await,
             "musixmatch_plain" => self.fetch_musixmatch_plain(artist, track, duration).await,
             "lrclib_plain" => self.fetch_lrclib_plain(artist, track).await,
@@ -299,16 +289,22 @@ impl LyricsClient {
     }
 
     /// All enabled candidates, ordered by user priority; disabled sources are never contacted.
-    pub async fn search_all_providers(
+    pub async fn search_all_providers<'a>(
         &self,
         artist: &str,
         track: &str,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
     ) -> Vec<LyricsResponse> {
         // La búsqueda la pide el usuario: una instrumental también se busca. Una
         // karaoke busca la letra de la original, de cualquier duración.
         let query = lyrics_query(artist, track);
         let karaoke = query.kind == RecordingKind::Karaoke;
+        let release = if karaoke {
+            ReleaseHints::default()
+        } else {
+            release.into()
+        };
         let target = ProbeTarget {
             artist: &query.artist,
             title: &query.title,
@@ -322,6 +318,7 @@ impl LyricsClient {
                     &source.provider_id,
                     target.artist,
                     target.title,
+                    release,
                     target.duration_sec,
                 )
                 .await
@@ -395,14 +392,15 @@ impl LyricsClient {
             .await
     }
 
-    pub async fn fetch_all_sources_skipping_with_album(
+    pub async fn fetch_all_sources_skipping_with_album<'a>(
         &self,
         artist: &str,
         track: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
         skip: &HashSet<String>,
     ) -> LyricsCascadeReport {
+        let release = release.into();
         let query = lyrics_query(artist, track);
         let target = ProbeTarget {
             artist: &query.artist,
@@ -411,22 +409,27 @@ impl LyricsClient {
             karaoke_sec: (query.kind == RecordingKind::Karaoke).then_some(duration_sec),
         };
         match query.kind {
-            RecordingKind::Song => self.probe_sources(target, album, skip).await,
+            RecordingKind::Song => self.probe_sources(target, release, skip).await,
             RecordingKind::Instrumental => LyricsCascadeReport {
                 error: Some(INSTRUMENTAL_TRACK.to_string()),
                 ..LyricsCascadeReport::default()
             },
             // La letra de la original. Primero una que dure lo mismo, que presta
             // también sus tiempos; si no la hay, cualquiera, solo el texto. El
-            // álbum es el de la karaoke: no ayuda a encontrar la original.
+            // álbum y el ISRC son los de la karaoke: no ayudan a encontrar la
+            // original.
             RecordingKind::Karaoke => {
-                let mut report = self.probe_sources(target, None, skip).await;
+                let mut report = self
+                    .probe_sources(target, ReleaseHints::default(), skip)
+                    .await;
                 if report.response.is_none() && duration_sec > 0.0 {
                     let any_length = ProbeTarget {
                         duration_sec: 0.0,
                         ..target
                     };
-                    report = self.probe_sources(any_length, None, skip).await;
+                    report = self
+                        .probe_sources(any_length, ReleaseHints::default(), skip)
+                        .await;
                 }
                 report
             }
@@ -436,17 +439,17 @@ impl LyricsClient {
     async fn probe_sources(
         &self,
         target: ProbeTarget<'_>,
-        album: Option<&str>,
+        release: ReleaseHints<'_>,
         skip: &HashSet<String>,
     ) -> LyricsCascadeReport {
         let config = self.config();
         let sources = self.ordered_sources();
         let fetch = |provider_id: String| async move {
-            self.fetch_source_with_album(
+            self.fetch_source(
                 &provider_id,
                 target.artist,
                 target.title,
-                album,
+                release,
                 target.duration_sec,
             )
             .await
@@ -529,6 +532,7 @@ impl LyricsClient {
                         lyrics.sync_type == KARAOKE_SYLLABLE_SYNC_FORMAT,
                     ),
                     match_percent,
+                    vocal_roles: lyrics.has_vocal_roles(),
                     wording: wording(&lyrics.full_text()),
                     priority: source.priority,
                 };
@@ -564,14 +568,19 @@ impl LyricsClient {
         })
     }
 
-    /// Nada puede mejorar ya la elegida: por sílaba, de la canción pedida y sin
-    /// palabras tapadas.
-    fn is_settled(selection: &QualitySelection<LyricsResponse>) -> bool {
+    /// Nada puede mejorar ya la elegida: por sílaba, de la canción pedida, sin
+    /// palabras tapadas y sin otra Fuente pendiente que pueda añadirle voces.
+    fn is_settled(
+        selection: &QualitySelection<LyricsResponse>,
+        pending: &[LyricsSourceSetting],
+    ) -> bool {
         selection.best_score().is_some_and(|best| {
             best.quality == SyncQuality::Syllable
                 && best.is_exact()
                 && best.wording != Wording::Censored
-        })
+        }) && !pending
+            .iter()
+            .any(|source| selection.can_add_roles(&source.provider_id))
     }
 
     fn close_report(
@@ -636,8 +645,9 @@ impl LyricsClient {
                 || waiting.iter().any(|pending| {
                     selection
                         .can_improve(source_best_quality(&pending.provider_id), pending.priority)
+                        || selection.can_add_roles(&pending.provider_id)
                 });
-            if Self::is_settled(&selection) || !improvable {
+            if Self::is_settled(&selection, &waiting) || !improvable {
                 break;
             }
             let settle = if best.quality == SyncQuality::Plain || needs_words {
@@ -672,9 +682,13 @@ impl LyricsClient {
         // plan reorders what is left to probe.
         let probe_candidates = Self::without_skipped(sources, skip, target.title, &mut report);
 
-        for source in plan_probe_order(probe_candidates) {
+        let plan = plan_probe_order(probe_candidates);
+        for (index, source) in plan.iter().enumerate() {
             let ceiling = source_best_quality(&source.provider_id);
-            if !selection.can_improve(ceiling, source.priority) && !Self::needs_words(&selection) {
+            if !selection.can_improve(ceiling, source.priority)
+                && !selection.can_add_roles(&source.provider_id)
+                && !Self::needs_words(&selection)
+            {
                 debug!(
                     "[LyricsCascade] '{}' cannot improve the best candidate for '{}'",
                     source.provider_id, target.title
@@ -704,10 +718,10 @@ impl LyricsClient {
                 )),
             };
 
-            Self::judge_probe(config, target, &source, probe, &mut selection, &mut report);
+            Self::judge_probe(config, target, source, probe, &mut selection, &mut report);
 
             // The only early exit: nothing finer than syllable exists.
-            if Self::is_settled(&selection) {
+            if Self::is_settled(&selection, &plan[index + 1..]) {
                 break;
             }
         }
@@ -754,15 +768,15 @@ impl LyricsClient {
 
     /// Orchestrate resolution across the full multi-tier priority cascade (16 tiers)
     /// Returns (LyricsResolution, elapsed_ms).
-    pub async fn orchestrate_resolution(
+    pub async fn orchestrate_resolution<'a>(
         &self,
         artist: &str,
         track: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
     ) -> (LyricsResolution, u64) {
         let report = self
-            .orchestrate_resolution_reporting(artist, track, album, duration_sec, &HashSet::new())
+            .orchestrate_resolution_reporting(artist, track, release, duration_sec, &HashSet::new())
             .await;
         (report.resolution, report.elapsed_ms)
     }
@@ -770,11 +784,11 @@ impl LyricsClient {
     /// Same orchestration, returning the per-Fuente evidence the persistent
     /// negative cache needs. `skip` carries the Fuentes with a fresh failure:
     /// they are not contacted and appear in `skipped`.
-    pub async fn orchestrate_resolution_reporting(
+    pub async fn orchestrate_resolution_reporting<'a>(
         &self,
         artist: &str,
         track: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
         skip: &HashSet<String>,
     ) -> LyricsResolutionReport {
@@ -782,7 +796,7 @@ impl LyricsClient {
 
         // 1. Try full multi-tier priority resolution cascade
         let cascade = self
-            .fetch_all_sources_skipping_with_album(artist, track, album, duration_sec, skip)
+            .fetch_all_sources_skipping_with_album(artist, track, release, duration_sec, skip)
             .await;
         let elapsed_ms = start.elapsed().as_millis() as u64;
 

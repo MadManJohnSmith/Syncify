@@ -93,7 +93,7 @@ fn classify_http_failure(error: &reqwest::Error) -> LyricsFailureKind {
 }
 
 /// Vocabulario de motivos sobre el mensaje del fetcher. Los patrones siguen a
-/// los errores que producen las 12 Fuentes del motor; el orden importa: una
+/// los errores que producen las Fuentes del motor; el orden importa: una
 /// credencial caducada gana a un 403 genérico y un límite de tasa gana a un
 /// «request failed» de transporte. La palabra «token» por sí sola no es señal
 /// de auth: aparece en URLs de transporte (`?usertoken=…`) y en nombres de
