@@ -136,14 +136,14 @@
          </button>
 
          <div v-if="showLibraryRepairs" id="advanced-library-repairs-body" class="space-y-4" data-testid="advanced-library-repairs-body">
-           <!-- S158: Tidal Metadata & Path Repair Dry-Run Section -->
+           <!-- S158: Tidal Metadata & Path Repair Section -->
            <div class="p-4 bg-shell border border-line rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4" data-testid="repair-tidal-section">
              <div>
                <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
                  <span>Tidal Metadata &amp; Path Repair</span>
-                 <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Dry-Run</span>
+                 <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Review &amp; Apply</span>
                </h4>
-               <p class="text-xs text-ink-2 mt-1">Inspect planned non-mutating fixes for incomplete Tidal downloads, tag corrections, and ghost track cleanups.</p>
+               <p class="text-xs text-ink-2 mt-1">Review incomplete Tidal downloads and apply metadata, tag, and path fixes without re-downloading audio. Nothing changes until you confirm.</p>
              </div>
              <div class="flex items-center gap-2 shrink-0">
                <button
@@ -162,7 +162,7 @@
                  class="btn btn--compact btn--primary"
                >
                  <span class="material-symbols-outlined text-[16px]">build_circle</span>
-                 Review Repair Plan
+                 Review &amp; Apply Repairs
                </button>
              </div>
            </div>

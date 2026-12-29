@@ -498,6 +498,26 @@ export interface DownloadRepairDryRunItem {
     confidence: number;
     provenance: string;
     no_redownload_confirmed: boolean;
+    baseline?: DisambiguationRepairBaseline | null;
+}
+
+export interface TidalRepairApplyItemResult {
+    download_id: number;
+    title: string;
+    success: boolean;
+    old_path: string;
+    new_path: string;
+    moved: boolean;
+    tags_applied: boolean;
+    error?: string | null;
+}
+
+export interface TidalRepairApplyReport {
+    total: number;
+    applied: number;
+    failed: number;
+    results: TidalRepairApplyItemResult[];
+    errors: string[];
 }
 
 export interface RepairHistoryRecord {

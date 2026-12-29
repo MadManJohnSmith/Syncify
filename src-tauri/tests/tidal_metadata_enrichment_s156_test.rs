@@ -1202,3 +1202,203 @@ async fn test_s156c_no_leftover_ghost_relations() {
         .unwrap();
     assert!(ghost_alb.is_none(), "Ghost album 14157 must be deleted");
 }
+
+#[tokio::test]
+async fn test_apply_tidal_repair_plan_applies_valid_and_isolates_baseline_mismatch() {
+    use syncify_tauri_lib::services::repair_history::fetch_repair_history;
+    use syncify_tauri_lib::services::tidal_pipeline::{
+        apply_tidal_repair_plan_with_app, compute_download_repair_dry_run,
+    };
+
+    let pool = create_s156_test_db().await;
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS repair_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            repair_id TEXT NOT NULL UNIQUE,
+            timestamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            download_id INTEGER,
+            old_track_id INTEGER,
+            new_track_id INTEGER,
+            old_path TEXT NOT NULL,
+            new_path TEXT NOT NULL,
+            input_file_hash TEXT NOT NULL,
+            output_file_hash TEXT,
+            audio_payload_hash_before TEXT,
+            audio_payload_hash_after TEXT,
+            baseline_validation TEXT NOT NULL,
+            actions TEXT NOT NULL,
+            rollback_state TEXT,
+            provenance TEXT NOT NULL,
+            result TEXT NOT NULL,
+            details_json TEXT
+        );
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let base_music = tmp.path().join("Music").join("Syncify");
+    tokio::fs::create_dir_all(&base_music).await.unwrap();
+
+    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, ?)")
+        .bind(base_music.to_string_lossy().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Track 1 (valid baseline — will succeed)
+    sqlx::query("INSERT INTO artists (id, name) VALUES (154, 'UPSAHL')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO albums (id, title, release_date) VALUES (41, '12345SEX', '2020-03-27')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO tracks (id, title, album_id, isrc, track_number) VALUES (50, '12345SEX', 41, 'USQX92000875', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO track_artists (track_id, artist_id, role) VALUES (50, 154, 'primary')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (50, 3, '134683067')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query("INSERT INTO albums (id, title, release_date) VALUES (14156, 'Unknown Album', '2024-01-01')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tracks (id, title, album_id, isrc, track_number) VALUES (19495, 'Tidal Track 134683067', 14156, NULL, 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (19495, 3, '134683067')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let path_valid = base_music
+        .join("Unknown Artist")
+        .join("2024 - Unknown Album")
+        .join("01 - Tidal Track 134683067.flac");
+    tokio::fs::create_dir_all(path_valid.parent().unwrap())
+        .await
+        .unwrap();
+    write_valid_minimal_flac(&path_valid).await;
+
+    sqlx::query(
+        "INSERT INTO downloads (id, track_id, source_service_id, file_path, file_format, metadata_completeness)
+         VALUES (918, 19495, 3, ?, 'FLAC', 0)",
+    )
+    .bind(path_valid.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Track 2 (file mutated after dry-run — must fail baseline check without breaking Track 1)
+    sqlx::query("INSERT INTO artists (id, name) VALUES (155, 'David Bowie')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO albums (id, title, release_date) VALUES (42, 'Blackstar', '2016-01-08')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO tracks (id, title, album_id, isrc, track_number) VALUES (43, 'Blackstar', 42, 'USRF31500001', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO track_artists (track_id, artist_id, role) VALUES (43, 155, 'primary')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (43, 3, '280721704')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query("INSERT INTO albums (id, title, release_date) VALUES (14157, 'Unknown Album', '2024-01-01')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tracks (id, title, album_id, isrc, track_number) VALUES (19496, 'Tidal Track 280721704', 14157, NULL, 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (19496, 3, '280721704')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let path_changed = base_music
+        .join("Unknown Artist")
+        .join("2024 - Unknown Album")
+        .join("01 - Tidal Track 280721704.flac");
+    write_valid_minimal_flac(&path_changed).await;
+
+    sqlx::query(
+        "INSERT INTO downloads (id, track_id, source_service_id, file_path, file_format, metadata_completeness)
+         VALUES (919, 19496, 3, ?, 'FLAC', 0)",
+    )
+    .bind(path_changed.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let plan = compute_download_repair_dry_run(&pool).await.unwrap();
+    assert_eq!(plan.len(), 2);
+
+    // Mutate Track 2 on disk after dry-run to trigger baseline mismatch
+    tokio::fs::write(&path_changed, b"mutated-after-dry-run")
+        .await
+        .unwrap();
+
+    let report = apply_tidal_repair_plan_with_app(&pool, &plan, None)
+        .await
+        .unwrap();
+    assert_eq!(report.total, 2);
+    assert_eq!(report.applied, 1);
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.errors.len(), 1);
+    assert!(report.errors[0].contains("RepairInputChanged"));
+
+    // Verify Track 1 was repaired and Track 2 stayed untouched
+    let dl1: (i64, i32) =
+        sqlx::query_as("SELECT track_id, metadata_completeness FROM downloads WHERE id = 918")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(dl1, (50, 100));
+
+    let dl2: (i64, i32) =
+        sqlx::query_as("SELECT track_id, metadata_completeness FROM downloads WHERE id = 919")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(dl2, (19496, 0));
+
+    // Verify append-only repair history recorded both outcomes
+    let history = fetch_repair_history(&pool, Some(10), Some(0))
+        .await
+        .unwrap();
+    assert!(history
+        .iter()
+        .any(|r| r.download_id == Some(918) && r.result == "success"));
+    assert!(history
+        .iter()
+        .any(|r| r.download_id == Some(919) && r.result == "failed"));
+}
