@@ -3,8 +3,8 @@
 // `eslint-plugin-vue` `flat/recommended` + reglas propias de `eslint-local/`.
 // El analisis de tipos completo sigue siendo de `vue-tsc --noEmit` (sin
 // `recommendedTypeChecked`); las reglas JS/TS sin violaciones previas corren
-// en `error` y las 10 con deuda historica en `warn` bajo el ratchet
-// `--max-warnings 763` de `ui/package.json` (763 avisos JS/TS; 0 sleeps).
+// en `error` y las 2 con deuda historica en `warn` bajo el ratchet bidireccional
+// `WARNING_FLOOR = 729` de `ui/scripts/eslint-ratchet.mjs` (729 avisos JS/TS; 0 sleeps).
 import js from '@eslint/js'
 import pluginVue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
@@ -56,35 +56,18 @@ export default [
     languageOptions: { parser: tseslint.parser },
   },
   {
-    // Ratchet de avisos JS/TS (`--max-warnings 763` en `ui/package.json`):
-    // reglas de `@eslint/js` y `tseslint.configs.recommended` con deuda previa
-    // al habilitarlas. El resto permanece en `error`. Al limpiar deuda, bajar
-    // `--max-warnings` y promover a `error` cuando llegue a 0.
-    // Baseline (763 JS/TS):
-    //   @typescript-eslint/no-explicit-any (433), @typescript-eslint/no-unused-vars (309),
-    //   no-empty (6), prefer-const (5), no-useless-escape (4),
-    //   @typescript-eslint/no-empty-object-type (2), no-self-assign (1),
-    //   no-control-regex (1), no-useless-catch (1), no-unexpected-multiline (1).
+    // Ratchet bidireccional de avisos JS/TS (`WARNING_FLOOR = 729` en
+    // `ui/scripts/eslint-ratchet.mjs`, ejecutado por `npm run lint`): falla si
+    // los avisos suben o si bajan sin rebajar el suelo en el mismo PR.
+    // El resto de reglas de `@eslint/js`, `tseslint.configs.recommended` y
+    // `eslint-plugin-vue` corren en `error`. Al limpiar deuda, bajar
+    // `WARNING_FLOOR` y promover a `error` cuando llegue a 0.
+    // Baseline (729 JS/TS):
+    //   @typescript-eslint/no-explicit-any (431), @typescript-eslint/no-unused-vars (298).
     rules: {
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': 'warn',
-      '@typescript-eslint/no-empty-object-type': 'warn',
-      'no-empty': 'warn',
-      'prefer-const': 'warn',
-      'no-useless-escape': 'warn',
-      'no-self-assign': 'warn',
-      'no-control-regex': 'warn',
-      'no-useless-catch': 'warn',
-      'no-unexpected-multiline': 'warn',
     },
-  },
-  {
-    // Hallazgo real que no es un arreglo mecanico: la rama «No Filter Results»
-    // de LibraryView repite la condicion de «No Tracks» y nunca se ejecuta;
-    // decidir su condicion correcta es un cambio de comportamiento. Queda en
-    // `warn` hasta el issue post-beta #840.
-    files: ['src/**/*.vue'],
-    rules: { 'vue/no-dupe-v-else-if': 'warn' },
   },
   {
     // Componentes de prueba y prototipos: nombres de una palabra y varios

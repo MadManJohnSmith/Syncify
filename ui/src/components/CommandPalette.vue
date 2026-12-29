@@ -867,7 +867,9 @@ onMounted(() => {
   if (stored) {
     try {
       recentSearches.value = JSON.parse(stored)
-    } catch {}
+    } catch {
+      // Ignore malformed stored search history
+    }
   }
 })
 

@@ -137,12 +137,12 @@ const SENSITIVE_KEY_REGEX = /(password|passwd|pwd|secret|api[_-]?key|apikey|cook
 /**
  * Regular expressions for detecting secrets in strings
  */
-const BEARER_REGEX = /\b(bearer\s+)([a-zA-Z0-9_\-\.=]+)/gi
+const BEARER_REGEX = /\b(bearer\s+)([a-zA-Z0-9_\-.=]+)/gi
 const BASIC_AUTH_REGEX = /\b(basic\s+)([a-zA-Z0-9+/=]{8,})/gi
 const COOKIE_HEADER_REGEX = /\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/gi
 const KEY_VALUE_SECRET_REGEX = /\b((?:token|access_token|refresh_token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|pwd|auth_token|cookie|arl|sp_dc|sp_key)\s*[:=]\s*)(['"]?)([^'"\s,;&)]+)(\2)/gi
-const SIGNED_URL_PARAM_REGEX = /\b((?:Signature|Expires|Key-Pair-Id)=)([A-Za-z0-9_\-\.%+=]+)/gi
-const OAUTH_CODE_QUERY_REGEX = /([?&]code=)([A-Za-z0-9_\-\.%+=]+)/gi
+const SIGNED_URL_PARAM_REGEX = /\b((?:Signature|Expires|Key-Pair-Id)=)([A-Za-z0-9_\-.%+=]+)/gi
+const OAUTH_CODE_QUERY_REGEX = /([?&]code=)([A-Za-z0-9_\-.%+=]+)/gi
 const BASIC_AUTH_URL_REGEX = /(https?:\/\/)([^:\s]+):([^@\s]+)@/gi
 const JWT_REGEX = /\beyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]+/g
 
@@ -414,7 +414,9 @@ export function useLogs() {
             if (typeof window !== 'undefined' && window.sessionStorage) {
                 window.sessionStorage.removeItem(SESSION_STORAGE_KEY)
             }
-        } catch {}
+        } catch {
+            // Ignore storage errors when clearing session logs
+        }
         toast.success('Logs Cleared', 'System and console logs buffer cleared')
     }
 

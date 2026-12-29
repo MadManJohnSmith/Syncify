@@ -2450,7 +2450,7 @@ const tokenDocument = ref<TokenDocument | null>(null)
 const editorMode = ref<'visual' | 'text'>('visual')
 
 function parseTimestampSec(label: string): number {
-  const clean = label.replace(/[\[\]]/g, '').trim()
+  const clean = label.replace(/[[\]]/g, '').trim()
   const match = clean.match(/^(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?$/)
   if (!match) return 0
   const m = parseInt(match[1], 10)
@@ -2493,7 +2493,7 @@ function updateVisualLinesFromText() {
 function updateTextFromVisualLines() {
   if (visualLines.value.length === 0) return
   const body = visualLines.value.map(l => {
-    const cleanLabel = l.label.replace(/[\[\]]/g, '').trim()
+    const cleanLabel = l.label.replace(/[[\]]/g, '').trim()
     return `${l.blankBefore ? '\n' : ''}${cleanLabel ? `[${cleanLabel}] ` : ''}${l.text}`
   })
   editableLyrics.value = [...visualHeader, ...body].join('\n')
