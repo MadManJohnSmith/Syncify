@@ -1019,24 +1019,27 @@ async fn metadata_stage_match(
                     .search_by_metadata(&context.title, &context.artist, expected_sec, Some(&token))
                     .await
                     .map_err(|e| e.to_string())?;
-                if !qobuz_title_matches(&context.title, &picked.title) {
+                let picked_title = picked.title.as_deref().unwrap_or_default();
+                if !qobuz_title_matches(&context.title, picked_title) {
                     return Err(format!(
                         "la elección por duración no coincide en título ('{}' vs '{}')",
-                        context.title, picked.title
+                        context.title, picked_title
                     ));
                 }
-                if let Some(performer) = &picked.performer {
-                    if !qobuz_artist_matches(&context.artist, &performer.name) {
+                if let Some(performer_name) =
+                    picked.performer.as_ref().and_then(|p| p.name.as_deref())
+                {
+                    if !qobuz_artist_matches(&context.artist, performer_name) {
                         return Err(format!(
                             "la elección por duración no coincide en artista ('{}' vs '{}')",
-                            context.artist, performer.name
+                            context.artist, performer_name
                         ));
                     }
                 }
-                if expected_sec > 0 && (picked.duration - expected_sec).abs() > 3 {
+                if expected_sec > 0 && (picked.duration - i64::from(expected_sec)).abs() > 3 {
                     return Err(format!(
                         "la elección por duración se aleja {} s de la esperada",
-                        (picked.duration - expected_sec).abs()
+                        (picked.duration - i64::from(expected_sec)).abs()
                     ));
                 }
                 tracing::info!(

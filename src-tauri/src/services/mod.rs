@@ -65,6 +65,7 @@ pub mod orphan_albums;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod player_control;
 pub mod qobuz;
+pub mod qobuz_wire;
 pub mod rate_limiter;
 pub mod repair_guardrail;
 pub mod repair_history;

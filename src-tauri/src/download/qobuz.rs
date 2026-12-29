@@ -65,101 +65,10 @@ pub struct StreamResolution {
 /// Page size of every `track/search`; a full page may hide further copies.
 const SEARCH_PAGE: usize = 50;
 
-/// Qobuz track information
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QobuzTrack {
-    pub id: i64,
-    pub title: String,
-    /// Calificador de edición que Qobuz sirve fuera del título («Live»).
-    #[serde(default)]
-    pub version: Option<String>,
-    pub isrc: Option<String>,
-    pub duration: i32,
-    #[serde(rename = "maximum_bit_depth")]
-    pub max_bit_depth: Option<i32>,
-    #[serde(rename = "maximum_sampling_rate")]
-    pub max_sample_rate: Option<f64>,
-    pub track_number: Option<i32>,
-    #[serde(rename = "media_number")]
-    pub disc_number: Option<i32>,
-    pub copyright: Option<String>,
-    pub performers: Option<String>,
-    pub composer: Option<QobuzPerformer>,
-    pub work: Option<String>,
-    pub parental_warning: Option<bool>,
-    pub performer: Option<QobuzPerformer>,
-    pub bpm: Option<u32>,
-    pub album: Option<QobuzAlbum>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QobuzGenre {
-    pub name: String,
-}
-
-impl QobuzGenre {
-    /// #875: Qobuz localiza el nombre según la cuenta («Electrónica», «Bandas
-    /// sonoras de cine»); los tags y la BD llevan la forma canónica en inglés.
-    pub fn english_name(&self) -> String {
-        syncify_metadata_domain::canonicalize_genre(&self.name)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QobuzPerformer {
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QobuzGoodie {
-    pub id: Option<i64>,
-    pub name: Option<String>,
-    pub url: Option<String>,
-    pub original_url: Option<String>,
-    pub file_format_id: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QobuzAlbum {
-    pub id: Option<String>,
-    pub title: String,
-    pub release_date_original: Option<String>,
-    pub released_at: Option<i64>,
-    pub image: Option<QobuzImage>,
-    pub label: Option<QobuzLabel>,
-    pub upc: Option<String>,
-    pub genre: Option<QobuzGenre>,
-    #[serde(rename = "media_count")]
-    pub total_discs: Option<i32>,
-    #[serde(rename = "tracks_count")]
-    pub total_tracks: Option<i32>,
-    pub artist: Option<QobuzPerformer>,
-    #[serde(default)]
-    pub release_type: Option<String>,
-    pub goodies: Option<Vec<QobuzGoodie>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QobuzLabel {
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QobuzImage {
-    pub small: Option<String>,
-    pub large: Option<String>,
-}
-
-/// Qobuz search response
-#[derive(Debug, Deserialize)]
-pub struct QobuzSearchResponse {
-    pub tracks: Option<QobuzTracksContainer>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct QobuzTracksContainer {
-    pub items: Vec<QobuzTrack>,
-}
+pub use crate::services::qobuz_wire::{
+    build_request_signature, sign_api_request, QobuzAlbum, QobuzArtist, QobuzGenre, QobuzGoodie,
+    QobuzImage, QobuzLabel, QobuzPerformer, QobuzSearchResponse, QobuzTrack, QobuzTracksContainer,
+};
 
 /// Download URL response from proxy API
 #[derive(Debug, Deserialize)]
@@ -362,39 +271,6 @@ async fn validate_staged_qobuz_payload(
 /// corte de red y no acredita nada contra la cuenta.
 fn is_account_scoped_payload_failure(error: &anyhow::Error) -> bool {
     error.to_string().contains("QobuzPreviewPayload")
-}
-
-/// Build pure deterministic MD5 signature for `track/getFileUrl`
-pub fn build_request_signature(
-    format_id: &str,
-    track_id: &str,
-    ts: &str,
-    app_secret: &str,
-) -> String {
-    let raw = format!(
-        "trackgetFileUrlformat_id{}intentstreamtrack_id{}{}{}",
-        format_id, track_id, ts, app_secret
-    );
-    let digest = md5::compute(raw.as_bytes());
-    let sig = format!("{:x}", digest);
-    debug!(
-        "[Qobuz] Generated signature for format={} track_id={}",
-        format_id, track_id
-    );
-    sig
-}
-
-/// Pure parameter signing for arbitrary endpoints
-pub fn sign_api_request(endpoint_path: &str, params: &mut Vec<(&str, String)>, app_secret: &str) {
-    params.sort_by(|a, b| a.0.cmp(b.0));
-    let mut concat = endpoint_path.replace('/', "");
-    for (k, v) in params.iter() {
-        concat.push_str(k);
-        concat.push_str(v);
-    }
-    concat.push_str(app_secret);
-    let digest = md5::compute(concat.as_bytes());
-    params.push(("request_sig", format!("{:x}", digest)));
 }
 
 /// Start offset of a `Content-Range: bytes <start>-<end>/<total>` header.
@@ -932,7 +808,8 @@ impl QobuzDownloader {
             .ok_or_else(|| anyhow!("No exact ISRC match found for: {}", isrc))?;
         info!(
             "[Qobuz] Found ISRC match: '{}' (ID: {}, duration verified)",
-            track.title, track.id
+            track.title.as_deref().unwrap_or_default(),
+            track.id
         );
         Ok(track)
     }
@@ -968,7 +845,8 @@ impl QobuzDownloader {
                 let track = candidates[idx].clone();
                 info!(
                     "[Qobuz] Found ISRC match: '{}' (ID: {}, identity-verified)",
-                    track.title, track.id
+                    track.title.as_deref().unwrap_or_default(),
+                    track.id
                 );
                 Ok(track)
             }
@@ -986,7 +864,7 @@ impl QobuzDownloader {
             return false;
         }
         if expected_duration_sec > 0 {
-            let duration_diff = (track.duration - expected_duration_sec).abs();
+            let duration_diff = (track.duration - i64::from(expected_duration_sec)).abs();
             if duration_diff > 10 {
                 warn!(
                     "[Qobuz] ISRC match but duration mismatch: expected {}s, got {}s",
@@ -1068,7 +946,8 @@ impl QobuzDownloader {
                 let track = candidates[idx].clone();
                 info!(
                     "[Qobuz] Found ISRC match via broad metadata query: '{}' (ID: {}, identity-verified)",
-                    track.title, track.id
+                    track.title.as_deref().unwrap_or_default(),
+                    track.id
                 );
                 Ok(track)
             }
@@ -1173,7 +1052,7 @@ impl QobuzDownloader {
             .iter()
             .map(|track| {
                 let mut identity = Self::qobuz_identity_candidate(track).with_release(
-                    track.album.as_ref().map(|a| a.title.clone()),
+                    track.album.as_ref().and_then(|a| a.title.clone()),
                     track.track_number,
                 );
                 if proof == CatalogProof::Text {
@@ -1221,7 +1100,9 @@ impl QobuzDownloader {
             }
             info!(
                 "[Qobuz] Chosen edition: '{}' (ID: {}, {:?} proof)",
-                track.title, track.id, proof
+                track.title.as_deref().unwrap_or_default(),
+                track.id,
+                proof
             );
             return Some(track.clone());
         }
@@ -1235,7 +1116,7 @@ impl QobuzDownloader {
             album.and_then(|a| a.release_type.as_deref()),
             album
                 .and_then(|a| a.artist.as_ref())
-                .map(|a| a.name.as_str()),
+                .and_then(|a| a.name.as_deref()),
         )
     }
 
@@ -1291,16 +1172,19 @@ impl QobuzDownloader {
             items
                 .into_iter()
                 .filter(|track| {
-                    if crate::download::verification::recording_take_key(&track.title)
+                    let track_title = track.title.as_deref().unwrap_or_default();
+                    if crate::download::verification::recording_take_key(track_title)
                         != expected_take
                     {
                         return false;
                     }
-                    if !title_matches(track_name, &track.title) {
+                    if !title_matches(track_name, track_title) {
                         return false;
                     }
-                    if let Some(performer) = &track.performer {
-                        if !artist_matches(artist_name, &performer.name) {
+                    if let Some(performer_name) =
+                        track.performer.as_ref().and_then(|p| p.name.as_deref())
+                    {
+                        if !artist_matches(artist_name, performer_name) {
                             return false;
                         }
                     }
@@ -1312,10 +1196,14 @@ impl QobuzDownloader {
                         version: None,
                     };
                     let candidate = TrackText {
-                        title: &track.title,
+                        title: track_title,
                         version: track.version.as_deref(),
-                        artist: track.performer.as_ref().map_or("", |p| p.name.as_str()),
-                        album: track.album.as_ref().map(|a| a.title.as_str()),
+                        artist: track
+                            .performer
+                            .as_ref()
+                            .and_then(|p| p.name.as_deref())
+                            .unwrap_or(""),
+                        album: track.album.as_ref().and_then(|a| a.title.as_deref()),
                     };
                     let markers = impostor_markers(wanted, candidate);
                     if !markers.is_empty() {
@@ -1326,7 +1214,7 @@ impl QobuzDownloader {
                         return false;
                     }
                     expected_duration_sec <= 0
-                        || (track.duration - expected_duration_sec).abs() <= 3
+                        || (track.duration - i64::from(expected_duration_sec)).abs() <= 3
                 })
                 .collect()
         };
@@ -1402,26 +1290,29 @@ impl QobuzDownloader {
                     .collect::<Vec<_>>()
                     .join(" ")
             };
-            let first_norm = norm(&live_matches[0].title);
-            let same_title = live_matches.iter().all(|m| norm(&m.title) == first_norm);
+            let first_norm = norm(live_matches[0].title.as_deref().unwrap_or_default());
+            let same_title = live_matches
+                .iter()
+                .all(|m| norm(m.title.as_deref().unwrap_or_default()) == first_norm);
             if same_title {
-                let rank = |t: &QobuzTrack| -> (i32, i32, i32, i32) {
+                let rank = |t: &QobuzTrack| -> (i32, i32, i32, i64) {
                     let preference = crate::download::edition_gate::release_preference(
                         catalog_album,
-                        t.album.as_ref().map(|a| a.title.as_str()),
+                        t.album.as_ref().and_then(|a| a.title.as_deref()),
                         Self::release_kind(t),
                     );
                     let own_album = t
                         .album
                         .as_ref()
                         .and_then(|a| a.artist.as_ref())
-                        .map(|art| {
-                            !art.name.to_lowercase().contains("various")
-                                && artist_matches(artist_name, &art.name)
+                        .and_then(|art| art.name.as_deref())
+                        .map(|name| {
+                            !name.to_lowercase().contains("various")
+                                && artist_matches(artist_name, name)
                         })
                         .unwrap_or(false) as i32;
-                    let bd = t.max_bit_depth.unwrap_or(16);
-                    let dur_diff = -(t.duration - expected_duration_sec).abs();
+                    let bd = t.maximum_bit_depth.unwrap_or(16);
+                    let dur_diff = -(t.duration - i64::from(expected_duration_sec)).abs();
                     (-i32::from(preference), own_album, bd, dur_diff)
                 };
                 live_matches.sort_by_key(|a| std::cmp::Reverse(rank(a)));
@@ -1542,7 +1433,8 @@ impl QobuzDownloader {
         let track: QobuzTrack = response.json().await?;
         info!(
             "[Qobuz] ✓ Resolved exact track entity: '{}' (ID: {})",
-            track.title, track.id
+            track.title.as_deref().unwrap_or_default(),
+            track.id
         );
         Ok(track)
     }
@@ -1560,13 +1452,13 @@ impl QobuzDownloader {
     /// Identity candidate of a fetched/locked Qobuz entity.
     fn qobuz_identity_candidate(track: &QobuzTrack) -> IdentityCandidate {
         IdentityCandidate::new(
-            track.title.clone(),
+            track.title.clone().unwrap_or_default(),
             track
                 .performer
                 .as_ref()
-                .map(|p| p.name.clone())
+                .and_then(|p| p.name.clone())
                 .unwrap_or_default(),
-            (track.duration as i64).saturating_mul(1000),
+            track.duration.saturating_mul(1000),
         )
     }
 
@@ -1579,7 +1471,8 @@ impl QobuzDownloader {
         }
         info!(
             "[Qobuz] ✓ Re-resolved locked source to '{}' (ID: {})",
-            track.title, track.id
+            track.title.as_deref().unwrap_or_default(),
+            track.id
         );
         Some(track)
     }
@@ -1611,7 +1504,7 @@ impl QobuzDownloader {
         warn!(
             "[Qobuz] Locked source {} ('{}', {}s) contradicts requested '{}' by '{}' ({} ms); re-resolving identity",
             locked.id,
-            locked.title,
+            locked.title.as_deref().unwrap_or_default(),
             locked.duration,
             request.track_name,
             request.artist_name,
@@ -1673,7 +1566,7 @@ impl QobuzDownloader {
         Err(anyhow!(
             "IdentityConflict: locked Qobuz source {} resolves to '{}' ({}s) but the request is '{}' by '{}' ({} ms) and no verified replacement was found",
             locked.id,
-            locked.title,
+            locked.title.as_deref().unwrap_or_default(),
             locked.duration,
             request.track_name,
             request.artist_name,
@@ -1724,7 +1617,8 @@ impl QobuzDownloader {
         let album: QobuzAlbum = response.json().await?;
         info!(
             "[Qobuz] ✓ Resolved album entity: '{}' (ID: {:?})",
-            album.title, album.id
+            album.title.as_deref().unwrap_or_default(),
+            album.id
         );
         Ok(album)
     }
@@ -2556,8 +2450,8 @@ impl QobuzDownloader {
 
     /// Artista y álbum con los que se etiqueta y se buscan portada y letra.
     fn catalog_names(request: &DownloadRequest, track: &QobuzTrack) -> (String, String) {
-        let artist = track.performer.as_ref().map(|p| p.name.clone());
-        let album = track.album.as_ref().map(|a| a.title.clone());
+        let artist = track.performer.as_ref().and_then(|p| p.name.clone());
+        let album = track.album.as_ref().and_then(|a| a.title.clone());
         (
             artist.unwrap_or_else(|| request.artist_name.clone()),
             album.unwrap_or_else(|| request.album_name.clone()),
@@ -2586,7 +2480,11 @@ impl QobuzDownloader {
         track: &QobuzTrack,
         account_id: Option<i64>,
     ) -> Option<crate::download::cover_art::CoverIdentity> {
-        let album_id = track.album.as_ref().and_then(|album| album.id.as_deref());
+        let album_id = track
+            .album
+            .as_ref()
+            .map(|album| album.id.as_str())
+            .filter(|id| !id.trim().is_empty());
         crate::download::cover_art::CoverIdentity::new(
             "qobuz",
             account_id?,
@@ -2621,7 +2519,10 @@ impl QobuzDownloader {
                     None => crate::download::lyrics::pipeline_default(),
                 },
                 artist,
-                title: syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
+                title: syncify_lyrics_domain::lyrics_title(
+                    track.title.as_deref().unwrap_or_default(),
+                    track.version.as_deref(),
+                ),
                 album,
                 duration_secs: Self::lyrics_duration_secs(request, track),
             }),
@@ -2723,14 +2624,14 @@ impl QobuzDownloader {
                     info
                 } else {
                     (
-                        track.max_bit_depth.unwrap_or(16),
-                        track.max_sample_rate.unwrap_or(44.1) * 1000.0,
+                        track.maximum_bit_depth.unwrap_or(16),
+                        track.maximum_sampling_rate.unwrap_or(44.1) * 1000.0,
                     )
                 }
             } else {
                 (
-                    track.max_bit_depth.unwrap_or(16),
-                    track.max_sample_rate.unwrap_or(44.1) * 1000.0,
+                    track.maximum_bit_depth.unwrap_or(16),
+                    track.maximum_sampling_rate.unwrap_or(44.1) * 1000.0,
                 )
             };
 
@@ -2759,26 +2660,30 @@ impl QobuzDownloader {
                 .album
                 .as_ref()
                 .and_then(|a| a.artist.as_ref())
-                .map(|ar| ar.name.clone())
+                .and_then(|ar| ar.name.clone())
                 .or_else(|| request.album_artist.clone())
                 .or_else(|| Some(artist_name.clone()));
-            let composer = track.composer.as_ref().map(|c| c.name.clone());
+            let composer = track.composer.as_ref().and_then(|c| c.name.clone());
             let track_num = track.track_number.unwrap_or(request.track_number) as u32;
             let track_tot = track
                 .album
                 .as_ref()
-                .and_then(|a| a.total_tracks)
+                .and_then(|a| a.tracks_count)
                 .unwrap_or(request.total_tracks) as u32;
-            let disc_num = track.disc_number.unwrap_or(request.disc_number) as u32;
+            let disc_num = track.media_number.unwrap_or(request.disc_number) as u32;
             let disc_tot = track
                 .album
                 .as_ref()
-                .and_then(|a| a.total_discs)
+                .and_then(|a| a.media_count)
                 .unwrap_or(1) as u32;
             // What the API reports for this item, and the fallback used for tags.
             let item_isrc = track.isrc.clone().filter(|isrc| !isrc.trim().is_empty());
-            let item_duration_secs = (track.duration > 0).then(|| f64::from(track.duration));
-            let item_release_id = track.album.as_ref().and_then(|a| a.id.clone());
+            let item_duration_secs = (track.duration > 0).then_some(track.duration as f64);
+            let item_release_id = track
+                .album
+                .as_ref()
+                .map(|a| a.id.clone())
+                .filter(|id| !id.trim().is_empty());
             let item_release_kind = Self::release_kind(&track);
             let isrc_val = item_isrc.clone().or_else(|| request.isrc.clone());
             let rel_date = track
@@ -2814,11 +2719,7 @@ impl QobuzDownloader {
             let mut resolved_musicbrainz_release_id: Option<String> = None;
             let mut resolved_catalog_number: Option<String> = None;
             let mut resolved_label = label_val.clone();
-            let mut resolved_genre = track
-                .album
-                .as_ref()
-                .and_then(|a| a.genre.as_ref())
-                .map(|g| g.english_name());
+            let mut resolved_genre = track.album.as_ref().and_then(QobuzAlbum::genre_name);
             let mut resolved_release_type: Option<String> = None;
             let mut resolved_media: Option<String> = None;
             let mut resolved_barcode = barcode_val.clone();
@@ -2834,7 +2735,7 @@ impl QobuzDownloader {
                 PROGRESS_TRACKER.update(DownloadProgress::finalizing(item_id));
 
                 let mut flac_meta = FlacMetadata {
-                    title: track.title.clone(),
+                    title: track.title.clone().unwrap_or_default(),
                     artist: artist_name.clone(),
                     album: album_title.clone(),
                     album_artist: album_artist.clone(),
@@ -2884,7 +2785,8 @@ impl QobuzDownloader {
                     let album_id = track
                         .album
                         .as_ref()
-                        .and_then(|a| a.id.clone())
+                        .map(|a| a.id.clone())
+                        .filter(|id| !id.trim().is_empty())
                         .or_else(|| request.service_album_id.clone());
                     if let Some(album_id) = album_id {
                         match self.get_album_by_id(&album_id, token_ref).await {
@@ -3028,7 +2930,7 @@ impl QobuzDownloader {
                     .resolve_lyrics_and_sidecar(
                         &artist_name,
                         &syncify_lyrics_domain::lyrics_title(
-                            &track.title,
+                            track.title.as_deref().unwrap_or_default(),
                             track.version.as_deref(),
                         ),
                         Some(&album_title),
@@ -3106,7 +3008,12 @@ impl QobuzDownloader {
                 // 7c. Digital Booklet (Goodies) PDF Resolution (Best-Effort)
                 let mut goodies_list = track.album.as_ref().and_then(|a| a.goodies.clone());
                 if goodies_list.as_ref().map(|g| g.is_empty()).unwrap_or(true) {
-                    if let Some(album_id) = track.album.as_ref().and_then(|a| a.id.as_deref()) {
+                    if let Some(album_id) = track
+                        .album
+                        .as_ref()
+                        .map(|a| a.id.as_str())
+                        .filter(|id| !id.trim().is_empty())
+                    {
                         if let Ok(album_entity) = self.get_album_by_id(album_id, token_ref).await {
                             goodies_list = album_entity.goodies;
                         }
@@ -3184,18 +3091,14 @@ impl QobuzDownloader {
                 // 7d. EnrichMetadata phase
                 phase_tracker.start_phase(DownloadPhase::EnrichMetadata);
                 let origin_meta = OriginTrackMetadata {
-                    title: Some(track.title.clone()),
+                    title: track.title.clone(),
                     artist: Some(artist_name.clone()),
                     album: Some(album_title.clone()),
                     album_artist: album_artist.clone(),
                     composer: composer.clone(),
                     performers: performers_val.clone(),
                     work: work_val.clone(),
-                    genre: track
-                        .album
-                        .as_ref()
-                        .and_then(|a| a.genre.as_ref())
-                        .map(|g| g.english_name()),
+                    genre: track.album.as_ref().and_then(QobuzAlbum::genre_name),
                     bpm: track.bpm,
                     track_number: Some(track_num),
                     disc_number: Some(disc_num),
@@ -3222,7 +3125,7 @@ impl QobuzDownloader {
                     .resolve_track_metadata(
                         &artist_name,
                         &album_title,
-                        &track.title,
+                        track.title.as_deref().unwrap_or_default(),
                         isrc_val.as_deref(),
                         Some(&origin_meta),
                     )
@@ -3256,12 +3159,7 @@ impl QobuzDownloader {
                 if let Some(genre) = enriched.genre.value() {
                     flac_meta.genre = Some(genre.to_string());
                     resolved_genre = Some(genre.to_string());
-                } else if let Some(ref g) = track
-                    .album
-                    .as_ref()
-                    .and_then(|a| a.genre.as_ref())
-                    .map(|g| g.english_name())
-                {
+                } else if let Some(ref g) = track.album.as_ref().and_then(QobuzAlbum::genre_name) {
                     flac_meta.genre = Some(g.clone());
                     resolved_genre = Some(g.clone());
                 }
@@ -3495,20 +3393,20 @@ impl QobuzDownloader {
                 .album
                 .as_ref()
                 .and_then(|a| a.artist.as_ref())
-                .map(|ar| ar.name.clone())
+                .and_then(|ar| ar.name.clone())
                 .or_else(|| request.album_artist.clone())
                 .or_else(|| Some(artist_name.clone()));
             let track_num = track.track_number.unwrap_or(request.track_number) as u32;
             let track_tot = track
                 .album
                 .as_ref()
-                .and_then(|a| a.total_tracks)
+                .and_then(|a| a.tracks_count)
                 .unwrap_or(request.total_tracks) as u32;
-            let disc_num = track.disc_number.unwrap_or(request.disc_number) as u32;
+            let disc_num = track.media_number.unwrap_or(request.disc_number) as u32;
             let disc_tot = track
                 .album
                 .as_ref()
-                .and_then(|a| a.total_discs)
+                .and_then(|a| a.media_count)
                 .unwrap_or(1) as u32;
             let rel_date = track
                 .album
@@ -3523,7 +3421,7 @@ impl QobuzDownloader {
                 artist: &artist_name,
                 album_artist: album_artist.as_deref(),
                 album: &album_title,
-                title: &track.title,
+                title: track.title.as_deref().unwrap_or_default(),
                 year: rel_year_i32,
                 original_date: rel_date.as_deref(),
                 track_number: track_num,
@@ -3552,7 +3450,7 @@ impl QobuzDownloader {
             let resolution = layout.resolve_track_path_report(&layout_ctx);
             if !resolution.unknown_variables.is_empty() {
                 tracing::warn!(
-                    track = %track.title,
+                    track = %track.title.as_deref().unwrap_or_default(),
                     variables = ?resolution.unknown_variables,
                     "Variables de plantilla desconocidas retiradas de la ruta de destino"
                 );
@@ -3833,7 +3731,7 @@ impl QobuzDownloader {
                 file_path: final_path.to_string_lossy().to_string(),
                 bit_depth: real_bit_depth,
                 sample_rate: real_sample_rate as i32,
-                title: track.title.clone(),
+                title: track.title.clone().unwrap_or_default(),
                 artist: artist_name,
                 album: album_title,
                 release_date: rel_date,
@@ -4542,13 +4440,13 @@ mod tests {
         let track = QobuzTrack {
             version: None,
             id: 1,
-            title: "Mock".to_string(),
+            title: Some("Mock".to_string()),
             isrc: None,
             duration: 210,
-            max_bit_depth: None,
-            max_sample_rate: None,
+            maximum_bit_depth: None,
+            maximum_sampling_rate: None,
             track_number: None,
-            disc_number: None,
+            media_number: None,
             copyright: None,
             performers: None,
             composer: None,
