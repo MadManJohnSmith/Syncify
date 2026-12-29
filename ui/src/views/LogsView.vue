@@ -216,64 +216,77 @@
         />
       </div>
 
-      <!-- Live Logs List -->
-      <div v-else class="divide-y divide-line/60 bg-lowest/40">
-        <div 
-          v-for="log in filteredLogs" 
-          :key="log.id"
-          class="flex flex-col hover:bg-elevated px-3.5 py-2.5 transition-colors group"
+      <!-- Live Logs List (virtualized via useVirtualWindow) -->
+      <div
+        v-else
+        data-testid="logs-virtual-spacer"
+        :style="{ height: virtualTotalHeight + 'px', position: 'relative', width: '100%' }"
+      >
+        <div
+          class="divide-y divide-line/60 bg-lowest/40"
+          :style="{ transform: `translateY(${virtualOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }"
         >
-          <div class="flex items-start gap-3.5">
-            <!-- Timestamp -->
-            <span class="text-ink-2 shrink-0 w-20 text-xs tabular-nums select-none">{{ log.time }}</span>
-
-            <!-- Level Badge -->
-            <span 
-              class="font-bold shrink-0 w-18 text-label-sm px-2 py-0.5 rounded text-center uppercase tracking-wide select-none"
-              :class="getLevelBadgeClass(log.level)"
-            >
-              {{ log.level }}
-            </span>
-
-            <!-- Provider Badge -->
-            <span 
-              class="shrink-0 text-xs px-2 py-0.5 rounded font-semibold flex items-center gap-1 select-none"
-              :class="getProviderBadgeClass(log.provider)"
-            >
-              {{ log.provider }}
-            </span>
-
-            <!-- Category/Scope -->
-            <span v-if="log.category && log.category !== log.provider" class="text-accent-ink shrink-0 text-xs font-medium">
-              [{{ log.category }}]
-            </span>
-
-            <!-- Message -->
-            <span class="select-text text-ink-2 group-hover:text-ink flex-1 break-all leading-relaxed">
-              {{ log.message }}
-            </span>
-
-            <!-- Expandable details toggle if details exist -->
-            <button 
-              v-if="log.details && Object.keys(log.details).length > 0"
-              @click="toggleDetails(log.id)"
-              class="inline-flex min-h-8 min-w-8 items-center justify-center rounded text-ink-3 hover:bg-elevated hover:text-ink text-xs select-none"
-              title="Toggle payload details"
-            >
-              <span class="material-symbols-outlined text-[14px]">
-                {{ expandedLogs.has(log.id) ? 'expand_less' : 'expand_more' }}
-              </span>
-            </button>
-          </div>
-
-          <!-- Expanded Payload Details Viewer -->
-          <ScrollRegion
-            v-if="expandedLogs.has(log.id) && log.details"
-            label="Log payload details"
-            class="mt-2 ml-20 p-2.5 rounded bg-lowest border border-line text-xs text-ok overflow-x-auto"
+          <div 
+            v-for="log in visibleLogs" 
+            :key="log.id"
+            data-testid="log-row"
+            :style="{ minHeight: getLogRowHeight(log) + 'px' }"
+            class="flex flex-col hover:bg-elevated px-3.5 py-2.5 transition-colors group box-border"
           >
-            <pre>{{ JSON.stringify(log.details, null, 2) }}</pre>
-          </ScrollRegion>
+            <div class="flex items-start gap-3.5">
+              <!-- Timestamp -->
+              <span class="text-ink-2 shrink-0 w-20 text-xs tabular-nums select-none">{{ log.time }}</span>
+
+              <!-- Level Badge -->
+              <span 
+                class="font-bold shrink-0 w-18 text-label-sm px-2 py-0.5 rounded text-center uppercase tracking-wide select-none"
+                :class="getLevelBadgeClass(log.level)"
+              >
+                {{ log.level }}
+              </span>
+
+              <!-- Provider Badge -->
+              <span 
+                class="shrink-0 text-xs px-2 py-0.5 rounded font-semibold flex items-center gap-1 select-none"
+                :class="getProviderBadgeClass(log.provider)"
+              >
+                {{ log.provider }}
+              </span>
+
+              <!-- Category/Scope -->
+              <span v-if="log.category && log.category !== log.provider" class="text-accent-ink shrink-0 text-xs font-medium">
+                [{{ log.category }}]
+              </span>
+
+              <!-- Message -->
+              <span class="select-text text-ink-2 group-hover:text-ink flex-1 break-all leading-relaxed">
+                {{ log.message }}
+              </span>
+
+              <!-- Expandable details toggle if details exist -->
+              <button 
+                v-if="log.details && Object.keys(log.details).length > 0"
+                @click="toggleDetails(log.id)"
+                data-testid="log-details-toggle"
+                class="inline-flex min-h-8 min-w-8 items-center justify-center rounded text-ink-3 hover:bg-elevated hover:text-ink text-xs select-none"
+                title="Toggle payload details"
+              >
+                <span class="material-symbols-outlined text-[14px]">
+                  {{ expandedLogs.has(log.id) ? 'expand_less' : 'expand_more' }}
+                </span>
+              </button>
+            </div>
+
+            <!-- Expanded Payload Details Viewer -->
+            <ScrollRegion
+              v-if="expandedLogs.has(log.id) && log.details"
+              label="Log payload details"
+              data-testid="log-details"
+              class="mt-2 ml-20 p-2.5 rounded bg-lowest border border-line text-xs text-ok overflow-x-auto"
+            >
+              <pre>{{ formatLogDetails(log.details) }}</pre>
+            </ScrollRegion>
+          </div>
         </div>
       </div>
     </ScrollRegion>
@@ -293,7 +306,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, type EnrichmentStatus } from '../api/library'
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
-import { useLogs } from '@/composables/useLogs'
+import { useLogs, type LogEntry } from '@/composables/useLogs'
+import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useToast } from '@/composables/useToast'
 import { formatActionError, reportActionError } from '@/composables/useActionError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
@@ -348,6 +362,34 @@ function setLogContainerRef(inst: unknown) {
 const enrichmentStatus = ref<EnrichmentStatus | null>(null)
 const loggingStatus = ref<LoggingStatus | null>(null)
 const expandedLogs = ref<Set<string>>(new Set())
+
+const BASE_LOG_ROW_HEIGHT = 52
+const LOG_VIRTUAL_OVERSCAN = 8
+const LOG_MESSAGE_CHARS_PER_LINE = 110
+const LOG_MESSAGE_LINE_HEIGHT = 22
+const EXPANDED_DETAILS_CHROME_PX = 38
+const EXPANDED_DETAILS_LINE_HEIGHT_PX = 16
+
+function formatLogDetails(details: unknown): string {
+  try {
+    return JSON.stringify(details, null, 2)
+  } catch {
+    return String(details)
+  }
+}
+
+function getLogRowHeight(log: LogEntry): number {
+  const msgLen = log.message ? log.message.length : 0
+  const extraMessageLines = msgLen > LOG_MESSAGE_CHARS_PER_LINE
+    ? Math.ceil(msgLen / LOG_MESSAGE_CHARS_PER_LINE) - 1
+    : 0
+  let height = BASE_LOG_ROW_HEIGHT + extraMessageLines * LOG_MESSAGE_LINE_HEIGHT
+  if (expandedLogs.value.has(log.id) && log.details) {
+    const lineCount = formatLogDetails(log.details).split('\n').length
+    height += EXPANDED_DETAILS_CHROME_PX + lineCount * EXPANDED_DETAILS_LINE_HEIGHT_PX
+  }
+  return height
+}
 
 const activeLogFileName = computed(() => {
   if (!loggingStatus.value?.active_log_file_path) return 'syncify-dev.log'
@@ -463,6 +505,28 @@ const filteredLogs = computed(() => {
   })
 })
 
+const {
+  containerRef: logContainerRef,
+  totalHeight: virtualTotalHeight,
+  offsetY: virtualOffsetY,
+  visibleItems: visibleLogs,
+  handleScroll: handleVirtualScroll,
+  reset: resetVirtualScroll,
+} = useVirtualWindow(filteredLogs, {
+  rowHeight: BASE_LOG_ROW_HEIGHT,
+  rowHeightFor: (index) => {
+    const log = filteredLogs.value[index]
+    return log ? getLogRowHeight(log) : BASE_LOG_ROW_HEIGHT
+  },
+  overscan: LOG_VIRTUAL_OVERSCAN,
+  initialViewportHeight: 800,
+  emptyViewportHeight: 800,
+})
+
+watch([filterLevel, filterProvider, searchQuery], () => {
+  resetVirtualScroll()
+})
+
 function toggleDetails(id: string) {
   if (expandedLogs.value.has(id)) {
     expandedLogs.value.delete(id)
@@ -473,12 +537,13 @@ function toggleDetails(id: string) {
 
 function toggleAutoScroll() {
   autoScroll.value = !autoScroll.value
-  if (autoScroll.value && logContainerRef.value) {
-    logContainerRef.value.scrollTop = 0
+  if (autoScroll.value) {
+    resetVirtualScroll()
   }
 }
 
-function handleScroll() {
+function handleScroll(event: Event) {
+  handleVirtualScroll(event)
   if (!logContainerRef.value) return
   // If user scrolls down/away from top (since logs are unshifted to top, scrollTop > 30px means user is reviewing history)
   if (logContainerRef.value.scrollTop > 30) {
@@ -493,12 +558,10 @@ function handleScroll() {
 }
 
 // Watch logs changes and auto-scroll to top if enabled
-watch(() => logs.value.length, () => {
+watch(() => [logs.value.length, logs.value[0]?.id], () => {
   if (autoScroll.value) {
     nextTick(() => {
-      if (logContainerRef.value) {
-        logContainerRef.value.scrollTop = 0
-      }
+      resetVirtualScroll()
     })
   }
 })
