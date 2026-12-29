@@ -30,6 +30,20 @@ export interface ParsedLyricLine {
   words: LyricWord[];
   /** End of the line when the source states it (TTML); eLRC states it on its last word. */
   endSec?: number;
+  /** Who sings it, only in TTML that tells voices apart. Absent: the first singer. */
+  voice?: LyricVoice;
+  /** Backing vocals under this line, with their own timing (TTML). */
+  backing?: BackingLine;
+}
+
+/** `other`: a singer who is not the first one. `group`: everyone together. */
+export type LyricVoice = 'other' | 'group';
+
+export interface BackingLine {
+  startSec: number;
+  endSec?: number;
+  text: string;
+  words: LyricWord[];
 }
 
 const TIMESTAMP_RE = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;

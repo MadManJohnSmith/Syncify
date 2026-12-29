@@ -104,6 +104,9 @@ export interface TrackTagsSnapshot {
     all_tags: Record<string, string[]>;
     has_cover: boolean;
     cover_mime?: string | null;
+    has_animated_cover?: boolean;
+    has_static_cover?: boolean;
+    static_cover_mime?: string | null;
 }
 
 export interface TagVerification {

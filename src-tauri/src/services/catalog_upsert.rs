@@ -237,6 +237,111 @@ pub async fn link_album_primary_artist(
     .await;
 }
 
+/// Lo que un servicio dice de una edición concreta. Sirve para no fundir dos
+/// recopilatorios que solo comparten el nombre («Greatest Hits»).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReleaseIdentity<'a> {
+    pub spotify_id: Option<&'a str>,
+    pub tidal_id: Option<i64>,
+    pub upc: Option<&'a str>,
+    pub release_date: Option<&'a str>,
+    pub total_tracks: Option<i32>,
+}
+
+/// Datos de un álbum de la biblioteca que se cotejan con [`ReleaseIdentity`].
+#[derive(sqlx::FromRow)]
+struct ReleaseRow {
+    id: i64,
+    spotify_id: Option<String>,
+    tidal_id: Option<String>,
+    upc: Option<String>,
+    release_date: Option<String>,
+    declared_total: i64,
+}
+
+/// `Some(true)` si ambos lados dan el dato y coincide, `Some(false)` si se
+/// contradicen y `None` si alguno no lo conoce.
+fn agrees(ours: Option<&str>, theirs: Option<&str>) -> Option<bool> {
+    let known = |value: Option<&str>| {
+        value
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    Some(known(ours)? == known(theirs)?)
+}
+
+/// Año de una fecha en cualquier formato que sirvan los proveedores. Las fechas
+/// completas no se cotejan: cambian de un país a otro para la misma edición.
+fn release_year(date: Option<&str>) -> Option<String> {
+    crate::services::library_values::release_date_opt(date)
+        .and_then(|date| date.get(..4).map(str::to_string))
+}
+
+/// Álbum de la biblioteca que es esta misma recopilación de varios artistas.
+///
+/// Manda el identificador del servicio y después el UPC. Sin ellos, vale el
+/// título solo entre los álbumes de «Various Artists» y si ningún dato conocido
+/// (identificador, UPC, año, total de pistas) lo contradice: un dato que falta no
+/// separa una recopilación de verdad, pero el título a secas no une dos.
+pub async fn find_compilation_album(
+    conn: &mut sqlx::SqliteConnection,
+    title: &str,
+    various_artists_id: i64,
+    release: &ReleaseIdentity<'_>,
+) -> Result<Option<i64>, sqlx::Error> {
+    let tidal_id = release.tidal_id.map(|id| id.to_string());
+    let upc = release.upc.map(str::trim).filter(|upc| !upc.is_empty());
+    let rows: Vec<ReleaseRow> = sqlx::query_as(
+        "SELECT a.id, CAST(a.spotify_id AS TEXT) AS spotify_id, CAST(a.tidal_id AS TEXT) AS tidal_id,
+                a.upc, a.release_date, COALESCE(a.declared_total_tracks, 0) AS declared_total
+         FROM albums a
+         WHERE a.spotify_id = ? OR a.tidal_id = ? OR a.upc = ?
+            OR (LOWER(a.title) = LOWER(?) AND EXISTS (
+                    SELECT 1 FROM album_artists aa WHERE aa.album_id = a.id AND aa.artist_id = ?))
+         ORDER BY a.is_compilation DESC,
+                  (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = a.id) DESC,
+                  (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC,
+                  a.id ASC",
+    )
+    .bind(release.spotify_id)
+    .bind(tidal_id.as_deref())
+    .bind(upc)
+    .bind(title)
+    .bind(various_artists_id)
+    .fetch_all(conn)
+    .await?;
+
+    let year = release_year(release.release_date);
+    let total = i64::from(release.total_tracks.unwrap_or(0));
+    let rank = |row: &ReleaseRow| {
+        let ids = [
+            agrees(release.spotify_id, row.spotify_id.as_deref()),
+            agrees(tidal_id.as_deref(), row.tidal_id.as_deref()),
+        ];
+        let same_upc = agrees(upc, row.upc.as_deref());
+        if ids.contains(&Some(true)) {
+            return Some(0);
+        }
+        if same_upc == Some(true) {
+            return Some(1);
+        }
+        if same_upc == Some(false) || ids.contains(&Some(false)) {
+            return None;
+        }
+        let same_year = agrees(
+            year.as_deref(),
+            release_year(row.release_date.as_deref()).as_deref(),
+        );
+        let other_total = total > 0 && row.declared_total > 0 && total != row.declared_total;
+        (same_year != Some(false) && !other_total).then_some(2)
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|row| rank(row).map(|rank| (rank, row.id)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, id)| id))
+}
+
 /// Looks up an album by exact title or inserts a minimal row and links the primary artist.
 pub async fn get_or_create_album_by_title(
     db: &SqlitePool,
@@ -244,14 +349,31 @@ pub async fn get_or_create_album_by_title(
     primary_artist_id: i64,
     log_context: &'static str,
 ) -> Result<i64, String> {
-    if let Ok((id,)) = sqlx::query_as::<_, (i64,)>("SELECT id FROM albums WHERE title = ?")
-        .bind(title)
-        .fetch_one(db)
-        .await
+    // El artista de una pista puede no ser el del álbum («A & B»), así que no
+    // descarta a nadie; pero entre homónimos manda el álbum de ese artista.
+    if let Ok((id,)) = sqlx::query_as::<_, (i64,)>(
+        "SELECT a.id FROM albums a WHERE a.title = ?
+         ORDER BY EXISTS (SELECT 1 FROM album_artists aa
+                          WHERE aa.album_id = a.id AND aa.artist_id = ?) DESC, a.id ASC
+         LIMIT 1",
+    )
+    .bind(title)
+    .bind(primary_artist_id)
+    .fetch_one(db)
+    .await
     {
         return Ok(id);
     }
 
+    create_album_by_title(db, title, primary_artist_id, log_context).await
+}
+
+async fn create_album_by_title(
+    db: &SqlitePool,
+    title: &str,
+    primary_artist_id: i64,
+    log_context: &'static str,
+) -> Result<i64, String> {
     let album_id: i64 = sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
         .bind(title)
         .fetch_one(db)
@@ -263,6 +385,10 @@ pub async fn get_or_create_album_by_title(
 }
 
 /// Looks up an album by UPC (falling back to exact title), then updates metadata.
+///
+/// Aquí el artista y el UPC son los del álbum: un homónimo de otro artista que ya
+/// tiene identidad propia, o con otro UPC, es otro álbum. Una fila sin identidad
+/// (la que deja la importación de una pista suelta) sí se adopta.
 pub async fn get_or_create_album_by_upc_or_title(
     db: &SqlitePool,
     title: &str,
@@ -285,8 +411,31 @@ pub async fn get_or_create_album_by_upc_or_title(
     let album_id = match existing {
         Some((id,)) => id,
         None => {
-            get_or_create_album_by_title(db, title, primary_artist_id, "get_or_create_album")
-                .await?
+            let same_title: Option<(i64,)> = sqlx::query_as(
+                "SELECT a.id FROM albums a
+                 WHERE a.title = ?1
+                   AND (?3 IS NULL OR COALESCE(a.upc, '') IN ('', ?3))
+                   AND (EXISTS (SELECT 1 FROM album_artists aa
+                                WHERE aa.album_id = a.id AND aa.artist_id = ?2)
+                        OR (COALESCE(a.upc, '') = '' AND a.spotify_id IS NULL
+                            AND a.tidal_id IS NULL AND a.qobuz_id IS NULL))
+                 ORDER BY EXISTS (SELECT 1 FROM album_artists aa
+                                  WHERE aa.album_id = a.id AND aa.artist_id = ?2) DESC, a.id ASC
+                 LIMIT 1",
+            )
+            .bind(title)
+            .bind(primary_artist_id)
+            .bind(upc)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("DB error: {}", e))?;
+            match same_title {
+                Some((id,)) => id,
+                None => {
+                    create_album_by_title(db, title, primary_artist_id, "get_or_create_album")
+                        .await?
+                }
+            }
         }
     };
 
@@ -327,18 +476,18 @@ pub async fn upsert_spotify_album(
 
     if is_comp {
         let clean_name = syncify_core_domain::metadata::sanitize_album_title(&album.name);
-        let existing: Option<(i64,)> = sqlx::query_as(
-            "SELECT a.id FROM albums a JOIN album_artists aa ON aa.album_id = a.id
-             WHERE LOWER(a.title) = LOWER(?) AND (aa.artist_id = ? OR a.is_compilation = 1)
-             ORDER BY a.is_compilation DESC, a.total_tracks DESC, a.id ASC LIMIT 1",
+        let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+        let existing = find_compilation_album(
+            &mut conn,
+            &clean_name,
+            effective_artist_id,
+            &album.release_identity(),
         )
-        .bind(&clean_name)
-        .bind(effective_artist_id)
-        .fetch_optional(db)
         .await
         .map_err(|e| format!("DB error: {}", e))?;
+        drop(conn);
 
-        if let Some((existing_id,)) = existing {
+        if let Some(existing_id) = existing {
             let _ = crate::db::write_or_log(
                 "get_or_create_album",
                 sqlx::query(
@@ -431,33 +580,59 @@ pub async fn upsert_qobuz_album(
     Ok(album_id)
 }
 
-async fn find_album_candidates(
-    db: &SqlitePool,
+/// Looks up an existing album by title constrained to the SAME artist (or
+/// canonical compilation identity via [`find_compilation_album`]). Never merges
+/// homonymous titles from unrelated artists.
+pub async fn find_album_by_title_and_artist(
+    conn: &mut sqlx::SqliteConnection,
     title: &str,
     artist_id: i64,
-    effective_is_compilation: bool,
-) -> Result<Vec<(i64,)>, String> {
-    let sql = if effective_is_compilation {
-        "SELECT a.id FROM albums a JOIN album_artists aa ON aa.album_id = a.id
-         WHERE LOWER(a.title) = LOWER(?) AND (aa.artist_id = ? OR a.is_compilation = 1)
-         GROUP BY a.id
-         ORDER BY MAX(a.is_compilation) DESC,
-                  (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = a.id) DESC,
-                  (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC, a.id ASC"
-    } else {
+    compilation: Option<&ReleaseIdentity<'_>>,
+) -> Result<Option<i64>, sqlx::Error> {
+    if let Some(release) = compilation {
+        return find_compilation_album(conn, title, artist_id, release).await;
+    }
+    sqlx::query_scalar(
         "SELECT a.id FROM albums a JOIN album_artists aa ON aa.album_id = a.id
          WHERE LOWER(a.title) = LOWER(?) AND aa.artist_id = ?
          GROUP BY a.id
          ORDER BY MAX(aa.is_primary) DESC,
                   (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = a.id) DESC,
-                  (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC, a.id ASC"
-    };
-    sqlx::query_as(sql)
-        .bind(title)
-        .bind(artist_id)
-        .fetch_all(db)
-        .await
-        .map_err(|e| format!("DB error: {}", e))
+                  (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC, a.id ASC
+         LIMIT 1",
+    )
+    .bind(title)
+    .bind(artist_id)
+    .fetch_optional(conn)
+    .await
+}
+
+async fn find_album_candidates(
+    db: &SqlitePool,
+    title: &str,
+    artist_id: i64,
+    compilation: Option<&ReleaseIdentity<'_>>,
+) -> Result<Vec<(i64,)>, String> {
+    if let Some(release) = compilation {
+        let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+        return find_compilation_album(&mut conn, title, artist_id, release)
+            .await
+            .map(|found| found.into_iter().map(|id| (id,)).collect())
+            .map_err(|e| format!("DB error: {}", e));
+    }
+    sqlx::query_as(
+        "SELECT a.id FROM albums a JOIN album_artists aa ON aa.album_id = a.id
+         WHERE LOWER(a.title) = LOWER(?) AND aa.artist_id = ?
+         GROUP BY a.id
+         ORDER BY MAX(aa.is_primary) DESC,
+                  (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = a.id) DESC,
+                  (SELECT COALESCE(SUM(duration_ms), 0) FROM tracks WHERE tracks.album_id = a.id) DESC, a.id ASC",
+    )
+    .bind(title)
+    .bind(artist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("DB error: {}", e))
 }
 
 async fn insert_cache_album(
@@ -478,22 +653,41 @@ async fn insert_cache_album(
     .await
 }
 
+/// Anota en la recopilación los identificadores de su edición, para que la
+/// siguiente importación la reconozca por ellos y no por el título.
+async fn record_release_ids(db: &SqlitePool, album_id: i64, release: &ReleaseIdentity<'_>) {
+    if release.spotify_id.is_none() && release.tidal_id.is_none() && release.upc.is_none() {
+        return;
+    }
+    let _ = crate::db::write_or_log(
+        "record_release_ids",
+        sqlx::query(
+            "UPDATE albums SET spotify_id = COALESCE(spotify_id, ?),
+                 tidal_id = COALESCE(tidal_id, ?), upc = COALESCE(upc, ?)
+             WHERE id = ?",
+        )
+        .bind(release.spotify_id)
+        .bind(release.tidal_id)
+        .bind(release.upc)
+        .bind(album_id)
+        .execute(db),
+    )
+    .await;
+}
+
 /// Stateless SQLite lookup/insert for `ImportCache::get_or_create_album_with_compilation`.
 pub async fn get_or_create_album_with_compilation(
     db: &SqlitePool,
     clean_name: &str,
     effective_artist_id: i64,
-    release_date: Option<&str>,
+    release: &ReleaseIdentity<'_>,
     image_url: Option<&str>,
     effective_is_compilation: bool,
 ) -> Result<i64, String> {
-    let candidates = find_album_candidates(
-        db,
-        clean_name,
-        effective_artist_id,
-        effective_is_compilation,
-    )
-    .await?;
+    let release_date = release.release_date;
+    let compilation = effective_is_compilation.then_some(release);
+    let candidates =
+        find_album_candidates(db, clean_name, effective_artist_id, compilation).await?;
     if candidates.len() > 1 {
         tracing::warn!(
             album_title = %clean_name,
@@ -515,6 +709,7 @@ pub async fn get_or_create_album_with_compilation(
                 .execute(db),
             )
             .await;
+            record_release_ids(db, id, release).await;
             link_album_primary_artist(db, "cache_get_or_create_album", id, effective_artist_id)
                 .await;
         }
@@ -525,13 +720,8 @@ pub async fn get_or_create_album_with_compilation(
     let mut created =
         insert_cache_album(db, clean_name, release_date, image_url, is_comp_flag).await;
     if created.is_err() {
-        created = match find_album_candidates(
-            db,
-            clean_name,
-            effective_artist_id,
-            effective_is_compilation,
-        )
-        .await
+        created = match find_album_candidates(db, clean_name, effective_artist_id, compilation)
+            .await
         {
             Ok(retry) if !retry.is_empty() => Ok(retry[0].0),
             _ => insert_cache_album(db, clean_name, release_date, image_url, is_comp_flag).await,
@@ -539,6 +729,9 @@ pub async fn get_or_create_album_with_compilation(
     }
 
     let id = created.map_err(|e| format!("Failed to create album '{}': {}", clean_name, e))?;
+    if effective_is_compilation {
+        record_release_ids(db, id, release).await;
+    }
     link_album_primary_artist(db, "cache_get_or_create_album", id, effective_artist_id).await;
     Ok(id)
 }

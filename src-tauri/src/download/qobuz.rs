@@ -8,7 +8,7 @@ use crate::download::http_client::{
     QOBUZ_LIMITER,
 };
 use crate::download::identity::{identity_conflicts, IdentityCandidate};
-use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
+use crate::download::lyrics::{LyricsDelivery, LyricsResolution, LyricsSyncType, ResolutionStatus};
 use crate::download::progress::{
     ByteStreamTracker, DownloadPhase, DownloadPhaseTracker, DownloadProgress, DownloadRequest,
     DownloadResult, PROGRESS_TRACKER,
@@ -16,6 +16,7 @@ use crate::download::progress::{
 use crate::download::promotion::promote_file;
 use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
+use crate::download::tag_title::tag_title;
 use crate::services::account_subscription::record_delivery;
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
@@ -102,6 +103,12 @@ impl QobuzGenre {
     /// sonoras de cine»); los tags y la BD llevan la forma canónica en inglés.
     pub fn english_name(&self) -> String {
         syncify_metadata_domain::canonicalize_genre(&self.name)
+    }
+
+    /// [`Self::english_name`], o nada si el nombre no es un género («Varios»):
+    /// es lo que se escribe cuando el enriquecimiento no da otro.
+    fn tag_genre(&self) -> Option<String> {
+        Some(self.english_name()).filter(|genre| syncify_metadata_domain::is_valid_genre(genre))
     }
 }
 
@@ -364,6 +371,57 @@ fn is_account_scoped_payload_failure(error: &anyhow::Error) -> bool {
     error.to_string().contains("QobuzPreviewPayload")
 }
 
+/// ¿El proveedor rechazó a la CUENTA (credenciales o 401/403) sin llegar a decir
+/// nada de la pista?
+fn is_account_rejection(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text.starts_with("RequiresAuth") || text.contains("HTTP 401") || text.contains("HTTP 403")
+}
+
+/// ¿El fallo del stream oficial es la sesión caducada o rechazada?
+fn rejects_the_session(error: &str) -> bool {
+    error.contains("RequiresAuth") || crate::download::resolver::mentions_auth_status(error)
+}
+
+/// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
+/// que otra ya dijo de la pista: un 404 seguido de un 403 sigue siendo un 404.
+fn record_candidate_failure(last_error: &mut Option<anyhow::Error>, error: anyhow::Error) {
+    let keeps_previous = is_account_rejection(&error)
+        && last_error
+            .as_ref()
+            .is_some_and(|previous| !is_account_rejection(previous));
+    if !keeps_previous {
+        *last_error = Some(error);
+    }
+}
+
+/// Quita las cuentas marcadas `credentials_invalid` mientras quede una sana. Si
+/// todas están marcadas (o no se pudo leer la marca) la lista no cambia.
+async fn without_rejected_accounts(pool: &sqlx::SqlitePool, ids: Vec<i64>) -> Vec<i64> {
+    let rejected: Vec<i64> = match sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE IFNULL(credentials_invalid, 0) <> 0",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rejected) => rejected,
+        Err(e) => {
+            warn!(error = %e, "Could not read which Qobuz accounts need to be reconnected");
+            return ids;
+        }
+    };
+    let healthy: Vec<i64> = ids
+        .iter()
+        .copied()
+        .filter(|id| !rejected.contains(id))
+        .collect();
+    if healthy.is_empty() {
+        ids
+    } else {
+        healthy
+    }
+}
+
 /// Build pure deterministic MD5 signature for `track/getFileUrl`
 pub fn build_request_signature(
     format_id: &str,
@@ -446,6 +504,30 @@ impl QobuzDownloader {
         };
 
         self.resolve_token_for_account(pool, None).await
+    }
+
+    /// Token para consultar el catálogo: el de la primera cuenta sana en el orden
+    /// de descarga, o el de la cuenta activa si ninguna resuelve.
+    pub async fn resolve_catalog_token(
+        &self,
+        db: Option<&sqlx::SqlitePool>,
+    ) -> Result<String, QobuzAuthStatus> {
+        if let Some(pool) = db {
+            for account_id in Self::fallback_accounts(pool).await {
+                if let Ok(token) = self.resolve_token_for_account(pool, Some(account_id)).await {
+                    return Ok(token);
+                }
+            }
+        }
+        self.resolve_token(db).await
+    }
+
+    /// Cuentas que pueden descargar sin plan, en orden de preferencia.
+    async fn fallback_accounts(pool: &sqlx::SqlitePool) -> Vec<i64> {
+        let ids = crate::commands::accounts::get_service_fallback_account_ids(pool, "qobuz", None)
+            .await
+            .unwrap_or_default();
+        without_rejected_accounts(pool, ids).await
     }
 
     /// Resolve Qobuz user auth token for a specific account ID or the active account if None.
@@ -792,10 +874,7 @@ impl QobuzDownloader {
                 Err(e) => {
                     let err_str = e.to_string();
                     // If token is expired (RequiresAuth / 401 / 403), fail fast so user can re-authenticate
-                    if err_str.contains("RequiresAuth")
-                        || err_str.contains("401")
-                        || err_str.contains("403")
-                    {
+                    if rejects_the_session(&err_str) {
                         return Err(e);
                     }
                     // A per-account preview is also a verdict about THIS
@@ -2243,9 +2322,7 @@ impl QobuzDownloader {
                 }
                 candidate_ids
             } else if let Some(pool) = db_opt {
-                crate::commands::accounts::get_service_fallback_account_ids(pool, "qobuz", None)
-                    .await
-                    .unwrap_or_default()
+                Self::fallback_accounts(pool).await
             } else {
                 Vec::new()
             };
@@ -2288,7 +2365,10 @@ impl QobuzDownloader {
                                 error = %reason,
                                 "Qobuz candidate account failed auth resolution"
                             );
-                            last_error = Some(anyhow!("RequiresAuth: {}", reason));
+                            record_candidate_failure(
+                                &mut last_error,
+                                anyhow!("RequiresAuth: {}", reason),
+                            );
                             continue;
                         }
                     };
@@ -2312,7 +2392,7 @@ impl QobuzDownloader {
                                 Ok(t) => t,
                                 Err(e) => {
                                     warn!(account_id = cand_account_id, error = %e, "Qobuz get_track_by_id failed with candidate account");
-                                    last_error = Some(e);
+                                    record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
                             };
@@ -2327,7 +2407,7 @@ impl QobuzDownloader {
                                         error = %e,
                                         "Qobuz locked-source identity verification failed"
                                     );
-                                    last_error = Some(e);
+                                    record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
                             }
@@ -2354,7 +2434,7 @@ impl QobuzDownloader {
                             Ok(t) => t,
                             Err(e) => {
                                 warn!(account_id = cand_account_id, error = %e, "Qobuz edition discovery failed with candidate account");
-                                last_error = Some(e);
+                                record_candidate_failure(&mut last_error, e);
                                 continue;
                             }
                         }
@@ -2380,7 +2460,7 @@ impl QobuzDownloader {
                             if is_account_scoped_payload_failure(&e) {
                                 record_delivery(pool, cand_account_id, track.id, true).await;
                             }
-                            last_error = Some(e);
+                            record_candidate_failure(&mut last_error, e);
                             continue;
                         }
                     };
@@ -2429,7 +2509,7 @@ impl QobuzDownloader {
                                 "Qobuz candidate account served a preview/short payload; checking sibling account"
                             );
                             record_delivery(pool, cand_account_id, track.id, true).await;
-                            last_error = Some(e);
+                            record_candidate_failure(&mut last_error, e);
                             continue;
                         }
                         Err(e) if e.to_string().contains(STREAM_REFUSED) => {
@@ -2572,6 +2652,12 @@ impl QobuzDownloader {
         }
     }
 
+    /// El ISRC de la pista que se entrega; el de la petición si Qobuz no lo da.
+    fn lyrics_isrc(request: &DownloadRequest, track: &QobuzTrack) -> Option<String> {
+        let own = track.isrc.clone().filter(|isrc| !isrc.trim().is_empty());
+        own.or_else(|| request.isrc.clone())
+    }
+
     fn track_cover_candidates(request: &DownloadRequest, track: &QobuzTrack) -> Vec<String> {
         let image = track.album.as_ref().and_then(|a| a.image.as_ref());
         Self::qobuz_cover_candidates(&[
@@ -2623,6 +2709,7 @@ impl QobuzDownloader {
                 artist,
                 title: syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                 album,
+                isrc: Self::lyrics_isrc(request, track),
                 duration_secs: Self::lyrics_duration_secs(request, track),
             }),
             cancel_token,
@@ -2748,6 +2835,7 @@ impl QobuzDownloader {
             // el audio; decide si los sidecars aparte sobran.
             let mut lyrics_embedded_in_tags = false;
             let mut cover_embedded_in_tags = false;
+            let mut animated_cover_embedded_in_tags = false;
             let mut resolved_lyrics_res: Option<LyricsResolution> = None;
             let mut staged_cover_jpg_path: Option<PathBuf> = None;
             let mut staged_cover_webp_path: Option<PathBuf> = None;
@@ -2818,7 +2906,7 @@ impl QobuzDownloader {
                 .album
                 .as_ref()
                 .and_then(|a| a.genre.as_ref())
-                .map(|g| g.english_name());
+                .and_then(|g| g.tag_genre());
             let mut resolved_release_type: Option<String> = None;
             let mut resolved_media: Option<String> = None;
             let mut resolved_barcode = barcode_val.clone();
@@ -2834,7 +2922,13 @@ impl QobuzDownloader {
                 PROGRESS_TRACKER.update(DownloadProgress::finalizing(item_id));
 
                 let mut flac_meta = FlacMetadata {
-                    title: track.title.clone(),
+                    title: tag_title(
+                        &track.title,
+                        track.version.as_deref(),
+                        &album_title,
+                        &request.track_name,
+                    ),
+                    version: track.version.clone(),
                     artist: artist_name.clone(),
                     album: album_title.clone(),
                     album_artist: album_artist.clone(),
@@ -2994,18 +3088,22 @@ impl QobuzDownloader {
                     }
                 }
 
-                // #623: one shared decision for the FLAC CoverFront payload.
+                // #623 / ADR-0032: one shared decision for the FLAC PICTURE payload(s).
                 // Embedding the animated WebP depends on the animated sidecar being enabled.
-                let selected_cover = crate::download::cover_embed::select_flac_cover(
+                let selected_cover = crate::download::cover_embed::select_flac_cover_with_mode(
                     raw_jpeg_bytes.as_deref(),
                     animated_cover_bytes.as_deref(),
                     request.artifact_policy.animated_cover
                         && request.artifact_policy.embed_animated_cover,
+                    request.artifact_policy.animated_cover_coexistence,
                     "Qobuz Cover Art",
                     "Apple Music Animated Cover",
                 );
                 flac_meta.cover_data = selected_cover.cover_data;
                 flac_meta.embed_animated_cover = selected_cover.embed_animated_cover;
+                flac_meta.secondary_static_cover_data = selected_cover.secondary_static_cover_data;
+                flac_meta.clear_secondary_static_cover =
+                    selected_cover.clear_secondary_static_cover;
                 flac_meta.cover_source = selected_cover.cover_source;
 
                 // 7b. ResolveLyrics phase
@@ -3024,6 +3122,8 @@ impl QobuzDownloader {
 
                 resolved_lyrics_res = None;
 
+                let mut lyrics_attempt =
+                    crate::services::lyrics_negative_cache::DownloadLyricsAttempt::start();
                 match lyrics_service
                     .resolve_lyrics_and_sidecar(
                         &artist_name,
@@ -3031,12 +3131,24 @@ impl QobuzDownloader {
                             &track.title,
                             track.version.as_deref(),
                         ),
-                        Some(&album_title),
+                        crate::download::lyrics::ReleaseHints::new(
+                            Some(&album_title),
+                            Self::lyrics_isrc(request, track).as_deref(),
+                        ),
                         duration_sec,
                     )
                     .await
                 {
-                    Ok((res, sidecar_opt)) => {
+                    Ok(delivery) => {
+                        lyrics_attempt.observe(&delivery);
+                        if let (Some(pool), Some(tid)) = (db_opt, lyrics_identity.track_id()) {
+                            lyrics_attempt.record(pool, tid).await;
+                        }
+                        let LyricsDelivery {
+                            resolution: res,
+                            sidecar: sidecar_opt,
+                            ..
+                        } = delivery;
                         if res.status == ResolutionStatus::Resolved {
                             let track_id = lyrics_identity.track_id();
                             let format = match res.sync_type {
@@ -3086,16 +3198,16 @@ impl QobuzDownloader {
                                     }
                                 } else {
                                     info!(
-                                    "[Qobuz] Plain lyrics acquired from {} (no sidecar created)",
-                                    res.provider
-                                );
+                                        "[Qobuz] Lyrics acquired from {} ({:?}, no .lrc file needed)",
+                                        res.provider, res.sync_type
+                                    );
                                 }
 
                                 has_lyrics_cached = true;
                                 resolved_lyrics_res = Some(res);
                             }
                         } else {
-                            debug!("[Qobuz] Lyrics not resolved (status: {:?})", res.status);
+                            info!("[Qobuz] Lyrics not resolved (status: {:?})", res.status);
                         }
                     }
                     Err(e) => {
@@ -3256,14 +3368,8 @@ impl QobuzDownloader {
                 if let Some(genre) = enriched.genre.value() {
                     flac_meta.genre = Some(genre.to_string());
                     resolved_genre = Some(genre.to_string());
-                } else if let Some(ref g) = track
-                    .album
-                    .as_ref()
-                    .and_then(|a| a.genre.as_ref())
-                    .map(|g| g.english_name())
-                {
-                    flac_meta.genre = Some(g.clone());
-                    resolved_genre = Some(g.clone());
+                } else {
+                    flac_meta.genre = resolved_genre.clone();
                 }
                 if let Some(style) = enriched.style.value() {
                     flac_meta.style = Some(style.to_string());
@@ -3423,6 +3529,10 @@ impl QobuzDownloader {
                     );
                         lyrics_embedded_in_tags = verified.synced_lyrics_present;
                         cover_embedded_in_tags = verified.cover_present;
+                        animated_cover_embedded_in_tags = verified
+                            .cover_mime
+                            .as_deref()
+                            .is_some_and(|m| m.eq_ignore_ascii_case("image/webp"));
 
                         if let Some(ref res) = resolved_lyrics_res {
                             if lyrics_embed_allowed && res.sync_type == LyricsSyncType::Plain {
@@ -3584,11 +3694,15 @@ impl QobuzDownloader {
 
             // 9. Promote sidecars (lyrics, cover artwork, booklets)
             // The tagging-phase guard remains held through this promotion.
-            // #760: con el ajuste activo, el .lrc y cover.jpg aparte no se
-            // escriben si lo incrustado ya los cubre.
+            // #760 / ADR-0032: con el ajuste activo, el .lrc y cover.jpg aparte no se
+            // escriben si lo incrustado ya los cubre (respetando animated_in_static_out).
             let artifact_policy = request
                 .artifact_policy
-                .without_embedded_duplicates(lyrics_embedded_in_tags, cover_embedded_in_tags);
+                .without_embedded_duplicates_with_cover(
+                    lyrics_embedded_in_tags,
+                    cover_embedded_in_tags,
+                    animated_cover_embedded_in_tags,
+                );
             if request.artifact_policy.lyrics_lrc {
                 if let Some(ref lrc_staged) = staged_lrc_path {
                     let final_lrc = layout.lyrics_path_for_track(&final_path);
@@ -3650,7 +3764,7 @@ impl QobuzDownloader {
                                 if let Err(ref le) = lyrics_insert {
                                     warn!(error = %le, track_id = tid, "[Qobuz] Non-fatal: failed to persist lyrics in DB");
                                 } else if let Err(ve) =
-                                    crate::services::lyrics_versions::record_legacy_observation(
+                                    crate::services::lyrics_versions::record_legacy_observation_with_vocals(
                                         pool,
                                         tid,
                                         &source,
@@ -3659,6 +3773,9 @@ impl QobuzDownloader {
                                         Some(&sync_level),
                                         &content,
                                         is_flac,
+                                        resolved_lyrics_res
+                                            .as_ref()
+                                            .and_then(|res| res.vocal_ttml.as_deref()),
                                     )
                                     .await
                                 {
@@ -4114,6 +4231,15 @@ fn qobuz_mp3_extra_tags(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_id_with_those_digits_is_not_a_session_rejection() {
+        assert!(rejects_the_session("getFileUrl failed: HTTP 401"));
+        assert!(rejects_the_session("RequiresAuth: token expired"));
+        assert!(!rejects_the_session(
+            "getFileUrl failed for track 142401376: HTTP 500"
+        ));
+    }
 
     /// #777: un MP3 de Qobuz lleva género, sello, MBID y créditos, sujetos a los
     /// mismos ajustes que el FLAC.
@@ -4649,16 +4775,16 @@ mod tests {
 
     /// Si la copia no se puede escribir, el fichero de la biblioteca queda
     /// intacto: antes se escribía directamente encima (#563 lo conserva). El
-    /// fallo se provoca con un directorio en la ruta del temporal, que falla
-    /// también como root (el CI corre en un namespace como root).
+    /// fallo se provoca pasando un directorio como origen de staging, que falla
+    /// al leer también como root (el CI corre en un namespace como root) y sin
+    /// depender de un nombre fijo para el temporal.
     #[tokio::test]
     async fn failed_verified_copy_keeps_the_library_file_intact() {
         let dir = tempfile::tempdir().unwrap();
-        let staging = dir.path().join("staged.flac");
+        let staging = dir.path().join("staged_as_dir.flac");
         let library = dir.path().join("01 - Song.flac");
-        std::fs::write(&staging, b"fLaC new").unwrap();
+        std::fs::create_dir(&staging).unwrap();
         std::fs::write(&library, b"fLaC old").unwrap();
-        std::fs::create_dir(dir.path().join("01 - Song.flac.promote.tmp")).unwrap();
         let result = promote_by_verified_copy(&staging, &library).await;
         assert!(result.is_err());
         assert_eq!(
@@ -4666,6 +4792,12 @@ mod tests {
             b"fLaC old",
             "la copia local sigue igual"
         );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".promote."))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp leftovers after failed copy");
     }
 
     /// El catálogo publica `田中 望` donde Spotify guardó la anotación de

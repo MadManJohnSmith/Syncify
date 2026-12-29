@@ -4,9 +4,18 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+    aggregatePlaylists,
+    displayPlaylistName,
+    UNTITLED_PLAYLIST_NAME,
+} from '@/utils/playlistCatalog';
+import {
+    getPlaylists,
+    getPlaylist,
+    getPendingPlaylistDuplicates,
     getPlaylistTracks,
     searchPlaylists,
     importPlaylists,
+    listPlaylistConflictReviews,
     getPlaylistPushState,
     listPlaylistSendAccounts,
     clonePlaylist,
@@ -375,5 +384,74 @@ describe('playlist manipulation tools (clone, merge, split, sort)', () => {
         } finally {
             stop();
         }
+    });
+
+    it('resolves empty, whitespace-only, and missing playlist names to Untitled playlist', async () => {
+        expect(displayPlaylistName('')).toBe(UNTITLED_PLAYLIST_NAME);
+        expect(displayPlaylistName('   \t\n ')).toBe(UNTITLED_PLAYLIST_NAME);
+        expect(displayPlaylistName(null)).toBe(UNTITLED_PLAYLIST_NAME);
+        expect(displayPlaylistName(undefined)).toBe(UNTITLED_PLAYLIST_NAME);
+        expect(displayPlaylistName('  Late Night  ')).toBe('Late Night');
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') {
+                return [
+                    { id: 1, name: '', track_count: 2 },
+                    { id: 2, name: '   ', track_count: 1, source_service: 'tidal' },
+                ];
+            }
+            if (cmd === 'get_playlist') {
+                return { id: 1, name: '   ', track_count: 2 };
+            }
+            if (cmd === 'get_pending_playlist_duplicates') {
+                return [
+                    {
+                        review_id: 10,
+                        playlist_id: 1,
+                        playlist_name: '',
+                        other_playlist_name: '   ',
+                        shared_tracks: 2,
+                        union_tracks: 2,
+                    },
+                ];
+            }
+            if (cmd === 'list_playlist_conflict_reviews') {
+                return [
+                    {
+                        id: 20,
+                        playlist_id: 1,
+                        playlist_name: '   ',
+                        service_name: 'tidal',
+                        conflict_kind: 'membership',
+                        local_value: '[]',
+                        provider_value: '[]',
+                        status: 'needs_review',
+                        created_at: '2026-01-01',
+                        updated_at: '2026-01-01',
+                        resolved_at: null,
+                    },
+                ];
+            }
+            return [];
+        });
+
+        const playlists = await getPlaylists();
+        expect(playlists.map((p) => p.name)).toEqual([
+            UNTITLED_PLAYLIST_NAME,
+            UNTITLED_PLAYLIST_NAME,
+        ]);
+
+        const single = await getPlaylist(1);
+        expect(single.name).toBe(UNTITLED_PLAYLIST_NAME);
+
+        const catalog = aggregatePlaylists([{ id: 3, name: '  ', description: null, track_count: 0 }], {});
+        expect(catalog.local[0].name).toBe(UNTITLED_PLAYLIST_NAME);
+
+        const dupes = await getPendingPlaylistDuplicates();
+        expect(dupes[0].playlist_name).toBe(UNTITLED_PLAYLIST_NAME);
+        expect(dupes[0].other_playlist_name).toBe(UNTITLED_PLAYLIST_NAME);
+
+        const reviews = await listPlaylistConflictReviews();
+        expect(reviews[0].playlist_name).toBe(UNTITLED_PLAYLIST_NAME);
     });
 });

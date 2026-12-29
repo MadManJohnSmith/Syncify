@@ -357,4 +357,48 @@ describe('usePlayer.enqueueMany (batch enqueue)', () => {
         expect(removeCalls).toHaveLength(2);
         expect(queueFlush).toHaveBeenCalledTimes(1);
     });
+
+    it('serializes shuffle reorder ahead of feeder enqueue to prevent QueueReorderMismatch', async () => {
+        const player = usePlayer();
+        player.toggleShuffle();
+        await flushPromises();
+
+        const callOrder: string[] = [];
+        let releaseReorder!: () => void;
+        const reorderGate = new Promise<void>(resolve => {
+            releaseReorder = resolve;
+        });
+
+        mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_enqueue') {
+                const trackIds = args?.trackIds as number[];
+                callOrder.push(`enqueue:${[...trackIds].sort((a, b) => a - b).join(',')}`);
+                return Promise.resolve(trackIds.map(id => `be-${id}`));
+            }
+            if (cmd === 'playback_queue_reorder') {
+                callOrder.push('reorder-start');
+                return reorderGate.then(() => {
+                    callOrder.push('reorder-end');
+                });
+            }
+            return Promise.resolve(undefined);
+        });
+
+        let feederCalls = 0;
+        const loadMore = vi.fn(async () => {
+            feederCalls += 1;
+            return feederCalls === 1 ? [mkTrack(4), mkTrack(5)] : [];
+        });
+
+        await player.replaceQueueAndPlay([mkTrack(1), mkTrack(2), mkTrack(3)], { loadMore });
+        await flushPromises();
+
+        // Feeder must not invoke playback_queue_enqueue before reorder-shuffle finishes.
+        expect(callOrder).toEqual(['enqueue:2,3', 'reorder-start']);
+
+        releaseReorder();
+        await flushPromises();
+
+        expect(callOrder).toEqual(['enqueue:2,3', 'reorder-start', 'reorder-end', 'enqueue:4,5']);
+    });
 });

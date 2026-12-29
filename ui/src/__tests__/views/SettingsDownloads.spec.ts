@@ -237,4 +237,39 @@ describe('SettingsDownloads.vue', () => {
       wrapper.unmount()
     }
   })
+
+  it('persists animated/static cover coexistence mode and explains when folder covers are disabled (ADR-0032)', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+
+    const fieldset = wrapper.find('[data-testid="animated-cover-coexistence"]')
+    expect(fieldset.exists()).toBe(true)
+    expect((fieldset.element as HTMLFieldSetElement).disabled).toBe(true)
+
+    const defaultRadio = wrapper.find('[data-testid="coexistence-animated_in_static_out"]')
+    const bothRadio = wrapper.find('[data-testid="coexistence-both_embedded"]')
+    expect((defaultRadio.element as HTMLInputElement).checked).toBe(true)
+    expect((bothRadio.element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.find('[data-testid="animated-cover-static-folder-disabled-note"]').exists()).toBe(false)
+
+    // Enable animated cover embedding -> coexistence fieldset becomes active.
+    await wrapper.find('[data-testid="sidecar-dl_embed_animated_cover"]').setValue(true)
+    await flushPromises()
+    expect((fieldset.element as HTMLFieldSetElement).disabled).toBe(false)
+
+    // Disabling folder cover art in animated_in_static_out shows the explicit explanation.
+    await wrapper.find('[data-testid="sidecar-dl_generate_cover_art"]').setValue(false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="animated-cover-static-folder-disabled-note"]').exists()).toBe(true)
+
+    // Switching to both_embedded persists the KV setting and hides the folder-disabled notice.
+    await bothRadio.setValue(true)
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('save_setting', {
+      key: 'dl_animated_cover_coexistence',
+      value: 'both_embedded',
+    })
+    expect(wrapper.find('[data-testid="animated-cover-static-folder-disabled-note"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

@@ -9,6 +9,7 @@ import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { recordFavorite } from '@/composables/favoriteState';
 import { formatActionError } from '@/composables/useActionError';
 import { enqueueDownloads } from './downloadEnqueue';
+import { displayPlaylistName } from '@/utils/playlistCatalog';
 import { asArray, asNumber, asString, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
 import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, QueueTrack } from './types';
 import type {
@@ -496,7 +497,10 @@ export async function searchTracks(
  */
 export async function getPlaylists(): Promise<Playlist[]> {
     const raw = await invokeCommand<unknown>('get_playlists');
-    return asArray<Playlist>(raw);
+    return asArray<Playlist>(raw).map((playlist) => ({
+        ...playlist,
+        name: displayPlaylistName(playlist.name),
+    }));
 }
 
 /**
@@ -1310,7 +1314,9 @@ export async function searchLibrary(params: SearchLibraryParams): Promise<Unifie
         tracks: asArray<SearchResultTrack>(pick(raw, ['tracks'])).filter((t) => asRecord(t) !== null),
         albums: asArray<SearchResultAlbum>(pick(raw, ['albums'])).filter((a) => asRecord(a) !== null),
         artists: asArray<SearchResultArtist>(pick(raw, ['artists'])).filter((a) => asRecord(a) !== null),
-        playlists: asArray<SearchResultPlaylist>(pick(raw, ['playlists'])).filter((p) => asRecord(p) !== null),
+        playlists: asArray<SearchResultPlaylist>(pick(raw, ['playlists']))
+            .filter((p) => asRecord(p) !== null)
+            .map((p) => ({ ...p, name: displayPlaylistName(p.name) })),
         total_tracks: pickNumber(raw, ['total_tracks', 'totalTracks']),
         total_albums: pickNumber(raw, ['total_albums', 'totalAlbums']),
         total_artists: pickNumber(raw, ['total_artists', 'totalArtists']),
@@ -1930,7 +1936,13 @@ function normalizeTrackDetailMembership(item: unknown): TrackDetailMembership {
         serviceName: asString(rec.serviceName ?? rec.service_name, ''),
         collection,
         collectionId: optionalNumber(rec.collectionId ?? rec.collection_id) ?? null,
-        collectionName: (rec.collectionName ?? rec.collection_name) === undefined || (rec.collectionName ?? rec.collection_name) === null ? null : asString(rec.collectionName ?? rec.collection_name),
+        collectionName: (() => {
+            const rawName = rec.collectionName ?? rec.collection_name;
+            if (collection === 'playlist') {
+                return displayPlaylistName(rawName === undefined || rawName === null ? null : asString(rawName));
+            }
+            return rawName === undefined || rawName === null ? null : asString(rawName);
+        })(),
         addedAt: (rec.addedAt ?? rec.added_at) === undefined || (rec.addedAt ?? rec.added_at) === null ? null : asString(rec.addedAt ?? rec.added_at),
         position: optionalNumber(rec.position) ?? null,
         firstSeenAt: (rec.firstSeenAt ?? rec.first_seen_at) === undefined || (rec.firstSeenAt ?? rec.first_seen_at) === null ? null : asString(rec.firstSeenAt ?? rec.first_seen_at),
@@ -1948,7 +1960,13 @@ function normalizeTrackDetailQuarantine(rec: unknown): TrackDetailQuarantine | n
         collectionId: optionalNumber(q.collectionId ?? q.collection_id) ?? null,
         accountId: optionalNumber(q.accountId ?? q.account_id) ?? null,
         serviceName: (q.serviceName ?? q.service_name) === undefined || (q.serviceName ?? q.service_name) === null ? null : asString(q.serviceName ?? q.service_name),
-        collectionName: (q.collectionName ?? q.collection_name) === undefined || (q.collectionName ?? q.collection_name) === null ? null : asString(q.collectionName ?? q.collection_name),
+        collectionName: (() => {
+            const rawName = q.collectionName ?? q.collection_name;
+            if (asString(q.collection, 'favorite') === 'playlist') {
+                return displayPlaylistName(rawName === undefined || rawName === null ? null : asString(rawName));
+            }
+            return rawName === undefined || rawName === null ? null : asString(rawName);
+        })(),
         lastSeenAt: (q.lastSeenAt ?? q.last_seen_at) === undefined || (q.lastSeenAt ?? q.last_seen_at) === null ? null : asString(q.lastSeenAt ?? q.last_seen_at),
     };
 }

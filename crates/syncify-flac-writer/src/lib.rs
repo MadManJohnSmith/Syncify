@@ -5,6 +5,14 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tracing::{debug, info};
 
+mod container;
+pub mod silence_trim;
+
+pub use container::{
+    complete_flac_container, flac_container_gaps, flac_first_frame_offset, FlacContainerCompletion,
+    FlacContainerGaps,
+};
+
 pub use syncify_core_domain::byte_validators::{
     ImageByteValidator, ImageDimensions, WebpByteValidator,
 };
@@ -26,6 +34,18 @@ pub const HARD_CEILING_PICTURE_BYTES: usize = 1024 * 1024;
 /// `dl_embed_animated_cover`; the default static cover keeps the 800 KB contract.
 pub const MAX_EMBEDDED_ANIMATED_WEBP_BYTES: usize = 8 * 1024 * 1024;
 
+/// Canonical description used by Syncify when a static cover coexists with an
+/// animated `CoverFront` inside the same FLAC (`both_embedded` mode, ADR-0032).
+pub const SECONDARY_STATIC_COVER_DESCRIPTION: &str = "Syncify Static Cover";
+
+/// True when a FLAC PICTURE block is a secondary static cover (non-`CoverFront`
+/// static image, such as `PictureType::Other` with [`SECONDARY_STATIC_COVER_DESCRIPTION`]).
+pub fn is_secondary_static_picture(pic: &metaflac::block::Picture) -> bool {
+    pic.picture_type != metaflac::block::PictureType::CoverFront
+        && !pic.mime_type.to_ascii_lowercase().contains("webp")
+        && !is_embedded_animated_webp(&pic.data)
+}
+
 /// A `std::process::Command` with the shared console-subsystem policy applied.
 /// No local copy of the Windows flag or configuration logic is needed.
 pub fn hidden_std_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
@@ -40,6 +60,9 @@ pub fn hidden_std_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlacMetadata {
     pub title: String,
+    /// Versión que el proveedor sirve aparte del título («2009 Remaster»,
+    /// «Radio Edit»). Es el campo `VERSION` estándar de Vorbis.
+    pub version: Option<String>,
     pub artist: String,
     pub album: String,
     pub album_artist: Option<String>,
@@ -98,6 +121,13 @@ pub struct FlacMetadata {
     /// [`MAX_EMBEDDED_ANIMATED_WEBP_BYTES`], it is embedded verbatim as the
     /// CoverFront block instead of being converted to a static JPEG.
     pub embed_animated_cover: bool,
+    /// ADR-0032: optional static cover embedded alongside an animated WebP
+    /// `CoverFront` as `PictureType::Other` (`Syncify Static Cover`) in `both_embedded` mode.
+    pub secondary_static_cover_data: Option<Vec<u8>>,
+    /// ADR-0032: when true, remove any secondary static PICTURE block from the
+    /// FLAC so only the animated `CoverFront` remains inside the audio file
+    /// (`animated_in_static_out` mode, required by Symfonium).
+    pub clear_secondary_static_cover: bool,
     pub lyrics_source: Option<String>,
     pub cover_source: Option<String>,
     pub audio_source: Option<String>,
@@ -119,6 +149,15 @@ pub struct FlacMetadata {
 }
 
 impl FlacMetadata {
+    /// Valor de `DATE`: la fecha completa si se conoce; si no, el año.
+    fn vorbis_date(&self) -> Option<&str> {
+        [&self.release_date, &self.release_year]
+            .into_iter()
+            .flatten()
+            .map(|date| date.trim())
+            .find(|date| !date.is_empty())
+    }
+
     /// Return the effective total tracks for the specific disc.
     /// In multidisc releases, TRACKTOTAL must reflect the local disc track count,
     /// preferring `disc_track_total` if set, otherwise falling back to `track_total`.
@@ -202,6 +241,17 @@ pub struct TagVerification {
 /// Strip LRC timestamps [mm:ss.xx] or <mm:ss.xx> for clean UNSYNCEDLYRICS plain text
 pub fn strip_lrc_timestamps(lrc: &str) -> String {
     syncify_lyrics_domain::strip_lrc_timestamps(lrc)
+}
+
+/// Texto de una etiqueta sin espacios sobrantes en los extremos ni caracteres de
+/// control (los proveedores sirven «Álbum » o nombres con `\r`).
+pub fn clean_tag_text(value: &str) -> String {
+    value
+        .split(char::is_control)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Validate tag value to reject empty and placeholder strings ("Unknown", "N/A", "null", "none", "???")
@@ -385,6 +435,7 @@ impl Default for TagWriteOptions {
 /// `TagWriteOptions::preserve_custom_tags` is `true`.
 const MANAGED_VORBIS_KEYS: &[&str] = &[
     "TITLE",
+    "VERSION",
     "ARTIST",
     "ALBUM",
     "ALBUMARTIST",
@@ -540,6 +591,9 @@ pub fn apply_flac_tags_with_options(
     if is_valid_tag_val(title_to_write) {
         comments.set_title(vec![title_to_write.clone()]);
     }
+    if let Some(version) = metadata.version.as_deref().filter(|v| is_valid_tag_val(v)) {
+        comments.set("VERSION", vec![clean_tag_text(version)]);
+    }
 
     let artists_to_write = resolve_flac_artists(
         &metadata.artist,
@@ -552,14 +606,14 @@ pub fn apply_flac_tags_with_options(
         comments.set_artist(vec![metadata.artist.clone()]);
     }
     if is_valid_tag_val(&metadata.album) {
-        comments.set_album(vec![metadata.album.clone()]);
+        comments.set_album(vec![clean_tag_text(&metadata.album)]);
     }
 
     let is_comp = metadata.is_compilation();
 
     if let Some(ref album_artist) = metadata.album_artist {
         if is_valid_tag_val(album_artist) {
-            comments.set("ALBUMARTIST", vec![album_artist.clone()]);
+            comments.set("ALBUMARTIST", vec![clean_tag_text(album_artist)]);
         } else if is_comp {
             comments.set("ALBUMARTIST", vec!["Various Artists".to_string()]);
         }
@@ -571,8 +625,11 @@ pub fn apply_flac_tags_with_options(
     // reparte en etiquetas por rol (PRODUCER, MIXER, ENGINEER, LYRICIST, …) y
     // `PERFORMER` pasa a ser `Nombre (instrumento)`. Sin créditos con rol, la
     // cadena se escribe como siempre.
-    let credit_tags = metadata
+    let performers = metadata
         .performers
+        .as_deref()
+        .map(syncify_core_domain::credits_without_business_roles);
+    let credit_tags = performers
         .as_deref()
         .filter(|p| is_valid_tag_val(p))
         .map(syncify_core_domain::credit_tags_from_string)
@@ -592,7 +649,7 @@ pub fn apply_flac_tags_with_options(
     // no deben saltárselo.
     if let Some(ref composer) = metadata.composer {
         if is_valid_tag_val(composer) {
-            comments.set("COMPOSER", vec![composer.clone()]);
+            comments.set("COMPOSER", vec![clean_tag_text(composer)]);
         }
     }
 
@@ -603,9 +660,9 @@ pub fn apply_flac_tags_with_options(
             }
             comments.set(key, values.clone());
         }
-    } else if let Some(ref performers) = metadata.performers {
+    } else if let Some(ref performers) = performers {
         if is_valid_tag_val(performers) {
-            comments.set("PERFORMER", vec![performers.clone()]);
+            comments.set("PERFORMER", vec![clean_tag_text(performers)]);
         }
     }
 
@@ -765,9 +822,10 @@ pub fn apply_flac_tags_with_options(
 
     if let Some(ref label) = metadata.label {
         if is_valid_tag_val(label) {
+            let label = clean_tag_text(label);
             comments.set("LABEL", vec![label.clone()]);
             comments.set("RECORDLABEL", vec![label.clone()]);
-            comments.set("ORGANIZATION", vec![label.clone()]);
+            comments.set("ORGANIZATION", vec![label]);
         }
     }
 
@@ -838,6 +896,19 @@ pub fn apply_flac_tags_with_options(
     if let Some(ref date) = metadata.release_date {
         if !date.trim().is_empty() {
             comments.set("RELEASEDATE", vec![date.clone()]);
+        }
+    }
+
+    // `DATE` es la fecha estándar de Vorbis; `YEAR` y `RELEASEDATE` solo los lee
+    // parte de los reproductores.
+    if let Some(date) = metadata.vorbis_date() {
+        // Un año suelto no rebaja la fecha completa que el fichero ya tenga.
+        let more_precise = comments
+            .get("DATE")
+            .and_then(|values| values.first())
+            .is_some_and(|current| current.starts_with(date));
+        if !more_precise {
+            comments.set("DATE", vec![date.to_string()]);
         }
     }
 
@@ -1105,23 +1176,57 @@ pub fn apply_flac_tags_with_options(
         }
     }
 
-    // Ensure all PICTURE blocks in the FLAC container declare real physical dimensions (TASK-131).
-    // If any PICTURE block has 0x0 dimensions (e.g. legacy tagger or untouched block), extract and assign real dimensions.
+    // ADR-0032: manage optional secondary static PICTURE block without ever
+    // dropping an existing block during ordinary tag rewrites.
+    if metadata.clear_secondary_static_cover {
+        let kept: Vec<_> = tag
+            .pictures()
+            .filter(|p| !is_secondary_static_picture(p))
+            .cloned()
+            .collect();
+        if kept.len() != tag.pictures().count() {
+            tag.remove_blocks(metaflac::BlockType::Picture);
+            for pic in kept {
+                tag.push_block(metaflac::Block::Picture(pic));
+            }
+        }
+    } else if let Some(ref static_bytes) = metadata.secondary_static_cover_data {
+        if !static_bytes.is_empty() {
+            let secondary = prepare_secondary_static_picture(static_bytes)?;
+            let mut kept: Vec<_> = tag
+                .pictures()
+                .filter(|p| !is_secondary_static_picture(p))
+                .cloned()
+                .collect();
+            kept.push(secondary);
+            tag.remove_blocks(metaflac::BlockType::Picture);
+            for pic in kept {
+                tag.push_block(metaflac::Block::Picture(pic));
+            }
+        }
+    }
+
+    // Ensure all PICTURE blocks in the FLAC container declare real physical dimensions
+    // and MIME matching their actual bytes (TASK-131, ADR-0032).
     let pictures: Vec<_> = tag.pictures().cloned().collect();
-    let mut picture_dims_healed = false;
+    let mut picture_meta_healed = false;
     let mut updated_pictures = Vec::new();
     for mut pic in pictures {
-        if pic.width == 0 || pic.height == 0 {
-            let (w, h) = extract_image_dimensions(&pic.data);
-            if w > 0 && h > 0 {
-                pic.width = w;
-                pic.height = h;
-                picture_dims_healed = true;
+        let (real_w, real_h) = extract_image_dimensions(&pic.data);
+        if real_w > 0 && real_h > 0 && (pic.width != real_w || pic.height != real_h) {
+            pic.width = real_w;
+            pic.height = real_h;
+            picture_meta_healed = true;
+        }
+        if let Some(parsed) = ImageByteValidator::parse_dimensions(&pic.data) {
+            if !pic.mime_type.eq_ignore_ascii_case(parsed.mime_type) {
+                pic.mime_type = parsed.mime_type.to_string();
+                picture_meta_healed = true;
             }
         }
         updated_pictures.push(pic);
     }
-    if picture_dims_healed {
+    if picture_meta_healed {
         tag.remove_blocks(metaflac::BlockType::Picture);
         for pic in updated_pictures {
             tag.push_block(metaflac::Block::Picture(pic));
@@ -1544,6 +1649,18 @@ pub fn prepare_flac_picture_with_options(
     prepare_flac_picture(cover_bytes)
 }
 
+/// ADR-0032: build the secondary static cover PICTURE block (`PictureType::Other`,
+/// description [`SECONDARY_STATIC_COVER_DESCRIPTION`]) with verified MIME and
+/// real pixel dimensions matching the actual bytes.
+pub fn prepare_secondary_static_picture(
+    cover_bytes: &[u8],
+) -> Result<metaflac::block::Picture, String> {
+    let mut pic = prepare_flac_picture(cover_bytes)?;
+    pic.picture_type = metaflac::block::PictureType::Other;
+    pic.description = SECONDARY_STATIC_COVER_DESCRIPTION.to_string();
+    Ok(pic)
+}
+
 fn build_picture_block(
     data: Vec<u8>,
     mut dims: ImageDimensions,
@@ -1806,18 +1923,23 @@ pub fn sanitize_flac_pictures_with_recovery(
             continue;
         }
 
-        let is_corrupt_dims = pic.width == 0 || pic.height == 0;
+        let (real_w, real_h) = extract_image_dimensions(&pic.data);
+        let parsed_mime = ImageByteValidator::parse_dimensions(&pic.data).map(|d| d.mime_type);
+        let dims_mismatch = pic.width == 0
+            || pic.height == 0
+            || (real_w > 0 && (pic.width != real_w || pic.height != real_h));
+        let mime_mismatch = parsed_mime.is_some_and(|m| !pic.mime_type.eq_ignore_ascii_case(m));
 
-        // #635: a legacy/external block that says 0x0 over a valid animated WebP is
-        // healed from the VP8X canvas rather than transcoded to a static JPEG.
-        if is_corrupt_dims
+        // #635 / ADR-0032: an animated WebP CoverFront with mismatched header
+        // dims or MIME is healed directly from the bytes rather than flattened.
+        if (dims_mismatch || mime_mismatch)
             && pic.picture_type == metaflac::block::PictureType::CoverFront
-            && pic.mime_type.to_lowercase().contains("webp")
             && pic.data.len() <= MAX_EMBEDDED_ANIMATED_WEBP_BYTES
         {
             if let Ok(info) = WebpByteValidator::validate_animated_webp(&pic.data) {
                 pic.width = info.canvas_width;
                 pic.height = info.canvas_height;
+                pic.mime_type = "image/webp".to_string();
                 sanitized_blocks.push(pic);
                 report.repaired_blocks += 1;
                 report.modified = true;
@@ -1826,12 +1948,16 @@ pub fn sanitize_flac_pictures_with_recovery(
         }
 
         let is_oversized = pic.data.len() > MAX_EMBEDDED_PICTURE_BYTES;
-        let is_webp = pic.mime_type.to_lowercase().contains("webp");
+        let is_webp = pic.mime_type.to_lowercase().contains("webp")
+            || parsed_mime.is_some_and(|m| m.eq_ignore_ascii_case("image/webp"));
 
-        if is_corrupt_dims || is_oversized || is_webp {
+        if dims_mismatch || mime_mismatch || is_oversized || is_webp {
             match prepare_flac_picture(&pic.data) {
                 Ok(mut clean_pic) => {
                     clean_pic.picture_type = pic.picture_type;
+                    if !pic.description.is_empty() {
+                        clean_pic.description = pic.description.clone();
+                    }
                     sanitized_blocks.push(clean_pic);
                     report.repaired_blocks += 1;
                     report.modified = true;
@@ -2071,8 +2197,13 @@ pub fn verify_flac_tags(
         }
     }
 
-    // Check Cover Art
-    if let Some(pic) = tag.pictures().next() {
+    // Check Cover Art (prefer CoverFront so secondary static pictures in
+    // `both_embedded` mode never shadow the primary CoverFront block).
+    let primary_pic = tag
+        .pictures()
+        .find(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+        .or_else(|| tag.pictures().next());
+    if let Some(pic) = primary_pic {
         verification.cover_present = true;
         verification.cover_size_bytes = Some(pic.data.len());
         verification.cover_mime = Some(pic.mime_type.clone());
@@ -2111,7 +2242,7 @@ pub fn verify_flac_tags(
             if let Some(exp) = expected_val {
                 if !exp.trim().is_empty() {
                     let actual = actual_val.unwrap_or_default();
-                    if actual != exp {
+                    if actual != exp && actual != clean_tag_text(exp) {
                         mismatches.push((key.to_string(), exp.to_string(), actual));
                     }
                 }
@@ -2194,8 +2325,11 @@ pub fn verify_flac_tags(
             read_val("COMPOSER"),
         );
         // #851: la cadena de créditos se escribe repartida por rol, no cruda.
-        let expected_credits = expected
+        let expected_performers = expected
             .performers
+            .as_deref()
+            .map(syncify_core_domain::credits_without_business_roles);
+        let expected_credits = expected_performers
             .as_deref()
             .filter(|p| is_valid_tag_val(p))
             .map(syncify_core_domain::credit_tags_from_string)
@@ -2204,7 +2338,7 @@ pub fn verify_flac_tags(
             check_field(
                 &mut mismatches,
                 "PERFORMER",
-                expected.performers.as_deref(),
+                expected_performers.as_deref(),
                 read_val("PERFORMER"),
             );
         } else {
@@ -2450,6 +2584,12 @@ pub fn verify_flac_tags(
             "RELEASEDATE",
             expected.release_date.as_deref(),
             read_val("RELEASEDATE"),
+        );
+        check_field(
+            &mut mismatches,
+            "DATE",
+            expected.release_date.as_deref().map(str::trim),
+            read_val("DATE"),
         );
         if let Some(bpm) = expected.bpm {
             check_field(
@@ -3221,135 +3361,6 @@ pub fn finalize_flac_streaminfo_after_remux(
 /// Sufijo de los ficheros temporales del recorte de silencio. Un crash durante
 /// el recorte los deja huérfanos junto al FLAC final (#848).
 pub const SILENCE_TRIM_TMP_SUFFIX: &str = ".silencetrim.tmp.flac";
-
-/// Performs a lossless FLAC lead-in/lead-out trim via stream-copy remux (TASK-76).
-///
-/// Copies the FLAC frames covering `[start_seconds, end_seconds)` verbatim into a
-/// sibling temp file: no decode/re-encode occurs, so the retained audio is bit-identical
-/// to the source. Boundary accuracy is FLAC frame granular (~4096 samples); callers keep
-/// an edge guard (see services::silence_trimmer) so real audio is never clipped.
-///
-/// Metadata blocks are intentionally NOT copied (`-map_metadata -1`): callers must
-/// restore them with `restore_flac_metadata_blocks` and then fix the stale STREAMINFO
-/// with `finalize_flac_streaminfo_after_remux`. Returns the temp file path; the caller
-/// is responsible for promoting (rename) or removing it.
-pub fn trim_flac_stream_copy(
-    input_path: &Path,
-    start_seconds: Option<f64>,
-    end_seconds: Option<f64>,
-) -> Result<std::path::PathBuf, String> {
-    let parent = input_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("FLAC trim input has no parent directory: {:?}", input_path))?;
-    let file_stem = input_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("FLAC trim input has invalid file name: {:?}", input_path))?;
-
-    let tmp_path = parent.join(format!("{}{}", file_stem, SILENCE_TRIM_TMP_SUFFIX));
-    let _ = std::fs::remove_file(&tmp_path);
-
-    let mut cmd = hidden_std_command("ffmpeg");
-    cmd.args(["-v", "error", "-y", "-i"]).arg(input_path);
-    if let Some(ss) = start_seconds {
-        cmd.args(["-ss", &format!("{:.6}", ss.max(0.0))]);
-    }
-    if let Some(to) = end_seconds {
-        cmd.args(["-to", &format!("{:.6}", to.max(0.0))]);
-    }
-    cmd.args([
-        "-map",
-        "0:a:0",
-        "-c",
-        "copy",
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "-1",
-        "-f",
-        "flac",
-    ]);
-    cmd.arg(&tmp_path);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to spawn ffmpeg for FLAC stream-copy trim: {}", e))?;
-
-    if !output.status.success() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!(
-            "ffmpeg FLAC stream-copy trim failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-
-    let tmp_size = std::fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
-    if tmp_size == 0 {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err("ffmpeg FLAC stream-copy trim produced an empty file".to_string());
-    }
-
-    debug!(
-        input = %input_path.display(),
-        tmp = %tmp_path.display(),
-        start = ?start_seconds,
-        end = ?end_seconds,
-        "FLAC stream-copy trim remux completed"
-    );
-    Ok(tmp_path)
-}
-
-/// Restores VorbisComment / PICTURE / other metadata blocks from a source FLAC onto a
-/// remuxed (trimmed) FLAC, preserving the trimmed file's fresh STREAMINFO (TASK-76).
-///
-/// Restored: VORBIS_COMMENT (all tags written by the download pipeline), PICTURE
-/// (CoverFront animated WebP 0x03 and friends), APPLICATION and UNKNOWN blocks.
-/// Dropped: the source STREAMINFO (stale sample count/MD5 — the remuxed one is kept),
-/// SEEKTABLE (frame offsets of the untrimmed stream), PADDING (rewritten) and CUESHEET
-/// (absolute sample positions invalidated by the trim).
-///
-/// Returns the number of restored metadata blocks.
-pub fn restore_flac_metadata_blocks(
-    trimmed_path: &Path,
-    source_path: &Path,
-) -> Result<usize, String> {
-    let source_tag = metaflac::Tag::read_from_path(source_path)
-        .map_err(|e| format!("Failed to read source FLAC metadata for restore: {}", e))?;
-    let mut target_tag = metaflac::Tag::read_from_path(trimmed_path)
-        .map_err(|e| format!("Failed to read trimmed FLAC metadata for restore: {}", e))?;
-
-    // Drop the remuxer's own (vendor-only) VorbisComment and any picture blocks so the
-    // restored ones are the only instances — `vorbis_comments()` / `pictures()` read the
-    // FIRST matching block.
-    target_tag.remove_blocks(metaflac::block::BlockType::VorbisComment);
-    target_tag.remove_blocks(metaflac::block::BlockType::Picture);
-
-    let mut restored = 0usize;
-    for block in source_tag.blocks() {
-        match block {
-            metaflac::Block::VorbisComment(_)
-            | metaflac::Block::Picture(_)
-            | metaflac::Block::Application(_)
-            | metaflac::Block::Unknown(_) => {
-                target_tag.push_block(block.clone());
-                restored += 1;
-            }
-            metaflac::Block::StreamInfo(_)
-            | metaflac::Block::SeekTable(_)
-            | metaflac::Block::Padding(_)
-            | metaflac::Block::CueSheet(_) => {
-                // Intentionally not restored (see doc comment).
-            }
-        }
-    }
-
-    target_tag
-        .save()
-        .map_err(|e| format!("Failed to write restored FLAC metadata: {}", e))?;
-    Ok(restored)
-}
 
 /// Reads FLAC tags and StreamInfo from an audio file into a structured `FlacMetadata`.
 /// F-01/F-02: Local library scanning and metadata extraction.
@@ -5688,5 +5699,115 @@ mod tests {
             drained > 0,
             "a chatty child must have produced drain counters"
         );
+    }
+
+    #[test]
+    fn both_embedded_writes_animated_and_secondary_static_with_matching_mime_dims_and_survives_retag(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let flac_path = dir.path().join("both_embedded.flac");
+        // Minimal valid FLAC header (fLaC + last STREAMINFO block).
+        let mut flac = Vec::new();
+        flac.extend_from_slice(b"fLaC");
+        flac.push(0x80);
+        flac.extend_from_slice(&[0x00, 0x00, 0x22]);
+        let mut si = [0u8; 34];
+        si[0] = 0x10;
+        si[2] = 0x10;
+        si[10] = 0x0A;
+        si[11] = 0xC4;
+        si[12] = 0x42;
+        si[13] = 0xF0;
+        si[18] = 0xAA; // non-zero MD5
+        flac.extend_from_slice(&si);
+        std::fs::write(&flac_path, flac).unwrap();
+
+        // Synthetic 32x24 JPEG static cover (SOI + SOF0 + EOI).
+        let mut static_jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        static_jpg.extend_from_slice(&24u16.to_be_bytes());
+        static_jpg.extend_from_slice(&32u16.to_be_bytes());
+        static_jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+
+        // Synthetic 16x16 animated WebP.
+        let mut anim_webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();
+        anim_webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        anim_webp.extend_from_slice(b"ANMF\x18\0\0\0");
+        anim_webp.extend_from_slice(&[0u8; 16]);
+        anim_webp.extend_from_slice(b"VP8L\0\0\0\0");
+        let riff = (anim_webp.len() as u32 - 8).to_le_bytes();
+        anim_webp[4..8].copy_from_slice(&riff);
+
+        let meta = FlacMetadata {
+            title: "Motion Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            cover_data: Some(anim_webp.clone()),
+            embed_animated_cover: true,
+            secondary_static_cover_data: Some(static_jpg.clone()),
+            ..Default::default()
+        };
+        apply_flac_tags(&flac_path, &meta).unwrap();
+
+        let tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        let pics: Vec<_> = tag.pictures().collect();
+        assert_eq!(pics.len(), 2, "must contain CoverFront + secondary static");
+
+        let front = pics
+            .iter()
+            .find(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+            .expect("CoverFront missing");
+        assert_eq!(front.mime_type, "image/webp");
+        assert_eq!((front.width, front.height), (16, 16));
+        assert_eq!(front.data, anim_webp);
+
+        let secondary = pics
+            .iter()
+            .find(|p| p.picture_type == metaflac::block::PictureType::Other)
+            .expect("secondary static block missing");
+        assert_eq!(secondary.description, SECONDARY_STATIC_COVER_DESCRIPTION);
+        assert_eq!(secondary.mime_type, "image/jpeg");
+        assert_eq!((secondary.width, secondary.height), (32, 24));
+        assert_eq!(extract_image_dimensions(&secondary.data), (32, 24));
+
+        // Rewriting Vorbis comments without cover fields must preserve BOTH pictures.
+        let retag = FlacMetadata {
+            title: "Motion Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            genre: Some("Electronic".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&flac_path, &retag).unwrap();
+        let sanitize = sanitize_flac_pictures(&flac_path).unwrap();
+        assert!(!sanitize.dropped_cover_art());
+
+        let tag_after = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        assert_eq!(tag_after.pictures().count(), 2);
+        assert!(tag_after.pictures().any(|p| p.picture_type
+            == metaflac::block::PictureType::CoverFront
+            && p.mime_type == "image/webp"));
+        assert!(tag_after
+            .pictures()
+            .any(|p| p.picture_type == metaflac::block::PictureType::Other
+                && p.description == SECONDARY_STATIC_COVER_DESCRIPTION
+                && p.mime_type == "image/jpeg"));
+
+        // Switching to animated_in_static_out strips the secondary static picture.
+        let clear = FlacMetadata {
+            title: "Motion Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            clear_secondary_static_cover: true,
+            ..Default::default()
+        };
+        apply_flac_tags(&flac_path, &clear).unwrap();
+        let tag_cleared = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        let remaining: Vec<_> = tag_cleared.pictures().collect();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(
+            remaining[0].picture_type,
+            metaflac::block::PictureType::CoverFront
+        );
+        assert_eq!(remaining[0].mime_type, "image/webp");
     }
 }
