@@ -34,7 +34,7 @@ async function openPlaylist(wrapper: ReturnType<typeof mount>) {
   await flushPromises()
 }
 
-type ReorderPayload = { playlistId: number; positions: Array<{ trackId: number; newPosition: number }> }
+type MovePayload = { playlistId: number; fromPosition: number; toPosition: number }
 
 describe('PlaylistView — accessible track reordering', () => {
   beforeEach(() => {
@@ -44,7 +44,7 @@ describe('PlaylistView — accessible track reordering', () => {
   })
 
   it('reorders tracks with single-pointer Move up/down buttons, enforces boundaries, keeps focus, and announces status', async () => {
-    const reorderPayloads: ReorderPayload[] = []
+    const movePayloads: MovePayload[] = []
 
     mockInvoke((cmd, args) => {
       if (cmd === 'get_playlists') return [basePlaylist]
@@ -55,8 +55,8 @@ describe('PlaylistView — accessible track reordering', () => {
           { id: 303, position: 2, title: 'Gamma' },
         ])
       }
-      if (cmd === 'reorder_playlist_tracks') {
-        reorderPayloads.push(args as ReorderPayload)
+      if (cmd === 'move_playlist_track') {
+        movePayloads.push(args as MovePayload)
         return null
       }
       return null
@@ -75,14 +75,11 @@ describe('PlaylistView — accessible track reordering', () => {
     await wrapper.get('button[aria-label="Move Beta up"]').trigger('click')
     await flushPromises()
 
-    expect(reorderPayloads).toHaveLength(1)
-    expect(reorderPayloads[0]).toEqual({
+    expect(movePayloads).toHaveLength(1)
+    expect(movePayloads[0]).toEqual({
       playlistId: 1,
-      positions: [
-        { trackId: 302, newPosition: 0 },
-        { trackId: 301, newPosition: 1 },
-        { trackId: 303, newPosition: 2 },
-      ],
+      fromPosition: 1,
+      toPosition: 0,
     })
 
     // Beta is now first, so Move Beta up is disabled and focus fell back to Move Beta down.
@@ -98,7 +95,7 @@ describe('PlaylistView — accessible track reordering', () => {
   })
 
   it('reorders tracks via Alt+ArrowDown and Alt+ArrowUp while preserving focus on the moved row', async () => {
-    const reorderPayloads: ReorderPayload[] = []
+    const movePayloads: MovePayload[] = []
 
     mockInvoke((cmd, args) => {
       if (cmd === 'get_playlists') return [basePlaylist]
@@ -109,8 +106,8 @@ describe('PlaylistView — accessible track reordering', () => {
           { id: 303, position: 2, title: 'Gamma' },
         ])
       }
-      if (cmd === 'reorder_playlist_tracks') {
-        reorderPayloads.push(args as ReorderPayload)
+      if (cmd === 'move_playlist_track') {
+        movePayloads.push(args as MovePayload)
         return null
       }
       return null
@@ -126,12 +123,12 @@ describe('PlaylistView — accessible track reordering', () => {
     await firstRow.trigger('keydown', { key: 'ArrowDown', altKey: true })
     await flushPromises()
 
-    expect(reorderPayloads).toHaveLength(1)
-    expect(reorderPayloads[0].positions).toEqual([
-      { trackId: 302, newPosition: 0 },
-      { trackId: 301, newPosition: 1 },
-      { trackId: 303, newPosition: 2 },
-    ])
+    expect(movePayloads).toHaveLength(1)
+    expect(movePayloads[0]).toEqual({
+      playlistId: 1,
+      fromPosition: 0,
+      toPosition: 1,
+    })
 
     const movedRow = wrapper.get('.track-row[data-row-key="301:p1"]')
     expect(document.activeElement).toBe(movedRow.element)
@@ -142,27 +139,26 @@ describe('PlaylistView — accessible track reordering', () => {
     wrapper.unmount()
   })
 
-  it('respects the full-playlist guard and does not reorder when remaining pages fail to load', async () => {
-    const reorderCalls: unknown[] = []
+  it('moves a track via move_playlist_track when hasMoreTracks is true without loading remaining pages', async () => {
+    const moveCalls: MovePayload[] = []
+    const pageOffsets: number[] = []
 
     mockInvoke((cmd, args) => {
       if (cmd === 'get_playlists') return [{ ...basePlaylist, track_count: 5 }]
       if (cmd === 'get_local_playlist_tracks') {
         const offset = (args as { offset?: number } | undefined)?.offset ?? 0
-        if (offset === 0) {
-          return makeTracksPage(
-            [
-              { id: 301, position: 0, title: 'Alpha' },
-              { id: 302, position: 1, title: 'Beta' },
-            ],
-            true,
-            5,
-          )
-        }
-        throw new Error('network error')
+        pageOffsets.push(offset)
+        return makeTracksPage(
+          [
+            { id: 301, position: 0, title: 'Alpha' },
+            { id: 302, position: 1, title: 'Beta' },
+          ],
+          true,
+          5,
+        )
       }
-      if (cmd === 'reorder_playlist_tracks') {
-        reorderCalls.push(args)
+      if (cmd === 'move_playlist_track') {
+        moveCalls.push(args as MovePayload)
         return null
       }
       return null
@@ -170,11 +166,16 @@ describe('PlaylistView — accessible track reordering', () => {
 
     const wrapper = mount(PlaylistView, { attachTo: document.body })
     await openPlaylist(wrapper)
+    pageOffsets.length = 0
 
     await wrapper.get('button[aria-label="Move Beta up"]').trigger('click')
     await flushPromises()
 
-    expect(reorderCalls).toHaveLength(0)
+    expect(pageOffsets).toEqual([])
+    expect(moveCalls).toEqual([{ playlistId: 1, fromPosition: 1, toPosition: 0 }])
+    expect(wrapper.get('[data-testid="playlist-reorder-status"]').text()).toBe(
+      'Moved Beta to position 1 of 5',
+    )
     wrapper.unmount()
   })
 })

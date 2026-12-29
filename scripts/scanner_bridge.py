@@ -492,6 +492,7 @@ def scan_directory(
     if not dir_path.is_dir():
         raise BridgeFailure(f"Not a directory: {directory}")
 
+    errors: list[dict[str, str]] = []
     enforce_min_size = bool(min_size_bytes and min_size_bytes > 0)
 
     if changed_paths is not None:
@@ -560,7 +561,10 @@ def scan_directory(
                                     "message": f"Discovering audio files ({len(audio_files)} found)...",
                                 }
                             )
-            except OSError:
+            except OSError as e:
+                # Undecodable bytes in a name would break the UTF-8 envelope.
+                shown = str(current_dir).encode("utf-8", "backslashreplace").decode("utf-8")
+                errors.append({"file": shown, "error": str(e)})
                 continue
 
     # Apply limit
@@ -584,13 +588,12 @@ def scan_directory(
             "total_files": total_files,
             "skipped_small_files": skipped_small_files,
             "tracks": [],
-            "errors": None,
+            "errors": errors if errors else None,
         }
 
     # Extract metadata (bounded parallel when multiple files and workers > 1)
     effective_workers = _resolve_workers(workers)
     tracks: list[dict] = []
-    errors: list[dict] = []
     processed = 0
     progress_step = max(1, total_files // 50)
 

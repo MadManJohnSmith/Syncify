@@ -1379,7 +1379,10 @@ async function loadProviders() {
   try {
     // El recuento por cuenta es la lectura más lenta (#622): las cuentas se
     // pintan en cuanto llegan y las cifras se rellenan después.
-    const counts = libraryApi.queryLibraryCounts(unfilteredLibraryQuery()).catch(() => null)
+    const counts = libraryApi.queryLibraryCounts({
+      ...unfilteredLibraryQuery(),
+      includeDuplicates: false,
+    }).catch(() => null)
     const [accountList, serviceList] = await Promise.all([
       accountsApi.getAccounts(),
       accountsApi.getServices(),
@@ -1707,7 +1710,10 @@ const figuresRefresh = throttled(FIGURES_REFRESH_GAP_MS, async () => {
     const [snapRead, storage, counts] = await Promise.all([
       dashboardApi.getDashboardSnapshot(SNAPSHOT_DAYS),
       getStorageStats(),
-      libraryApi.queryLibraryCounts(unfilteredLibraryQuery()),
+      libraryApi.queryLibraryCounts({
+        ...unfilteredLibraryQuery(),
+        includeDuplicates: false,
+      }),
     ])
     libraryStats.value = snapRead.stats
     metadataStats.value = snapRead.metadata
