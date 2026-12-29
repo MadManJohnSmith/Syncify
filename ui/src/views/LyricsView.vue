@@ -643,6 +643,7 @@
                   isActiveLine(index) ? 'text-accent font-medium' : 'text-ink-2'
                 ]">{{ line.text || '…' }}</p>
               </button>
+              <LyricsCredit v-if="lyricsDocument.credit" :credit="lyricsDocument.credit" />
             </div>
           </div>
           
@@ -650,6 +651,7 @@
           <ScrollRegion v-else label="Unsynced lyrics" class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
             <div class="max-w-2xl mx-auto">
               <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" dir="auto" class="text-lg text-ink-2 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
+              <LyricsCredit v-if="lyricsDocument.credit" :credit="lyricsDocument.credit" />
             </div>
           </ScrollRegion>
           
@@ -740,6 +742,7 @@
               </div>
             </div>
             <p class="text-sm text-ink-2 mb-3 line-clamp-3 whitespace-pre-line">{{ resultPreview(result) }}</p>
+            <LyricsCredit v-for="credit in resultCredit(result)" :key="credit.url" :credit="credit" />
             <button @click="applySearchResult(result)" :disabled="isApplyingResult" type="button" class="btn btn--secondary w-full">
               <AppIcon :name="isApplyingResult ? ICONS.status.loading : 'download_done'" size="sm" :class="{ 'animate-spin': isApplyingResult }" />
               Use This
@@ -902,6 +905,14 @@
                 <span class="material-symbols-outlined text-info">save</span>
                 <span class="text-sm text-ink flex-1">Embed {{ reportData.notEmbedded }} lyrics into their files</span>
                 <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-2 bg-accent text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
+              </div>
+              <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg" data-testid="lyrics-cleanup">
+                <span class="material-symbols-outlined text-info" aria-hidden="true">cleaning_services</span>
+                <span class="text-sm text-ink flex-1">
+                  Clean saved lyrics: title lines, credits, stray HTML codes and impossible times
+                  <span class="block text-xs text-ink-2 mt-0.5" role="status">{{ cleanupStatus }}</span>
+                </span>
+                <button @click="runCleanup()" :disabled="reportData.withLyrics === 0 || isRunningAction" class="px-3 py-2 bg-accent text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
               </div>
             </div>
           </div>
@@ -1424,8 +1435,10 @@ import { formatClock, lrcOffsetSec } from '../utils/lrcParser'
 import { formatClock as formatPlaybackClock } from '@/utils/clock'
 import { formatTrackDuration } from '@/utils/playerTrack'
 import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDirection } from '../utils/lyricsPresentation'
+import { lineWithBacking, ttmlCredit } from '../utils/ttmlParser'
+import LyricsCredit from '../components/player/LyricsCredit.vue'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
-import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
+import type { LibraryTrack, Lyrics, LyricsCleanupTotals, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
 import {
   normalizeMultilineText,
@@ -1777,7 +1790,7 @@ const currentTrack = computed(() => {
 
 // Parsed synced lyrics lines
 const syncedLyrics = computed<ParsedLine[]>(() => (
-  lyricsDocument.value.lines.map(l => ({ t: l.timeSec, label: l.label, text: l.text }))
+  lyricsDocument.value.lines.map(l => ({ t: l.timeSec, label: l.label, text: lineWithBacking(l) }))
 ))
 
 // Unsynced lyrics paragraphs
@@ -2310,8 +2323,8 @@ async function runKaraokeRefetch(): Promise<void> {
     notify(
       r.cancelled
         ? 'Re-check cancelled'
-        : `Re-check: ${r.checked} checked, ${r.upgraded_to_word} upgraded to word, ${r.kept} already optimal, ${r.downgraded_rejected} rejected as worse, ${r.failed} failed`,
-      r.upgraded_to_word > 0 ? 'success' : 'info'
+        : `Re-check: ${r.checked} checked, ${r.upgraded_to_word} upgraded to word, ${r.upgraded_other} improved otherwise, ${r.kept} already optimal, ${r.downgraded_rejected} rejected as worse, ${r.failed} failed`,
+      r.upgraded_to_word + r.upgraded_other > 0 ? 'success' : 'info'
     )
     await refreshAfterBatch()
   } catch (err) {
@@ -2772,6 +2785,7 @@ async function runLyricsSearch() {
       artist: track.artist,
       album: track.album === 'Unknown Album' ? undefined : track.album,
       durationMs: track.duration_ms ?? undefined,
+      trackId: track.id,
     })
     if (seq === lyricsSearchSeq) lyricsResults.value = results
   } catch (err) {
@@ -2786,6 +2800,11 @@ function resultPreview(result: LyricsSearchResult): string {
   const content = result.synced_lyrics ?? result.plain_lyrics ?? ''
   if (content) return stripTimestamps(content).split('\n').slice(0, 3).join('\n')
   return result.instrumental ? 'Instrumental track (no vocal text).' : 'No preview available.'
+}
+
+function resultCredit(result: LyricsSearchResult): NonNullable<ReturnType<typeof ttmlCredit>>[] {
+  const credit = result.vocal_ttml ? ttmlCredit(result.vocal_ttml) : null
+  return credit ? [credit] : []
 }
 
 async function applySearchResult(result: LyricsSearchResult) {
@@ -2815,6 +2834,7 @@ async function applySearchResult(result: LyricsSearchResult) {
         content,
         syncLevel: result.sync_type === 'WORD_SYNCED' ? 'word' : result.synced_lyrics ? 'line' : 'none',
         source: result.source,
+        vocalTtml: result.vocal_ttml,
       })
       showSavedLyrics(trackId, saved)
     }
@@ -3266,16 +3286,51 @@ async function embedAllEligible(cap = 100) {
   }
 }
 
+// The result stays on the row: the action banner belongs to the open track and
+// this dialog covers it.
+const cleanupStatus = ref('Works offline. Lyrics you edited or pinned stay as they are.')
+
+async function cleanSavedLyrics(): Promise<LyricsCleanupTotals> {
+  const res = await lyricsApi.cleanStoredLyrics(({ checked, cleaned }) => {
+    cleanupStatus.value = `Checked ${checked} tracks, cleaned ${cleaned}…`
+  })
+  cleanupStatus.value = [
+    res.cleaned > 0 ? `Cleaned the lyrics of ${res.cleaned} tracks` : 'No saved lyrics needed cleaning',
+    res.kept_user > 0 && `${res.kept_user} edited or pinned by you left alone`,
+    res.kept_empty > 0 && `${res.kept_empty} with only credits left alone`,
+    res.failed > 0 && `${res.failed} failed`,
+  ].filter(Boolean).join(' · ')
+  return res
+}
+
+async function runCleanup() {
+  isRunningAction.value = true
+  try {
+    const res = await cleanSavedLyrics()
+    if (res.cleaned > 0) {
+      await refreshAfterBatch()
+      await loadQualityReport()
+    }
+  } catch (err) {
+    console.error('clean_stored_lyrics failed:', err)
+    cleanupStatus.value = 'Stopped before the end. Run it again to continue.'
+    notify(formatActionError(err), 'error')
+  } finally {
+    isRunningAction.value = false
+  }
+}
+
 async function autoFixAll() {
   isRunningAction.value = true
   try {
+    const cleaned = await cleanSavedLyrics()
     const fetched = await lyricsApi.fetchMissingLyrics(50)
     await refreshTracks()
     const upgraded = await runUpgradeUnsyncedQuiet(50)
     await loadQualityReport()
     await loadLyricsStats()
-    if (fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
-    else notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
+    if (cleaned.cleaned === 0 && fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
+    else notify(`Auto-Fix: ${cleaned.cleaned} cleaned, ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
   } catch (err) {
     console.error('Auto-fix failed:', err)
     notify(formatActionError(err), 'error')

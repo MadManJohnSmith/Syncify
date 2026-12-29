@@ -16,6 +16,7 @@ use super::account_refresh::{
     now_epoch_secs, refresh_account_credential, ProductionRefreshTransport, RefreshOutcome,
 };
 use super::migration::DestinationClients;
+use super::playlist_push::LAST_SENT_AT_SQL;
 use crate::services::spotify_can_write_playlists;
 use crate::sync::playlist_send::{
     execute_playlist_send, prepare_playlist_send as prepare_plan, MatchedBy, PlaylistSendPlan,
@@ -206,19 +207,19 @@ pub async fn list_playlist_send_accounts_core(
     db: &SqlitePool,
     playlist_id: i64,
 ) -> Result<Vec<PlaylistSendAccount>, String> {
-    let rows: Vec<SendAccountRow> = sqlx::query_as(
+    let rows: Vec<SendAccountRow> = sqlx::query_as(&format!(
         "SELECT a.id AS account_id, s.name AS service_name,
                 COALESCE(NULLIF(TRIM(a.display_name), ''), 'Account ' || a.id) AS account_label,
                 a.credentials_json,
                 COALESCE(a.credentials_invalid, 0) AS credentials_invalid,
-                st.status, st.last_synced_at AS last_sent_at, st.last_error
+                st.status, {LAST_SENT_AT_SQL} AS last_sent_at, st.last_error
          FROM accounts a
          JOIN services s ON s.id = a.service_id
          LEFT JOIN playlist_push_state st ON st.playlist_id = ? AND st.account_id = a.id
          WHERE s.name IN ('qobuz', 'spotify', 'tidal')
            AND a.credentials_json IS NOT NULL AND TRIM(a.credentials_json) != ''
-         ORDER BY s.name, a.id",
-    )
+         ORDER BY s.name, a.id"
+    ))
     .bind(playlist_id)
     .fetch_all(db)
     .await

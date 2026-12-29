@@ -2,6 +2,7 @@
 //!
 //! Provides caching and batch transaction support for efficient imports.
 
+use crate::services::catalog_upsert::ReleaseIdentity;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 
@@ -127,6 +128,34 @@ impl ImportCache {
         image_url: Option<&str>,
         is_compilation: bool,
     ) -> Result<i64, String> {
+        self.get_or_create_release_album(
+            db,
+            album_key,
+            album_name,
+            primary_artist_id,
+            &ReleaseIdentity {
+                release_date,
+                ..Default::default()
+            },
+            image_url,
+            is_compilation,
+        )
+        .await
+    }
+
+    /// Igual que [`Self::get_or_create_album_with_compilation`], con todo lo que el
+    /// servicio dice de la edición: dos recopilatorios de varios artistas con el
+    /// mismo título y distinta identidad son dos álbumes.
+    pub async fn get_or_create_release_album(
+        &mut self,
+        db: &SqlitePool,
+        album_key: &str,
+        album_name: &str,
+        primary_artist_id: i64,
+        release: &ReleaseIdentity<'_>,
+        image_url: Option<&str>,
+        is_compilation: bool,
+    ) -> Result<i64, String> {
         let clean_name = syncify_core_domain::metadata::sanitize_album_title(album_name);
         if clean_name.is_empty() {
             return Err("Cannot create album with empty title".to_string());
@@ -142,7 +171,14 @@ impl ImportCache {
         let effective_is_compilation = is_compilation || va_id.is_some();
         let effective_artist_id = va_id.unwrap_or(primary_artist_id);
         let canonical_key = if effective_is_compilation {
-            format!("va:{}", clean_name.to_lowercase())
+            // La edición forma parte de la clave: con el título solo, el segundo
+            // «Greatest Hits» de la importación heredaba el álbum del primero.
+            let edition = release
+                .spotify_id
+                .or(release.upc)
+                .or(release.release_date)
+                .unwrap_or_default();
+            format!("va:{}:{}", clean_name.to_lowercase(), edition)
         } else {
             format!("{}:{}", primary_artist_id, clean_name.to_lowercase())
         };
@@ -150,8 +186,7 @@ impl ImportCache {
         // Check cache first
         if let Some(&id) = self.albums.get(&canonical_key).or_else(|| {
             if effective_is_compilation {
-                self.albums
-                    .get(&format!("va:{}", clean_name.to_lowercase()))
+                None
             } else {
                 self.albums.get(album_key)
             }
@@ -165,23 +200,14 @@ impl ImportCache {
             db,
             &clean_name,
             effective_artist_id,
-            release_date,
+            release,
             image_url,
             effective_is_compilation,
         )
         .await?;
 
-        // Cache the result under canonical key and VA alias
-        self.albums.insert(canonical_key.clone(), id);
-        if effective_is_compilation {
-            self.albums
-                .insert(format!("va:{}", clean_name.to_lowercase()), id);
-            self.albums.insert(
-                format!("{}:{}", effective_artist_id, clean_name.to_lowercase()),
-                id,
-            );
-        }
-        if !album_key.is_empty() {
+        self.albums.insert(canonical_key, id);
+        if !album_key.is_empty() && !effective_is_compilation {
             self.albums.insert(album_key.to_string(), id);
         }
         Ok(id)

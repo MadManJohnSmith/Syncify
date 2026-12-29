@@ -638,101 +638,114 @@
             <section
               v-if="selectedPushState?.sources.length"
               data-testid="playlist-push-panel"
-              class="mt-4 p-3 rounded-lg border border-line bg-elevated"
+              class="mt-3"
             >
-              <div class="flex items-start justify-between gap-3">
-                <div class="min-w-0">
-                  <p class="text-sm font-medium text-ink flex items-center gap-1">
-                    <AppIcon :name="ICONS.sync.synced" size="sm" />
-                    Copies in your accounts
-                  </p>
-                  <p class="text-xs text-ink-2">
-                    Syncify only changes them when you review and send.
-                  </p>
-                </div>
-                <label
-                  v-if="selectedPushState.is_remote && !selectedPushState.read_only"
-                  class="flex items-center gap-2 min-h-6 text-xs text-ink shrink-0 cursor-pointer"
-                  title="Marks the accounts that don't have your latest changes. It never sends them."
-                >
-                  <input
-                    type="checkbox"
-                    data-testid="playlist-push-toggle"
-                    class="h-4 w-4 accent-accent"
-                    :checked="selectedPushState.playlist_mode === 'push'"
-                    :disabled="isSavingPush"
-                    @change="onPlaylistPushToggle"
-                  >
-                  Flag unsent changes:
-                  <span data-testid="playlist-push-mode">{{ selectedPushState.playlist_mode === 'push' ? 'On' : 'Off' }}</span>
-                </label>
-              </div>
+              <button
+                type="button"
+                data-testid="playlist-push-summary"
+                class="target-min w-full flex items-center gap-2 px-3 py-1 rounded-lg border border-line-control bg-elevated text-xs text-left hover:border-line-hover focus-visible:focus-ring"
+                :aria-expanded="showPushDetails"
+                aria-controls="playlist-push-details"
+                @click="showPushDetails = !showPushDetails"
+              >
+                <AppIcon :name="ICONS.sync.synced" size="sm" class="shrink-0" />
+                <span class="font-medium text-ink shrink-0">Copies in your accounts</span>
+                <span data-testid="playlist-push-summary-status" class="flex-1 min-w-0 truncate" :class="pushSummary.tone" :title="pushSummary.text">{{ pushSummary.text }}</span>
+                <AppBadge v-if="selectedPushState.read_only" tone="warn" class="shrink-0" data-testid="playlist-push-readonly-badge">Read-only</AppBadge>
+                <AppIcon :name="showPushDetails ? ICONS.nav.less : ICONS.nav.expand" size="sm" class="shrink-0" />
+              </button>
 
               <div
-                v-if="selectedPushState.read_only"
-                data-testid="playlist-push-readonly"
-                class="mt-3"
+                v-show="showPushDetails"
+                id="playlist-push-details"
+                data-testid="playlist-push-details"
+                class="mt-2 p-3 rounded-lg border border-line bg-elevated"
               >
-                <ShellBanner tone="warn">
-                  Provider wins is read-only: every sync replaces this playlist with the
-                  provider's copy, so your changes can't be sent back. Change Conflict mode to
-                  Editable or Local wins to send them.
-                </ShellBanner>
-              </div>
+                <div class="flex items-start justify-between gap-3">
+                  <p class="min-w-0 text-xs text-ink-2">
+                    Syncify only changes them when you review and send.
+                  </p>
+                  <label
+                    v-if="selectedPushState.is_remote && !selectedPushState.read_only"
+                    class="flex items-center gap-2 min-h-6 text-xs text-ink shrink-0 cursor-pointer"
+                    title="Marks the accounts that don't have your latest changes. It never sends them."
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid="playlist-push-toggle"
+                      class="h-4 w-4 accent-accent"
+                      :checked="selectedPushState.playlist_mode === 'push'"
+                      :disabled="isSavingPush"
+                      @change="onPlaylistPushToggle"
+                    >
+                    Flag unsent changes:
+                    <span data-testid="playlist-push-mode">{{ selectedPushState.playlist_mode === 'push' ? 'On' : 'Off' }}</span>
+                  </label>
+                </div>
 
-              <div class="mt-3 space-y-2">
                 <div
-                  v-for="source in selectedPushState.sources"
-                  :key="source.account_id"
-                  :data-testid="`playlist-push-source-${source.account_id}`"
-                  class="flex flex-wrap items-start justify-between gap-3 rounded-lg bg-surface border border-line px-3 py-2"
+                  v-if="selectedPushState.read_only"
+                  data-testid="playlist-push-readonly"
+                  class="mt-3"
                 >
-                  <div class="min-w-0 flex-1">
-                    <p class="text-xs font-medium text-ink truncate">
-                      {{ formatPlaylistServiceName(source.service_name) }} · {{ source.account_label }}
-                    </p>
-                    <p class="text-xs mt-0.5">
-                      <span :class="pushStatusClass(source.status)" :data-testid="`playlist-push-source-status-${source.account_id}`">
-                        {{ pushStatusLabel(source.status) }}
-                      </span>
-                      <span v-if="source.last_synced_at" class="text-ink-2">
-                        · last sent {{ parseSqliteUtc(source.last_synced_at)?.toLocaleString() ?? source.last_synced_at }}
-                      </span>
-                    </p>
-                    <ErrorMessage
-                      v-if="source.last_error"
-                      :data-testid="`playlist-push-source-error-${source.account_id}`"
-                      class="mt-1"
-                      variant="inline"
-                      :title="source.orphaned ? 'This copy is no longer on the service' : 'The last send failed'"
-                      :message="source.last_error"
-                    />
-                  </div>
-                  <div class="flex items-center gap-3 shrink-0">
-                    <label
-                      v-if="source.linked && !selectedPushState.read_only"
-                      class="flex items-center gap-2 min-h-6 text-xs text-ink-2 cursor-pointer"
-                      title="Flag unsent changes for this account"
-                    >
-                      <input
-                        type="checkbox"
-                        :data-testid="`playlist-push-source-toggle-${source.account_id}`"
-                        class="h-4 w-4 accent-accent"
-                        :checked="source.push_mode === 'push'"
-                        :disabled="isSavingPush"
-                        @change="onSourcePushToggle(source, $event)"
+                  <ShellBanner tone="warn">
+                    Provider wins is read-only: every sync replaces this playlist with the
+                    provider's copy, so your changes can't be sent back. Change Conflict mode to
+                    Editable or Local wins to send them.
+                  </ShellBanner>
+                </div>
+
+                <div class="mt-3 space-y-2">
+                  <div
+                    v-for="source in selectedPushState.sources"
+                    :key="source.account_id"
+                    :data-testid="`playlist-push-source-${source.account_id}`"
+                    class="flex flex-wrap items-start justify-between gap-3 rounded-lg bg-surface border border-line px-3 py-2"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <p class="text-xs font-medium text-ink truncate">
+                        {{ formatPlaylistServiceName(source.service_name) }} · {{ source.account_label }}
+                      </p>
+                      <p class="text-xs mt-0.5">
+                        <span :class="pushStatusClass(source.status)" :data-testid="`playlist-push-source-status-${source.account_id}`">
+                          {{ pushStatusText(source) }}
+                        </span>
+                      </p>
+                      <ErrorMessage
+                        v-if="source.last_error"
+                        :data-testid="`playlist-push-source-error-${source.account_id}`"
+                        class="mt-1"
+                        variant="inline"
+                        :title="source.orphaned ? 'This copy is no longer on the service' : 'The last send failed'"
+                        :message="source.last_error"
+                      />
+                    </div>
+                    <div class="flex items-center gap-3 shrink-0">
+                      <label
+                        v-if="source.linked && !selectedPushState.read_only"
+                        class="flex items-center gap-2 min-h-6 text-xs text-ink-2 cursor-pointer"
+                        title="Flag unsent changes for this account"
                       >
-                      {{ source.push_mode === 'push' ? 'On' : 'Off' }}
-                    </label>
-                    <button
-                      v-if="!(source.linked && selectedPushState.read_only)"
-                      type="button"
-                      :data-testid="`playlist-push-review-${source.account_id}`"
-                      class="btn btn--secondary btn--compact target-min text-xs"
-                      @click="openSendDialog(selectedPlaylist, source.account_id)"
-                    >
-                      Review and send
-                    </button>
+                        <input
+                          type="checkbox"
+                          :data-testid="`playlist-push-source-toggle-${source.account_id}`"
+                          class="h-4 w-4 accent-accent"
+                          :checked="source.push_mode === 'push'"
+                          :disabled="isSavingPush"
+                          @change="onSourcePushToggle(source, $event)"
+                        >
+                        {{ source.push_mode === 'push' ? 'On' : 'Off' }}
+                      </label>
+                      <button
+                        v-if="!(source.linked && selectedPushState.read_only)"
+                        type="button"
+                        :data-testid="`playlist-push-review-${source.account_id}`"
+                        class="btn btn--secondary btn--compact target-min text-xs"
+                        @click="openSendDialog(selectedPlaylist, source.account_id)"
+                      >
+                        Review and send
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1678,9 +1691,11 @@ import SendPlaylistDialog from '@/components/playlists/SendPlaylistDialog.vue'
 import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import {
     aggregatePlaylists,
+    displayPlaylistName,
     formatPlaylistServiceName,
     getPlaylistServiceKey,
     reconcilePlaylistMosaic,
+    UNTITLED_PLAYLIST_NAME,
     type PlaylistMosaicCache,
     type PlaylistCoverTrack,
     type PlaylistPresentation,
@@ -1973,6 +1988,36 @@ function pushStatusLabel(status: PlaylistPushStatus): string {
     default: return 'Nothing sent from Syncify'
   }
 }
+
+/** Estado y último envío. Sin aviso activo (`idle`) solo se sabe cuándo se envió. */
+function pushStatusText(source: PlaylistPushSourceState): string {
+  if (!source.last_synced_at) return pushStatusLabel(source.status)
+  const sentAt = parseSqliteUtc(source.last_synced_at)?.toLocaleString() ?? source.last_synced_at
+  return source.status === 'idle' ? `Last sent ${sentAt}` : `${pushStatusLabel(source.status)} · last sent ${sentAt}`
+}
+
+const PUSH_STATUS_URGENCY: readonly PlaylistPushStatus[] = ['error', 'pending', 'in_progress', 'synced', 'idle']
+
+/** Una línea: la única cuenta, o cuántas hay y el estado que más importa. */
+const pushSummary = computed(() => {
+  const sources = selectedPushState.value?.sources ?? []
+  const status = PUSH_STATUS_URGENCY.find(candidate => sources.some(source => source.status === candidate)) ?? 'idle'
+  const tone = pushStatusClass(status)
+  if (sources.length === 1) {
+    const [source] = sources
+    return { tone, text: `${formatPlaylistServiceName(source.service_name)} · ${source.account_label} · ${pushStatusText(source)}` }
+  }
+  const matching = sources.filter(source => source.status === status).length
+  const label = status === 'idle' ? '' : ` · ${pushStatusLabel(status)}: ${matching}`
+  return { tone, text: `${sources.length} accounts${label}` }
+})
+
+// Plegado salvo que un envío haya fallado: un error no se esconde.
+const showPushDetails = ref(false)
+watch(
+  [() => selectedPushState.value?.playlist_id, () => selectedPushState.value?.sources.some(source => source.last_error)],
+  ([, failed]) => { showPushDetails.value = Boolean(failed) },
+)
 
 function pushStatusClass(status: PlaylistPushStatus): string {
   if (status === 'synced') return 'text-ok'
@@ -3485,7 +3530,7 @@ function closeDownloadModal() {
 }
 
 function sanitizeFileBaseName(name: string): string {
-  return name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'playlist'
+  return displayPlaylistName(name).replace(/[\\/:*?"<>|]/g, '_').trim() || UNTITLED_PLAYLIST_NAME
 }
 
 /**
@@ -3500,7 +3545,7 @@ async function downloadExistingAsM3u() {
   try {
     const target = await toolsApi.pickSaveFilePath({
       title: 'Export Playlist (.m3u)',
-      defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? 'playlist')}.m3u`,
+      defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? '')}.m3u`,
       filters: [{ name: 'Playlist M3U', extensions: ['m3u'] }],
     })
     if (!target) return // cancelled by the user
@@ -3546,7 +3591,7 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
   try {
     const target = await toolsApi.pickSaveFilePath({
       title: `Export Playlist (.${format})`,
-      defaultPath: `${sanitizeFileBaseName(targetPlaylist?.name ?? 'playlist')}.${format}`,
+      defaultPath: `${sanitizeFileBaseName(targetPlaylist?.name ?? '')}.${format}`,
       filters: [{ name: filterLabels[format], extensions: [format] }],
     })
     if (!target) return

@@ -368,7 +368,7 @@ impl MprisService {
         shared.metadata.title = Some(metadata.title.clone());
         shared.metadata.artist = metadata.artist_name.clone();
         shared.metadata.album = metadata.album_name.clone();
-        shared.metadata.art_url = metadata.cover_art_url.clone();
+        shared.metadata.art_url = resolve_static_art_url(metadata);
         if shared.metadata.duration_us.is_none() {
             shared.metadata.duration_us = metadata
                 .duration_ms
@@ -376,6 +376,29 @@ impl MprisService {
                 .map(|ms| ms * 1_000);
         }
     }
+}
+
+/// Choose a static artwork URL for OS media controls (MPRIS on Linux, SMTC on Windows).
+///
+/// Desktop media widgets expect a static image and break or freeze on animated WebP.
+/// Prefers `cover_art_url` when non-empty and not `.webp`, otherwise uses the resolved
+/// static `hd_cover_path` (`cover.jpg` in `animated_in_static_out`, or the materialized
+/// secondary static embedded picture in `both_embedded`, ADR-0032) as a `file://` URL.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn resolve_static_art_url(metadata: &crate::commands::library::TrackMetadata) -> Option<String> {
+    if let Some(url) = metadata.cover_art_url.as_deref().map(str::trim) {
+        if !url.is_empty() && !url.to_ascii_lowercase().ends_with(".webp") {
+            return Some(url.to_string());
+        }
+    }
+    if let Some(path) = metadata.hd_cover_path.as_deref().map(str::trim) {
+        if !path.is_empty() && !path.to_ascii_lowercase().ends_with(".webp") {
+            if let Ok(url) = reqwest::Url::from_file_path(path) {
+                return Some(url.to_string());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

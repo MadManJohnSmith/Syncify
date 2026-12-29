@@ -19,7 +19,7 @@ import { ICONS } from '@/design/icons'
 import { playlistsApi } from '@/api/playlists'
 import { useCopy } from '@/composables/useCopy'
 import { TauriEvents, useEventBus } from '@/composables/useEventBus'
-import { formatPlaylistServiceName } from '@/utils/playlistCatalog'
+import { displayPlaylistName, formatPlaylistServiceName } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import type {
   PlaylistSendAccount,
@@ -77,7 +77,7 @@ const busySending = computed(() => step.value === 'sending')
 const anyBlocked = computed(() => accounts.value.some(item => item.blocked_reason))
 
 const subtitle = computed(() => {
-  if (step.value === 'accounts') return `Choose where to send “${props.playlistName}”. You will see a preview first.`
+  if (step.value === 'accounts') return `Choose where to send “${displayPlaylistName(props.playlistName)}”. You will see a preview first.`
   if (step.value === 'preparing') return `Preparing the preview for ${destination.value}. Nothing is sent yet.`
   if (step.value === 'preview') return previewError.value ? destination.value : `Preview for ${destination.value}. Nothing has been sent yet.`
   return destination.value
@@ -87,15 +87,17 @@ const subtitle = computed(() => {
 const outcome = computed(() => {
   const plan = preview.value
   if (!plan) return ''
+  const localLabel = displayPlaylistName(plan.playlist_name)
+  const remoteLabel = displayPlaylistName(plan.remote_name ?? plan.playlist_name)
   if (plan.creates_playlist && plan.to_add_count) {
-    return `A new private playlist, “${plan.playlist_name}”, will be created with ${tracks(plan.to_add_count)}.`
+    return `A new private playlist, “${localLabel}”, will be created with ${tracks(plan.to_add_count)}.`
   }
-  const name = `“${plan.remote_name ?? plan.playlist_name}”`
+  const name = `“${remoteLabel}”`
   if (plan.to_add_count && plan.renames_playlist) {
-    return `${name} will be renamed to “${plan.playlist_name}” and get ${tracks(plan.to_add_count)} more.`
+    return `${name} will be renamed to “${localLabel}” and get ${tracks(plan.to_add_count)} more.`
   }
   if (plan.to_add_count) return `${name} will get ${tracks(plan.to_add_count)} more.`
-  if (plan.renames_playlist) return `${name} will be renamed to “${plan.playlist_name}”.`
+  if (plan.renames_playlist) return `${name} will be renamed to “${localLabel}”.`
   if (plan.unmatched_count) return `Nothing to send: the missing tracks aren't available on ${serviceName.value}.`
   return plan.creates_playlist
     ? 'This playlist has no tracks to send.'
@@ -347,10 +349,10 @@ onBeforeUnmount(() => {
           The copy you sent before is no longer on {{ serviceName }}, so a new one will be created.
         </ShellBanner>
         <ShellBanner v-if="preview.same_name_exists" tone="warn">
-          This account already has a playlist called “{{ preview.playlist_name }}” that Syncify didn't send. Sending will create a second one.
+          This account already has a playlist called “{{ displayPlaylistName(preview.playlist_name) }}” that Syncify didn't send. Sending will create a second one.
         </ShellBanner>
         <ShellBanner v-if="preview.name_stays" tone="info">
-          It keeps the name “{{ preview.remote_name }}”: Syncify can't rename playlists on {{ serviceName }}.
+          It keeps the name “{{ displayPlaylistName(preview.remote_name) }}”: Syncify can't rename playlists on {{ serviceName }}.
         </ShellBanner>
         <ShellBanner v-if="preview.approximate_count" tone="warn">
           {{ tracks(preview.approximate_count) }} matched by title and artist only, so check they are the right version.
