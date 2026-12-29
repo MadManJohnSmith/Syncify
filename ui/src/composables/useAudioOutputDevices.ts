@@ -23,8 +23,10 @@ const isLoadingOutputDevices = ref(false)
 const isSwitchingOutputDevice = ref(false)
 const outputDeviceError = ref<string | null>(null)
 
-// Monotonic counter prevents stale refresh responses from clobbering newer state.
-let stateEpoch = 0
+// Refreshes and selections are ordered apart: each owns its busy flag, and a
+// refresh that overlapped a selection must not overwrite what was chosen.
+let refreshEpoch = 0
+let selectionEpoch = 0
 
 function applyAudioOutputState(next: AudioOutputDevicesState) {
     audioOutputState.devices = Array.isArray(next.devices) ? next.devices.map((d) => ({ ...d })) : []
@@ -66,30 +68,39 @@ const activeOutputLabel = computed(() => {
 })
 
 async function refreshAudioOutputDevices() {
-    const requestEpoch = ++stateEpoch
+    const requestEpoch = ++refreshEpoch
+    const selectionAtStart = selectionEpoch
+    const startedWhileSwitching = isSwitchingOutputDevice.value
     isLoadingOutputDevices.value = true
     outputDeviceError.value = null
     try {
         const state = await playerListOutputDevices()
-        if (state && requestEpoch === stateEpoch) {
-            applyAudioOutputState(state)
+        if (state && requestEpoch === refreshEpoch) {
+            const overlapped = startedWhileSwitching
+                || isSwitchingOutputDevice.value
+                || selectionAtStart !== selectionEpoch
+            if (!overlapped) {
+                applyAudioOutputState(state)
+            } else if (Array.isArray(state.devices)) {
+                audioOutputState.devices = state.devices.map((d) => ({ ...d }))
+            }
         }
         return state
     } catch (e) {
-        if (requestEpoch === stateEpoch) {
+        if (requestEpoch === refreshEpoch) {
             outputDeviceError.value = formatActionError(e)
         }
         console.error('Failed to refresh audio output devices:', e)
         throw e
     } finally {
-        if (requestEpoch === stateEpoch) {
+        if (requestEpoch === refreshEpoch) {
             isLoadingOutputDevices.value = false
         }
     }
 }
 
 async function setAudioOutputDevice(deviceId: string | null) {
-    const requestEpoch = ++stateEpoch
+    const requestEpoch = ++selectionEpoch
     const previousId = audioOutputState.selected_device_id
     const previousName = audioOutputState.selected_device_name
     const normalized = deviceId && deviceId.trim() ? deviceId.trim() : null
@@ -108,12 +119,12 @@ async function setAudioOutputDevice(deviceId: string | null) {
     outputDeviceError.value = null
     try {
         const updated = await playerSetOutputDevice(normalized)
-        if (updated && requestEpoch === stateEpoch) {
+        if (updated && requestEpoch === selectionEpoch) {
             applyAudioOutputState(updated)
         }
         return updated
     } catch (e) {
-        if (requestEpoch === stateEpoch) {
+        if (requestEpoch === selectionEpoch) {
             audioOutputState.selected_device_id = previousId
             audioOutputState.selected_device_name = previousName
             outputDeviceError.value = formatActionError(e)
@@ -121,7 +132,7 @@ async function setAudioOutputDevice(deviceId: string | null) {
         console.error('Failed to switch audio output device:', e)
         throw e
     } finally {
-        if (requestEpoch === stateEpoch) {
+        if (requestEpoch === selectionEpoch) {
             isSwitchingOutputDevice.value = false
         }
     }
