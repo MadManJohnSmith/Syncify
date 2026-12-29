@@ -25,7 +25,6 @@ vi.mock('../../api/player', async (importOriginal) =>
 
 import { invokeCommand } from '../../api/tauri'
 import * as playerApi from '../../api/player'
-import type { PlayerTick } from '../../api/player'
 import { usePlayer } from '../../composables/usePlayer'
 
 const mockInvoke = vi.mocked(invokeCommand);
@@ -33,7 +32,6 @@ const engine = vi.mocked(playerApi);
 
 // The load sequence the fake engine reports; `ended()` uses the current one.
 let seq = 0;
-let tickCb: ((tick: PlayerTick) => void) | null = null;
 let endedCb: ((seq: number) => void) | null = null;
 let advancedCb: ((advanced: import('../../api/player').PlayerAdvanced) => void) | null = null;
 let queueEntryCb: ((entry: import('../../api/types').PlaybackQueueEntryDto) => void) | null = null;
@@ -50,10 +48,7 @@ function configureEngineMocks(): void {
     engine.playerSeek.mockReset().mockResolvedValue(undefined);
     engine.playerSetVolume.mockReset().mockResolvedValue(undefined);
     engine.playerSetRate.mockReset().mockResolvedValue(undefined);
-    engine.onPlayerTick.mockReset().mockImplementation((cb) => {
-        tickCb = cb;
-        return Promise.resolve(() => {});
-    });
+    engine.onPlayerTick.mockReset().mockResolvedValue(() => {});
     engine.onPlayerStreamState.mockReset().mockResolvedValue(() => {});
     engine.onPlayerEnded.mockReset().mockImplementation((cb) => {
         endedCb = cb;

@@ -311,7 +311,7 @@
 
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
-import { ref, watch, onMounted, computed } from 'vue'
+import { ref, onMounted, computed } from 'vue'
 import { debugDeezerCookieProbe } from '@/api/accounts'
 import { deleteDecisionHistory } from '@/api/librarySignals'
 import { resetLibraryDatabase } from '@/api/library'

@@ -7,7 +7,6 @@ import {
     SMART_PLAYLIST_MAX_LIMIT,
     SMART_PLAYLIST_MIN_LIMIT,
     clampSmartPlaylistLimit,
-    createSmartGroup,
     parseSmartPlaylistRules,
     serializeSmartPlaylistRules,
 } from '@/utils/smartPlaylistRules'

@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import LyricsView from '@/views/LyricsView.vue';
-import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
+import { mockInvoke, resetMocks } from '../setup';
 import type { LibraryTrack } from '@/api/types';
 
 function createTestTrack(overrides: Partial<LibraryTrack> = {}): LibraryTrack {

@@ -7,7 +7,6 @@ import { mount, flushPromises } from '@vue/test-utils'
 import SettingsDownloads from '../../views/settings/SettingsDownloads.vue'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
-import { open } from '@tauri-apps/plugin-dialog'
 
 const mockFolderSettings = {
   id: 1,

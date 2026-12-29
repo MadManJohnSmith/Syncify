@@ -1,6 +1,4 @@
 import { describe, it, expect } from 'vitest'
-import fs from 'node:fs'
-import path from 'node:path'
 import { applyRenderLite, RENDER_LITE_CLASS, shouldUseRenderLite } from '@/utils/renderLite'
 
 describe('renderLite (#489)', () => {

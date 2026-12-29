@@ -5,28 +5,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import {
-    getLibrary,
-    getFavoriteTracks,
-    getPlaylists,
-    addToPlaylist,
-    createPlaylist,
-    searchTracks,
     reconcileQueue,
-    getLibraryStats,
-    getFavoritesTracks,
-    syncFavorites,
-    normalizeQualityPreference,
     syncLocalLibrary,
-    getTrackMetadata,
     queryLibrary,
     queryLibraryCounts,
-    queryLibraryAlbums,
-    queryLibraryArtists,
-    queryLibraryArtistTracks,
-    restoreTrackFromQuarantine,
-    getArtist,
-    previewLibraryMetadataEdit,
-    runLibraryMetadataEdit,
     resetLibraryDatabase,
     hydrateStubAlbum,
 } from '@/api/library';

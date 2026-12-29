@@ -25,7 +25,7 @@ function navPerfCollector(): Plugin {
                     try {
                         fs.appendFileSync(outFile, Buffer.concat(chunks).toString('utf8') + '\n')
                         res.statusCode = 204
-                    } catch (err) {
+                    } catch {
                         res.statusCode = 500
                     }
                     res.end()

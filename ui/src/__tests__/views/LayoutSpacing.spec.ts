@@ -7,7 +7,6 @@
 import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import App from '@/App.vue'
-import StatusBar from '@/components/StatusBar.vue'
 import { usePlayer, type PlayerTrack } from '@/composables/usePlayer'
 import { mockInvoke } from '../setup'
 

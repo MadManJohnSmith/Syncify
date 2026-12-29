@@ -10,17 +10,7 @@
 // 4. La decisión de transición para las vistas cacheadas está explícita en
 //    el árbol (`mode="out-in"` se mantiene) y queda fijada aquí.
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { KEEP_ALIVE_INCLUDE, KEEP_ALIVE_MAX } from '@/keepAliveViews'
-
-// Vitest sirve los módulos con un esquema no-file: se resuelve desde el cwd
-// de la suite (raíz de ui/).
-const appSource = readFileSync(resolve(process.cwd(), 'src/App.vue'), 'utf8')
-
-function viewSource(name: string): string {
-  return readFileSync(resolve(process.cwd(), `src/views/${name}.vue`), 'utf8')
-}
 
 describe('KeepAlive acotado (FE-PERF-01)', () => {
   it('el conjunto incluido es una lista fija, no vacía y acotada', () => {

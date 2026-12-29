@@ -4,17 +4,8 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    retryItem,
-    retryAllFailed,
-    clearAllFailed,
     getQueue,
     getQueueStats,
-    getWorkerStatus,
-    clearQueue,
-    restoreInterrupted,
-    preflightDownloadBatch,
-    cancelItem,
-    queueApi,
     retryFailedByClass,
 } from '@/api/queue';
 import { countByCause, describeFailure } from '@/utils/downloadFailure';

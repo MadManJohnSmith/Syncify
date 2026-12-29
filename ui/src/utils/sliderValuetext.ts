@@ -1,5 +1,3 @@
-import { formatClock } from './clock'
-
 function safeFinite(value: number, fallback = 0): number {
   return Number.isFinite(value) ? value : fallback
 }
@@ -42,9 +40,4 @@ export function formatCrossfadeValuetext(seconds: number): string {
 /** Format a bounded scale rating for `aria-valuetext` (e.g. `"8 of 10"`). */
 export function formatScaleValuetext(value: number, max: number): string {
   return `${safeFinite(value)} of ${safeFinite(max)}`
-}
-
-/** Format elapsed and total playback clock time for `aria-valuetext` (e.g. `"1:23 of 4:05"`). */
-export function formatClockValuetext(currentSec: number, durationSec: number): string {
-  return `${formatClock(currentSec)} of ${formatClock(durationSec)}`
 }

@@ -10,8 +10,8 @@ import { recordFavorite } from '@/composables/favoriteState';
 import { formatActionError } from '@/composables/useActionError';
 import { enqueueDownloads } from './downloadEnqueue';
 import { displayPlaylistName } from '@/utils/playlistCatalog';
-import { asArray, asNumber, asString, asBoolean, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
-import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, TrackPreflightResult, QueueTrack } from './types';
+import { asArray, asNumber, asString, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
+import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, QueueTrack } from './types';
 import type {
     LibraryQuery,
     SetFavoriteResult,

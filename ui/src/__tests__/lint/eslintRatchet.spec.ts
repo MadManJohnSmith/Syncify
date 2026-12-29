@@ -31,13 +31,14 @@ function makeResults(
 }
 
 describe('eslint-ratchet per-rule floors', () => {
+  // Dos reglas de ejemplo: la lógica por regla no depende de cuántas queden en `warn`.
   const floors = {
     '@typescript-eslint/no-explicit-any': 379,
     '@typescript-eslint/no-unused-vars': 291,
   }
 
-  it('tracks the expected baseline floors for both JS/TS warning rules', () => {
-    expect(RULE_WARNING_FLOORS).toEqual(floors)
+  it('tracks the expected baseline floor of the only rule left in warn', () => {
+    expect(RULE_WARNING_FLOORS).toEqual({ '@typescript-eslint/no-explicit-any': 375 })
   })
 
   it('passes when all tracked rules match their floors exactly with 0 errors', () => {

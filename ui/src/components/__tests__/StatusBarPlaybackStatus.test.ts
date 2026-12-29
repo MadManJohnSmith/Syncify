@@ -6,7 +6,6 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { ref } from 'vue'
 import type { PlaybackStatus } from '../../composables/playerPlaybackStatus'
 
 vi.mock('vue-router', () => ({

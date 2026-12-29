@@ -181,7 +181,6 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useTablist } from '@/composables/useTablist'
 import { useRoute } from 'vue-router'
 import { useRouteQuery } from '@/composables/useRouteQuery'
-import { settingsApi } from '@/api/settings'
 import { resetSaveStatus, useSaveStatus } from '@/api/saveStatus'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirmDestructive } from '@/composables/useToast'

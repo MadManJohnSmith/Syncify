@@ -7,8 +7,6 @@
  * consumed by `components/ui/*` and `ToastNotifications.vue`.
  */
 
-export const DESIGN_SYSTEM_DEFAULT_THEME = 'syncify' as const
-
 export const DENSITY_MODES = ['cozy', 'compact'] as const
 export type DensityMode = (typeof DENSITY_MODES)[number]
 export const DESIGN_SYSTEM_DEFAULT_DENSITY: DensityMode = 'cozy'
@@ -59,19 +57,4 @@ export const TOAST_POLICY = {
   maxVisible: 3,
   longTextThreshold: 140,
   copiedFeedbackMs: 1600,
-} as const
-
-export const OVERLAY_LAYERS = {
-  popover: 'var(--z-popover)',
-  modal: 'var(--z-modal)',
-  toast: 'var(--z-toast)',
-  dialog: 'var(--z-dialog)',
-} as const
-
-export const WORKSPACE_LAYOUT = {
-  railWidth: 'var(--split-rail-w)',
-  inspectorWidth: 'var(--split-inspector-w)',
-  drawerWidth: 'var(--drawer-w)',
-  popoverWidth: 'var(--popover-w)',
-  contentMax: 'var(--content-max)',
 } as const

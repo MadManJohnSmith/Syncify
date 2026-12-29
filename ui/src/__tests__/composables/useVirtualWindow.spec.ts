@@ -9,7 +9,7 @@
  * test, no la vista.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { computed, effectScope, nextTick, ref } from 'vue';
+import { effectScope, nextTick, ref } from 'vue';
 import { useVirtualWindow } from '@/composables/useVirtualWindow';
 
 interface Row {

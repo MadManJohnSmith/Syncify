@@ -5,7 +5,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useDownloadSettings } from '../../composables/useDownloadSettings'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
-import { open } from '@tauri-apps/plugin-dialog'
 
 const sampleFolder = {
   id: 1,

@@ -230,16 +230,6 @@ describe('LibraryView — el scroll propio de grid y grupos también se restaura
     return el
   }
 
-  function groupScroller(wrapper: ReturnType<typeof mount>): HTMLElement {
-    const scroller = wrapper.find('[data-testid="library-groups"]')
-    expect(scroller.exists()).toBe(true)
-    const el = scroller.element as HTMLElement
-    Object.defineProperty(el, 'scrollHeight', { value: TOTAL * 64, configurable: true })
-    Object.defineProperty(el, 'clientHeight', { value: 600, configurable: true })
-    Object.defineProperty(el, 'scrollTop', { value: 0, writable: true, configurable: true })
-    return el
-  }
-
   async function scrollTo(el: HTMLElement, top: number): Promise<void> {
     el.scrollTop = top
     el.dispatchEvent(new Event('scroll'))

@@ -557,7 +557,7 @@ export function useGlobalTasks() {
         initialPhase?: string,
         accountId?: number | null
     ): string {
-        const { rootService, phase, formattedName } = parseServiceAndPhase(serviceName, initialPhase)
+        const { rootService, formattedName } = parseServiceAndPhase(serviceName, initialPhase)
         const taskId = generateTaskId('sync', rootService)
 
         const existing = tasks.value.get(taskId)

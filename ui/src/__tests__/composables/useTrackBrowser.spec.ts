@@ -309,7 +309,7 @@ describe('useTrackBrowser — búsqueda FTS (LibraryView: paginador propio de 10
     });
 
     it('fallo del loadMore del buscador conserva los resultados ya listados', async () => {
-        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
         const searchSource = vi.fn(async (_q: string, offset: number) => {
             if (offset === 0) return page([1], 2, 0, true);
             throw new Error('page 2 failed');

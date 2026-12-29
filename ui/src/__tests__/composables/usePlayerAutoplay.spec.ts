@@ -14,7 +14,6 @@ vi.mock('../../api/player', async (importOriginal) =>
 
 import { invokeCommand } from '../../api/tauri'
 import * as playerApi from '../../api/player'
-import type { PlayerAdvanced } from '../../api/player'
 import {
     usePlayer,
     type PlayerTrack,
@@ -32,7 +31,6 @@ function track(id: number): PlayerTrack {
 let seq = 0;
 let failing = new Set<number>();
 let endedCb: ((seq: number) => void) | null = null;
-let advancedCb: ((advanced: PlayerAdvanced) => void) | null = null;
 let queueEndedCb: ((seq: number) => void) | null = null;
 let advanceFailedCb: ((failure: { seq: number; error: string }) => void) | null = null;
 
@@ -57,10 +55,7 @@ function configureEngineMocks(): void {
         endedCb = cb;
         return Promise.resolve(() => {});
     });
-    engine.onPlayerAdvanced.mockReset().mockImplementation((cb) => {
-        advancedCb = cb;
-        return Promise.resolve(() => {});
-    });
+    engine.onPlayerAdvanced.mockReset().mockResolvedValue(() => {});
     engine.onPlayerAdvanceFailed.mockReset().mockImplementation((cb) => {
         advanceFailedCb = cb;
         return Promise.resolve(() => {});

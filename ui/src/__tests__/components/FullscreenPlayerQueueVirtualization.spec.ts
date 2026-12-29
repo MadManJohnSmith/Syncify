@@ -15,7 +15,6 @@ import { usePlayer, type PlaybackQueueEntry } from '@/composables/usePlayer';
 const ENTRY_COUNT = 30_000;
 const ROW_HEIGHT = 56;
 const OVERSCAN = 10;
-const VIEWPORT_HEIGHT = 480;
 
 /** Entrada sintética con proyección: el panel no tiene que pedir metadata. */
 function entries(count: number): PlaybackQueueEntry[] {

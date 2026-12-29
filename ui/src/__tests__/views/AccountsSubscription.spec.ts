@@ -9,8 +9,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { mockInvoke, resetMocks, defaultInvokeHandler, emitMockEvent } from '../setup'
-import { TauriEvents } from '@/api/tauri'
+import { mockInvoke, resetMocks, defaultInvokeHandler } from '../setup'
 import type { Account, Service, ServiceStatus, SubscriptionValidity } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
 import { openAccountDetails } from '../helpers/accountDetails'

@@ -30,7 +30,7 @@ const read = (rel: string) => readFileSync(join(SRC, rel), 'utf8')
 
 const mounted: VueWrapper[] = []
 
-function makeRouter(path = '/library') {
+function makeRouter(_path = '/library') {
   return createRouter({
     history: createMemoryHistory(),
     routes: [

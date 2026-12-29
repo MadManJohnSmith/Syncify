@@ -802,7 +802,6 @@ let etaInterval: ReturnType<typeof setInterval> | undefined
 let unlistenDownloadProgress: (() => void) | undefined
 /** P04 (#135): removes the window playback shortcuts registered on mount. */
 let unregisterPlaybackShortcuts: (() => void) | undefined
-const isRefreshing = ref(false)
 
 // BP-02: this panel is for BACKGROUND processes. An in-progress download is a
 // foreground task — the user follows it in DownloadsView — and is left out.

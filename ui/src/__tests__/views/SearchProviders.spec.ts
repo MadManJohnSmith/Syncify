@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import SearchView from '@/views/SearchView.vue';
 import { useToast } from '@/composables/useToast';
-import { emitMockEvent, mockInvoke, resetMocks } from '../setup';
+import { mockInvoke, resetMocks } from '../setup';
 import type {
     CatalogAlbum,
     CatalogArtist,
@@ -106,52 +106,6 @@ function searchResponse(): CatalogSearchResponse {
                     },
                 },
                 artists: page([] as CatalogArtist[]),
-            },
-        ],
-    };
-}
-
-const spotifyTrack: CatalogTrack = {
-    ...discoveryTrack,
-    id: 'sp-track-1',
-    isrc: 'GBDUW0000059',
-};
-
-function searchResponseWithSpotify(): CatalogSearchResponse {
-    return {
-        query: 'daft punk',
-        page: { offset: 0, limit: 20 },
-        providers: [
-            ...searchResponse().providers,
-            {
-                provider: 'spotify',
-                service_id: 6,
-                account_id: 9,
-                supports_playback: false,
-                supports_download: false,
-                tracks: page([spotifyTrack]),
-                albums: page([discoveryAlbum]),
-                artists: page([daftPunk]),
-            },
-        ],
-    };
-}
-
-function searchResponseWithAppleMusic(): CatalogSearchResponse {
-    return {
-        query: 'daft punk',
-        page: { offset: 0, limit: 20 },
-        providers: [
-            ...searchResponse().providers,
-            {
-                provider: 'apple_music',
-                service_id: 7,
-                account_id: 12,
-                supports_playback: false,
-                supports_download: false,
-                tracks: page([{ ...discoveryTrack, id: 'am-track-1' }]),
-                albums: page([{ ...discoveryAlbum, id: 'am-alb-1' }]),
-                artists: page([{ ...daftPunk, id: 'am-art-1' }]),
             },
         ],
     };

@@ -22,19 +22,6 @@ function estimateFixture(total: number) {
     };
 }
 
-const accountsFixture = [
-    {
-        id: 7,
-        service_id: 1,
-        service_name: 'qobuz',
-        display_name: 'Studio Account',
-        email: 'studio@example.com',
-        is_active: true,
-        last_synced: null,
-        created_at: null,
-    },
-];
-
 describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
     beforeEach(() => {
         resetMocks();

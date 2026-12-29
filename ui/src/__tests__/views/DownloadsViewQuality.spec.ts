@@ -7,7 +7,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import DownloadsView from '@/views/DownloadsView.vue'
-import LibraryView from '@/views/LibraryView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
 const mockQualityQueueItems = [

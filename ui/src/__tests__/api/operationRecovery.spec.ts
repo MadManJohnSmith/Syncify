@@ -1,18 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-    getRecoveryAuditSummary,
-    triggerStartupReconciliation,
-    normalizeRecoveryAuditSummary,
-} from '../../api/metadata';
+import { triggerStartupReconciliation } from '../../api/metadata';
 import {
     executeWithRecovery,
     isRetryableError,
     createOperationRecoveryTracker,
 } from '../../api/resilience';
-import type {
-    RecoveryAuditSummary,
-    OperationRecoveryDetail,
-} from '../../api/types';
+import type { RecoveryAuditSummary } from '../../api/types';
 
 // Mock invokeCommand
 vi.mock('../../api/tauri', () => ({
@@ -53,7 +46,7 @@ describe('Operation Recovery & Resilience API (TASK-29)', () => {
                 initialDelayMs: 15,
                 backoffMultiplier: 2,
                 sleepFn: sleepMock,
-                onRetry: (err, attempt, delayMs) => {
+                onRetry: (err, _attempt, _delayMs) => {
                     recordedErrors.push(err);
                 },
             });

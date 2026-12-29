@@ -1,16 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    auditCatalogIdentity,
     planCatalogIdentityRepair,
     applyCatalogIdentityRepair,
-    getRepairHistory,
-    normalizeCatalogAuditReport,
-    normalizeCatalogRepairPlan,
 } from '../../api/metadata';
-import type {
-    CatalogIdentityAuditReport,
-    CatalogRepairPlan,
-} from '../../api/types';
+import type { CatalogRepairPlan } from '../../api/types';
 
 // Mock the Tauri invokeCommand bridge
 vi.mock('../../api/tauri', () => ({

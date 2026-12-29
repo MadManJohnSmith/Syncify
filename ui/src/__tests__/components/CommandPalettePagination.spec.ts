@@ -58,7 +58,7 @@ describe('CommandPalette track pagination (FE-12)', () => {
     ;(wrapper.vm as any).open()
     await flushPromises()
 
-    const input = await searchAndAwait(7)
+    await searchAndAwait(7)
 
     let items = document.body.querySelectorAll('.result-track')
     expect(items.length).toBe(5)
@@ -86,7 +86,7 @@ describe('CommandPalette track pagination (FE-12)', () => {
     ;(wrapper.vm as any).open()
     await flushPromises()
 
-    let input = await searchAndAwait(7)
+    await searchAndAwait(7)
     const moreBtn = [...document.body.querySelectorAll('button')].find(b =>
       /Show \d+ more tracks/.test(b.textContent || '')
     )
@@ -99,7 +99,7 @@ describe('CommandPalette track pagination (FE-12)', () => {
     ;(wrapper.vm as any).open()
     await flushPromises()
 
-    input = await searchAndAwait(7)
+    await searchAndAwait(7)
     expect(document.body.querySelectorAll('.result-track').length).toBe(5)
     expect([...document.body.querySelectorAll('button')].some(b =>
       /Show \d+ more tracks/.test(b.textContent || '')

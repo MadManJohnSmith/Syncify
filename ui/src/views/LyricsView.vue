@@ -1538,7 +1538,6 @@ function analyzeLrc(content: string): { valid: boolean; problems: string[] } {
   const problems: string[] = []
   const lines = (content ?? '').split(/\r?\n/)
   let prev = -1
-  let stamped = 0
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (!/\[\d/.test(line)) continue
@@ -1547,7 +1546,6 @@ function analyzeLrc(content: string): { valid: boolean; problems: string[] } {
       problems.push(`Line ${i + 1}: malformed timestamp`)
       continue
     }
-    stamped++
     for (const p of parsed) {
       if (p.t < prev) {
         problems.push(`Line ${i + 1}: timestamp goes backwards (${p.label})`)
@@ -2364,10 +2362,6 @@ async function executeDeleteTrackLyrics() {
     console.error('Failed to delete lyrics:', err)
     notify(formatActionError(err), 'error')
   }
-}
-
-async function deleteTrackLyrics() {
-  confirmDeleteTrackLyrics()
 }
 
 // ==============================================

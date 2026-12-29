@@ -11,8 +11,6 @@ import {
   resetLogs,
   flushPendingLogs,
   MAX_LOG_ENTRIES,
-  formatLogTime,
-  normalizeProviderName,
   mapSystemLogToLogEntry,
   persistToSessionStorage,
   redactSecretString,
