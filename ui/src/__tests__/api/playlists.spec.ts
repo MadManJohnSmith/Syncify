@@ -15,6 +15,7 @@ import {
     getPlaylistTracks,
     searchPlaylists,
     importPlaylists,
+    listPlaylistConflictReviews,
     getPlaylistPushState,
     listPlaylistSendAccounts,
     clonePlaylist,

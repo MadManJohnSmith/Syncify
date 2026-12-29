@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import ToastNotifications from '@/components/ToastNotifications.vue'
-import { useToast, alert, confirm, confirmDestructive, prompt, useDialog } from '@/composables/useToast'
+import { useToast, confirm, confirmDestructive, useDialog } from '@/composables/useToast'
 
 async function renderHost() {
     const wrapper = mount(ToastNotifications, { attachTo: document.body })

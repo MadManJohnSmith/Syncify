@@ -49,15 +49,6 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
   await flushPromises()
 }
 
-/** Source = spotify card, then Next. */
-async function selectServiceSource(wrapper: VueWrapper, serviceId: string): Promise<void> {
-  const card = wrapper.findAll('.service-card').find(c => c.attributes('data-service-id') === serviceId)
-  expect(card, `source card "${serviceId}" should exist`).toBeTruthy()
-  await card!.trigger('click')
-  await flushPromises()
-  await clickNext(wrapper)
-}
-
 describe('MigrationView single-source same-service transfers (post-audit 4.2)', () => {
   beforeEach(() => {
     resetMocks()

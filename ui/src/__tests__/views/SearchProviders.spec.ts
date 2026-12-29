@@ -72,6 +72,12 @@ const daftPunk: CatalogArtist = {
     album_count: 8,
 };
 
+const spotifyTrack: CatalogTrack = {
+    ...discoveryTrack,
+    id: 'sp-track-1',
+    isrc: 'GBDUW0000059',
+};
+
 function page<T>(items: T[]): CatalogSection<T> {
     return { page: { items, total: items.length, offset: 0, limit: 20 } };
 }
