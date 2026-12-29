@@ -115,6 +115,535 @@ const TRACK_SERVICE_SQL: &str = "COALESCE(
           ORDER BY s3.name LIMIT 1),
         'local')";
 
+fn specific_service(service: Option<&str>) -> Option<&str> {
+    match service {
+        None | Some("all") => None,
+        Some(svc) if svc.eq_ignore_ascii_case("local") => None,
+        Some(svc) => Some(svc),
+    }
+}
+
+fn sql_placeholders(start_index: usize, count: usize) -> String {
+    (start_index..start_index + count)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn favorites_tracks_service_where(service: Option<&str>) -> &'static str {
+    match service {
+        None | Some("all") => "",
+        Some(svc) if svc.eq_ignore_ascii_case("local") => {
+            "AND NOT EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+             WHERE ts.track_id = t.id AND LOWER(s.name) <> 'local')"
+        }
+        Some(_) => {
+            "AND EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+             WHERE ts.track_id = t.id AND LOWER(s.name) = LOWER(?1))"
+        }
+    }
+}
+
+fn favorites_tracks_select_exprs(service: Option<&str>) -> (&'static str, &'static str) {
+    match service {
+        None | Some("all") => (
+            "COALESCE((SELECT ts.service_track_id FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+                        WHERE ts.track_id = t.id AND LOWER(s.name) <> 'local' ORDER BY s.name LIMIT 1), \
+                      CAST(t.id AS TEXT))",
+            TRACK_SERVICE_SQL,
+        ),
+        Some(svc) if svc.eq_ignore_ascii_case("local") => ("CAST(t.id AS TEXT)", "'local'"),
+        Some(_) => (
+            "(SELECT ts.service_track_id FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+               WHERE ts.track_id = t.id AND LOWER(s.name) = LOWER(?1) LIMIT 1)",
+            "LOWER(?1)",
+        ),
+    }
+}
+
+fn favorites_albums_service_where(service: Option<&str>, svc_param: &str) -> String {
+    match service {
+        None | Some("all") => String::new(),
+        Some(svc) if svc.eq_ignore_ascii_case("local") => {
+            "AND al.spotify_id IS NULL AND al.tidal_id IS NULL AND al.qobuz_id IS NULL \
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM tracks t \
+                 JOIN track_sources ts ON ts.track_id = t.id \
+                 JOIN services s ON ts.service_id = s.id \
+                 WHERE t.album_id = al.id AND LOWER(s.name) NOT IN ('local') \
+             )"
+            .to_string()
+        }
+        Some(_) => format!(
+            "AND ( \
+                 (LOWER({svc_param}) = 'spotify' AND al.spotify_id IS NOT NULL) \
+                 OR (LOWER({svc_param}) = 'tidal' AND al.tidal_id IS NOT NULL) \
+                 OR (LOWER({svc_param}) = 'qobuz' AND al.qobuz_id IS NOT NULL) \
+                 OR EXISTS ( \
+                     SELECT 1 FROM tracks t \
+                     JOIN track_sources ts ON ts.track_id = t.id \
+                     JOIN services s ON ts.service_id = s.id \
+                     WHERE t.album_id = al.id AND LOWER(s.name) = LOWER({svc_param}) \
+                 ) \
+             )"
+        ),
+    }
+}
+
+fn favorites_artists_service_where(service: Option<&str>, svc_param: &str) -> String {
+    match service {
+        None | Some("all") => String::new(),
+        Some(svc) if svc.eq_ignore_ascii_case("local") => {
+            "AND a.spotify_id IS NULL AND a.tidal_id IS NULL AND a.qobuz_id IS NULL \
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM track_artists ta \
+                 JOIN track_sources ts ON ts.track_id = ta.track_id \
+                 JOIN services s ON ts.service_id = s.id \
+                 WHERE ta.artist_id = a.id AND LOWER(s.name) NOT IN ('local') \
+             )"
+            .to_string()
+        }
+        Some(_) => format!(
+            "AND ( \
+                 (LOWER({svc_param}) = 'spotify' AND a.spotify_id IS NOT NULL) \
+                 OR (LOWER({svc_param}) = 'tidal' AND a.tidal_id IS NOT NULL) \
+                 OR (LOWER({svc_param}) = 'qobuz' AND a.qobuz_id IS NOT NULL) \
+                 OR EXISTS ( \
+                     SELECT 1 FROM track_artists ta \
+                     JOIN track_sources ts ON ts.track_id = ta.track_id \
+                     JOIN services s ON ts.service_id = s.id \
+                     WHERE ta.artist_id = a.id AND LOWER(s.name) = LOWER({svc_param}) \
+                 ) \
+                 OR EXISTS ( \
+                     SELECT 1 FROM album_artists aa \
+                     JOIN albums al ON al.id = aa.album_id \
+                     JOIN tracks t ON t.album_id = al.id \
+                     JOIN track_sources ts ON ts.track_id = t.id \
+                     JOIN services s ON ts.service_id = s.id \
+                     WHERE aa.artist_id = a.id AND LOWER(s.name) = LOWER({svc_param}) \
+                 ) \
+             )"
+        ),
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct FavoriteTrackProjection {
+    id: i64,
+    title: String,
+    artist: String,
+    album: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct FavoriteAlbumProjection {
+    id: i64,
+    title: String,
+    artist: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct FavoriteArtistProjection {
+    id: i64,
+    name: String,
+}
+
+async fn count_favorites_tracks(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+) -> Result<i64, String> {
+    let live = favorite_track_live_sql("t");
+    let service_filter = favorites_tracks_service_where(service);
+    let sql = format!(
+        "SELECT COUNT(*) FROM tracks t WHERE t.is_favorite = 1 AND {live} {service_filter}"
+    );
+    let mut query = sqlx::query_scalar::<_, i64>(&sql);
+    if let Some(svc) = specific_service(service) {
+        query = query.bind(svc);
+    }
+    query
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))
+}
+
+async fn count_favorites_albums(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+    include_stubs: bool,
+) -> Result<i64, String> {
+    let include_stubs_int = if include_stubs { 1i64 } else { 0i64 };
+    let service_filter = favorites_albums_service_where(service, "?2");
+    let sql = format!(
+        "SELECT COUNT(*) FROM albums al \
+         WHERE al.is_favorite = 1 \
+           AND (?1 = 1 OR al.is_stub = 0) \
+           {service_filter}"
+    );
+    let mut query = sqlx::query_scalar::<_, i64>(&sql).bind(include_stubs_int);
+    if let Some(svc) = specific_service(service) {
+        query = query.bind(svc);
+    }
+    query
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))
+}
+
+async fn count_favorites_artists(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+) -> Result<i64, String> {
+    let service_filter = favorites_artists_service_where(service, "?1");
+    let sql = format!("SELECT COUNT(*) FROM artists a WHERE a.is_favorite = 1 {service_filter}");
+    let mut query = sqlx::query_scalar::<_, i64>(&sql);
+    if let Some(svc) = specific_service(service) {
+        query = query.bind(svc);
+    }
+    query
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))
+}
+
+async fn load_favorites_track_projections(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+    ordered: bool,
+) -> Result<Vec<FavoriteTrackProjection>, String> {
+    let live = favorite_track_live_sql("t");
+    let service_filter = favorites_tracks_service_where(service);
+    let order_clause = if ordered {
+        "ORDER BY t.favorite_at DESC NULLS LAST, t.id DESC"
+    } else {
+        ""
+    };
+    let sql = format!(
+        r#"
+        SELECT
+            t.id,
+            t.title,
+            COALESCE((SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND ta.role = 'primary' LIMIT 1), 'Unknown Artist') as artist,
+            al.title as album
+        FROM tracks t
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE t.is_favorite = 1
+          AND {live}
+          {service_filter}
+        {order_clause}
+        "#
+    );
+    let mut query = sqlx::query_as::<_, FavoriteTrackProjection>(&sql);
+    if let Some(svc) = specific_service(service) {
+        query = query.bind(svc);
+    }
+    query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))
+}
+
+async fn load_favorites_album_projections(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+    include_stubs: bool,
+    ordered: bool,
+) -> Result<Vec<FavoriteAlbumProjection>, String> {
+    let include_stubs_int = if include_stubs { 1i64 } else { 0i64 };
+    let service_filter = favorites_albums_service_where(service, "?2");
+    let order_clause = if ordered {
+        "ORDER BY al.favorite_at DESC NULLS LAST, al.id DESC"
+    } else {
+        ""
+    };
+    let sql = format!(
+        r#"
+        SELECT
+            al.id,
+            al.title,
+            COALESCE((SELECT a.name FROM album_artists aa JOIN artists a ON a.id = aa.artist_id WHERE aa.album_id = al.id AND aa.is_primary = 1 LIMIT 1), 'Unknown Artist') as artist
+        FROM albums al
+        WHERE al.is_favorite = 1
+          AND (?1 = 1 OR al.is_stub = 0)
+          {service_filter}
+        {order_clause}
+        "#
+    );
+    let mut query = sqlx::query_as::<_, FavoriteAlbumProjection>(&sql).bind(include_stubs_int);
+    if let Some(svc) = specific_service(service) {
+        query = query.bind(svc);
+    }
+    query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))
+}
+
+async fn load_favorites_artist_projections(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+    ordered: bool,
+) -> Result<Vec<FavoriteArtistProjection>, String> {
+    let service_filter = favorites_artists_service_where(service, "?1");
+    let order_clause = if ordered {
+        "ORDER BY a.favorite_at DESC NULLS LAST, a.id DESC"
+    } else {
+        ""
+    };
+    let sql = format!(
+        r#"
+        SELECT
+            a.id,
+            a.name
+        FROM artists a
+        WHERE a.is_favorite = 1
+          {service_filter}
+        {order_clause}
+        "#
+    );
+    let mut query = sqlx::query_as::<_, FavoriteArtistProjection>(&sql);
+    if let Some(svc) = specific_service(service) {
+        query = query.bind(svc);
+    }
+    query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))
+}
+
+async fn hydrate_favorites_tracks_by_ids(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+    page_ids: &[i64],
+) -> Result<Vec<FavoriteTrackItem>, String> {
+    if page_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (service_id_expr, service_expr) = favorites_tracks_select_exprs(service);
+    let specific = specific_service(service);
+    let start_idx = if specific.is_some() { 2 } else { 1 };
+    let placeholders = sql_placeholders(start_idx, page_ids.len());
+    let sql = format!(
+        r#"
+        SELECT
+            t.id,
+            {service_id_expr} as service_track_id,
+            t.title,
+            COALESCE((SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND ta.role = 'primary' LIMIT 1), 'Unknown Artist') as artist,
+            al.title as album,
+            t.isrc,
+            al.cover_art_url,
+            {service_expr} as service,
+            t.favorite_at as favorited_at,
+            COALESCE(t.explicit, 0) <> 0 as explicit,
+            t.duration_ms
+        FROM tracks t
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE t.id IN ({placeholders})
+        "#
+    );
+    let mut query = sqlx::query_as::<_, FavoriteTrackItem>(&sql);
+    if let Some(svc) = specific {
+        query = query.bind(svc);
+    }
+    for &id in page_ids {
+        query = query.bind(id);
+    }
+    let mut items = query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))?;
+
+    if !items.is_empty() {
+        let mut origins = favorite_origins(db, "track", page_ids).await?;
+        for item in &mut items {
+            let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
+            item.favorite_services = services;
+            item.local_only = local_only;
+        }
+    }
+
+    let mut by_id: std::collections::HashMap<i64, FavoriteTrackItem> =
+        items.into_iter().map(|item| (item.id, item)).collect();
+    Ok(page_ids.iter().filter_map(|id| by_id.remove(id)).collect())
+}
+
+async fn hydrate_favorites_albums_by_ids(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+    page_ids: &[i64],
+) -> Result<Vec<FavoriteAlbumItem>, String> {
+    if page_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (service_id_expr, service_expr) = match service {
+        None | Some("all") => (
+            "COALESCE(al.tidal_id, al.spotify_id, al.qobuz_id, CAST(al.id AS TEXT))",
+            "COALESCE(
+                CASE
+                    WHEN al.tidal_id IS NOT NULL THEN 'tidal'
+                    WHEN al.spotify_id IS NOT NULL THEN 'spotify'
+                    WHEN al.qobuz_id IS NOT NULL THEN 'qobuz'
+                    ELSE (
+                        SELECT s.name FROM tracks t
+                        JOIN track_sources ts ON ts.track_id = t.id
+                        JOIN services s ON ts.service_id = s.id
+                        WHERE t.album_id = al.id LIMIT 1
+                    )
+                END,
+                'local'
+            )",
+        ),
+        Some(svc) if svc.eq_ignore_ascii_case("local") => ("CAST(al.id AS TEXT)", "'local'"),
+        Some(_) => (
+            "CAST(COALESCE(
+                CASE
+                    WHEN LOWER(?1) = 'spotify' THEN al.spotify_id
+                    WHEN LOWER(?1) = 'tidal' THEN al.tidal_id
+                    WHEN LOWER(?1) = 'qobuz' THEN al.qobuz_id
+                    ELSE NULL
+                END,
+                (
+                    SELECT ts.service_track_id FROM tracks t
+                    JOIN track_sources ts ON ts.track_id = t.id
+                    JOIN services s ON ts.service_id = s.id
+                    WHERE t.album_id = al.id AND LOWER(s.name) = LOWER(?1)
+                    LIMIT 1
+                ),
+                CAST(al.id AS TEXT)
+            ) AS TEXT)",
+            "CAST(?1 AS TEXT)",
+        ),
+    };
+    let specific = specific_service(service);
+    let start_idx = if specific.is_some() { 2 } else { 1 };
+    let placeholders = sql_placeholders(start_idx, page_ids.len());
+    let sql = format!(
+        r#"
+        SELECT
+            al.id,
+            {service_id_expr} as service_album_id,
+            al.title,
+            COALESCE((SELECT a.name FROM album_artists aa JOIN artists a ON a.id = aa.artist_id WHERE aa.album_id = al.id AND aa.is_primary = 1 LIMIT 1), 'Unknown Artist') as artist,
+            al.upc,
+            al.cover_art_url,
+            {service_expr} as service,
+            al.total_tracks,
+            al.release_date,
+            al.favorite_at as favorited_at,
+            (SELECT COUNT(*) FROM tracks lt WHERE lt.album_id = al.id AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = lt.id AND tm.status = 'applied')) as library_tracks
+        FROM albums al
+        WHERE al.id IN ({placeholders})
+        "#
+    );
+    let mut query = sqlx::query_as::<_, FavoriteAlbumItem>(&sql);
+    if let Some(svc) = specific {
+        query = query.bind(svc);
+    }
+    for &id in page_ids {
+        query = query.bind(id);
+    }
+    let mut items = query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))?;
+
+    if !items.is_empty() {
+        let mut origins = favorite_origins(db, "album", page_ids).await?;
+        for item in &mut items {
+            let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
+            item.favorite_services = services;
+            item.local_only = local_only;
+        }
+    }
+
+    let mut by_id: std::collections::HashMap<i64, FavoriteAlbumItem> =
+        items.into_iter().map(|item| (item.id, item)).collect();
+    Ok(page_ids.iter().filter_map(|id| by_id.remove(id)).collect())
+}
+
+async fn hydrate_favorites_artists_by_ids(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<&str>,
+    page_ids: &[i64],
+) -> Result<Vec<FavoriteArtistItem>, String> {
+    if page_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (service_id_expr, service_expr) = match service {
+        None | Some("all") => (
+            "COALESCE(a.tidal_id, a.spotify_id, a.qobuz_id, CAST(a.id AS TEXT))",
+            "COALESCE(
+                CASE
+                    WHEN a.tidal_id IS NOT NULL THEN 'tidal'
+                    WHEN a.spotify_id IS NOT NULL THEN 'spotify'
+                    WHEN a.qobuz_id IS NOT NULL THEN 'qobuz'
+                    ELSE (
+                        SELECT s.name FROM track_artists ta
+                        JOIN track_sources ts ON ts.track_id = ta.track_id
+                        JOIN services s ON ts.service_id = s.id
+                        WHERE ta.artist_id = a.id LIMIT 1
+                    )
+                END,
+                'local'
+            )",
+        ),
+        Some(svc) if svc.eq_ignore_ascii_case("local") => ("CAST(a.id AS TEXT)", "'local'"),
+        Some(_) => (
+            "CAST(COALESCE(
+                CASE
+                    WHEN LOWER(?1) = 'spotify' THEN a.spotify_id
+                    WHEN LOWER(?1) = 'tidal' THEN a.tidal_id
+                    WHEN LOWER(?1) = 'qobuz' THEN a.qobuz_id
+                    ELSE NULL
+                END,
+                CAST(a.id AS TEXT)
+            ) AS TEXT)",
+            "CAST(?1 AS TEXT)",
+        ),
+    };
+    let specific = specific_service(service);
+    let start_idx = if specific.is_some() { 2 } else { 1 };
+    let placeholders = sql_placeholders(start_idx, page_ids.len());
+    let sql = format!(
+        r#"
+        SELECT
+            a.id,
+            {service_id_expr} as service_artist_id,
+            a.name,
+            a.image_url as image_url,
+            {service_expr} as service,
+            a.favorite_at as favorited_at
+        FROM artists a
+        WHERE a.id IN ({placeholders})
+        "#
+    );
+    let mut query = sqlx::query_as::<_, FavoriteArtistItem>(&sql);
+    if let Some(svc) = specific {
+        query = query.bind(svc);
+    }
+    for &id in page_ids {
+        query = query.bind(id);
+    }
+    let mut items = query
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))?;
+
+    if !items.is_empty() {
+        let mut origins = favorite_origins(db, "artist", page_ids).await?;
+        for item in &mut items {
+            let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
+            item.favorite_services = services;
+            item.local_only = local_only;
+        }
+    }
+
+    let mut by_id: std::collections::HashMap<i64, FavoriteArtistItem> =
+        items.into_iter().map(|item| (item.id, item)).collect();
+    Ok(page_ids.iter().filter_map(|id| by_id.remove(id)).collect())
+}
+
 pub async fn perform_get_favorites_tracks(
     db: &sqlx::Pool<sqlx::Sqlite>,
     service: Option<String>,
@@ -133,28 +662,8 @@ pub async fn perform_get_favorites_tracks(
 
     let live = favorite_track_live_sql("t");
     // L-68: "local" es no tener id en ningún servicio, no "tener una fuente local".
-    let (service_filter, service_id_expr, service_expr) = match service.as_deref() {
-        None | Some("all") => (
-            String::new(),
-            "COALESCE((SELECT ts.service_track_id FROM track_sources ts JOIN services s ON s.id = ts.service_id
-                        WHERE ts.track_id = t.id AND LOWER(s.name) <> 'local' ORDER BY s.name LIMIT 1),
-                      CAST(t.id AS TEXT))".to_string(),
-            TRACK_SERVICE_SQL.to_string(),
-        ),
-        Some(svc) if svc.eq_ignore_ascii_case("local") => (
-            "AND NOT EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id
-                             WHERE ts.track_id = t.id AND LOWER(s.name) <> 'local')".to_string(),
-            "CAST(t.id AS TEXT)".to_string(),
-            "'local'".to_string(),
-        ),
-        Some(_) => (
-            "AND EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id
-                         WHERE ts.track_id = t.id AND LOWER(s.name) = LOWER(?1))".to_string(),
-            "(SELECT ts.service_track_id FROM track_sources ts JOIN services s ON s.id = ts.service_id
-               WHERE ts.track_id = t.id AND LOWER(s.name) = LOWER(?1) LIMIT 1)".to_string(),
-            "LOWER(?1)".to_string(),
-        ),
-    };
+    let service_filter = favorites_tracks_service_where(service.as_deref());
+    let (service_id_expr, service_expr) = favorites_tracks_select_exprs(service.as_deref());
     let sql = format!(
         r#"
         SELECT
@@ -186,14 +695,54 @@ pub async fn perform_get_favorites_tracks(
         .await
         .map_err(|e| format!("DB error: {}", e))?;
 
-    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
-    let mut origins = favorite_origins(db, "track", &ids).await?;
-    for item in &mut items {
-        let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
-        item.favorite_services = services;
-        item.local_only = local_only;
+    if !items.is_empty() {
+        let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+        let mut origins = favorite_origins(db, "track", &ids).await?;
+        for item in &mut items {
+            let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
+            item.favorite_services = services;
+            item.local_only = local_only;
+        }
     }
     Ok(items)
+}
+
+const FAVORITE_ORIGINS_CHUNK_SIZE: usize = 500;
+
+#[cfg(any(test, feature = "test-helpers"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FavoriteOriginsCall {
+    pub entity_type: String,
+    pub ids: Vec<i64>,
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+tokio::task_local! {
+    static FAVORITE_ORIGINS_RECORDER: std::sync::Mutex<Vec<FavoriteOriginsCall>>;
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub async fn record_favorite_origins_calls<F, T>(fut: F) -> (T, Vec<FavoriteOriginsCall>)
+where
+    F: std::future::Future<Output = T>,
+{
+    FAVORITE_ORIGINS_RECORDER
+        .scope(std::sync::Mutex::new(Vec::new()), async move {
+            let result = fut.await;
+            let calls = FAVORITE_ORIGINS_RECORDER
+                .with(|rec| rec.lock().expect("favorite origins recorder lock").clone());
+            (result, calls)
+        })
+        .await
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub async fn favorite_origins_for_test(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    entity_type: &str,
+    ids: &[i64],
+) -> Result<std::collections::HashMap<i64, (Vec<String>, bool)>, String> {
+    favorite_origins(db, entity_type, ids).await
 }
 
 /// L-65/L-67: por id, servicios donde la entidad es favorita y si es un
@@ -203,64 +752,93 @@ pub(crate) async fn favorite_origins(
     entity_type: &str,
     ids: &[i64],
 ) -> Result<std::collections::HashMap<i64, (Vec<String>, bool)>, String> {
+    #[cfg(any(test, feature = "test-helpers"))]
+    let _ = FAVORITE_ORIGINS_RECORDER.try_with(|rec| {
+        rec.lock()
+            .expect("favorite origins recorder lock")
+            .push(FavoriteOriginsCall {
+                entity_type: entity_type.to_string(),
+                ids: ids.to_vec(),
+            });
+    });
+
     let mut out: std::collections::HashMap<i64, (Vec<String>, bool)> =
         std::collections::HashMap::new();
     if ids.is_empty() {
         return Ok(out);
     }
-    let list = ids
-        .iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let origin_sql = match entity_type {
-        "track" => format!(
-            "SELECT DISTINCT ts.track_id, LOWER(s.name) FROM favorites f
-               JOIN track_sources ts ON ts.service_id = f.service_id AND ts.service_track_id = f.service_item_id
-               JOIN services s ON s.id = f.service_id
-              WHERE f.item_type = 'track' AND ts.track_id IN ({list})
-              ORDER BY 2"
-        ),
-        "album" | "artist" => {
-            let table = if entity_type == "album" { "albums" } else { "artists" };
-            let apple = if entity_type == "album" {
-                " OR (LOWER(s.name) = 'apple_music'
-                       AND LOWER(TRIM(f.title)) = LOWER(TRIM(e.title))
-                       AND EXISTS (SELECT 1 FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
-                                   WHERE aa.album_id = e.id AND LOWER(TRIM(ar.name)) = LOWER(TRIM(f.artist_name))))"
-            } else {
-                ""
-            };
-            format!(
-                "SELECT DISTINCT e.id, LOWER(s.name) FROM {table} e
-                   JOIN favorites f ON f.item_type = '{entity_type}'
-                   JOIN services s ON s.id = f.service_id
-                  WHERE e.id IN ({list})
-                    AND ((LOWER(s.name) = 'qobuz' AND f.service_item_id = e.qobuz_id)
-                      OR (LOWER(s.name) = 'tidal' AND f.service_item_id = e.tidal_id)
-                      OR (LOWER(s.name) = 'spotify' AND f.service_item_id = e.spotify_id){apple})
-                  ORDER BY 2"
-            )
-        }
-        other => return Err(format!("Unsupported favorite type: {}", other)),
-    };
-    let rows: Vec<(i64, String)> = sqlx::query_as(&origin_sql)
-        .fetch_all(db)
-        .await
-        .map_err(|e| format!("DB error: {}", e))?;
-    for (id, service) in rows {
-        out.entry(id).or_default().0.push(service);
+    if !matches!(entity_type, "track" | "album" | "artist") {
+        return Err(format!("Unsupported favorite type: {}", entity_type));
     }
-    let local: Vec<i64> = sqlx::query_scalar(&format!(
-        "SELECT entity_id FROM favorite_local_overrides
-          WHERE entity_type = ? AND is_favorite = 1 AND local_only = 1 AND entity_id IN ({list})"
-    ))
-    .bind(entity_type)
-    .fetch_all(db)
-    .await
-    .map_err(|e| format!("DB error: {}", e))?;
-    for id in local {
-        out.entry(id).or_default().1 = true;
+
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    let unique_ids: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+
+    for chunk in unique_ids.chunks(FAVORITE_ORIGINS_CHUNK_SIZE) {
+        let placeholders = sql_placeholders(1, chunk.len());
+        let origin_sql = match entity_type {
+            "track" => format!(
+                "SELECT DISTINCT ts.track_id, LOWER(s.name) FROM favorites f
+                   JOIN track_sources ts ON ts.service_id = f.service_id AND ts.service_track_id = f.service_item_id
+                   JOIN services s ON s.id = f.service_id
+                  WHERE f.item_type = 'track' AND ts.track_id IN ({placeholders})
+                  ORDER BY 2"
+            ),
+            "album" | "artist" => {
+                let table = if entity_type == "album" {
+                    "albums"
+                } else {
+                    "artists"
+                };
+                let apple = if entity_type == "album" {
+                    " OR (LOWER(s.name) = 'apple_music'
+                           AND LOWER(TRIM(f.title)) = LOWER(TRIM(e.title))
+                           AND EXISTS (SELECT 1 FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                                       WHERE aa.album_id = e.id AND LOWER(TRIM(ar.name)) = LOWER(TRIM(f.artist_name))))"
+                } else {
+                    ""
+                };
+                format!(
+                    "SELECT DISTINCT e.id, LOWER(s.name) FROM {table} e
+                       JOIN favorites f ON f.item_type = '{entity_type}'
+                       JOIN services s ON s.id = f.service_id
+                      WHERE e.id IN ({placeholders})
+                        AND ((LOWER(s.name) = 'qobuz' AND f.service_item_id = e.qobuz_id)
+                          OR (LOWER(s.name) = 'tidal' AND f.service_item_id = e.tidal_id)
+                          OR (LOWER(s.name) = 'spotify' AND f.service_item_id = e.spotify_id){apple})
+                      ORDER BY 2"
+                )
+            }
+            _ => unreachable!("entity_type validated above"),
+        };
+        let mut origin_query = sqlx::query_as::<_, (i64, String)>(&origin_sql);
+        for &id in chunk {
+            origin_query = origin_query.bind(id);
+        }
+        let rows: Vec<(i64, String)> = origin_query
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("DB error: {}", e))?;
+        for (id, service) in rows {
+            out.entry(id).or_default().0.push(service);
+        }
+
+        let override_placeholders = sql_placeholders(2, chunk.len());
+        let override_sql = format!(
+            "SELECT entity_id FROM favorite_local_overrides
+              WHERE entity_type = ?1 AND is_favorite = 1 AND local_only = 1 AND entity_id IN ({override_placeholders})"
+        );
+        let mut override_query = sqlx::query_scalar::<_, i64>(&override_sql).bind(entity_type);
+        for &id in chunk {
+            override_query = override_query.bind(id);
+        }
+        let local: Vec<i64> = override_query
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("DB error: {}", e))?;
+        for id in local {
+            out.entry(id).or_default().1 = true;
+        }
     }
     Ok(out)
 }
@@ -319,6 +897,18 @@ impl FavoriteRow for FavoriteTrackItem {
     }
 }
 
+impl FavoriteRow for FavoriteTrackProjection {
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn artist(&self) -> &str {
+        &self.artist
+    }
+    fn album(&self) -> &str {
+        self.album.as_deref().unwrap_or_default()
+    }
+}
+
 impl FavoriteRow for QueueTrackRow {
     fn title(&self) -> &str {
         &self.title
@@ -340,6 +930,15 @@ impl FavoriteRow for FavoriteAlbumItem {
     }
 }
 
+impl FavoriteRow for FavoriteAlbumProjection {
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn artist(&self) -> &str {
+        &self.artist
+    }
+}
+
 impl FavoriteRow for FavoriteArtistItem {
     fn title(&self) -> &str {
         &self.name
@@ -349,14 +948,31 @@ impl FavoriteRow for FavoriteArtistItem {
     }
 }
 
+impl FavoriteRow for FavoriteArtistProjection {
+    fn title(&self) -> &str {
+        &self.name
+    }
+    fn artist(&self) -> &str {
+        &self.name
+    }
+}
+
+fn matches_needle<T: FavoriteRow>(row: &T, needle: &str) -> bool {
+    [row.title(), row.artist(), row.album()]
+        .iter()
+        .any(|field| fold_text(field).contains(needle))
+}
+
+fn count_matching_rows<T: FavoriteRow>(rows: &[T], needle: &str) -> i64 {
+    rows.iter()
+        .filter(|row| matches_needle(*row, needle))
+        .count() as i64
+}
+
 fn narrow<T: FavoriteRow>(mut rows: Vec<T>, filter: &FavoritesFilter) -> Vec<T> {
     let needle = filter.needle();
     if !needle.is_empty() {
-        rows.retain(|row| {
-            [row.title(), row.artist(), row.album()]
-                .iter()
-                .any(|field| fold_text(field).contains(&needle))
-        });
+        rows.retain(|row| matches_needle(row, &needle));
     }
     match filter.sort_key() {
         Some("title") => rows.sort_by_cached_key(|row| fold_text(row.title())),
@@ -372,9 +988,6 @@ fn page_of<T>(rows: Vec<T>, offset: Option<i64>, limit: Option<i64>) -> Vec<T> {
     rows.into_iter().skip(offset).take(limit).collect()
 }
 
-/// `LIMIT -1` de SQLite: todas las filas, para buscar, ordenar o contar.
-const ALL_ROWS: Option<i64> = Some(-1);
-
 pub async fn perform_search_favorites_tracks(
     db: &sqlx::Pool<sqlx::Sqlite>,
     service: Option<String>,
@@ -385,8 +998,12 @@ pub async fn perform_search_favorites_tracks(
     if filter.is_plain() {
         return perform_get_favorites_tracks(db, service, offset, limit).await;
     }
-    let all = perform_get_favorites_tracks(db, service, None, ALL_ROWS).await?;
-    Ok(page_of(narrow(all, filter), offset, limit))
+    let projections = load_favorites_track_projections(db, service.as_deref(), true).await?;
+    let page_ids: Vec<i64> = page_of(narrow(projections, filter), offset, limit)
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    hydrate_favorites_tracks_by_ids(db, service.as_deref(), &page_ids).await
 }
 
 pub async fn perform_search_favorites_albums(
@@ -407,9 +1024,13 @@ pub async fn perform_search_favorites_albums(
         )
         .await;
     }
-    let all = perform_get_favorites_albums_with_options(db, service, None, ALL_ROWS, include_stubs)
-        .await?;
-    Ok(page_of(narrow(all, filter), offset, limit))
+    let projections =
+        load_favorites_album_projections(db, service.as_deref(), include_stubs, true).await?;
+    let page_ids: Vec<i64> = page_of(narrow(projections, filter), offset, limit)
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    hydrate_favorites_albums_by_ids(db, service.as_deref(), &page_ids).await
 }
 
 pub async fn perform_search_favorites_artists(
@@ -422,8 +1043,12 @@ pub async fn perform_search_favorites_artists(
     if filter.is_plain() {
         return perform_get_favorites_artists(db, service, offset, limit).await;
     }
-    let all = perform_get_favorites_artists(db, service, None, ALL_ROWS).await?;
-    Ok(page_of(narrow(all, filter), offset, limit))
+    let projections = load_favorites_artist_projections(db, service.as_deref(), true).await?;
+    let page_ids: Vec<i64> = page_of(narrow(projections, filter), offset, limit)
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    hydrate_favorites_artists_by_ids(db, service.as_deref(), &page_ids).await
 }
 
 /// Totales exactos de cada pestaña con el mismo filtro que sus listas (C-21).
@@ -441,20 +1066,29 @@ pub async fn perform_get_favorites_counts(
     include_stubs: bool,
 ) -> Result<FavoritesCounts, String> {
     let filter = FavoritesFilter { search, sort: None };
-    let tracks = perform_get_favorites_tracks(db, service.clone(), None, ALL_ROWS).await?;
-    let albums = perform_get_favorites_albums_with_options(
-        db,
-        service.clone(),
-        None,
-        ALL_ROWS,
-        include_stubs,
-    )
-    .await?;
-    let artists = perform_get_favorites_artists(db, service, None, ALL_ROWS).await?;
+    let needle = filter.needle();
+    if needle.is_empty() {
+        let (tracks, albums, artists) = tokio::try_join!(
+            count_favorites_tracks(db, service.as_deref()),
+            count_favorites_albums(db, service.as_deref(), include_stubs),
+            count_favorites_artists(db, service.as_deref()),
+        )?;
+        return Ok(FavoritesCounts {
+            tracks,
+            albums,
+            artists,
+        });
+    }
+
+    let (tracks, albums, artists) = tokio::try_join!(
+        load_favorites_track_projections(db, service.as_deref(), false),
+        load_favorites_album_projections(db, service.as_deref(), include_stubs, false),
+        load_favorites_artist_projections(db, service.as_deref(), false),
+    )?;
     Ok(FavoritesCounts {
-        tracks: narrow(tracks, &filter).len() as i64,
-        albums: narrow(albums, &filter).len() as i64,
-        artists: narrow(artists, &filter).len() as i64,
+        tracks: count_matching_rows(&tracks, &needle),
+        albums: count_matching_rows(&albums, &needle),
+        artists: count_matching_rows(&artists, &needle),
     })
 }
 
@@ -736,12 +1370,14 @@ pub async fn perform_get_favorites_albums_with_options(
     };
 
     let mut items = items;
-    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
-    let mut origins = favorite_origins(db, "album", &ids).await?;
-    for item in &mut items {
-        let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
-        item.favorite_services = services;
-        item.local_only = local_only;
+    if !items.is_empty() {
+        let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+        let mut origins = favorite_origins(db, "album", &ids).await?;
+        for item in &mut items {
+            let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
+            item.favorite_services = services;
+            item.local_only = local_only;
+        }
     }
     Ok(items)
 }
@@ -902,12 +1538,14 @@ pub async fn perform_get_favorites_artists(
     };
 
     let mut items = items;
-    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
-    let mut origins = favorite_origins(db, "artist", &ids).await?;
-    for item in &mut items {
-        let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
-        item.favorite_services = services;
-        item.local_only = local_only;
+    if !items.is_empty() {
+        let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+        let mut origins = favorite_origins(db, "artist", &ids).await?;
+        for item in &mut items {
+            let (services, local_only) = origins.remove(&item.id).unwrap_or_default();
+            item.favorite_services = services;
+            item.local_only = local_only;
+        }
     }
     Ok(items)
 }
