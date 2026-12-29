@@ -21,13 +21,16 @@
           isActiveLine(index) ? 'text-accent font-medium' : 'text-ink-2'
         ]">{{ line.text || '…' }}</p>
       </button>
+      <LyricsCredit v-if="credit" :credit="credit" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, watch, type Ref } from 'vue'
+import LyricsCredit from '../player/LyricsCredit.vue'
 import { textDirection } from '../../utils/lyricsPresentation'
+import type { LyricsCredit as LyricsCreditData } from '../../utils/ttmlParser'
 
 export interface SyncedLyricDisplayLine {
   t: number
@@ -39,6 +42,7 @@ const props = defineProps<{
   lines: SyncedLyricDisplayLine[]
   showTimestamps: boolean
   autoScroll: boolean
+  credit?: LyricsCreditData | null
   positionSource: {
     positionSec: Ref<number>
   }

@@ -965,6 +965,7 @@ async fn test_backup_restore_duplicates_sentinels_and_reimport_regression() {
             name: "Edge Playlist".to_string(),
             description: Some("Regression check".to_string()),
             track_isrcs: vec!["GBAYE7300001".to_string(), "NONEXISTENT_ISRC".to_string()],
+            track_added_at: Vec::new(),
         }],
         settings: None,
         accounts: None,

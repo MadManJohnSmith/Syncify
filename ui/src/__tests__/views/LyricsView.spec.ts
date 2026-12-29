@@ -854,12 +854,98 @@ describe('Lyrics Quality Report (Rust backend)', () => {
         const autoFixBtn = Array.from(document.body.querySelectorAll('button'))
             .find((b) => b.textContent?.includes('Auto-Fix All'));
         expect(autoFixBtn).toBeTruthy();
+        while (useDialog().activeDialog.value) useDialog().resolveDialog(null);
         autoFixBtn!.click();
+        await flushPromises();
+        expect(useDialog().activeDialog.value?.title).toBe('Run Auto-Fix All?');
+        useDialog().resolveDialog('confirm');
         await flushPromises();
 
         expect(reportCalls).toBe(3);
         expect(invokedCommands.includes('get_all_lyrics')).toBe(false);
 
+        wrapper.unmount();
+    });
+
+    it('cleans the saved lyrics batch by batch from the report and says what it left alone', async () => {
+        const cursors: number[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') {
+                return {
+                    tracks: [createTestTrack({ id: 301, title: 'Paper Boats', lyrics_type: 'synced' })],
+                    total: 1, offset: 0, limit: 500, has_more: false,
+                };
+            }
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1 };
+            if (cmd === 'clean_stored_lyrics') {
+                const after = (args as { after: number }).after;
+                cursors.push(after);
+                return after === 0
+                    ? { checked: 200, cleaned: 3, files_updated: 3, kept_user: 1, kept_empty: 0, failed: 0, next_after: 412 }
+                    : { checked: 7, cleaned: 1, files_updated: 1, kept_user: 0, kept_empty: 0, failed: 0, next_after: null };
+            }
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+        const wrapper = mount(LyricsView, { attachTo: document.body });
+        await flushPromises();
+        await wrapper.find('button[title="Lyrics Quality Report"]').trigger('click');
+        await flushPromises();
+
+        const row = document.body.querySelector('[data-testid="lyrics-cleanup"]')!;
+        // Sin diálogos que hayan dejado abiertos otros tests.
+        while (useDialog().activeDialog.value) useDialog().resolveDialog(null);
+        row.querySelector('button')!.click();
+        await flushPromises();
+        // Nada se reescribe hasta confirmar.
+        expect(cursors).toEqual([]);
+        expect(useDialog().activeDialog.value?.title).toBe('Clean saved lyrics?');
+        useDialog().resolveDialog('confirm');
+        await flushPromises();
+
+        expect(cursors).toEqual([0, 412]);
+        expect(row.querySelector('[role="status"]')!.textContent).toBe(
+            'Cleaned the lyrics of 4 tracks · 1 edited or pinned by you left alone',
+        );
+        expect(row.querySelector('button')!.disabled).toBe(false);
+        wrapper.unmount();
+    });
+
+    it.each([
+        ['lyrics-cleanup row', 'Clean saved lyrics?'],
+        ['Auto-Fix All button', 'Run Auto-Fix All?'],
+    ])('the %s rewrites nothing when the confirmation is cancelled', async (entry, title) => {
+        const invoked: string[] = [];
+        mockInvoke((cmd) => {
+            invoked.push(cmd);
+            if (cmd === 'get_library') {
+                return {
+                    tracks: [createTestTrack({ id: 301, title: 'Paper Boats', lyrics_type: 'synced' })],
+                    total: 1, offset: 0, limit: 500, has_more: false,
+                };
+            }
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+        while (useDialog().activeDialog.value) useDialog().resolveDialog(null);
+        const wrapper = mount(LyricsView, { attachTo: document.body });
+        await flushPromises();
+        await wrapper.find('button[title="Lyrics Quality Report"]').trigger('click');
+        await flushPromises();
+
+        const button = entry === 'lyrics-cleanup row'
+            ? document.body.querySelector<HTMLButtonElement>('[data-testid="lyrics-cleanup"] button')!
+            : [...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('Auto-Fix All'))!;
+        button.click();
+        await flushPromises();
+
+        expect(useDialog().activeDialog.value?.title).toBe(title);
+        useDialog().resolveDialog(null);
+        await flushPromises();
+        expect(invoked.filter(c => c === 'clean_stored_lyrics' || c === 'fetch_missing_lyrics')).toEqual([]);
         wrapper.unmount();
     });
 
@@ -1110,7 +1196,11 @@ describe('Lyrics Quality Report (Rust backend)', () => {
         const autoFixBtn = Array.from(document.body.querySelectorAll('button'))
             .find(b => b.textContent?.includes('Auto-Fix All'));
         expect(autoFixBtn).toBeTruthy();
+        while (useDialog().activeDialog.value) useDialog().resolveDialog(null);
         autoFixBtn!.click();
+        await flushPromises();
+        expect(useDialog().activeDialog.value?.title).toBe('Run Auto-Fix All?');
+        useDialog().resolveDialog('confirm');
         await flushPromises();
 
         expect(batchFetchCalls).toHaveLength(3);

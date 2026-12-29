@@ -11,3 +11,4 @@ pub mod qqmusic;
 pub mod spotify;
 pub mod tekstowo;
 pub mod ultrastar;
+pub mod unison;

@@ -40,6 +40,7 @@ pub const LYRICS_SOURCE_IDS: &[&str] = &[
     "qqmusic",
     "netease_synced",
     "lyricsplus",
+    "unison",
     "lrclib_synced",
     "musixmatch_plain",
     "lrclib_plain",

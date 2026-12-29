@@ -1,6 +1,18 @@
 import { formatServiceName } from '@/utils/serviceMetadata';
 import type { Playlist } from '@/api/types';
 
+/** Display fallback for a playlist whose real name is missing, empty, or whitespace-only. */
+export const UNTITLED_PLAYLIST_NAME = 'Untitled playlist';
+
+/**
+ * Resolves a playlist display name from a single place across the UI.
+ * Display-only: never persist or send this fallback to a remote provider as the real name.
+ */
+export function displayPlaylistName(name: string | null | undefined): string {
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    return trimmed.length > 0 ? trimmed : UNTITLED_PLAYLIST_NAME;
+}
+
 export interface PlaylistMosaicTile {
     src: string;
     itemId: number;
@@ -120,6 +132,7 @@ export function aggregatePlaylists(
         const providerImageUrl = category === 'service' ? (artwork?.providerImageUrl?.trim() || null) : null;
         const item: PlaylistListItem = {
             ...playlist,
+            name: displayPlaylistName(playlist.name),
             category,
             serviceKey,
             coverImageUrl: providerImageUrl,

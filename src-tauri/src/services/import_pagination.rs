@@ -404,6 +404,91 @@ pub fn normalize_added_at(raw_added_at: Option<&str>) -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+/// Normalizes a provider-supplied playlist track `added_at` timestamp to UTC RFC 3339
+/// (`YYYY-MM-DDTHH:MM:SSZ`) without ever fabricating a timestamp.
+///
+/// Returns `None` (`NULL`) when the input is missing, empty, an epoch sentinel
+/// (`0` / `1970-01-01...`), or unparseable.
+pub fn normalize_optional_added_at(raw_added_at: Option<&str>) -> Option<String> {
+    let raw = raw_added_at?.trim();
+    if raw.is_empty() || raw == "0" || raw.starts_with("1970-01-01") {
+        return None;
+    }
+
+    let format_utc = |dt: chrono::DateTime<chrono::Utc>| -> Option<String> {
+        if dt.timestamp() <= 86400 {
+            return None;
+        }
+        Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    };
+
+    // 1. RFC 3339 (Spotify, Apple Music, ISO-8601 with colon offset or trailing Z).
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return format_utc(dt.with_timezone(&chrono::Utc));
+    }
+
+    // 2. ISO-8601 with non-colon numeric timezone offset (Tidal: `2024-05-25T14:02:45.798+0000`).
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%z",
+    ] {
+        if let Ok(dt) = chrono::DateTime::parse_from_str(raw, fmt) {
+            return format_utc(dt.with_timezone(&chrono::Utc));
+        }
+    }
+
+    // 3. Naive UTC datetime (`YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DDTHH:MM:SS[.fff]`).
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+    ] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, fmt) {
+            return format_utc(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+                naive,
+                chrono::Utc,
+            ));
+        }
+    }
+
+    // 4. Date-only (`YYYY-MM-DD`).
+    if let Ok(naive_date) = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        if let Some(naive_dt) = naive_date.and_hms_opt(0, 0, 0) {
+            return format_utc(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+                naive_dt,
+                chrono::Utc,
+            ));
+        }
+    }
+
+    // 5. Numeric Unix timestamp string (seconds or milliseconds).
+    if let Ok(num) = raw.parse::<i64>() {
+        return normalize_optional_unix_added_at(Some(num));
+    }
+
+    None
+}
+
+/// Normalizes an optional Unix timestamp (seconds or milliseconds) to UTC RFC 3339
+/// (`YYYY-MM-DDTHH:MM:SSZ`), returning `None` for missing, zero, or 1970-sentinel values.
+pub fn normalize_optional_unix_added_at(ts: Option<i64>) -> Option<String> {
+    let num = ts?;
+    let dt = if num > 1_000_000_000_000 {
+        chrono::DateTime::from_timestamp_millis(num)?
+    } else if num > 86400 {
+        chrono::DateTime::from_timestamp(num, 0)?
+    } else {
+        return None;
+    };
+    if dt.timestamp() <= 86400 {
+        return None;
+    }
+    Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
 /// Extract the `offset` parameter from an Apple Music `next` URL (e.g. `/v1/me/library/songs?offset=100`).
 pub fn parse_apple_music_next_offset(next_url: &str) -> Option<i32> {
     if let Some(pos) = next_url.find("offset=") {

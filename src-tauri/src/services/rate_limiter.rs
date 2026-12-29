@@ -116,6 +116,12 @@ pub fn default_rate_limits() -> HashMap<String, RateLimitConfig> {
         },
     );
 
+    // Unison: proyecto comunitario sin límite publicado; ritmo moderado.
+    limits.insert(
+        "unison".to_string(),
+        RateLimitConfig::per_second(2).with_min_delay(Duration::from_millis(500)),
+    );
+
     // Amazon: 9 requests per minute (7s delay)
     limits.insert(
         "amazon".to_string(),
