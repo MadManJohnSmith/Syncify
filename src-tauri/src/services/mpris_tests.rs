@@ -320,7 +320,7 @@ fn media_command_set_position_requiere_pista_cargada() {
 
 #[test]
 fn resolve_static_art_url_prefers_static_cover_and_never_emits_animated_webp() {
-    let mut meta = TrackMetadata {
+    let mut meta = crate::commands::library::TrackMetadata {
         track_id: 1,
         title: "Song".to_string(),
         artist_name: Some("Artist".to_string()),

@@ -2835,6 +2835,7 @@ impl QobuzDownloader {
             // el audio; decide si los sidecars aparte sobran.
             let mut lyrics_embedded_in_tags = false;
             let mut cover_embedded_in_tags = false;
+            let mut animated_cover_embedded_in_tags = false;
             let mut resolved_lyrics_res: Option<LyricsResolution> = None;
             let mut staged_cover_jpg_path: Option<PathBuf> = None;
             let mut staged_cover_webp_path: Option<PathBuf> = None;
@@ -3528,6 +3529,10 @@ impl QobuzDownloader {
                     );
                         lyrics_embedded_in_tags = verified.synced_lyrics_present;
                         cover_embedded_in_tags = verified.cover_present;
+                        animated_cover_embedded_in_tags = verified
+                            .cover_mime
+                            .as_deref()
+                            .is_some_and(|m| m.eq_ignore_ascii_case("image/webp"));
 
                         if let Some(ref res) = resolved_lyrics_res {
                             if lyrics_embed_allowed && res.sync_type == LyricsSyncType::Plain {
@@ -3696,7 +3701,7 @@ impl QobuzDownloader {
                 .without_embedded_duplicates_with_cover(
                     lyrics_embedded_in_tags,
                     cover_embedded_in_tags,
-                    flac_meta.embed_animated_cover,
+                    animated_cover_embedded_in_tags,
                 );
             if request.artifact_policy.lyrics_lrc {
                 if let Some(ref lrc_staged) = staged_lrc_path {

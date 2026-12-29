@@ -2203,6 +2203,7 @@ where
     let mut lyrics_embedded_in_tags = false;
     // Cada rama de etiquetado (FLAC o MP4) lo asigna antes de leerlo.
     let cover_embedded_in_tags: bool;
+    let mut animated_cover_embedded_in_tags = false;
 
     // Album-level compilation decision. Taken ONCE over the whole release (not per
     // track) so sibling files of the same album can never disagree on COMPILATION
@@ -2780,6 +2781,10 @@ where
                 );
                 lyrics_embedded_in_tags = verified.synced_lyrics_present;
                 cover_embedded_in_tags = verified.cover_present;
+                animated_cover_embedded_in_tags = verified
+                    .cover_mime
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case("image/webp"));
 
                 // If plain lyrics resolved (no LRC timestamp), embed UNSYNCEDLYRICS & SYNCIFY_LYRICS_SOURCE
                 if let Some(ref res) = resolved_lyrics_res {
@@ -3445,7 +3450,7 @@ where
     let artifact_policy = base_policy.without_embedded_duplicates_with_cover(
         lyrics_embedded_in_tags,
         cover_embedded_in_tags,
-        flac_meta.embed_animated_cover,
+        animated_cover_embedded_in_tags,
     );
     on_prog_arc(
         PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::StagingCompleted)

@@ -2797,15 +2797,15 @@ impl EnrichmentEngine {
                 let release_identity = crate::services::catalog_upsert::ReleaseIdentity {
                     spotify_id: None,
                     tidal_id: None,
-                    upc: enriched.barcode.value().map(|s| s.as_str()),
-                    release_date: enriched.release_date.value().map(|s| s.as_str()),
+                    upc: enriched.barcode.value(),
+                    release_date: enriched.release_date.value(),
                     total_tracks: enriched
                         .track_total
                         .value()
                         .and_then(|s| s.parse::<i32>().ok()),
                 };
                 album_row = crate::services::catalog_upsert::find_album_by_title_and_artist(
-                    &mut **tx,
+                    tx,
                     &album_title,
                     album_artist_id,
                     is_compilation.then_some(&release_identity),
