@@ -28,3 +28,5 @@ mod gapless_test;
 mod output_device_test;
 #[path = "../output_sample_rate_test.rs"]
 mod output_sample_rate_test;
+#[path = "../prepared_load.rs"]
+mod prepared_load;

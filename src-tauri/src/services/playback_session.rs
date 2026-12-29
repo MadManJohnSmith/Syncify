@@ -37,7 +37,8 @@ use syncify_player::crossfade::CrossfadeConfig;
 use syncify_player::eq::EqSettings;
 use syncify_player::gain::{GainSettings, ReplayGain};
 use syncify_player::{
-    EngineError, EngineState, GaplessState, OutputDeviceStatus, PlaybackBackend, PlayerEngine,
+    DspSnapshot, EngineError, EngineState, GaplessState, OutputDeviceStatus, PlaybackBackend,
+    PlayerEngine,
 };
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
@@ -305,18 +306,40 @@ fn production_resolver() -> StreamResolver {
     })
 }
 
+/// Apertura de backend de salida inyectable en pruebas para simular
+/// inicializaciones lentas sin dispositivo de audio real.
+#[cfg(test)]
+pub(crate) type BackendOpener = Arc<
+    dyn Fn(Option<&str>) -> Result<(Box<dyn PlaybackBackend>, OutputDeviceStatus), EngineError>
+        + Send
+        + Sync,
+>;
+
+/// Hook de pruebas invocado en `spawn_blocking` justo antes de decodificar una
+/// pista, fuera del lock de `PlayerCore`.
+#[cfg(test)]
+pub(crate) type PrepareHook = Arc<dyn Fn(&Path) + Send + Sync>;
+
 /// Estado gestionado del player (singleton de la app): la sesión de
 /// reproducción de ADR-0024. Única dueña de la generación (`seq`).
 pub struct PlayerState {
-    core: Mutex<PlayerCore>,
+    core: Arc<Mutex<PlayerCore>>,
     resolver: StreamResolver,
+    #[cfg(test)]
+    backend_opener: Option<BackendOpener>,
+    #[cfg(test)]
+    prepare_hook: Option<PrepareHook>,
 }
 
 impl Default for PlayerState {
     fn default() -> Self {
         Self {
-            core: Mutex::new(PlayerCore::default()),
+            core: Arc::new(Mutex::new(PlayerCore::default())),
             resolver: production_resolver(),
+            #[cfg(test)]
+            backend_opener: None,
+            #[cfg(test)]
+            prepare_hook: None,
         }
     }
 }
@@ -327,9 +350,25 @@ impl PlayerState {
     /// resuelven sin red contra servidores locales).
     pub(crate) fn with_resolver(resolver: StreamResolver) -> Self {
         Self {
-            core: Mutex::new(PlayerCore::default()),
+            core: Arc::new(Mutex::new(PlayerCore::default())),
             resolver,
+            backend_opener: None,
+            prepare_hook: None,
         }
+    }
+
+    /// Sólo pruebas: inyecta un abridor de backend de audio (por ejemplo,
+    /// bloqueante/lento sobre `SimulatedBackend`) para verificar concurrencia.
+    pub(crate) fn with_backend_opener(mut self, opener: BackendOpener) -> Self {
+        self.backend_opener = Some(opener);
+        self
+    }
+
+    /// Sólo pruebas: inyecta un hook ejecutado en `spawn_blocking` antes de
+    /// decodificar la pista (fuera del lock de `PlayerCore`).
+    pub(crate) fn with_prepare_hook(mut self, hook: PrepareHook) -> Self {
+        self.prepare_hook = Some(hook);
+        self
     }
 }
 
@@ -412,6 +451,121 @@ pub(crate) fn lock_core(
         .core
         .lock()
         .map_err(|_| "player state poisoned".to_string())
+}
+
+/// Instantánea de los ajustes de `PlayerCore` necesarios para preparar una
+/// pista y, si procede, abrir el backend de audio fuera del lock.
+struct PrepSnapshot {
+    needs_engine: bool,
+    output_device_id: Option<String>,
+    output_device_saves: u64,
+    eq: EqSettings,
+    gain: GainSettings,
+    agc: AgcSettings,
+}
+
+impl PrepSnapshot {
+    fn capture(core: &PlayerCore) -> Self {
+        Self {
+            needs_engine: core.engine.is_none(),
+            output_device_id: core.output_device_id.clone(),
+            output_device_saves: core.output_device_saves,
+            eq: core.eq,
+            gain: core.gain,
+            agc: core.agc,
+        }
+    }
+
+    fn dsp(&self, replaygain: ReplayGain) -> DspSnapshot {
+        DspSnapshot {
+            eq: self.eq,
+            gain: self.gain,
+            agc: self.agc,
+            replaygain,
+        }
+    }
+}
+
+/// Instala en `PlayerCore` una pista ya decodificada (y un backend preabierto
+/// si el motor aún no existía). Debe ejecutarse en un hilo bloqueante porque
+/// `install_prepared` llama a `backend.try_seek(Duration::ZERO)`.
+fn install_prepared_into_core(
+    core: &mut PlayerCore,
+    prepared: syncify_player::PreparedTrack,
+    opened_backend: Option<(Box<dyn PlaybackBackend>, OutputDeviceStatus)>,
+    autoplay: bool,
+    volume: f64,
+) -> Result<Option<Duration>, String> {
+    let mut unused_backend = None;
+    if core.engine.is_none() {
+        let Some((backend, status)) = opened_backend else {
+            return Err("player engine unavailable".to_string());
+        };
+        let mut engine = PlayerEngine::with_backend_and_status(backend, status);
+        engine.set_eq(core.eq);
+        engine.set_playback_gain(core.gain, core.agc);
+        engine.set_crossfade(core.crossfade);
+        core.output_device_status = engine.output_device_status().clone();
+        core.engine = Some(engine);
+    } else {
+        unused_backend = opened_backend;
+    }
+    let Some(engine) = core.engine.as_mut() else {
+        return Err("player engine unavailable".to_string());
+    };
+    engine.set_volume(volume.clamp(0.0, 1.0) as f32);
+    let loaded = engine.install_prepared(prepared, autoplay, None);
+    core.gapless_next = None;
+    core.unreported_advance = None;
+    core.ended_reported = false;
+    core.dirty = true;
+    drop(unused_backend);
+    Ok(loaded.duration)
+}
+
+async fn prepare_partial_for_stream_async(
+    cache_dir: PathBuf,
+    cache_path: PathBuf,
+    info: StreamSourceInfo,
+    is_dash: bool,
+) -> Result<Option<stream_cache::PartialResume>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&cache_dir)
+            .map_err(|e| format!("No se pudo crear la caché de streaming: {}", e))?;
+        let partial = stream_cache::read_resumable_partial(&cache_path, &info, is_dash);
+        if partial.is_none() {
+            stream_cache::discard_partial(&cache_path);
+        }
+        Ok(partial)
+    })
+    .await
+    .map_err(|e| format!("No se pudo preparar el parcial de caché: {e}"))?
+}
+
+async fn discard_partial_async(path: PathBuf) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        stream_cache::discard_partial(&path);
+    })
+    .await;
+}
+
+async fn read_complete_cache_async(path: PathBuf) -> Option<StreamSourceInfo> {
+    tauri::async_runtime::spawn_blocking(move || stream_cache::read_complete_cache(&path))
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn publish_warm_async(
+    session: Arc<StreamSession>,
+    final_path: PathBuf,
+    in_use: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        stream_cache::publish_warm(&session, &final_path, in_use)
+    })
+    .await
+    .map_err(|e| format!("No se pudo publicar la caché adelantada: {e}"))?
 }
 
 /// Carga un fichero (local o caché de streaming ya primada) en el motor.
@@ -764,7 +918,7 @@ impl PlayerState {
 
     /// Carga en el motor una caché de streaming ya completa: sin red.
     #[allow(clippy::too_many_arguments)]
-    fn load_complete_cache<R: tauri::Runtime>(
+    async fn load_complete_cache<R: tauri::Runtime>(
         &self,
         app: &AppHandle<R>,
         cache: &StreamCacheState,
@@ -776,20 +930,103 @@ impl PlayerState {
         volume: f64,
         replaygain: ReplayGain,
     ) -> Result<PlayerLoadResult, String> {
+        let mut snap = {
+            let core = lock_core(self)?;
+            if core.seq != seq {
+                return Err(REPLACED_LOAD_ERROR.to_string());
+            }
+            PrepSnapshot::capture(&core)
+        };
         let session = StreamSession::for_target(seq, target.clone(), info.clone(), path.clone());
         let _ = session.replaygain.set(replaygain);
-        let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        session.total_bytes.store(total, Ordering::SeqCst);
-        session.downloaded_bytes.store(total, Ordering::SeqCst);
-        session.complete.store(true, Ordering::SeqCst);
-        cache.install(session.clone());
-        let mut core = lock_core(self)?;
-        if core.seq != seq {
-            return Err(REPLACED_LOAD_ERROR.to_string());
-        }
-        let duration = load_path_into_core(&mut core, &path, autoplay, volume, replaygain)?;
-        begin_listen_session(&mut core, target);
-        session.started.store(true, Ordering::SeqCst);
+        let core_arc = Arc::clone(&self.core);
+        let cache_slot = cache.session_slot();
+        let session_for_worker = Arc::clone(&session);
+        #[cfg(test)]
+        let backend_opener = self.backend_opener.clone();
+        #[cfg(test)]
+        let prepare_hook = self.prepare_hook.clone();
+
+        let duration = tauri::async_runtime::spawn_blocking(move || {
+            let open_backend = |device_id: Option<&str>| {
+                #[cfg(test)]
+                if let Some(ref opener) = backend_opener {
+                    return opener(device_id);
+                }
+                syncify_player::open_output_backend(device_id)
+            };
+
+            let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            session_for_worker
+                .total_bytes
+                .store(total, Ordering::SeqCst);
+            session_for_worker
+                .downloaded_bytes
+                .store(total, Ordering::SeqCst);
+            session_for_worker.complete.store(true, Ordering::SeqCst);
+
+            let mut opened_backend = if snap.needs_engine {
+                Some(open_backend(snap.output_device_id.as_deref()).map_err(engine_error)?)
+            } else {
+                None
+            };
+            #[cfg(test)]
+            if let Some(ref hook) = prepare_hook {
+                hook(&path);
+            }
+            let mut prepared =
+                syncify_player::prepare_track(&path, snap.dsp(replaygain)).map_err(engine_error)?;
+
+            loop {
+                let mut core = core_arc
+                    .lock()
+                    .map_err(|_| "player state poisoned".to_string())?;
+                if core.seq != seq {
+                    drop(core);
+                    drop(prepared);
+                    drop(opened_backend);
+                    return Err(REPLACED_LOAD_ERROR.to_string());
+                }
+                let need_reopen_backend = core.engine.is_none()
+                    && (opened_backend.is_none()
+                        || core.output_device_saves != snap.output_device_saves);
+                let need_redecode =
+                    core.eq != snap.eq || core.gain != snap.gain || core.agc != snap.agc;
+                if need_reopen_backend || need_redecode {
+                    snap.output_device_id = core.output_device_id.clone();
+                    snap.output_device_saves = core.output_device_saves;
+                    snap.eq = core.eq;
+                    snap.gain = core.gain;
+                    snap.agc = core.agc;
+                    drop(core);
+                    if need_reopen_backend {
+                        opened_backend = Some(
+                            open_backend(snap.output_device_id.as_deref()).map_err(engine_error)?,
+                        );
+                    }
+                    if need_redecode {
+                        prepared = syncify_player::prepare_track(&path, snap.dsp(replaygain))
+                            .map_err(engine_error)?;
+                    }
+                    continue;
+                }
+
+                StreamCacheState::install_in_slot(&cache_slot, Arc::clone(&session_for_worker));
+                let duration = install_prepared_into_core(
+                    &mut core,
+                    prepared,
+                    opened_backend,
+                    autoplay,
+                    volume,
+                )?;
+                begin_listen_session(&mut core, target);
+                session_for_worker.started.store(true, Ordering::SeqCst);
+                return Ok(duration);
+            }
+        })
+        .await
+        .map_err(|e| format!("Failed to load cached track: {e}"))??;
+
         stream_cache::emit_state(app, &session, None);
         Ok(PlayerLoadResult {
             seq,
@@ -886,23 +1123,103 @@ impl PlayerState {
                     .await
                     .map_err(|e| e.to_string())?;
             if let Some(path) = local {
-                if Path::new(&path).is_file() {
-                    let mut core = lock_core(self)?;
+                let mut snap = {
+                    let core = lock_core(self)?;
                     if core.is_superseded(ticket) {
                         return Err(REPLACED_LOAD_ERROR.to_string());
                     }
-                    cache.cancel_current();
-                    let duration = load_path_into_core(
-                        &mut core,
-                        Path::new(&path),
-                        autoplay,
-                        volume,
-                        replaygain,
-                    )?;
-                    core.seq += 1;
-                    begin_listen_session(&mut core, target.clone());
+                    PrepSnapshot::capture(&core)
+                };
+                let path_buf = PathBuf::from(path);
+                let core_arc = Arc::clone(&self.core);
+                let cache_slot = cache.session_slot();
+                let target_for_worker = target.clone();
+                #[cfg(test)]
+                let backend_opener = self.backend_opener.clone();
+                #[cfg(test)]
+                let prepare_hook = self.prepare_hook.clone();
+
+                let local_loaded = tauri::async_runtime::spawn_blocking(move || {
+                    if !path_buf.is_file() {
+                        return Ok(None);
+                    }
+                    let open_backend = |device_id: Option<&str>| {
+                        #[cfg(test)]
+                        if let Some(ref opener) = backend_opener {
+                            return opener(device_id);
+                        }
+                        syncify_player::open_output_backend(device_id)
+                    };
+
+                    let mut opened_backend = if snap.needs_engine {
+                        Some(open_backend(snap.output_device_id.as_deref()).map_err(engine_error)?)
+                    } else {
+                        None
+                    };
+                    #[cfg(test)]
+                    if let Some(ref hook) = prepare_hook {
+                        hook(&path_buf);
+                    }
+                    let mut prepared =
+                        syncify_player::prepare_track(&path_buf, snap.dsp(replaygain))
+                            .map_err(engine_error)?;
+
+                    loop {
+                        let mut core = core_arc
+                            .lock()
+                            .map_err(|_| "player state poisoned".to_string())?;
+                        if core.is_superseded(ticket) {
+                            drop(core);
+                            drop(prepared);
+                            drop(opened_backend);
+                            return Err(REPLACED_LOAD_ERROR.to_string());
+                        }
+                        let need_reopen_backend = core.engine.is_none()
+                            && (opened_backend.is_none()
+                                || core.output_device_saves != snap.output_device_saves);
+                        let need_redecode =
+                            core.eq != snap.eq || core.gain != snap.gain || core.agc != snap.agc;
+                        if need_reopen_backend || need_redecode {
+                            snap.output_device_id = core.output_device_id.clone();
+                            snap.output_device_saves = core.output_device_saves;
+                            snap.eq = core.eq;
+                            snap.gain = core.gain;
+                            snap.agc = core.agc;
+                            drop(core);
+                            if need_reopen_backend {
+                                opened_backend = Some(
+                                    open_backend(snap.output_device_id.as_deref())
+                                        .map_err(engine_error)?,
+                                );
+                            }
+                            if need_redecode {
+                                prepared =
+                                    syncify_player::prepare_track(&path_buf, snap.dsp(replaygain))
+                                        .map_err(engine_error)?;
+                            }
+                            continue;
+                        }
+
+                        StreamCacheState::cancel_in_slot(&cache_slot);
+                        let duration = install_prepared_into_core(
+                            &mut core,
+                            prepared,
+                            opened_backend,
+                            autoplay,
+                            volume,
+                        )?;
+                        core.seq += 1;
+                        let seq = core.seq;
+                        begin_listen_session(&mut core, target_for_worker);
+                        return Ok(Some((seq, duration)));
+                    }
+                })
+                .await
+                .map_err(|e| format!("Failed to prepare local audio track: {e}"))??;
+
+                if let Some((seq, duration)) = local_loaded {
                     return Ok(PlayerLoadResult {
-                        seq: core.seq,
+                        seq,
                         duration_sec: duration.map(|d| d.as_secs_f64()),
                         stream: None,
                     });
@@ -912,13 +1229,13 @@ impl PlayerState {
 
         // 1b) Caché completa (ya escuchada o precalentada): suena sin
         // resolver fuente ni tocar la red.
-        if let Some(path) = Self::complete_cache_for_target(app, &target)? {
-            if let Some(info) = stream_cache::read_complete_cache(&path) {
-                let seq = self.publish_stream_generation(cache, ticket)?;
-                return self.load_complete_cache(
+        if let Some((path, info)) = Self::complete_cache_for_target(app, &target).await? {
+            let seq = self.publish_stream_generation(cache, ticket)?;
+            return self
+                .load_complete_cache(
                     app, cache, seq, target, info, path, autoplay, volume, replaygain,
-                );
-            }
+                )
+                .await;
         }
 
         // 2) Streaming: resolver la mejor fuente disponible.
@@ -929,18 +1246,17 @@ impl PlayerState {
         // así que el parcial se valida ANTES de abrir el stream. Uno con
         // cabecera válida reanuda (Range en el progresivo, segmento siguiente
         // en DASH); uno inválido se descarta y se baja desde cero.
+        let cache_dir = stream_cache::cache_dir_path(app)?;
         let mut cache_path =
-            stream_cache::cache_file_path_for_target(app, &target, &resolved.info)?;
-        stream_cache::cleanup_cache(app, Some(&cache_path));
-        let mut partial = stream_cache::read_resumable_partial(
-            &cache_path,
-            &resolved.info,
+            stream_cache::cache_file_path_in_dir(&cache_dir, &target, &resolved.info);
+        stream_cache::spawn_cleanup_cache(app, Some(cache_path.clone()));
+        let mut partial = prepare_partial_for_stream_async(
+            cache_dir.clone(),
+            cache_path.clone(),
+            resolved.info.clone(),
             resolved.dash.is_some(),
-        );
-        if partial.is_none() {
-            // El parcial inválido se descarta, no se reanuda ni se hereda.
-            stream_cache::discard_partial(&cache_path);
-        }
+        )
+        .await?;
 
         // GET inicial con UNA re-resolución ante fallo de catálogo
         // (401/403/410, ADR-0010.enm.4): la URL firmada pudo caducar. El
@@ -969,7 +1285,7 @@ impl PlayerState {
                                 status = resp.status().as_u16(),
                                 "streaming: servidor sin soporte de Range; parcial descartado"
                             );
-                            stream_cache::discard_partial(&cache_path);
+                            discard_partial_async(cache_path.clone()).await;
                             partial = None;
                             continue;
                         }
@@ -991,16 +1307,18 @@ impl PlayerState {
                         }
                         // La fuente re-resuelta puede ser otra calidad: otra
                         // ruta de caché y otro parcial.
-                        cache_path =
-                            stream_cache::cache_file_path_for_target(app, &target, &resolved.info)?;
-                        partial = stream_cache::read_resumable_partial(
-                            &cache_path,
+                        cache_path = stream_cache::cache_file_path_in_dir(
+                            &cache_dir,
+                            &target,
                             &resolved.info,
-                            false,
                         );
-                        if partial.is_none() {
-                            stream_cache::discard_partial(&cache_path);
-                        }
+                        partial = prepare_partial_for_stream_async(
+                            cache_dir.clone(),
+                            cache_path.clone(),
+                            resolved.info.clone(),
+                            false,
+                        )
+                        .await?;
                     }
                     Ok(resp) => {
                         return Err(format!(
@@ -1016,10 +1334,12 @@ impl PlayerState {
         let seq = self.publish_stream_generation(cache, ticket)?;
 
         // 2a) La caché se completó mientras se resolvía la fuente.
-        if let Some(info) = stream_cache::read_complete_cache(&cache_path) {
-            return self.load_complete_cache(
-                app, cache, seq, target, info, cache_path, autoplay, volume, replaygain,
-            );
+        if let Some(info) = read_complete_cache_async(cache_path.clone()).await {
+            return self
+                .load_complete_cache(
+                    app, cache, seq, target, info, cache_path, autoplay, volume, replaygain,
+                )
+                .await;
         }
 
         // 2b) Descarga progresiva: prime (buffer inicial) + tarea de fondo.
@@ -1569,14 +1889,23 @@ impl PlayerState {
 
         // 1) Biblioteca descargada: el camino natural de `open`.
         let local = if let StreamTarget::Library(library_id) = &target {
-            sqlx::query_scalar::<_, String>(
+            let candidate = sqlx::query_scalar::<_, String>(
                 "SELECT file_path FROM downloads WHERE track_id = ? LIMIT 1",
             )
             .bind(library_id)
             .fetch_optional(db)
             .await
-            .map_err(|e| e.to_string())?
-            .filter(|path| Path::new(path).is_file())
+            .map_err(|e| e.to_string())?;
+            match candidate {
+                Some(path)
+                    if tokio::fs::metadata(&path)
+                        .await
+                        .is_ok_and(|meta| meta.is_file()) =>
+                {
+                    Some(path)
+                }
+                _ => None,
+            }
         } else {
             None
         };
@@ -1585,8 +1914,8 @@ impl PlayerState {
             None => {
                 // 2) Caché completa de un stream: el motor la ve como un
                 // fichero local más y el encadenado es idéntico.
-                match Self::complete_cache_for_target(app, &target) {
-                    Ok(Some(path)) => path,
+                match Self::complete_cache_for_target(app, &target).await {
+                    Ok(Some((path, _))) => path,
                     Ok(None) => {
                         return Ok(PrefetchOutcome::Unavailable {
                             entry_id: Some(entry_id),
@@ -1659,44 +1988,50 @@ impl PlayerState {
     ///
     /// Busca por el prefijo de identidad que usa `cache_file_path_for_target`
     /// (track o proveedor) y valida el marcador `.done`: solo se encadena
-    /// audio íntegro, nunca un parcial creciendo. No resuelve red.
-    fn complete_cache_for_target<R: tauri::Runtime>(
+    /// audio íntegro, nunca un parcial creciendo. No resuelve red y ejecuta el
+    /// escaneo de disco en `spawn_blocking`.
+    async fn complete_cache_for_target<R: tauri::Runtime>(
         app: &AppHandle<R>,
         target: &StreamTarget,
-    ) -> Result<Option<PathBuf>, String> {
-        use sha2::Digest;
+    ) -> Result<Option<(PathBuf, StreamSourceInfo)>, String> {
+        let dir = stream_cache::cache_dir_path(app)?;
+        let target = target.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            use sha2::Digest;
 
-        let dir = stream_cache::cache_dir(app)?;
-        let prefix = match target {
-            StreamTarget::Library(track_id) => format!("track-{track_id}-"),
-            StreamTarget::Provider(item) => {
-                let digest = sha2::Sha256::digest(item.service_track_id.as_bytes());
-                format!("provider-{}-{:x}-", item.service_id, digest)
-            }
-        };
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Ok(None);
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
+            let prefix = match &target {
+                StreamTarget::Library(track_id) => format!("track-{track_id}-"),
+                StreamTarget::Provider(item) => {
+                    let digest = sha2::Sha256::digest(item.service_track_id.as_bytes());
+                    format!("provider-{}-{:x}-", item.service_id, digest)
+                }
             };
-            if !name.starts_with(&prefix)
-                || name.ends_with(".done")
-                || name.ends_with(".partial")
-                || name.ends_with(stream_cache::WARM_SUFFIX)
-            {
-                continue;
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return Ok(None);
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !name.starts_with(&prefix)
+                    || name.ends_with(".done")
+                    || name.ends_with(".partial")
+                    || name.ends_with(stream_cache::WARM_SUFFIX)
+                {
+                    continue;
+                }
+                if let Some(info) = stream_cache::read_complete_cache(&path) {
+                    return Ok(Some((path, info)));
+                }
             }
-            if stream_cache::read_complete_cache(&path).is_some() {
-                return Ok(Some(path));
-            }
-        }
-        Ok(None)
+            Ok(None)
+        })
+        .await
+        .map_err(|e| format!("Failed to scan stream cache: {e}"))?
     }
 
     fn is_current_generation(&self, seq: u64) -> bool {
@@ -1734,7 +2069,11 @@ impl PlayerState {
 
         let http = stream_http_client();
         let resolved = (self.resolver)(db.clone(), http.clone(), target.clone()).await?;
-        let final_path = stream_cache::cache_file_path_for_target(app, &target, &resolved.info)?;
+        let cache_dir = stream_cache::cache_dir_path(app)?;
+        tokio::fs::create_dir_all(&cache_dir)
+            .await
+            .map_err(|e| format!("No se pudo crear la caché de streaming: {}", e))?;
+        let final_path = stream_cache::cache_file_path_in_dir(&cache_dir, &target, &resolved.info);
         let session = StreamSession::for_target(
             after_seq,
             target,
@@ -1745,15 +2084,15 @@ impl PlayerState {
             .download_warm_stream(&http, &session, &resolved, after_seq)
             .await;
         if !matches!(downloaded, Ok(true)) {
-            stream_cache::discard_partial(&session.path);
+            discard_partial_async(session.path.clone()).await;
             return downloaded;
         }
         let in_use = app
             .state::<StreamCacheState>()
             .current()
             .is_some_and(|current| current.path == final_path);
-        stream_cache::publish_warm(&session, &final_path, in_use)?;
-        stream_cache::cleanup_cache(app, Some(&final_path));
+        publish_warm_async(Arc::clone(&session), final_path.clone(), in_use).await?;
+        stream_cache::spawn_cleanup_cache(app, Some(final_path));
         Ok(!in_use)
     }
 
@@ -2350,7 +2689,7 @@ fn spawn_dash_stream_download<R: tauri::Runtime + 'static>(
                 // Error final, como hoy: el parcial se borra para no dejar una
                 // caché mentirosa (la cancelación ya limpia la tarea sola).
                 if !session.complete.load(Ordering::SeqCst) && !session.is_canceled() {
-                    stream_cache::discard_partial(&session.path);
+                    discard_partial_async(session.path.clone()).await;
                 }
                 session.canceled.store(true, Ordering::SeqCst);
                 if let Some(tx) = session.take_ready() {
