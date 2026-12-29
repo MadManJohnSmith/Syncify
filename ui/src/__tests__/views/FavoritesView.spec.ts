@@ -794,4 +794,182 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         expect(toast?.description).toMatch(/tidal \(reconnect it in Accounts\)/)
         expect(toast?.description?.includes('local')).toBe(false)
     })
+
+    it.each([
+        {
+            tab: 'tracks',
+            cmd: 'get_favorites_tracks',
+            rowSelector: '[data-testid="favorites-track-row"]',
+            moreSelector: '[data-testid="favorites-tracks-more"]',
+            fullErrorSelector: '[data-testid="favorites-tracks-error"]',
+            inlineErrorSelector: '[data-testid="favorites-tracks-load-more-error"]',
+            retrySelector: '[data-testid="favorites-tracks-retry-more"]',
+            makePage: (start: number, count: number) => Array.from({ length: count }, (_, i) => favoriteTrack(start + i)),
+        },
+        {
+            tab: 'albums',
+            cmd: 'get_favorites_albums',
+            rowSelector: '[data-testid="favorites-album-card"]',
+            moreSelector: '[data-testid="favorites-albums-more"]',
+            fullErrorSelector: '[data-testid="favorites-albums-error"]',
+            inlineErrorSelector: '[data-testid="favorites-albums-load-more-error"]',
+            retrySelector: '[data-testid="favorites-albums-retry-more"]',
+            makePage: (start: number, count: number) => Array.from({ length: count }, (_, i) => favoriteAlbum(start + i)),
+        },
+        {
+            tab: 'artists',
+            cmd: 'get_favorites_artists',
+            rowSelector: '[data-testid="favorites-artist-card"]',
+            moreSelector: '[data-testid="favorites-artists-more"]',
+            fullErrorSelector: '[data-testid="favorites-artists-error"]',
+            inlineErrorSelector: '[data-testid="favorites-artists-load-more-error"]',
+            retrySelector: '[data-testid="favorites-artists-retry-more"]',
+            makePage: (start: number, count: number) => Array.from({ length: count }, (_, i) => favoriteArtist(start + i)),
+        },
+    ])('preserves loaded rows and shows inline retry when $tab load(more) fails', async ({ tab, cmd, rowSelector, moreSelector, fullErrorSelector, inlineErrorSelector, retrySelector, makePage }) => {
+        let shouldFailSecondPage = true
+        mockInvoke((invokedCmd, args) => {
+            if (invokedCmd === cmd) {
+                if (args?.offset === 0) return makePage(1, 100)
+                if (shouldFailSecondPage) throw new Error('page timeout')
+                return makePage(101, 2)
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites(`/favorites?tab=${tab}`)
+        expect(wrapper.findAll(rowSelector)).toHaveLength(100)
+
+        await wrapper.find(moreSelector).trigger('click')
+        await flushPromises()
+
+        // Existing rows remain rendered and full-tab ErrorMessage does not wipe the tab.
+        expect(wrapper.findAll(rowSelector)).toHaveLength(100)
+        expect(wrapper.find(fullErrorSelector).exists()).toBe(false)
+        expect(wrapper.find(inlineErrorSelector).exists()).toBe(true)
+        expect(wrapper.find(inlineErrorSelector).text()).toMatch(/page timeout/)
+
+        // Clicking Retry recovers and appends the second page.
+        shouldFailSecondPage = false
+        await wrapper.find(retrySelector).trigger('click')
+        await flushPromises()
+
+        expect(wrapper.find(inlineErrorSelector).exists()).toBe(false)
+        expect(wrapper.findAll(rowSelector)).toHaveLength(102)
+    })
+
+    it('keeps all three tabs populated and emits a warning toast when quiet refresh fails', async () => {
+        let failRefresh = false
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorite_ids') {
+                if (failRefresh) throw new Error('sync backend busy')
+                if (args?.entityType === 'track') return [1, 2]
+                if (args?.entityType === 'album') return [10]
+                if (args?.entityType === 'artist') return [20]
+                return []
+            }
+            if (cmd === 'get_favorites_tracks') {
+                if (failRefresh) throw new Error('sync backend busy')
+                return [favoriteTrack(1), favoriteTrack(2)]
+            }
+            if (cmd === 'get_favorites_albums') {
+                if (failRefresh) throw new Error('sync backend busy')
+                return [favoriteAlbum(10)]
+            }
+            if (cmd === 'get_favorites_artists') {
+                if (failRefresh) throw new Error('sync backend busy')
+                return [favoriteArtist(20)]
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites()
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(2)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1)
+
+        vi.useFakeTimers()
+        try {
+            failRefresh = true
+            emitMockEvent('syncify:favorites_sync_completed', { service: 'qobuz' })
+            await vi.advanceTimersByTimeAsync(400)
+        } finally {
+            vi.useRealTimers()
+        }
+        await flushPromises()
+
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(2)
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1)
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1)
+        expect(wrapper.find('[data-testid="favorites-tracks-error"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="favorites-albums-error"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="favorites-artists-error"]').exists()).toBe(false)
+        expect(useToast().toasts.value.some((t) => t.type === 'warning' && t.description?.includes('sync backend busy'))).toBe(true)
+    })
+
+    it('shows spinner and loading label on the active Play all or Shuffle button while fetching pages and stops cleanly on error', async () => {
+        let rejectSecondPage: ((err: Error) => void) | null = null
+        let resolveShufflePage: ((rows: FavoriteTrackItem[]) => void) | null = null
+        let secondPageCalls = 0
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') {
+                if (args?.offset === 0) return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
+                secondPageCalls += 1
+                if (secondPageCalls === 1) {
+                    return new Promise((_resolve, reject) => {
+                        rejectSecondPage = reject
+                    })
+                }
+                return new Promise((resolve) => {
+                    resolveShufflePage = resolve
+                })
+            }
+            return []
+        })
+
+        const { wrapper } = await mountFavorites()
+        const playAllBtn = wrapper.find('[data-testid="favorites-tracks-play-all"]')
+        const shuffleBtn = wrapper.find('[data-testid="favorites-tracks-shuffle"]')
+
+        await playAllBtn.trigger('click')
+        await flushPromises()
+
+        expect(playAllBtn.attributes('disabled')).toBeDefined()
+        expect(shuffleBtn.attributes('disabled')).toBeDefined()
+        expect(playAllBtn.text()).toMatch(/Loading tracks…/)
+        expect(playAllBtn.find('.animate-spin').exists()).toBe(true)
+        expect(shuffleBtn.text()).toMatch(/Shuffle/)
+        expect(shuffleBtn.find('.animate-spin').exists()).toBe(false)
+
+        rejectSecondPage!(new Error('page 2 failed'))
+        await flushPromises()
+
+        expect(secondPageCalls).toBe(1)
+        expect(playAllBtn.attributes('disabled')).toBeUndefined()
+        expect(playAllBtn.text()).toMatch(/Play all/)
+        expect(wrapper.findAll('[data-testid="favorites-track-row"]')).toHaveLength(100)
+        expect(wrapper.find('[data-testid="favorites-tracks-error"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="favorites-tracks-load-more-error"]').exists()).toBe(true)
+        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1)
+        expect((mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>)).toHaveLength(100)
+
+        // Shuffle mode shows spinner and loading label on Shuffle button while Play all stays idle.
+        await shuffleBtn.trigger('click')
+        await flushPromises()
+
+        expect(shuffleBtn.attributes('disabled')).toBeDefined()
+        expect(shuffleBtn.text()).toMatch(/Loading tracks…/)
+        expect(shuffleBtn.find('.animate-spin').exists()).toBe(true)
+        expect(playAllBtn.text()).toMatch(/Play all/)
+        expect(playAllBtn.find('.animate-spin').exists()).toBe(false)
+
+        resolveShufflePage!([favoriteTrack(101)])
+        await flushPromises()
+
+        expect(shuffleBtn.attributes('disabled')).toBeUndefined()
+        expect(shuffleBtn.text()).toMatch(/Shuffle/)
+        expect(wrapper.find('[data-testid="favorites-tracks-load-more-error"]').exists()).toBe(false)
+        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(2)
+        expect((mockPlayerReplaceQueue.mock.calls[1][0] as Array<{ id: number }>)).toHaveLength(101)
+    })
 })

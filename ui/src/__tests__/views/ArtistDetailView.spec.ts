@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ArtistDetailView from '@/views/ArtistDetailView.vue';
+import { favoriteState } from '@/composables/favoriteState';
 import { mockInvoke, resetMocks } from '../setup';
 
 const mockReplaceQueueAndPlay = vi.fn().mockResolvedValue(undefined);
@@ -491,5 +492,56 @@ describe('ArtistDetailView', () => {
         await hearts[0].trigger('click');
         await flushPromises();
         expect(sent).toEqual([{ entityType: 'track', entityId: 101, isFavorite: true }]);
+    });
+
+    it('guards rapid header heart clicks with busy, exposes aria-pressed, updates favoriteState, and formats service names', async () => {
+        let resolveSet: ((value: unknown) => void) | null = null;
+        const sets: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_artist') return { ...mockArtist, is_favorite: false };
+            if (cmd === 'set_favorite') {
+                sets.push(args);
+                return new Promise((resolve) => {
+                    resolveSet = resolve;
+                });
+            }
+            return null;
+        });
+
+        const wrapper = mount(ArtistDetailView);
+        await flushPromises();
+
+        const heart = wrapper.find('button[aria-label="Add to favorites"]');
+        expect(heart.attributes('aria-pressed')).toBe('false');
+        expect(heart.attributes('disabled')).toBeUndefined();
+
+        await heart.trigger('click');
+        await heart.trigger('click');
+        await flushPromises();
+
+        expect(sets).toHaveLength(1);
+        expect(wrapper.find('button[aria-label="Remove from favorites"]').attributes('disabled')).toBeDefined();
+        expect(wrapper.find('button[aria-label="Remove from favorites"]').attributes('aria-pressed')).toBe('true');
+        expect(favoriteState('artist', 42)).toBe(true);
+
+        resolveSet!({
+            entityType: 'artist',
+            entityId: 42,
+            isFavorite: true,
+            localOnly: true,
+            pushed: [],
+            failed: [{ service: 'apple_music', message: 'offline' }],
+            unsupported: [],
+        });
+        await flushPromises();
+
+        expect(wrapper.find('button[aria-label="Remove from favorites"]').attributes('disabled')).toBeUndefined();
+        expect(wrapper.find('[data-testid="local-favorite-label"]').exists()).toBe(true);
+        expect(toastMocks.warning).toHaveBeenCalledWith(
+            'Saved, but not on every service',
+            expect.stringMatching(/Apple Music: offline/),
+        );
+        const warningDesc = String(toastMocks.warning.mock.calls[0]?.[1] ?? '');
+        expect(warningDesc.includes('apple_music')).toBe(false);
     });
 });
