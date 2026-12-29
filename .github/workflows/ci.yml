@@ -450,11 +450,24 @@ jobs:
         # runner nuevo (Ubuntu 26.04); la verificación exacta del runtime
         # publicado llega con #242 y sus smokes sobre el Python empaquetado.
         python-version: '3.11'
-        cache: pip
-        cache-dependency-path: scripts/requirements.txt
+    - id: pip-cache
+      name: Restaurar caché de pip
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.os == 'Windows' && '~\AppData\Local\pip\Cache' || '~/.cache/pip' }}
+        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
+        restore-keys: |
+          pip-v2-${{ runner.os }}-py3.11-
     - name: Instalar dependencias de bridges
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
+    - name: Guardar caché de pip (solo main)
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python') && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.os == 'Windows' && '~\AppData\Local\pip\Cache' || '~/.cache/pip' }}
+        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
     # Ruff (#259): errores reales y pyupgrade (E9 + F + UP); config en
     # ruff.toml. Versión fijada: una regla nueva de una versión flotante
     # rompería main sin tocar código.
@@ -519,11 +532,24 @@ jobs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.11'
-        cache: pip
-        cache-dependency-path: scripts/requirements.txt
+    - id: pip-cache
+      name: Restaurar caché de pip
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/pip
+        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
+        restore-keys: |
+          pip-v2-${{ runner.os }}-py3.11-
     - name: Instalar dependencias de scripts/ (la discovery cuenta imports)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
+    - name: Guardar caché de pip (solo main)
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs') && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/pip
+        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
     - name: Instalar toolchain Rust fijado 1.98.1 (cargo metadata)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
