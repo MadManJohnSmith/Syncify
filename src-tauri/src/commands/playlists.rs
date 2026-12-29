@@ -3565,88 +3565,281 @@ fn default_playlist_name(file_name: &str) -> String {
         .unwrap_or_else(|| "Imported Playlist".to_string())
 }
 
-/// Matching con el mecanismo existente de la biblioteca local, por orden de
-/// especificidad: (1) ISRC exacto (normalizado, paridad migration 0064),
-/// (2) file_path de downloads (misma relación que el export M3U),
-/// (3) título + artista primario exactos case-insensitive,
-/// (4) título exacto case-insensitive. Devuelve el track_id si hubo match.
-async fn match_entry_to_track(
+/// Tamaño de lote para las consultas `json_each` e inserciones de
+/// `playlist_tracks` durante el import de archivos de playlist.
+const PLAYLIST_IMPORT_BATCH_CHUNK_SIZE: usize = 500;
+
+/// Consulta batched por ISRC (sargable sobre `idx_tracks_isrc_unique`).
+pub const PLAYLIST_IMPORT_MATCH_ISRC_SQL: &str = r#"
+SELECT t.isrc, MIN(t.id)
+FROM json_each(?) j
+JOIN tracks t ON t.isrc = j.value COLLATE NOCASE AND t.isrc IS NOT NULL
+GROUP BY t.isrc
+"#;
+
+/// Consulta batched por ruta local de `downloads` (sargable sobre `idx_downloads_path`).
+pub const PLAYLIST_IMPORT_MATCH_FILE_PATH_SQL: &str = r#"
+SELECT d.file_path, MIN(d.track_id)
+FROM json_each(?) j
+JOIN downloads d ON d.file_path = j.value
+GROUP BY d.file_path
+"#;
+
+/// Consulta batched por título + artista exactos case-insensitive
+/// (sargable sobre `idx_tracks_title_search` e `idx_artists_canonical_name_unique`).
+pub const PLAYLIST_IMPORT_MATCH_TITLE_ARTIST_SQL: &str = r#"
+SELECT json_extract(j.value, '$.t') AS title_key,
+       json_extract(j.value, '$.a') AS artist_key,
+       MIN(t.id) AS track_id
+FROM json_each(?) j
+JOIN tracks t ON t.title = json_extract(j.value, '$.t') COLLATE NOCASE
+JOIN track_artists ta ON ta.track_id = t.id
+JOIN artists a ON a.id = ta.artist_id
+WHERE LOWER(TRIM(a.name)) = json_extract(j.value, '$.a')
+GROUP BY title_key, artist_key
+"#;
+
+/// Consulta batched por título exacto case-insensitive
+/// (sargable sobre `idx_tracks_title_search`).
+pub const PLAYLIST_IMPORT_MATCH_TITLE_SQL: &str = r#"
+SELECT j.value, MIN(t.id)
+FROM json_each(?) j
+JOIN tracks t ON t.title = j.value COLLATE NOCASE
+GROUP BY j.value
+"#;
+
+#[derive(Serialize)]
+struct TitleArtistLookupKey<'a> {
+    t: &'a str,
+    a: &'a str,
+}
+
+#[derive(Serialize)]
+struct ImportedPlaylistTrackRow {
+    t: i64,
+    p: i64,
+}
+
+/// Matching batched contra la biblioteca local, preservando exactamente el
+/// orden de precedencia y desempate (`MIN(id)`):
+/// (1) ISRC exacto (normalizado, paridad migration 0064),
+/// (2) `file_path` de `downloads` (misma relación que el export M3U),
+/// (3) título + artista exactos case-insensitive,
+/// (4) título exacto case-insensitive.
+async fn match_entries_to_tracks(
     db: &sqlx::SqlitePool,
-    entry: &ParsedPlaylistEntry,
-) -> Result<Option<i64>, String> {
-    // 1. ISRC exacto (normalizado: mayúsculas sin guiones).
-    if let Some(isrc) = &entry.isrc {
-        let norm = crate::services::track_identity::normalize_isrc(isrc);
-        if !norm.is_empty() {
-            let id: Option<(i64,)> = sqlx::query_as(
-                "SELECT id FROM tracks WHERE UPPER(REPLACE(TRIM(isrc), '-', '')) = ? LIMIT 1",
-            )
-            .bind(&norm)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| format!("Database error matching ISRC: {}", e))?;
-            if let Some((track_id,)) = id {
-                return Ok(Some(track_id));
+    entries: &[ParsedPlaylistEntry],
+) -> Result<Vec<Option<i64>>, String> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut resolved: Vec<Option<i64>> = vec![None; entries.len()];
+    if entries.is_empty() {
+        return Ok(resolved);
+    }
+
+    // 1. ISRC exacto (normalizado: mayúsculas sin guiones; también incluye el
+    //    valor recortado crudo cuando trae guiones para filas legacy).
+    let mut isrc_candidates: Vec<String> = Vec::new();
+    let mut seen_isrc_candidates: HashSet<String> = HashSet::new();
+    let mut entry_norm_isrcs: Vec<Option<String>> = vec![None; entries.len()];
+    for (idx, entry) in entries.iter().enumerate() {
+        if let Some(raw_isrc) = &entry.isrc {
+            let norm = crate::services::track_identity::normalize_isrc(raw_isrc);
+            if !norm.is_empty() {
+                if seen_isrc_candidates.insert(norm.clone()) {
+                    isrc_candidates.push(norm.clone());
+                }
+                let trimmed = raw_isrc.trim();
+                if trimmed.contains('-') && seen_isrc_candidates.insert(trimmed.to_string()) {
+                    isrc_candidates.push(trimmed.to_string());
+                }
+                entry_norm_isrcs[idx] = Some(norm);
+            }
+        }
+    }
+
+    if !isrc_candidates.is_empty() {
+        let mut isrc_map: HashMap<String, i64> = HashMap::new();
+        for chunk in isrc_candidates.chunks(PLAYLIST_IMPORT_BATCH_CHUNK_SIZE) {
+            let payload = serde_json::to_string(chunk)
+                .map_err(|e| format!("Failed to serialize ISRC batch: {}", e))?;
+            let rows: Vec<(String, i64)> = sqlx::query_as(PLAYLIST_IMPORT_MATCH_ISRC_SQL)
+                .bind(&payload)
+                .fetch_all(db)
+                .await
+                .map_err(|e| format!("Database error matching ISRC: {}", e))?;
+            for (db_isrc, track_id) in rows {
+                let norm = crate::services::track_identity::normalize_isrc(&db_isrc);
+                if !norm.is_empty() {
+                    isrc_map
+                        .entry(norm)
+                        .and_modify(|existing| *existing = (*existing).min(track_id))
+                        .or_insert(track_id);
+                }
+            }
+        }
+        for (idx, norm_isrc) in entry_norm_isrcs.iter().enumerate() {
+            if let Some(norm) = norm_isrc {
+                if let Some(&track_id) = isrc_map.get(norm) {
+                    resolved[idx] = Some(track_id);
+                }
             }
         }
     }
 
     // 2. Ruta de archivo local (tabla downloads, misma que usa el export M3U).
-    if let Some(path) = &entry.file_path {
-        let id: Option<(i64,)> =
-            sqlx::query_as("SELECT track_id FROM downloads WHERE file_path = ? LIMIT 1")
-                .bind(path)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| format!("Database error matching file path: {}", e))?;
-        if let Some((track_id,)) = id {
-            return Ok(Some(track_id));
+    let mut path_candidates: Vec<&str> = Vec::new();
+    let mut seen_paths: HashSet<&str> = HashSet::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if resolved[idx].is_some() {
+            continue;
+        }
+        if let Some(path) = entry.file_path.as_deref() {
+            if seen_paths.insert(path) {
+                path_candidates.push(path);
+            }
         }
     }
 
-    let title_norm = entry.title.trim().to_lowercase();
-    if title_norm.is_empty() {
-        return Ok(None);
+    if !path_candidates.is_empty() {
+        let mut path_map: HashMap<String, i64> = HashMap::new();
+        for chunk in path_candidates.chunks(PLAYLIST_IMPORT_BATCH_CHUNK_SIZE) {
+            let payload = serde_json::to_string(chunk)
+                .map_err(|e| format!("Failed to serialize file path batch: {}", e))?;
+            let rows: Vec<(String, i64)> = sqlx::query_as(PLAYLIST_IMPORT_MATCH_FILE_PATH_SQL)
+                .bind(&payload)
+                .fetch_all(db)
+                .await
+                .map_err(|e| format!("Database error matching file path: {}", e))?;
+            for (file_path, track_id) in rows {
+                path_map
+                    .entry(file_path)
+                    .and_modify(|existing| *existing = (*existing).min(track_id))
+                    .or_insert(track_id);
+            }
+        }
+        for (idx, entry) in entries.iter().enumerate() {
+            if resolved[idx].is_some() {
+                continue;
+            }
+            if let Some(path) = entry.file_path.as_deref() {
+                if let Some(&track_id) = path_map.get(path) {
+                    resolved[idx] = Some(track_id);
+                }
+            }
+        }
     }
 
-    // 3. Título + artista primario exactos (case-insensitive).
-    if let Some(artist) = &entry.artist {
-        let artist_norm = artist.trim().to_lowercase();
-        if !artist_norm.is_empty() {
-            let id: Option<(i64,)> = sqlx::query_as(
-                r#"
-                SELECT t.id FROM tracks t
-                WHERE LOWER(TRIM(t.title)) = ?
-                AND EXISTS (
-                    SELECT 1 FROM track_artists ta
-                    JOIN artists a ON a.id = ta.artist_id
-                    WHERE ta.track_id = t.id AND LOWER(TRIM(a.name)) = ?
-                )
-                ORDER BY t.id ASC
-                LIMIT 1
-                "#,
-            )
-            .bind(&title_norm)
-            .bind(&artist_norm)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| format!("Database error matching title+artist: {}", e))?;
-            if let Some((track_id,)) = id {
-                return Ok(Some(track_id));
+    // Precalcular título y artista normalizados solo para entradas aún sin match.
+    let mut entry_titles: Vec<Option<String>> = vec![None; entries.len()];
+    let mut entry_artists: Vec<Option<String>> = vec![None; entries.len()];
+    let mut title_artist_pairs: Vec<(String, String)> = Vec::new();
+    let mut seen_title_artists: HashSet<(String, String)> = HashSet::new();
+
+    for (idx, entry) in entries.iter().enumerate() {
+        if resolved[idx].is_some() {
+            continue;
+        }
+        let title_norm = entry.title.trim().to_lowercase();
+        if title_norm.is_empty() {
+            continue;
+        }
+        if let Some(artist) = &entry.artist {
+            let artist_norm = artist.trim().to_lowercase();
+            if !artist_norm.is_empty() {
+                let pair = (title_norm.clone(), artist_norm.clone());
+                if seen_title_artists.insert(pair.clone()) {
+                    title_artist_pairs.push(pair);
+                }
+                entry_artists[idx] = Some(artist_norm);
+            }
+        }
+        entry_titles[idx] = Some(title_norm);
+    }
+
+    // 3. Título + artista exactos (case-insensitive).
+    if !title_artist_pairs.is_empty() {
+        let mut title_artist_map: HashMap<(String, String), i64> = HashMap::new();
+        for chunk in title_artist_pairs.chunks(PLAYLIST_IMPORT_BATCH_CHUNK_SIZE) {
+            let keys: Vec<TitleArtistLookupKey<'_>> = chunk
+                .iter()
+                .map(|(t, a)| TitleArtistLookupKey { t, a })
+                .collect();
+            let payload = serde_json::to_string(&keys)
+                .map_err(|e| format!("Failed to serialize title+artist batch: {}", e))?;
+            let rows: Vec<(String, String, i64)> =
+                sqlx::query_as(PLAYLIST_IMPORT_MATCH_TITLE_ARTIST_SQL)
+                    .bind(&payload)
+                    .fetch_all(db)
+                    .await
+                    .map_err(|e| format!("Database error matching title+artist: {}", e))?;
+            for (title_key, artist_key, track_id) in rows {
+                title_artist_map
+                    .entry((title_key, artist_key))
+                    .and_modify(|existing| *existing = (*existing).min(track_id))
+                    .or_insert(track_id);
+            }
+        }
+        for idx in 0..entries.len() {
+            if resolved[idx].is_some() {
+                continue;
+            }
+            if let (Some(title_norm), Some(artist_norm)) =
+                (entry_titles[idx].as_ref(), entry_artists[idx].as_ref())
+            {
+                if let Some(&track_id) =
+                    title_artist_map.get(&(title_norm.clone(), artist_norm.clone()))
+                {
+                    resolved[idx] = Some(track_id);
+                }
             }
         }
     }
 
     // 4. Título exacto (case-insensitive).
-    let id: Option<(i64,)> = sqlx::query_as(
-        "SELECT id FROM tracks WHERE LOWER(TRIM(title)) = ? ORDER BY id ASC LIMIT 1",
-    )
-    .bind(&title_norm)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| format!("Database error matching title: {}", e))?;
+    let mut title_candidates: Vec<&str> = Vec::new();
+    let mut seen_titles: HashSet<&str> = HashSet::new();
+    for idx in 0..entries.len() {
+        if resolved[idx].is_some() {
+            continue;
+        }
+        if let Some(title_norm) = entry_titles[idx].as_deref() {
+            if seen_titles.insert(title_norm) {
+                title_candidates.push(title_norm);
+            }
+        }
+    }
 
-    Ok(id.map(|(track_id,)| track_id))
+    if !title_candidates.is_empty() {
+        let mut title_map: HashMap<String, i64> = HashMap::new();
+        for chunk in title_candidates.chunks(PLAYLIST_IMPORT_BATCH_CHUNK_SIZE) {
+            let payload = serde_json::to_string(chunk)
+                .map_err(|e| format!("Failed to serialize title batch: {}", e))?;
+            let rows: Vec<(String, i64)> = sqlx::query_as(PLAYLIST_IMPORT_MATCH_TITLE_SQL)
+                .bind(&payload)
+                .fetch_all(db)
+                .await
+                .map_err(|e| format!("Database error matching title: {}", e))?;
+            for (title_key, track_id) in rows {
+                title_map
+                    .entry(title_key)
+                    .and_modify(|existing| *existing = (*existing).min(track_id))
+                    .or_insert(track_id);
+            }
+        }
+        for idx in 0..entries.len() {
+            if resolved[idx].is_some() {
+                continue;
+            }
+            if let Some(title_norm) = entry_titles[idx].as_deref() {
+                if let Some(&track_id) = title_map.get(title_norm) {
+                    resolved[idx] = Some(track_id);
+                }
+            }
+        }
+    }
+
+    Ok(resolved)
 }
 
 /// Núcleo testeable del import FE-6: parsea `content` según la extensión de
@@ -3696,11 +3889,11 @@ pub async fn import_playlist_from_file_core(
             .into_ipc_json("import_playlist_from_file_core")
     })?;
 
-    // Matching de cada entrada contra la biblioteca local.
+    // Matching batched de todas las entradas contra la biblioteca local.
+    let resolved_matches = match_entries_to_tracks(pool, &entries).await?;
     let mut matched_track_ids: Vec<i64> = Vec::new();
     let mut unmatched: Vec<UnmatchedImportedEntry> = Vec::new();
-    for entry in &entries {
-        let track_id = match_entry_to_track(pool, entry).await?;
+    for (entry, track_id) in entries.iter().zip(resolved_matches) {
         match track_id {
             Some(id) => {
                 // PL00 (#153): las repeticiones se conservan. playlist_tracks
@@ -3742,16 +3935,27 @@ pub async fn import_playlist_from_file_core(
     .await
     .map_err(|e| format!("Failed to insert imported playlist: {}", e))?;
 
-    for (idx, track_id) in matched_track_ids.iter().enumerate() {
+    let track_rows: Vec<ImportedPlaylistTrackRow> = matched_track_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, &track_id)| ImportedPlaylistTrackRow {
+            t: track_id,
+            p: idx as i64,
+        })
+        .collect();
+    for chunk in track_rows.chunks(PLAYLIST_IMPORT_BATCH_CHUNK_SIZE) {
+        let payload = serde_json::to_string(chunk)
+            .map_err(|e| format!("Failed to serialize imported playlist tracks: {}", e))?;
         sqlx::query(
             r#"
             INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
-            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            SELECT ?1, json_extract(j.value, '$.t'), json_extract(j.value, '$.p'), CURRENT_TIMESTAMP
+            FROM json_each(?2) j
+            ORDER BY CAST(j.key AS INTEGER)
             "#,
         )
         .bind(playlist_id)
-        .bind(track_id)
-        .bind(idx as i64)
+        .bind(&payload)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to add imported track to playlist: {}", e))?;
