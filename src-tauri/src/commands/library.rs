@@ -2408,6 +2408,8 @@ pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, 
                 )
             ) as image_url,
             COALESCE(p.source_service, s.name) as service_name,
+            p.account_id,
+            p.external_id AS service_playlist_id,
             p.is_smart,
             p.rules_json,
             {missing_total} AS provider_track_total,

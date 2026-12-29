@@ -967,6 +967,39 @@ pub fn next_run_for_account(account_id: i64) -> Option<SystemTime> {
         .and_then(|account| account.next_run)
 }
 
+/// Reflect a successful on-demand template run immediately in the published
+/// snapshot so `get_sync_scheduler_state` clears prior failures right away.
+pub fn record_template_manual_run_success(template_id: i64, next_run: Option<SystemTime>) {
+    let mut snapshot = snapshot_cell().lock().expect("scheduler snapshot poisoned");
+    if let Some(template) = snapshot
+        .templates
+        .iter_mut()
+        .find(|item| item.template_id == template_id)
+    {
+        template.consecutive_failures = 0;
+        template.last_failure = None;
+        if let Some(next_run) = next_run {
+            template.next_run = Some(next_run);
+        }
+    }
+}
+
+/// Reflect a failed on-demand template run immediately in the published
+/// snapshot so `get_sync_scheduler_state` exposes the failure without waiting
+/// for the next scheduler tick.
+pub fn record_template_manual_run_failure(template_id: i64, error: &str) {
+    let failure = AccountFailure::classify(error);
+    let mut snapshot = snapshot_cell().lock().expect("scheduler snapshot poisoned");
+    if let Some(template) = snapshot
+        .templates
+        .iter_mut()
+        .find(|item| item.template_id == template_id)
+    {
+        template.consecutive_failures = template.consecutive_failures.saturating_add(1);
+        template.last_failure = Some(failure);
+    }
+}
+
 static USER_PAUSED: AtomicBool = AtomicBool::new(false);
 
 /// Pause automatic syncs from the Rust surface (#464 will expose the IPC).

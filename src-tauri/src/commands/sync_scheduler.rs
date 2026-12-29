@@ -43,6 +43,7 @@ pub struct SyncSchedulerTemplate {
     pub consecutive_failures: u32,
     pub last_failure: Option<String>,
     pub needs_reauth: bool,
+    pub schedule_enabled: bool,
 }
 
 /// Estado observable del scheduler tal como lo consume la UI.
@@ -111,6 +112,7 @@ impl SyncSchedulerState {
                             .last_failure
                             .map(|failure| failure.as_str().to_string()),
                         needs_reauth,
+                        schedule_enabled: true,
                     }
                 })
                 .collect(),
@@ -125,8 +127,9 @@ fn system_time_to_rfc3339(time: Option<SystemTime>) -> Option<String> {
     })
 }
 
-/// Lee el estado y le añade los nombres visibles de las cuentas. Un fallo al
-/// leerlos no invalida el estado del scheduler: se devuelve sin nombres.
+/// Lee el estado y le añade los nombres visibles de las cuentas y las plantillas
+/// programadas persistidas (incluyendo pausadas) para reflejar cambios al instante
+/// sin esperar el siguiente tick de 30 s del scheduler.
 async fn state_with_display_names(db: &crate::DbPool) -> SyncSchedulerState {
     let display_names =
         match sqlx::query_as::<_, (i64, Option<String>)>("SELECT id, display_name FROM accounts")
@@ -146,7 +149,57 @@ async fn state_with_display_names(db: &crate::DbPool) -> SyncSchedulerState {
             }
         };
 
-    SyncSchedulerState::from_snapshot(sync_scheduler::scheduler_snapshot(), &display_names)
+    let mut state =
+        SyncSchedulerState::from_snapshot(sync_scheduler::scheduler_snapshot(), &display_names);
+
+    if let Ok(persisted) = sqlx::query_as::<_, crate::models::MigrationTemplate>(
+        "SELECT * FROM migration_templates WHERE schedule_enabled = 1 OR schedule_interval_hours IS NOT NULL ORDER BY id",
+    )
+    .fetch_all(db)
+    .await
+    {
+        let mut by_id: HashMap<i64, SyncSchedulerTemplate> = state
+            .templates
+            .into_iter()
+            .map(|template| (template.template_id, template))
+            .collect();
+
+        let mut merged = Vec::with_capacity(persisted.len());
+        for row in persisted {
+            if let Some(mut existing) = by_id.remove(&row.id) {
+                existing.name = row.name;
+                existing.source_service = row.source_service;
+                existing.destination_service = row.destination_service;
+                existing.schedule_enabled = row.schedule_enabled;
+                if !row.schedule_enabled {
+                    existing.paused = true;
+                    existing.next_run = None;
+                }
+                merged.push(existing);
+            } else {
+                merged.push(SyncSchedulerTemplate {
+                    template_id: row.id,
+                    name: row.name,
+                    source_service: row.source_service,
+                    destination_service: row.destination_service,
+                    next_run: None,
+                    paused: !row.schedule_enabled || state.paused,
+                    pause_cause: if row.schedule_enabled {
+                        state.pause_cause.clone()
+                    } else {
+                        None
+                    },
+                    consecutive_failures: 0,
+                    last_failure: None,
+                    needs_reauth: false,
+                    schedule_enabled: row.schedule_enabled,
+                });
+            }
+        }
+        state.templates = merged;
+    }
+
+    state
 }
 
 /// Estado del scheduler: próximo turno por cuenta, pausa efectiva y su causa.

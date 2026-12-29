@@ -463,6 +463,12 @@ pub struct Playlist {
     pub service_name: Option<String>,
     #[sqlx(default)]
     #[serde(default)]
+    pub account_id: Option<i64>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub service_playlist_id: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
     pub is_smart: bool,
     #[sqlx(default)]
     #[serde(default)]

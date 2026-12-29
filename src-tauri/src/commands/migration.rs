@@ -7647,6 +7647,74 @@ pub async fn perform_save_migration_template_with_schedule(
     Ok(id)
 }
 
+/// Run a saved scheduled migration template immediately on demand from the UI.
+#[tauri::command]
+pub async fn run_scheduled_migration_template_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    template_id: i64,
+) -> Result<String, String> {
+    let interval_hours: Option<i64> =
+        sqlx::query_scalar("SELECT schedule_interval_hours FROM migration_templates WHERE id = ?")
+            .bind(template_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| format!("Failed to load scheduled template {}: {}", template_id, e))?
+            .flatten();
+
+    match run_scheduled_migration_template(&app, &state.db, template_id).await {
+        Ok(job_id) => {
+            let interval = crate::sync_scheduler::interval_duration(
+                interval_hours.unwrap_or(24).max(1) as u32,
+                "hours",
+            );
+            let next_run = std::time::SystemTime::now().checked_add(interval);
+            crate::sync_scheduler::record_template_manual_run_success(template_id, next_run);
+            Ok(job_id)
+        }
+        Err(err) => {
+            crate::sync_scheduler::record_template_manual_run_failure(template_id, &err);
+            Err(err)
+        }
+    }
+}
+
+/// Enable or pause automatic scheduling for a saved migration template.
+#[tauri::command]
+pub async fn set_migration_template_schedule_enabled(
+    state: State<'_, AppState>,
+    template_id: i64,
+    enabled: bool,
+) -> Result<bool, String> {
+    perform_set_migration_template_schedule_enabled(&state.db, template_id, enabled).await
+}
+
+/// Core testable helper for toggling `migration_templates.schedule_enabled`.
+pub async fn perform_set_migration_template_schedule_enabled(
+    db: &sqlx::SqlitePool,
+    template_id: i64,
+    enabled: bool,
+) -> Result<bool, String> {
+    let result = sqlx::query(
+        r#"UPDATE migration_templates
+           SET schedule_enabled = ?,
+               schedule_interval_hours = COALESCE(schedule_interval_hours, 24),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?"#,
+    )
+    .bind(enabled)
+    .bind(template_id)
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to update template schedule {}: {}", template_id, e))?;
+
+    if result.rows_affected() == 0 {
+        return Err(format!("Template {} not found", template_id));
+    }
+
+    Ok(enabled)
+}
+
 /// Delete a migration template
 #[tauri::command]
 pub async fn delete_migration_template(
