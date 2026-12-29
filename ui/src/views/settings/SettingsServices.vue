@@ -279,6 +279,7 @@ import {
   getSettingsByKeys,
   saveSetting,
 } from '@/api/settings'
+import { trackSave } from '@/api/saveStatus'
 import ServiceConnectionModal from '@/components/ServiceConnectionModal.vue'
 import ServiceCard from '@/components/settings/ServiceCard.vue'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
@@ -411,7 +412,7 @@ async function handlePreferredAccountChange(serviceName: string, event: Event) {
   const accountId = raw ? Number(raw) : null
   const key = resolveServiceName(serviceName)
   try {
-    const saved = await setServicePreferredAccount(key, accountId)
+    const saved = await trackSave(setServicePreferredAccount(key, accountId))
     if (saved) preferredAccounts.value[saved.service_name.toLowerCase()] = saved.account_id
     else delete preferredAccounts.value[key]
   } catch (err) {
@@ -694,7 +695,7 @@ async function handleToggleEnabled(serviceIdOrName: string | number, enabled: bo
   if (!enabled) next.push(name)
   disabledDownloads.value = next
   const seq = ++disabledSaveSeq
-  const save = disabledSaveQueue.then(() => saveSetting(DISABLED_DOWNLOADS_KEY, next.join(',')))
+  const save = disabledSaveQueue.then(() => trackSave(saveSetting(DISABLED_DOWNLOADS_KEY, next.join(','))))
   disabledSaveQueue = save.catch(() => {})
   try {
     await save
@@ -719,7 +720,7 @@ async function handleToggleAutoImport(serviceIdOrName: string | number, enabled:
     return
   }
   try {
-    await syncSettings.updateAutoImport(name, enabled)
+    await trackSave(syncSettings.updateAutoImport(name, enabled))
   } catch (err) {
     console.error(`Failed to toggle auto import for ${name}:`, err)
     toast.error('Could not save auto-import', String(err))

@@ -32,11 +32,12 @@
           <button
             type="button"
             class="btn btn--compact btn--secondary"
+            data-testid="reset-all-settings"
             :disabled="isLoading"
             @click="handleResetToDefaults"
           >
             <AppIcon :name="ICONS.sync.retry" size="sm" />
-            Reset to Defaults
+            Reset all settings
           </button>
         </template>
       </PageHeader>
@@ -46,7 +47,32 @@
   <div v-bind="groupTabs.getPanelAttrs(activeGroup)" class="settings-layout page-body flex-1 min-h-0 flex fluid-gap">
     <!-- Settings Sidebar: una categoría a la vez (decisión vigente). -->
     <div class="settings-nav w-64 flex-shrink-0 rounded-xl border border-line bg-surface overflow-y-auto p-2 custom-scrollbar">
-      <nav class="settings-nav-list space-y-1" aria-label="Settings categories">
+      <div class="settings-search relative mb-2">
+        <AppIcon
+          :name="ICONS.library.search"
+          size="sm"
+          class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
+        />
+        <input
+          v-model="searchQuery"
+          type="search"
+          placeholder="Search settings…"
+          aria-label="Search settings"
+          data-testid="settings-search-input"
+          class="settings-search-input w-full h-9 pl-8 pr-9 rounded-[8px] border border-line-control bg-lowest text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent"
+        />
+        <button
+          v-if="searchQuery"
+          type="button"
+          aria-label="Clear search"
+          data-testid="settings-search-clear"
+          class="absolute right-0.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center size-8 rounded text-ink-3 hover:text-ink hover:bg-elevated cursor-pointer"
+          @click="clearSearch"
+        >
+          <AppIcon :name="ICONS.nav.close" size="xs" />
+        </button>
+      </div>
+      <nav v-if="visibleCategories.length > 0" class="settings-nav-list space-y-1" aria-label="Settings categories">
       <button
         v-for="item in visibleCategories"
         :key="item.id"
@@ -64,6 +90,21 @@
         {{ item.name }}
       </button>
       </nav>
+      <div
+        v-else
+        data-testid="settings-search-empty"
+        class="px-3 py-6 text-center space-y-2"
+      >
+        <p class="text-xs text-ink-2">No settings match "{{ searchQuery.trim() }}".</p>
+        <button
+          type="button"
+          data-testid="settings-search-clear-empty"
+          class="btn btn--compact btn--secondary"
+          @click="clearSearch"
+        >
+          Clear search
+        </button>
+      </div>
     </div>
 
     <!-- Settings Content Panel -->
@@ -81,6 +122,16 @@
 
         <!-- Settings Content (v-else) -->
         <template v-else>
+          <ErrorMessage
+            v-if="loadError"
+            variant="card"
+            title="Could not load settings"
+            :message="loadError"
+            retry-label="Retry"
+            retry-testid="settings-load-retry"
+            data-testid="settings-load-error"
+            @retry="loadAllSettings"
+          />
           <!-- #51: cada sección en un solo sitio. Appearance ya no se repite
                dentro de General; vive solo en su categoría. -->
           <SettingsGeneral v-if="activeCategory === 'general'" />
@@ -115,16 +166,17 @@ defineOptions({ name: 'SettingsView' })
 // render their section headings at `<h3>`.
 provideHeadingLevel(2)
 import PageHeader from '@/components/ui/PageHeader.vue'
-import AppBadge from '@/components/ui/AppBadge.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import {
   SETTINGS_CATEGORIES,
   SETTINGS_CATEGORY_GROUPS,
+  type SettingsCategory,
   type SettingsCategoryGroup,
 } from './settings/settingsCategories'
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useTablist } from '@/composables/useTablist'
 import { useRoute } from 'vue-router'
 import { useRouteQuery } from '@/composables/useRouteQuery'
@@ -163,12 +215,13 @@ const generalSettings = useGeneralSettings()
 const syncSettings = useSyncSettings()
 
 const isLoading = ref(true)
+const loadError = ref<string | null>(null)
 const { status: saveStatus, error: saveError } = useSaveStatus()
 
 
 async function handleResetToDefaults() {
   const confirmed = await confirm('Reset all settings to their default values? This cannot be undone.', {
-    title: 'Reset to Defaults',
+    title: 'Reset all settings',
     variant: 'warning'
   })
   if (confirmed !== true) return
@@ -203,12 +256,24 @@ const categoryGroups = SETTINGS_CATEGORY_GROUPS
 const settingsCategories = SETTINGS_CATEGORIES
 
 const activeGroup = ref<CategoryGroup>('all')
+const searchQuery = ref('')
+const normalizedSearch = computed(() => searchQuery.value.trim().toLowerCase())
 
-const visibleCategories = computed(() =>
-  activeGroup.value === 'all'
+function matchesCategorySearch(category: SettingsCategory, query: string): boolean {
+  if (category.name.toLowerCase().includes(query)) return true
+  if (category.desc.toLowerCase().includes(query)) return true
+  return category.keywords.some(kw => kw.toLowerCase().includes(query))
+}
+
+const visibleCategories = computed(() => {
+  const query = normalizedSearch.value
+  if (query) {
+    return settingsCategories.filter(c => matchesCategorySearch(c, query))
+  }
+  return activeGroup.value === 'all'
     ? settingsCategories
     : settingsCategories.filter(c => c.group === activeGroup.value)
-)
+})
 
 const initialCategory = typeof route?.query?.tab === 'string' 
   ? route.query.tab 
@@ -216,7 +281,20 @@ const initialCategory = typeof route?.query?.tab === 'string'
 
 const activeCategory = ref(settingsCategories.some(c => c.id === initialCategory) ? initialCategory : 'general')
 
+function clearSearch() {
+  searchQuery.value = ''
+}
+
+watch(visibleCategories, (next) => {
+  if (next.length > 0 && !next.some(c => c.id === activeCategory.value)) {
+    activeCategory.value = next[0].id
+  }
+})
+
 function selectGroup(group: CategoryGroup) {
+  if (searchQuery.value) {
+    searchQuery.value = ''
+  }
   activeGroup.value = group
   const next = visibleCategories.value
   if (!next.some(c => c.id === activeCategory.value) && next.length > 0) {
@@ -236,6 +314,7 @@ function applySettingsTabQuery(values: Record<'tab' | 'category', string | null>
   if (!requested) return
   const target = settingsCategories.find(c => c.id === requested)
   if (!target) return
+  searchQuery.value = ''
   activeCategory.value = target.id
   if (activeGroup.value !== 'all' && activeGroup.value !== target.group) {
     activeGroup.value = target.group
@@ -251,9 +330,9 @@ const activeCategoryDescription = computed(() => {
   return settingsCategories.find(c => c.id === activeCategory.value)?.desc || ''
 })
 
-// Lifecycle
-onMounted(async () => {
-  resetSaveStatus()
+async function loadAllSettings() {
+  isLoading.value = true
+  loadError.value = null
   try {
     await Promise.all([
       generalSettings.loadSettings(),
@@ -264,13 +343,25 @@ onMounted(async () => {
     ])
   } catch (err) {
     console.error('Failed to initialize settings:', err)
+    loadError.value = formatActionError(err, 'Failed to load settings')
   } finally {
     isLoading.value = false
   }
+}
+
+// Lifecycle
+onMounted(async () => {
+  resetSaveStatus()
+  await loadAllSettings()
 })
 </script>
 
 <style scoped>
+.settings-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 /* X-45: collapse sidebar categories into a scrollable horizontal strip on narrow panes. */
 @container page-content (min-width: 721px) and (max-width: 900px) {
   .settings-nav {
@@ -286,8 +377,7 @@ onMounted(async () => {
   .settings-nav {
     width: 100%;
     flex-shrink: 0;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: visible;
     padding: var(--space-2);
   }
 
@@ -296,6 +386,8 @@ onMounted(async () => {
     flex-direction: row;
     flex-wrap: nowrap;
     gap: var(--space-1);
+    overflow-x: auto;
+    overflow-y: hidden;
   }
 
   .settings-nav-list > * {
