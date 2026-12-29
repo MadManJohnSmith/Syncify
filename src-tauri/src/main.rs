@@ -1483,6 +1483,7 @@ fn main() {
             commands::get_missing_lyrics_track_ids,
             commands::embed_lyrics,
             commands::batch_embed_lyrics,
+            commands::clean_stored_lyrics,
             // S202: karaoke refetch + animated covers
             commands::refetch_karaoke_lyrics,
             commands::cancel_karaoke_refetch,

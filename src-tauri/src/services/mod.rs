@@ -36,6 +36,7 @@ pub mod library_signals;
 pub mod library_values;
 pub mod listenbrainz;
 pub mod logging;
+pub mod lyrics_cleanup;
 pub mod lyrics_negative_cache;
 pub mod lyrics_sweep;
 pub mod lyrics_timing;

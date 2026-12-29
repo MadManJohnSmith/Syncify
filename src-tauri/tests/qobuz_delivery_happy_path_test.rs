@@ -802,6 +802,64 @@ async fn qobuz_embedded_lyrics_and_cover_skip_their_sidecars_only_when_asked() {
     std::env::remove_var(QOBUZ_API_BASE_ENV);
 }
 
+/// Una descarga sin letra guarda qué contestó cada Fuente. Spotify sin
+/// credenciales falla antes de tocar la red.
+#[tokio::test]
+async fn a_qobuz_download_without_lyrics_records_why() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    let pool = migrated_pool().await;
+    let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
+    seed_offline_edges(&pool).await;
+    sqlx::query(
+        "UPDATE lyrics_provider_settings SET enabled = 1 WHERE provider_id = 'spotify_color'",
+    )
+    .execute(&pool)
+    .await
+    .expect("enable one offline source");
+    syncify_tauri_lib::download::lyrics::clear_lyrics_cache();
+
+    let mock = spawn_mock(
+        build_flac(DURATION_SECS as u64 * SAMPLE_RATE as u64),
+        build_jpeg(),
+    )
+    .await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
+    let output_dir = TempDir::new().expect("output dir");
+    let policy = ArtifactPolicy {
+        lyrics_lrc: true,
+        animated_cover: false,
+        booklet: false,
+        artist_sidecars: false,
+        ..Default::default()
+    };
+    QobuzDownloader::new()
+        .download_track(
+            &delivery_request(queue_id, track_id, &output_dir, policy),
+            Some(&pool),
+            None,
+        )
+        .await
+        .expect("la falta de letra no estropea la descarga");
+
+    let reasons: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT track_id, provider_id, reason FROM lyrics_resolution_failures")
+            .fetch_all(&pool)
+            .await
+            .expect("lectura de motivos");
+    assert_eq!(
+        reasons,
+        vec![(
+            track_id,
+            "spotify_color".to_string(),
+            "requires_auth".to_string()
+        )]
+    );
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
 /// #660 (F4): si la letra o la portada no se pueden guardar, el audio se entrega
 /// y el resultado dice qué falta y por qué. Una carpeta con el nombre del
 /// fichero hace fallar la copia también como root.

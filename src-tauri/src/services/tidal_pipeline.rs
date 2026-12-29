@@ -10,7 +10,7 @@ use tracing::{debug, error, info, warn};
 use crate::crypto;
 use crate::download::complements::{Complements, CoverRequest, LyricsRequest};
 use crate::download::file_io;
-use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
+use crate::download::lyrics::{LyricsDelivery, LyricsResolution, LyricsSyncType, ResolutionStatus};
 use crate::download::progress::{DownloadPhase, DownloadPhaseTimings, DownloadPhaseTracker};
 use crate::download::resolver::ReleaseKind;
 use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
@@ -2048,6 +2048,7 @@ where
             artist: artist_name.clone(),
             title: syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
             album: album_title.clone(),
+            isrc: Some(isrc_str.clone()),
             duration_secs: track.duration as f64,
         })
     };
@@ -2191,6 +2192,9 @@ where
     )]
     let mut tagging_result_str = "None".to_string();
     let mut staged_lrc_info: Option<(String, String, String, bool)> = None;
+    // ADR-0031: el TTML de esa misma letra, solo para la base de datos.
+    let mut staged_vocal_ttml: Option<String> = None;
+    let mut lyrics_attempt = crate::services::lyrics_negative_cache::DownloadLyricsAttempt::start();
     // #761: lyric to record when `storage_format` asks for no `.lrc`.
     let mut db_only_lyrics: Option<(LyricsResolution, bool)> = None;
     let mut unsaved = UnsavedSidecars::default();
@@ -2453,12 +2457,18 @@ where
                     &tidal_native_access,
                     &artist_name,
                     &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
-                    Some(&album_title),
+                    crate::download::lyrics::ReleaseHints::new(Some(&album_title), Some(&isrc_str)),
                     duration_sec,
                 )
                 .await
             {
-                Ok((res, sidecar_opt)) => {
+                Ok(delivery) => {
+                    lyrics_attempt.observe(&delivery);
+                    let LyricsDelivery {
+                        resolution: res,
+                        sidecar: sidecar_opt,
+                        ..
+                    } = delivery;
                     if res.status == ResolutionStatus::Resolved {
                         // LY07: the resolved format must not be marked either.
                         let lyrics_format = match res.sync_type {
@@ -2495,6 +2505,7 @@ where
                                     info!(provider = %res.provider, sync_type = ?res.sync_type, "[Pipeline §6b] Synced lyrics acquired and sidecar staged");
                                 }
                                 let sync_level = res.stored_sync_level();
+                                staged_vocal_ttml = res.vocal_ttml.clone();
                                 staged_lrc_info = Some((
                                     lrc_content.clone(),
                                     sync_level.to_string(),
@@ -2502,7 +2513,7 @@ where
                                     true,
                                 ));
                             } else {
-                                info!(provider = %res.provider, sync_type = ?res.sync_type, "[Pipeline §6b] Plain lyrics acquired (no sidecar created)");
+                                info!(provider = %res.provider, sync_type = ?res.sync_type, "[Pipeline §6b] Lyrics acquired (no .lrc file needed)");
                             }
 
                             if !lyrics_storage.write_sidecar {
@@ -2969,12 +2980,18 @@ where
                     &tidal_native_access,
                     &artist_name,
                     &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
-                    Some(&album_title),
+                    crate::download::lyrics::ReleaseHints::new(Some(&album_title), Some(&isrc_str)),
                     duration_sec,
                 )
                 .await
             {
-                Ok((res, sidecar_opt)) => {
+                Ok(delivery) => {
+                    lyrics_attempt.observe(&delivery);
+                    let LyricsDelivery {
+                        resolution: res,
+                        sidecar: sidecar_opt,
+                        ..
+                    } = delivery;
                     if res.status == ResolutionStatus::Resolved {
                         let lyrics_format = match res.sync_type {
                             LyricsSyncType::KaraokeWordSynced | LyricsSyncType::LineSynced => "lrc",
@@ -3009,6 +3026,7 @@ where
                                 }
                                 info!(provider = %res.provider, "[Pipeline §6b] Synced lyrics acquired and sidecar staged for M4A");
                                 let sync_level = res.stored_sync_level();
+                                staged_vocal_ttml = res.vocal_ttml.clone();
                                 staged_lrc_info = Some((
                                     lrc_content.clone(),
                                     sync_level.to_string(),
@@ -3016,7 +3034,7 @@ where
                                     false,
                                 ));
                             } else {
-                                info!(provider = %res.provider, "[Pipeline §6b] Plain lyrics acquired for M4A (no sidecar created)");
+                                info!(provider = %res.provider, "[Pipeline §6b] Lyrics acquired for M4A (no .lrc file needed)");
                             }
                             if !lyrics_storage.write_sidecar {
                                 db_only_lyrics = Some((res, false));
@@ -4155,17 +4173,19 @@ where
 
             if let Err(ref le) = lyrics_insert {
                 warn!(error = %le, track_id = track_db_id, "[Pipeline §9] Non-fatal: failed to persist lyrics record in DB");
-            } else if let Err(ve) = crate::services::lyrics_versions::record_legacy_observation(
-                &mut *tx,
-                track_db_id,
-                &source,
-                None,
-                "lrc",
-                Some(&sync_level),
-                &content,
-                embedded,
-            )
-            .await
+            } else if let Err(ve) =
+                crate::services::lyrics_versions::record_legacy_observation_with_vocals(
+                    &mut *tx,
+                    track_db_id,
+                    &source,
+                    None,
+                    "lrc",
+                    Some(&sync_level),
+                    &content,
+                    embedded,
+                    staged_vocal_ttml.as_deref(),
+                )
+                .await
             {
                 warn!(error = %ve, track_id = track_db_id, "[Pipeline §9] Non-fatal: failed to record lyrics version");
             }
@@ -4183,6 +4203,7 @@ where
         ));
     }
 
+    lyrics_attempt.record(db, track_db_id).await;
     if let Some((res, embedded)) = db_only_lyrics {
         if let Err(e) =
             crate::commands::lyrics::persist_pipeline_lyrics(db, track_db_id, &res, embedded).await
@@ -5248,8 +5269,22 @@ pub async fn reenrich_download_file_with_baseline(
     let lyrics_service = crate::download::lyrics::pipeline_from_db(db).await;
     let lyrics_storage = lyrics_service.storage_policy();
     let lyrics_res = if repair_lyrics_allowed {
+        // Sin duración (0) no se compara; una inventada elegiría letras de otra
+        // grabación y tiraría los tiempos de las buenas.
+        let duration_ms: Option<i64> =
+            sqlx::query_scalar::<_, Option<i64>>("SELECT duration_ms FROM tracks WHERE id = ?")
+                .bind(old_track_id)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| format!("Failed to read track duration for lyrics: {e}"))?
+                .flatten();
         lyrics_service
-            .resolve_lyrics_and_sidecar(&final_artist, &final_title, Some(&final_album), 180.0)
+            .resolve_lyrics_and_sidecar(
+                &final_artist,
+                &final_title,
+                Some(final_album.as_str()),
+                duration_ms.unwrap_or(0) as f64 / 1000.0,
+            )
             .await
             .ok()
     } else {
@@ -5262,7 +5297,12 @@ pub async fn reenrich_download_file_with_baseline(
 
     let mut lyrics_lrc: Option<String> = None;
     let mut lyrics_src: Option<String> = None;
-    if let Some((res, sidecar_opt)) = lyrics_res {
+    if let Some(LyricsDelivery {
+        resolution: res,
+        sidecar: sidecar_opt,
+        ..
+    }) = lyrics_res
+    {
         if res.status == ResolutionStatus::Resolved {
             let lyrics_format = match res.sync_type {
                 LyricsSyncType::KaraokeWordSynced | LyricsSyncType::LineSynced => "lrc",

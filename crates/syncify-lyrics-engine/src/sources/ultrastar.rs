@@ -90,6 +90,7 @@ impl LyricsClient {
             source: "usdb.animux.de".to_string(),
             elrc_content: Some(elrc_buf),
             matched: None,
+            vocals: None,
         })
     }
 }

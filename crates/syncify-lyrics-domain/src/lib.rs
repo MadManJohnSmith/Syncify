@@ -72,6 +72,11 @@ pub struct LyricsResolution {
     pub plain_text: Option<String>,
     pub lines: Vec<LyricsLineDomain>,
     pub is_instrumental: bool,
+    /// TTML canónico cuando la letra distingue voces o coros, o lleva un crédito
+    /// que hay que mostrar (ADR-0031). Solo para la BD y el reproductor: nunca
+    /// entra en las etiquetas ni en el `.lrc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocal_ttml: Option<String>,
 }
 
 /// `format` con el que una resolución de karaoke por sílaba viaja desde el
@@ -118,6 +123,7 @@ impl LyricsResolution {
             plain_text,
             lines,
             is_instrumental,
+            vocal_ttml: None,
         }
     }
 
@@ -135,6 +141,7 @@ impl LyricsResolution {
             plain_text: None,
             lines: Vec::new(),
             is_instrumental: false,
+            vocal_ttml: None,
         }
     }
 
@@ -157,6 +164,7 @@ impl LyricsResolution {
             plain_text: None,
             lines: Vec::new(),
             is_instrumental: false,
+            vocal_ttml: None,
         }
     }
 
@@ -179,6 +187,7 @@ impl LyricsResolution {
             plain_text: None,
             lines: Vec::new(),
             is_instrumental: false,
+            vocal_ttml: None,
         }
     }
 
@@ -451,10 +460,20 @@ pub fn parse_time_str_to_ms(t: &str) -> Option<i64> {
     }
 }
 
-/// Convert Apple Music TTML Timed Text XML into Enhanced Karaoke LRC (ELRC) format
+/// Convert Apple Music TTML Timed Text XML into Enhanced Karaoke LRC (ELRC) format.
+///
+/// A well-formed document goes through [`VocalLyrics`]: backing vocals in
+/// parentheses, translations and romanizations left out. The text scan below
+/// only serves loose fragments that are not a document.
 pub fn parse_ttml_to_elrc(input: &str) -> String {
     if !input.contains("<tt") && !input.contains("<p") {
         return input.to_string();
+    }
+    if let Some(elrc) = VocalLyrics::parse_ttml(input)
+        .ok()
+        .and_then(|lyrics| lyrics.to_elrc())
+    {
+        return elrc;
     }
     let mut out = String::new();
     for p_block in input.split("<p ").skip(1) {
@@ -1244,6 +1263,8 @@ pub use header::{
 // the top would shift every line number cited by `docs/auditoria/` and tests.
 /// Lectura de palabras tapadas y su restauración desde otra Fuente.
 pub mod censorship;
+/// Saneado único de una letra, nueva o guardada.
+pub mod cleanup;
 /// Porcentaje de coincidencia entre la pista y el resultado de una Fuente.
 pub mod matching;
 /// Fin de línea y pausas instrumentales del LRC mejorado.
@@ -1254,8 +1275,13 @@ pub mod selection;
 /// Cabeceras de la letra sincronizada, conociendo la pista.
 pub mod song_header;
 mod text;
+pub mod vocals;
 
 pub use censorship::{censored_word_count, restore_censored_words, wording, Wording};
+pub use cleanup::{
+    clean_lyrics_text, decode_html_entities, fits_the_audio, last_line_start_ms, repair_word_times,
+    without_word_times, WordTimeCheck,
+};
 pub use matching::{
     match_percent, MatchedTrack, EXACT_MATCH_PERCENT, MIN_MATCH_PERCENT, TRUSTED_MATCH_PERCENT,
 };
@@ -1267,6 +1293,7 @@ pub use selection::{
     native_candidate_wins, SelectionOutcome, SequentialSelection, SourceOutcome, SyncLevel,
 };
 pub use song_header::{is_no_lyrics_notice, song_header_lines, strip_song_header};
+pub use vocals::{ttml_to_lrc, LyricsCredit, VocalAgent, VocalLine, VocalLyrics, VocalWord};
 
 /// Robustez de los parsers de letras (LRC, TTML y UltraStar) ante texto externo
 /// arbitrario. Corpus acotado y sembrado: mismo barrido en cada ejecución.
