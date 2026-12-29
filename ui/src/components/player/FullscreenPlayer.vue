@@ -943,8 +943,9 @@
               />
             </div>
 
-            <!-- Right: Volume + Duration -->
+            <!-- Right: Output device + Volume + Duration -->
             <div class="flex items-center gap-2 shrink-0">
+              <AudioOutputDeviceSwitcher variant="fullscreen" test-id-prefix="fullscreen-output-device" />
               <button
                 type="button"
                 class="btn btn--ghost btn--icon target-min rounded-full"
@@ -1012,6 +1013,7 @@ import { useFocusTrap } from '../../composables/useFocusTrap'
 import { useReducedMotion } from '../../composables/useReducedMotion'
 import TrackCover from '../TrackCover.vue'
 import FavoriteButton from '../FavoriteButton.vue'
+import AudioOutputDeviceSwitcher from './AudioOutputDeviceSwitcher.vue'
 import { AppBadge, AppIcon, EmptyState, ExplicitBadge, SeekBar, SelectionBar, ServiceLogo, ShellBanner } from '../ui'
 import { useTablist } from '../../composables/useTablist'
 import { ICONS } from '../../design/icons'

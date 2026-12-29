@@ -68,6 +68,7 @@
         </span>
         <div class="flex items-center gap-0.5">
           <FavoriteButton :id="track.id" :name="track.title" :initial="track.isFavorite" size="sm" />
+          <AudioOutputDeviceSwitcher variant="sidebar" test-id-prefix="sidebar-output-device" />
           <button
             type="button"
             class="w-8 h-8 rounded-md flex items-center justify-center transition-colors"
@@ -142,6 +143,7 @@ import SeekBar from '../ui/SeekBar.vue'
 import SidebarLyricsPeek from './SidebarLyricsPeek.vue'
 import ContextMenu from '../ui/ContextMenu.vue'
 import FavoriteButton from '../FavoriteButton.vue'
+import AudioOutputDeviceSwitcher from '../player/AudioOutputDeviceSwitcher.vue'
 import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'

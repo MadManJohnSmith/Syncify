@@ -9,6 +9,14 @@ use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 
 use crate::EngineError;
 
+/// Plain-language fallback reason when the saved output device is not present.
+pub const OUTPUT_DEVICE_UNAVAILABLE_REASON: &str =
+    "Saved output device is unavailable; fell back to system default.";
+
+/// Plain-language fallback reason when opening the selected output device fails.
+pub const OUTPUT_DEVICE_OPEN_FAILED_REASON: &str =
+    "Could not open the selected output device. Using system default instead.";
+
 /// Metadata for a single OS audio output device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputDeviceInfo {
@@ -173,9 +181,7 @@ pub fn resolve_output_device_status(
         active_id: default_dev.map(|d| d.id.clone()),
         active_name: default_dev.map(|d| d.name.clone()),
         using_default: true,
-        fallback_reason: Some(
-            "Saved output device is unavailable; fell back to system default.".to_string(),
-        ),
+        fallback_reason: Some(OUTPUT_DEVICE_UNAVAILABLE_REASON.to_string()),
     }
 }
 
@@ -259,9 +265,7 @@ pub(crate) fn open_rodio_sink(
                         active_id: default_id,
                         active_name: default_name,
                         using_default: true,
-                        fallback_reason: Some(format!(
-                            "Selected output device could not be opened ({err}); fell back to system default."
-                        )),
+                        fallback_reason: Some(OUTPUT_DEVICE_OPEN_FAILED_REASON.to_string()),
                     },
                 ));
             }
@@ -281,9 +285,7 @@ pub(crate) fn open_rodio_sink(
             active_id: default_id,
             active_name: default_name,
             using_default: true,
-            fallback_reason: Some(
-                "Saved output device is unavailable; fell back to system default.".to_string(),
-            ),
+            fallback_reason: Some(OUTPUT_DEVICE_UNAVAILABLE_REASON.to_string()),
         },
     ))
 }

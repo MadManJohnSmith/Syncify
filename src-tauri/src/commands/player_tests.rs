@@ -2233,6 +2233,69 @@ async fn output_device_kv_round_trip_and_reset_to_default() {
 }
 
 #[tokio::test]
+async fn output_device_selection_persists_name_and_preserves_legacy_db_compat() {
+    let db = test_db().await;
+    assert_eq!(
+        crate::commands::settings::perform_get_player_output_device_selection(&db)
+            .await
+            .unwrap(),
+        (None, None)
+    );
+
+    // Legacy DB: only `player_output_device` is stored, no name key.
+    crate::commands::settings::perform_set_player_output_device(&db, Some("alsa:legacy-dac"))
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::commands::settings::perform_get_player_output_device_selection(&db)
+            .await
+            .unwrap(),
+        (Some("alsa:legacy-dac".to_string()), None)
+    );
+
+    // Saving both ID and human-readable name persists both keys.
+    let saved = crate::commands::settings::perform_set_player_output_device_with_name(
+        &db,
+        Some("  alsa:usb-dac  "),
+        Some("  Schiit Modi USB DAC  "),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        (
+            Some("alsa:usb-dac".to_string()),
+            Some("Schiit Modi USB DAC".to_string())
+        )
+    );
+    assert_eq!(
+        crate::commands::settings::perform_get_player_output_device_selection(&db)
+            .await
+            .unwrap(),
+        (
+            Some("alsa:usb-dac".to_string()),
+            Some("Schiit Modi USB DAC".to_string())
+        )
+    );
+
+    // Resetting to System Default clears both keys.
+    let reset = crate::commands::settings::perform_set_player_output_device_with_name(
+        &db,
+        None,
+        Some("Ignored Name"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset, (None, None));
+    assert_eq!(
+        crate::commands::settings::perform_get_player_output_device_selection(&db)
+            .await
+            .unwrap(),
+        (None, None)
+    );
+}
+
+#[tokio::test]
 async fn apply_output_device_hot_switches_and_clears_gapless_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let track_path = dir.path().join("track.wav");

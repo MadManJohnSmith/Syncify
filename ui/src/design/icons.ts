@@ -75,6 +75,7 @@ export const ICONS = {
     volumeDown: 'volume_down',
     volumeMute: 'volume_mute',
     volumeOff: 'volume_off',
+    outputDevice: 'speaker',
     equalizer: 'equalizer',
     album: 'album',
     track: 'music_note',
