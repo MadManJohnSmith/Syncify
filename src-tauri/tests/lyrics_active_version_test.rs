@@ -498,6 +498,24 @@ async fn test_quality_report_scans_both_stores_beyond_5000_rows_and_checks_downl
     .await
     .expect("legacy 5106");
 
+    // Legacy row with NULL track_id must be ignored without breaking LRC decoding.
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (NULL, 'lrc', 'line', 'lrclib', '[99:99.00]Orphan', 'en', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy null track_id");
+
+    // Track 5105 also has an unembedded duplicate legacy row; embedded_in_file=1 wins.
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, source, content, language, embedded_in_file) \
+         VALUES (5105, 'plain', 'none', 'genius', 'Stale legacy duplicate', 'en', 0)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy 5105 duplicate");
+
     tx.commit().await.expect("commit tx");
 
     let report = compute_lyrics_quality_report(&pool)

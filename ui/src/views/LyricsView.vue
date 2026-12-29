@@ -2013,18 +2013,24 @@ async function loadLyricsStats() {
   }
 }
 
+let qualityReportLoadSeq = 0
+
 async function loadQualityReport(): Promise<void> {
+  const seq = ++qualityReportLoadSeq
   try {
     const report = await lyricsApi.getLyricsQualityReport()
+    if (seq !== qualityReportLoadSeq) return
     invalidTimestampTrackIds.value = new Set(report.invalid_timestamp_track_ids)
     missingTimestampTrackIds.value = new Set(report.missing_timestamp_track_ids)
     notEmbeddedTrackIds.value = new Set(report.not_embedded_track_ids)
     qualityReportLoaded = true
   } catch (err) {
+    if (seq !== qualityReportLoadSeq) return
     console.error('Failed to load lyrics quality report:', err)
     invalidTimestampTrackIds.value = new Set()
     missingTimestampTrackIds.value = new Set()
     notEmbeddedTrackIds.value = new Set()
+    qualityReportLoaded = false
   }
 }
 
