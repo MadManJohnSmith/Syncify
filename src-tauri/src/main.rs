@@ -1463,6 +1463,8 @@ fn main() {
             commands::validate_and_save_listenbrainz_token,
             commands::disconnect_listenbrainz,
             commands::delete_lyrics,
+            commands::batch_delete_lyrics,
+            commands::batch_export_lyrics,
             commands::search_lyrics,
             commands::fetch_and_save_lyrics,
             commands::batch_fetch_lyrics,
