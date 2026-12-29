@@ -873,9 +873,9 @@ pub async fn perform_batch_health_check(
             // healthy exactly when the configured path is the failing one: the
             // report names the configured path and its real state, and the
             // failure is listed as an issue.
-            let root = configured_download_root(db)
-                .await
-                .unwrap_or_else(default_download_path);
+            let configured_root = configured_download_root(db).await;
+            let download_path_configured = configured_root.is_some();
+            let root = configured_root.unwrap_or_else(default_download_path);
             let staging_root = std::path::Path::new(&root)
                 .join(".staging")
                 .to_string_lossy()
@@ -902,6 +902,7 @@ pub async fn perform_batch_health_check(
                     .as_ref()
                     .and_then(|v| v.error_message.clone())
                     .or(Some(resolve_error)),
+                download_path_configured,
             }
         }
     };

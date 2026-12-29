@@ -2256,6 +2256,7 @@ pub struct EffectiveDownloadPaths {
     pub drive_mounted: bool,
     pub exists: bool,
     pub error_message: Option<String>,
+    pub download_path_configured: bool,
 }
 
 /// Deterministic resolution for effective download library root and staging paths
@@ -2270,8 +2271,8 @@ pub async fn resolve_effective_download_paths(
     .await
     .map_err(|e| format!("Database error fetching folder_settings: {}", e))?;
 
-    let canonical_root = match base_folder_opt {
-        Some(ref s) if !s.trim().is_empty() => s.trim().to_string(),
+    let (canonical_root, download_path_configured) = match base_folder_opt {
+        Some(ref s) if !s.trim().is_empty() => (s.trim().to_string(), true),
         _ => {
             // 2. Compatibility fallback: settings table keys (dl_download_path > download_dir > download_path)
             let setting_path: Option<String> = sqlx::query_scalar(
@@ -2282,8 +2283,8 @@ pub async fn resolve_effective_download_paths(
             .unwrap_or(None);
 
             match setting_path {
-                Some(ref s) if !s.trim().is_empty() => s.trim().to_string(),
-                _ => default_download_path(),
+                Some(ref s) if !s.trim().is_empty() => (s.trim().to_string(), true),
+                _ => (default_download_path(), false),
             }
         }
     };
@@ -2323,6 +2324,7 @@ pub async fn resolve_effective_download_paths(
         drive_mounted: validation.drive_mounted,
         exists: validation.exists,
         error_message: validation.error_message,
+        download_path_configured,
     })
 }
 
@@ -3319,6 +3321,8 @@ pub struct DownloadSettingsDto {
     pub path_status: Option<String>,
     #[serde(default)]
     pub free_space_bytes: Option<u64>,
+    #[serde(default)]
+    pub download_path_configured: bool,
 }
 
 /// Perform get unified download and file structure settings
@@ -3425,6 +3429,7 @@ pub async fn perform_get_download_settings(
         staging_root: Some(effective.staging_root),
         path_status: Some(effective.path_status),
         free_space_bytes: Some(effective.free_space_bytes),
+        download_path_configured: effective.download_path_configured,
     })
 }
 

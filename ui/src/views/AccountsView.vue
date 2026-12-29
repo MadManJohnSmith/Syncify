@@ -3643,6 +3643,20 @@ async function loadEnrichmentStatus(): Promise<void> {
 let initialFetchPromise: Promise<void> | null = null
 let accountsViewMounted = false
 
+const VALID_ACCOUNT_SECTIONS: ReadonlySet<AccountsSection> = new Set([
+  'services',
+  'import',
+  'local',
+  'activity',
+])
+
+function consumeSectionQuery(rawSection: string): boolean {
+  const normalized = rawSection.trim().toLowerCase() as AccountsSection
+  if (!VALID_ACCOUNT_SECTIONS.has(normalized)) return false
+  activeSection.value = normalized
+  return true
+}
+
 async function consumeServiceQuery(rawService: string): Promise<boolean> {
   const normalized = rawService.trim().toLowerCase()
   if (!normalized) return false
@@ -3857,6 +3871,7 @@ onMounted(async () => {
   await eventBus.on(TauriEvents.SYNC_RUN_ERROR, onSyncRunTerminal)
 })
 
+useRouteQuery('section', consumeSectionQuery, { consume: true })
 useRouteQuery('service', consumeServiceQuery, { consume: true })
 </script>
 
