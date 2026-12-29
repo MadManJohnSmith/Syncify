@@ -2217,6 +2217,10 @@ onUnmounted(() => {
     coverSweepUnlisten()
     coverSweepUnlisten = null
   }
+  if (batchIdentifyUnlisten) {
+    batchIdentifyUnlisten()
+    batchIdentifyUnlisten = null
+  }
 })
 
 function onContextMenuKeydown(event: KeyboardEvent) {
@@ -2673,6 +2677,7 @@ const ACOUSTID_MIN_SCORE = 0.9
 const ACOUSTID_BATCH_LIMIT = 25
 const isBatchIdentifying = ref(false)
 const batchIdentifyProgress = ref({ done: 0, total: 0 })
+let batchIdentifyUnlisten: UnlistenFn | null = null
 
 async function batchIdentifyAcoustID() {
   if (isBatchIdentifying.value) return
@@ -2687,29 +2692,74 @@ async function batchIdentifyAcoustID() {
   batchIdentifyProgress.value = { done: 0, total: targets.length }
   let identified = 0
   try {
-    for (const track of targets) {
-      try {
-        // Bridge contract: identify_audio -> data.matches[] (see scripts/fingerprint_bridge.py).
-        const matches = await metadataApi.identifyAudio(track.filePath as string)
-        const match = matches[0]
+    try {
+      batchIdentifyUnlisten = await listenEvent<{
+        operation?: string
+        status?: string
+        current?: number
+        total?: number
+      }>(TauriEvents.PROGRESS, (event) => {
+        if (event.payload?.operation !== 'acoustid') return
+        if (event.payload.status === 'progress') {
+          batchIdentifyProgress.value = {
+            done: event.payload.current ?? batchIdentifyProgress.value.done,
+            total: event.payload.total || targets.length,
+          }
+        }
+      })
+    } catch (err) {
+      console.warn('AcoustID progress listener unavailable:', err)
+    }
+
+    const batch = await metadataApi.batchIdentifyAudio(targets.map(t => t.filePath as string))
+
+    for (const item of batch.results) {
+      const track = targets[item.index]
+      if (!track) continue
+      if (item.success) {
+        const match = item.matches[0]
         // Nobody reviews a batch: only the MBID is filled, never the title,
         // and the backend refuses to replace one that is already there.
         if (match?.recording_id && match.score >= ACOUSTID_MIN_SCORE) {
-          const applied = await metadataApi.applyMusicBrainzMatch(track.id, match.recording_id, { onlyIfMissing: true })
-          if (applied) identified++
+          try {
+            const applied = await metadataApi.applyMusicBrainzMatch(track.id, match.recording_id, { onlyIfMissing: true })
+            if (applied) identified++
+          } catch (err) {
+            console.warn(`Failed to apply AcoustID match for track ${track.id}:`, err)
+          }
         }
-      } catch (err) {
-        console.warn(`AcoustID failed for track ${track.id}:`, err)
+      } else if (item.error) {
+        console.warn(`AcoustID failed for track ${track.id}:`, item.error)
       }
-      batchIdentifyProgress.value.done++
     }
+
+    const firstError = batch.results[0]?.error ?? null
+    const allFailedWithStartupError =
+      identified === 0 &&
+      batch.results.length > 0 &&
+      !!firstError &&
+      batch.results.every(r => !r.success && r.error === firstError) &&
+      (firstError.includes('ACOUSTID_API_KEY') || firstError.includes('fpcalc'))
+
+    if (allFailedWithStartupError && firstError) {
+      showToast(firstError, 'error')
+      return
+    }
+
     if (identified > 0) await loadTracks(true)
     const rest = eligible.length - targets.length
     showToast(
       `AcoustID: ${identified}/${targets.length} track(s) identified${rest > 0 ? ` (${rest} more: run it again)` : ''}`,
       identified > 0 ? 'success' : 'info',
     )
+  } catch (err) {
+    console.warn('Batch AcoustID failed:', err)
+    showToast(formatActionError(err), 'error')
   } finally {
+    if (batchIdentifyUnlisten) {
+      batchIdentifyUnlisten()
+      batchIdentifyUnlisten = null
+    }
     isBatchIdentifying.value = false
     batchIdentifyProgress.value = { done: 0, total: 0 }
   }

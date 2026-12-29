@@ -34,6 +34,7 @@ for sp in REPO_ROOT.glob(".venv/lib/python*/site-packages"):
 import fingerprint_bridge
 from services.bridge_protocol import BridgeFailure
 from services.acoustid_matcher import (
+    ACOUSTID_API_KEY_MISSING_MESSAGE,
     AcoustIDMatcher,
     AcoustIDNotConfiguredError,
     AcoustIDResult,
@@ -73,20 +74,17 @@ ACOUSTID_LOOKUP_PAYLOAD = {
 BASE64_FINGERPRINT = "AQADtEmSREmURIn+aE/z8+MyM="
 
 
-class _FakeUrlopenResponse:
-    """Minimal stand-in for the object returned by urllib.request.urlopen."""
+class _FakeRequestsResponse:
+    """Minimal stand-in for requests.Response."""
 
     def __init__(self, payload):
-        self._body = json.dumps(payload).encode("utf-8")
+        self._payload = payload
 
-    def read(self):
-        return self._body
+    def raise_for_status(self):
+        return None
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        return False
+    def json(self):
+        return self._payload
 
 
 class TestAcoustIDMatcherIdentify(unittest.TestCase):
@@ -94,16 +92,18 @@ class TestAcoustIDMatcherIdentify(unittest.TestCase):
 
     def setUp(self):
         self.requested_urls = []
+        self.sessions_seen = []
 
-        def fake_urlopen(url, timeout=None):
+        def fake_session_get(session_self, url, timeout=None):
+            self.sessions_seen.append(session_self)
             self.requested_urls.append(url)
-            return _FakeUrlopenResponse(ACOUSTID_LOOKUP_PAYLOAD)
+            return _FakeRequestsResponse(ACOUSTID_LOOKUP_PAYLOAD)
 
-        patcher_urlopen = patch("urllib.request.urlopen", fake_urlopen)
+        patcher_get = patch("requests.Session.get", fake_session_get)
         patcher_available = patch("services.acoustid_matcher.ACOUSTID_AVAILABLE", True)
-        patcher_urlopen.start()
+        patcher_get.start()
         patcher_available.start()
-        self.addCleanup(patcher_urlopen.stop)
+        self.addCleanup(patcher_get.stop)
         self.addCleanup(patcher_available.stop)
 
     def test_identify_with_fingerprint_resolves_acoustid_id_and_artist_mbid(self):
@@ -265,6 +265,145 @@ class TestFingerprintBridgeMainEnvelope(unittest.TestCase):
         self.assertIn("ACOUSTID_API_KEY", payload["error"])
         self.assertNotIn("Traceback", stderr)
         self.assertNotIn("Traceback", stdout)
+
+
+class TestIdentifyBatchStream(unittest.TestCase):
+    """Streaming `identify-batch` worker contract, pooling, and error handling."""
+
+    def test_identify_batch_25_tracks_reuses_session_and_checks_availability_once(self):
+        audio = Path(__file__).resolve()
+        stdin_lines = "".join(
+            json.dumps({"index": idx, "file_path": str(audio)}) + "\n"
+            for idx in range(25)
+        )
+        stdout = io.StringIO()
+        sessions_used = []
+
+        def fake_session_get(session_self, url, timeout=None):
+            sessions_used.append(id(session_self))
+            return _FakeRequestsResponse(ACOUSTID_LOOKUP_PAYLOAD)
+
+        with patch("services.acoustid_matcher.ACOUSTID_AVAILABLE", True), \
+             patch("requests.Session.get", fake_session_get), \
+             patch.object(AcoustIDMatcher, "is_available", return_value=True) as mock_avail, \
+             patch.object(
+                 AcoustIDMatcher,
+                 "get_fingerprint",
+                 return_value=(180, BASE64_FINGERPRINT),
+             ) as mock_fp:
+            fingerprint_bridge.identify_batch_stream(
+                io.StringIO(stdin_lines),
+                stdout,
+                api_key="test-key",
+                max_workers=4,
+                min_request_interval=0.0,
+            )
+
+        mock_avail.assert_called_once()
+        self.assertEqual(mock_fp.call_count, 25)
+        self.assertEqual(len(sessions_used), 25)
+        # Every lookup must reuse the exact same requests.Session instance.
+        self.assertEqual(len(set(sessions_used)), 1)
+
+        records = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(records), 25)
+        self.assertEqual(sorted(r["index"] for r in records), list(range(25)))
+        for rec in records:
+            self.assertTrue(rec["success"])
+            self.assertIsNone(rec["error"])
+            matches = rec["data"]["matches"]
+            self.assertEqual(len(matches), 2)
+            self.assertEqual(matches[0]["recording_id"], "recording-mbid-1")
+            self.assertEqual(matches[0]["acoustid_id"], "acoustid-id-1")
+            self.assertEqual(matches[0]["musicbrainz_artistid"], "artist-mbid-1")
+
+    def test_identify_batch_missing_api_key_fails_fast_without_spawning_fpcalc(self):
+        audio = Path(__file__).resolve()
+        stdin_lines = "".join(
+            json.dumps({"index": idx, "file_path": str(audio)}) + "\n"
+            for idx in range(5)
+        )
+        stdout = io.StringIO()
+
+        with patch.dict("os.environ", {}, clear=False) as env, \
+             patch.object(AcoustIDMatcher, "is_available", return_value=True) as mock_avail, \
+             patch.object(AcoustIDMatcher, "get_fingerprint") as mock_fp:
+            env.pop("ACOUSTID_API_KEY", None)
+            fingerprint_bridge.identify_batch_stream(
+                io.StringIO(stdin_lines),
+                stdout,
+                api_key="",
+                min_request_interval=0.0,
+            )
+
+        mock_avail.assert_not_called()
+        mock_fp.assert_not_called()
+        records = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(records), 5)
+        for idx, rec in enumerate(records):
+            self.assertEqual(rec["index"], idx)
+            self.assertFalse(rec["success"])
+            self.assertIsNone(rec["data"])
+            self.assertEqual(rec["error"], ACOUSTID_API_KEY_MISSING_MESSAGE)
+
+    def test_identify_batch_missing_fpcalc_fails_fast_without_per_track_retries(self):
+        audio = Path(__file__).resolve()
+        stdin_lines = "".join(
+            json.dumps({"index": idx, "file_path": str(audio)}) + "\n"
+            for idx in range(3)
+        )
+        stdout = io.StringIO()
+
+        with patch.object(AcoustIDMatcher, "is_available", return_value=False) as mock_avail, \
+             patch.object(AcoustIDMatcher, "get_fingerprint") as mock_fp:
+            fingerprint_bridge.identify_batch_stream(
+                io.StringIO(stdin_lines),
+                stdout,
+                api_key="test-key",
+                min_request_interval=0.0,
+            )
+
+        mock_avail.assert_called_once()
+        mock_fp.assert_not_called()
+        records = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(records), 3)
+        for rec in records:
+            self.assertFalse(rec["success"])
+            self.assertEqual(rec["error"], "fpcalc not found. Install Chromaprint.")
+
+    def test_identify_batch_single_bad_track_does_not_abort_remaining_tracks(self):
+        audio = Path(__file__).resolve()
+        missing = audio.parent / "does_not_exist_12345.flac"
+        stdin_lines = "".join([
+            json.dumps({"index": 0, "file_path": str(audio)}) + "\n",
+            json.dumps({"index": 1, "file_path": str(missing)}) + "\n",
+            json.dumps({"index": 2, "file_path": str(audio)}) + "\n",
+        ])
+        stdout = io.StringIO()
+
+        def fake_session_get(session_self, url, timeout=None):
+            return _FakeRequestsResponse(ACOUSTID_LOOKUP_PAYLOAD)
+
+        with patch("services.acoustid_matcher.ACOUSTID_AVAILABLE", True), \
+             patch("requests.Session.get", fake_session_get), \
+             patch.object(AcoustIDMatcher, "is_available", return_value=True), \
+             patch.object(AcoustIDMatcher, "get_fingerprint", return_value=(180, BASE64_FINGERPRINT)):
+            fingerprint_bridge.identify_batch_stream(
+                io.StringIO(stdin_lines),
+                stdout,
+                api_key="test-key",
+                min_request_interval=0.0,
+            )
+
+        by_idx = {
+            r["index"]: r
+            for r in (json.loads(line) for line in stdout.getvalue().splitlines() if line.strip())
+        }
+        self.assertEqual(set(by_idx.keys()), {0, 1, 2})
+        self.assertTrue(by_idx[0]["success"])
+        self.assertFalse(by_idx[1]["success"])
+        self.assertIn("File not found", by_idx[1]["error"])
+        self.assertTrue(by_idx[2]["success"])
 
 
 class TestUiConsumesAcoustIDContract(unittest.TestCase):
