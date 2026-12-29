@@ -636,7 +636,11 @@ impl DownloadOrchestrator {
         // path uses; missing/expired credentials surface as normal no-matches
         // instead of aborting the fallback.
         let qobuz_token: Option<String> = if target_service == "qobuz" {
-            let token = self.qobuz.resolve_token(self.db.as_ref()).await.ok();
+            let token = self
+                .qobuz
+                .resolve_catalog_token(self.db.as_ref())
+                .await
+                .ok();
             if token.is_none() {
                 debug!(
                     "[Orchestrator] Fallback: no usable Qobuz user token available; live Qobuz searches will be skipped"
@@ -1424,7 +1428,7 @@ impl DownloadOrchestrator {
         request: &DownloadRequest,
     ) -> Option<(i64, Option<String>)> {
         let duration_sec = (request.duration_ms / 1000) as i32;
-        let token = match self.qobuz.resolve_token(self.db.as_ref()).await {
+        let token = match self.qobuz.resolve_catalog_token(self.db.as_ref()).await {
             Ok(token) => token,
             Err(_) => {
                 debug!("[Orchestrator] Stale Qobuz source refresh skipped: no usable user token");
@@ -1974,7 +1978,7 @@ impl DownloadOrchestrator {
         let lowered = error.to_ascii_lowercase();
         // A bare HTTP status (including entity lookups) is NOT a catalogue
         // verdict: exclude the edition only when the text proves it.
-        if lowered.contains("401") || lowered.contains("403") {
+        if crate::download::resolver::mentions_auth_status(error) {
             if lowered.contains("stalesource")
                 || lowered.contains("notfound")
                 || lowered.contains("not found")
@@ -2062,17 +2066,35 @@ impl DownloadOrchestrator {
             || lowered.contains("stream entitlement")
     }
 
+    /// El mensaje de `track/get` sin el id del ítem. El worker busca «401» y
+    /// «403» en el texto de la fila: un id con esas cifras le haría vetar la
+    /// cuenta sana durante una hora. El id queda en el log y en la fila.
+    fn without_item_id(message: &str) -> String {
+        match message.split_once(" for ID ") {
+            Some((before, after)) => {
+                let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+                format!("{before}{rest}")
+            }
+            None => message.to_string(),
+        }
+    }
+
+    /// ¿Un 401/403 al consultar la ficha de la pista o del álbum? El status se
+    /// busca como número suelto: un id que contenga «403» no lo es.
+    fn is_entity_lookup_rejection(message: &str) -> bool {
+        let lowered = message.to_ascii_lowercase();
+        (lowered.contains("track/get failed")
+            || lowered.contains("album/get failed")
+            || lowered.contains("entity lookup"))
+            && crate::download::resolver::mentions_auth_status(message)
+    }
+
     /// Fuente no disponible según la taxonomía. Un 401/403 de entity lookup se
     /// excluye como en el resto del sitio (el status no habla de la edición), y
     /// se conservan dos checks de string que el clasificador compartido no
     /// desambigua: "unavailable" genérico y "CountryNotAvailable".
     fn is_stale_provider_error(error: &ProviderError) -> bool {
-        let lowered = error.message.to_ascii_lowercase();
-        let entity_http_status = (lowered.contains("track/get failed")
-            || lowered.contains("album/get failed")
-            || lowered.contains("entity lookup"))
-            && (lowered.contains("401") || lowered.contains("403"));
-        if entity_http_status {
+        if Self::is_entity_lookup_rejection(&error.message) {
             return false;
         }
         matches!(
@@ -2164,6 +2186,131 @@ impl DownloadOrchestrator {
         }
     }
 
+    /// Texto del fallback que no encontró equivalente. Si la fuente original no
+    /// está disponible, «no hay otra» no es un conflicto de identidad: el
+    /// marcador `SourceIdentityMissing` haría que la fila se clasificara así.
+    fn missing_equivalent_diagnostic(source_unavailable: bool, fallback_err: &str) -> &str {
+        if source_unavailable && fallback_err.starts_with("SourceIdentityMissing:") {
+            "no equivalent track was found on the other service"
+        } else {
+            fallback_err
+        }
+    }
+
+    /// The source is unavailable and its equivalent, at the right quality,
+    /// failed too. A network failure of the equivalent stays retryable; anything
+    /// else leaves the original verdict: the track is not available.
+    fn failed_equivalent(err_msg: &str, equivalent_err: &anyhow::Error) -> String {
+        let text = equivalent_err.to_string();
+        if is_cancellation_error(&text) || crate::worker::is_transport_failure(&text) {
+            return text;
+        }
+        warn!("[Orchestrator] Equivalent track on the other service failed: {text}");
+        format!("{err_msg}; the equivalent track on the other service could not be downloaded")
+    }
+
+    /// Qobuz served the edition but its audio server stayed unreachable for all
+    /// inline retries. With `allow_fallback` the same quality is tried on Tidal.
+    /// An outage never lowers the quality: if Tidal cannot deliver it, the
+    /// network failure stands and the queue retries Qobuz later.
+    async fn finish_exhausted_qobuz_stream(
+        &self,
+        request: &DownloadRequest,
+        err_msg: &str,
+        is_lossless_or_hires: bool,
+        cancel_token: Option<&CancellationToken>,
+    ) -> Result<DownloadResult> {
+        let item_id = &request.item_id;
+        let mut failure =
+            format!("NetworkExhausted: Qobuz network stream exhausted retries: {err_msg}");
+        if request.allow_fallback {
+            info!("[Orchestrator] Qobuz audio server unreachable; attempting cross-service fallback to Tidal...");
+            PROGRESS_TRACKER.update(DownloadProgress::searching(item_id, "tidal"));
+            match self
+                .download_same_quality_on_tidal(request, is_lossless_or_hires, cancel_token)
+                .await
+            {
+                Ok(res) => {
+                    PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
+                    return Ok(res);
+                }
+                Err(tidal_err) => {
+                    warn!(
+                        "[Orchestrator] Tidal fallback after a Qobuz network failure failed: {}",
+                        tidal_err
+                    );
+                    if cancel_token.is_some_and(CancellationToken::is_cancelled) {
+                        return Err(tidal_err);
+                    }
+                    // Only a categorical text: the raw Tidal error would change
+                    // how the worker classifies the whole message.
+                    failure = format!(
+                        "{failure}; Tidal fallback: {}",
+                        Self::preview_fallback_diagnostic(&tidal_err.to_string())
+                    );
+                }
+            }
+        }
+        PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &failure));
+        Err(anyhow!(failure))
+    }
+
+    /// The confirmed Tidal equivalent at the requested quality, or an error.
+    async fn download_same_quality_on_tidal(
+        &self,
+        request: &DownloadRequest,
+        is_lossless_or_hires: bool,
+        cancel_token: Option<&CancellationToken>,
+    ) -> Result<DownloadResult> {
+        let matched = Box::pin(self.resolve_edition_identity_fallback(request))
+            .await
+            .map_err(|e| anyhow!(e))?;
+        let quality = matched.candidate_audio_quality.as_deref();
+        if QualityPolicy::is_quality_inferior(Some(&request.quality), quality, quality, None) {
+            return Err(anyhow!(
+                "RejectedQuality: Tidal candidate is inferior to the requested quality"
+            ));
+        }
+
+        let target_id = matched.target_track_id.to_string();
+        let mut tidal_req = request.clone();
+        tidal_req.service_name = Some("tidal".to_string());
+        tidal_req.service_track_id = Some(target_id.clone());
+        if is_lossless_or_hires {
+            tidal_req.allow_fallback = false;
+        }
+        // ED-04: the plan authenticated a Qobuz edition; re-resolve.
+        tidal_req.resolution_plan = None;
+        let reason = "Qobuz audio server unreachable -> Tidal fallback".to_string();
+        let origin_service = request.service_name.clone().or(Some("qobuz".to_string()));
+        let mut res = self
+            .download_via_provider(
+                "tidal",
+                &tidal_req,
+                ProviderRouting {
+                    origin_service: origin_service.clone(),
+                    origin_service_track_id: request.service_track_id.clone(),
+                    effective_service_track_id: Some(target_id.clone()),
+                    match_method: Some(matched.match_method.clone()),
+                    match_confidence: Some(matched.match_confidence),
+                    fallback_reason: Some(reason.clone()),
+                },
+                cancel_token,
+            )
+            .await
+            .map(|delivery| delivery.result)
+            .map_err(anyhow::Error::new)?;
+        res.origin_service = origin_service;
+        res.origin_service_track_id = request.service_track_id.clone();
+        res.effective_service = Some("tidal".to_string());
+        res.effective_service_track_id = Some(target_id);
+        res.fallback_reason = Some(reason);
+        res.match_method = Some(matched.match_method);
+        res.match_confidence = Some(matched.match_confidence);
+        Self::reconcile_physical_audio_quality(&mut res, request).await;
+        Ok(res)
+    }
+
     fn handle_qobuz_fallback<'a>(
         &'a self,
         request: &'a DownloadRequest,
@@ -2173,8 +2320,8 @@ impl DownloadOrchestrator {
     ) -> Pin<Box<dyn Future<Output = Result<DownloadResult>> + Send + 'a>> {
         Box::pin(async move {
             let item_id = &request.item_id;
-            let err_msg = err.message.clone();
-            warn!("[Orchestrator] Qobuz download failed: {}", err_msg);
+            warn!("[Orchestrator] Qobuz download failed: {}", err.message);
+            let err_msg = Self::without_item_id(&err.message);
 
             // 1a. WF-RES-01: antes de abortar, comprobar si el rechazo puede
             // resolverse con otra cuenta del MISMO `service_track_id`. Un 401 es
@@ -2227,17 +2374,17 @@ impl DownloadOrchestrator {
                 return Err(anyhow!("{}", abort_reason));
             }
 
-            // 2. Network Exhausted (stream / connection failures that exhausted
-            // retries) -> abort without fallback. La taxonomía lo clasifica como
-            // `TemporaryNetworkFailure`, pero el sitio solo aborta ante el marcador
-            // de agotamiento, no ante cualquier fallo de red: se conserva el check
-            // de string.
+            // 2. Network Exhausted: the stream spent its inline retries. Only
+            // the exhaustion marker counts, not any network failure.
             if err_msg.contains("NetworkExhausted") {
-                PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));
-                return Err(anyhow!(
-                    "NetworkExhausted: Qobuz network stream exhausted retries: {}",
-                    err_msg
-                ));
+                return self
+                    .finish_exhausted_qobuz_stream(
+                        request,
+                        &err_msg,
+                        is_lossless_or_hires,
+                        cancel_token,
+                    )
+                    .await;
             }
 
             // 3. Check for stale source or quality rejection
@@ -2329,6 +2476,19 @@ impl DownloadOrchestrator {
                                 "[Orchestrator] Refreshed Qobuz source {} failed as well: {}",
                                 fresh_id, refresh_err
                             );
+                            // The track is on Qobuz after all: this is a
+                            // network failure to retry, not a missing track.
+                            let refresh_msg = refresh_err.to_string();
+                            if refresh_msg.contains("NetworkExhausted") {
+                                return self
+                                    .finish_exhausted_qobuz_stream(
+                                        request,
+                                        &refresh_msg,
+                                        is_lossless_or_hires,
+                                        cancel_token,
+                                    )
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -2348,11 +2508,7 @@ impl DownloadOrchestrator {
             // a missing edition. Do not relabel it as a 404 or retry a sibling.
             // La taxonomía lo clasificaría como AuthInvalid, pero la clase no
             // distingue el origen del status; se conserva el check de string.
-            if (err_msg.contains("track/get failed")
-                || err_msg.contains("album/get failed")
-                || err_msg.contains("entity lookup"))
-                && (err_msg.contains("401") || err_msg.contains("403"))
-            {
+            if Self::is_entity_lookup_rejection(&err_msg) {
                 let reason = "ProviderEntityFailure: Qobuz entity lookup was rejected";
                 PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, reason));
                 return Err(anyhow!(reason));
@@ -2493,6 +2649,12 @@ impl DownloadOrchestrator {
                                     PROGRESS_TRACKER
                                         .update(DownloadProgress::failed(item_id, &combined));
                                     return Err(anyhow!("{}", combined));
+                                }
+                                Err(tidal_err) if is_stale && request.strict_quality => {
+                                    let failure = Self::failed_equivalent(&err_msg, &tidal_err);
+                                    PROGRESS_TRACKER
+                                        .update(DownloadProgress::failed(item_id, &failure));
+                                    return Err(anyhow!(failure));
                                 }
                                 Err(_) => {}
                             }
@@ -2717,7 +2879,8 @@ impl DownloadOrchestrator {
                         // the service switch and the fallback resolution error.
                         let combined = format!(
                             "{}; cross-service fallback failed: {}",
-                            err_msg, fallback_err
+                            err_msg,
+                            Self::missing_equivalent_diagnostic(is_stale, &fallback_err)
                         );
                         PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &combined));
                         Err(anyhow!("{}", combined))
@@ -3151,6 +3314,14 @@ impl DownloadOrchestrator {
                             .await
                             .map(|delivery| delivery.result)
                             .map_err(anyhow::Error::new);
+                        if let Err(qobuz_err) = &qobuz_fallback_result {
+                            if request.strict_quality && Self::is_stale_provider_error(&err) {
+                                let failure = Self::failed_equivalent(&err_msg, qobuz_err);
+                                PROGRESS_TRACKER
+                                    .update(DownloadProgress::failed(item_id, &failure));
+                                return Err(anyhow!(failure));
+                            }
+                        }
                         if let Ok(mut qobuz_res) = qobuz_fallback_result {
                             qobuz_res.origin_service =
                                 request.service_name.clone().or(Some("tidal".to_string()));
@@ -3316,7 +3487,11 @@ impl DownloadOrchestrator {
                     // cross-service attempt and the Qobuz resolution error.
                     let combined = format!(
                         "{}; cross-service fallback failed: {}",
-                        err_msg, fallback_err
+                        err_msg,
+                        Self::missing_equivalent_diagnostic(
+                            Self::is_stale_provider_error(&err),
+                            &fallback_err
+                        )
                     );
                     PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &combined));
                     Err(anyhow!("{}", combined))
