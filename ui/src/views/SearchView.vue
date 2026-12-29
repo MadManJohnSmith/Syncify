@@ -184,7 +184,7 @@
                       'flex items-center gap-3 rounded-lg border p-2 text-left transition-colors',
                       albumOptionIndex(index) === selectedIndex
                         ? 'bg-accent-tint border-accent'
-                        : 'bg-surface border-line hover:border-line-hover hover:bg-elevated',
+                        : 'bg-surface border-line-control hover:border-line-hover hover:bg-elevated',
                     ]"
                     data-testid="search-album-card"
                     @click="openLocalAlbum(album)"
