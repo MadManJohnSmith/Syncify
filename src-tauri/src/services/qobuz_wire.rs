@@ -539,17 +539,17 @@ mod tests {
     fn sign_api_request_is_deterministic_and_sorts_params() {
         let mut params = vec![
             ("track_id", "12345".to_string()),
-            ("app_id", "798273057".to_string()),
+            ("app_id", "100000001".to_string()),
         ];
-        sign_api_request("track/get", &mut params, "abb21364945c0583309667d13ca3d93a");
+        sign_api_request("track/get", &mut params, "0123456789abcdef0123456789abcdef");
         assert_eq!(
             params,
             vec![
-                ("app_id", "798273057".to_string()),
+                ("app_id", "100000001".to_string()),
                 ("track_id", "12345".to_string()),
                 (
                     "request_sig",
-                    "25630397ca3174e41e8039c924f5c58c".to_string()
+                    "764960b5c04e414774084a59f5637313".to_string()
                 ),
             ]
         );
@@ -562,9 +562,9 @@ mod tests {
                 "6",
                 "12345",
                 "1700000000",
-                "abb21364945c0583309667d13ca3d93a"
+                "0123456789abcdef0123456789abcdef"
             ),
-            "1538fb56a48af448dafb3771ef59d56e"
+            "0256fb7242f983f668c25e9b50813d36"
         );
     }
 }
