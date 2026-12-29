@@ -76,11 +76,12 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
   await flushPromises()
 }
 
-/** Narrow the selection to exactly these cards: everything is selected by default (#873). */
-async function chooseContent(wrapper: VueWrapper, labels: string[]): Promise<void> {
+/** Narrow the selection to exactly these cards (by data-content-id). */
+async function chooseContent(wrapper: VueWrapper, ids: string[]): Promise<void> {
   for (const card of wrapper.findAll('.content-card')) {
     const selected = card.attributes('aria-pressed') === 'true'
-    const wanted = labels.some(label => card.text().includes(label))
+    const id = card.attributes('data-content-id') ?? ''
+    const wanted = ids.includes(id)
     if (selected !== wanted) {
       await card.trigger('click')
       await flushPromises()
@@ -99,17 +100,16 @@ describe('M02 followed artists in the transfer wizard', () => {
   it.each([
     ['Favorite Albums', ['tracks', 'albums']],
     ['Followed Artists', ['tracks', 'artists']],
-  ])('starts the job with %s on the wire next to the selected favorites', async (label, collections) => {
+  ])('starts the job with %s on the wire next to the selected favorites', async (_label, collections) => {
     const calls: InvokeCalls = []
     backend(capabilitiesWith(allFollowable), calls)
     const wrapper = await mountView()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await chooseContent(wrapper, ['Favorites & Tracks', label])
-    await clickNext(wrapper) // -> destinations
+    await clickNext(wrapper) // -> destination & inline content
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
+    await chooseContent(wrapper, collections.map(c => c === 'tracks' ? 'favorites' : c))
     expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
     await clickNext(wrapper) // -> review (preview runs)
     await clickNext(wrapper) // -> transfer step

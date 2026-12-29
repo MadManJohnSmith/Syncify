@@ -85,16 +85,14 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
   await flushPromises()
 }
 
-async function openServiceReview(wrapper: VueWrapper): Promise<void> {
-  await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
-  await flushPromises()
+async function openPreviewStep(wrapper: VueWrapper): Promise<void> {
   await wrapper.find('[data-service-id="spotify"]').trigger('click')
   await flushPromises()
-  await clickNext(wrapper) // source -> destination
+  await clickNext(wrapper) // source -> destination & inline content
   await wrapper.find('[data-service-id="qobuz"]').trigger('click')
   await flushPromises()
-  await clickNext(wrapper) // destination -> review (loads preview + queue)
-  expect(wrapper.find('[data-testid="svc-review-step"]').exists()).toBe(true)
+  await clickNext(wrapper) // destination -> preview (loads preview + queue)
+  expect(wrapper.find('[data-testid="preview-step"]').exists()).toBe(true)
   await flushPromises()
 }
 
@@ -121,7 +119,7 @@ describe('doubtful match review before starting (M04 #169)', () => {
       }),
     }, calls)
     const wrapper = await mountView()
-    await openServiceReview(wrapper)
+    await openPreviewStep(wrapper)
 
     const panel = wrapper.find('[data-testid="migration-review-panel"]')
     expect(panel.exists()).toBe(true)
@@ -238,20 +236,22 @@ describe('doubtful match review before starting (M04 #169)', () => {
     expect(wrapper.find('[data-testid="schema-audit-error"]').exists()).toBe(false)
 
     // 2) Review items read failure shows inline error instead of empty state
-    await openServiceReview(wrapper)
+    await openPreviewStep(wrapper)
     expect(itemAttempts).toBe(1)
-    expect(wrapper.find('[data-testid="svc-review-items-error"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="svc-review-item-row"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="review-items-error"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(0)
 
     // Retry from inline banner loads review items and clears error
-    await wrapper.find('[data-testid="retry-svc-review-items"]').trigger('click')
+    await wrapper.find('[data-testid="retry-review-items"]').trigger('click')
     await flushPromises()
     expect(itemAttempts).toBe(2)
-    expect(wrapper.find('[data-testid="svc-review-items-error"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="svc-review-item-row"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="review-items-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(1)
 
     // Switching assistant mode resets review state without leaving stale errors
-    await wrapper.find('[data-testid="mode-transfer"]').trigger('click')
+    await wrapper.find('[data-testid="mode-multi-source"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="mode-single-source"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="review-items-error"]').exists()).toBe(false)
 

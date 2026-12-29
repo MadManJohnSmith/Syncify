@@ -426,10 +426,14 @@ describe('Shared ARIA widget composables — component & axe-core verification',
     await nextTick()
 
     expectValidTablistLinks(wrapper.element)
-    const transferTab = wrapper.find('[data-testid="mode-transfer"]')
-    await transferTab.trigger('keydown', { key: 'Home' })
+    const singleTab = wrapper.find('[data-testid="mode-single-source"]')
+    expect(singleTab.attributes('aria-selected')).toBe('true')
+    await singleTab.trigger('keydown', { key: 'End' })
     await nextTick()
-    expect(wrapper.find('[data-testid="mode-service-to-service"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="mode-multi-source"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="mode-multi-source"]').trigger('keydown', { key: 'Home' })
+    await nextTick()
+    expect(wrapper.find('[data-testid="mode-single-source"]').attributes('aria-selected')).toBe('true')
     expectValidTablistLinks(wrapper.element)
 
     await expectNoAriaViolations(wrapper.element)
