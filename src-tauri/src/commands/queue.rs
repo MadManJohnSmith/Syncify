@@ -981,6 +981,155 @@ async fn perform_add_to_queue_inner(
     Ok(id)
 }
 
+/// Input item for transactional bulk enqueue via [`perform_add_to_queue_batch`].
+#[derive(Debug, Clone)]
+pub struct BulkQueueEnqueueItem {
+    pub track_id: i64,
+    pub priority: Option<i64>,
+    pub quality_preference: Option<String>,
+    pub service_id: i64,
+    pub service_name: String,
+    pub service_track_id: String,
+    pub service_album_id: Option<String>,
+    pub target_title: Option<String>,
+    pub target_artist: Option<String>,
+    pub target_album: Option<String>,
+    pub target_isrc: Option<String>,
+    pub smart_studio_origin: Option<bool>,
+    pub allow_fallback: Option<bool>,
+    pub job_id: Option<i64>,
+}
+
+/// Outcome for an individual item processed by [`perform_add_to_queue_batch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulkQueueEnqueueOutcome {
+    pub queue_id: i64,
+    pub deduplicated_in_batch: bool,
+}
+
+/// Inserts a batch of preflight-eligible tracks into `download_queue` inside a
+/// single `BEGIN IMMEDIATE` transaction.
+///
+/// Reads `COALESCE(MAX(position), 0)` once, increments `position` sequentially
+/// per inserted row, skips redundant per-track `check_queue_guardrail_for_quality`
+/// SQL calls, and deduplicates intra-batch `track_id`s and normalized ISRCs in
+/// memory.
+pub async fn perform_add_to_queue_batch(
+    db: &crate::DbPool,
+    items: &[BulkQueueEnqueueItem],
+) -> Result<Vec<Result<BulkQueueEnqueueOutcome, String>>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut tx = match db.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        Err(error) => {
+            return Err(
+                crate::db::friendly_db_create_job_error_message(db, &error.to_string()).await,
+            );
+        }
+    };
+
+    let max_pos: Option<(i64,)> = sqlx::query_as(
+        "SELECT COALESCE(MAX(position), 0) FROM download_queue WHERE status = 'queued'",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap_or(None);
+    let mut next_pos = max_pos.map(|(p,)| p + 1).unwrap_or(0);
+
+    let mut seen_track_ids = std::collections::HashMap::<i64, i64>::with_capacity(items.len());
+    let mut seen_isrcs = std::collections::HashMap::<String, i64>::new();
+    let mut outcomes = Vec::with_capacity(items.len());
+
+    for item in items {
+        if let Some(&existing_queue_id) = seen_track_ids.get(&item.track_id) {
+            outcomes.push(Ok(BulkQueueEnqueueOutcome {
+                queue_id: existing_queue_id,
+                deduplicated_in_batch: true,
+            }));
+            continue;
+        }
+
+        let norm_isrc = item
+            .target_isrc
+            .as_deref()
+            .map(|s| s.trim().to_ascii_uppercase().replace('-', ""))
+            .filter(|s| !s.is_empty());
+
+        if let Some(ref isrc_key) = norm_isrc {
+            if let Some(&existing_queue_id) = seen_isrcs.get(isrc_key) {
+                outcomes.push(Ok(BulkQueueEnqueueOutcome {
+                    queue_id: existing_queue_id,
+                    deduplicated_in_batch: true,
+                }));
+                continue;
+            }
+        }
+
+        let eff_quality = normalize_quality_preference(item.quality_preference.as_deref());
+        let final_quality_normalized = normalize_queue_quality_preference(eff_quality);
+
+        let id_result: Result<i64, String> = sqlx::query_scalar(
+            r#"INSERT INTO download_queue (
+                track_id, priority, quality_preference, status, progress_percent, retry_count, position, resumable,
+                service_id, service_name, service_track_id, service_album_id,
+                target_title, target_artist, target_album, target_isrc,
+                smart_studio_origin, allow_fallback, job_id,
+                created_at
+               )
+               VALUES (?, ?, ?, 'queued', 0.0, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) RETURNING id"#
+        )
+        .bind(item.track_id)
+        .bind(item.priority.unwrap_or(50))
+        .bind(final_quality_normalized)
+        .bind(next_pos)
+        .bind(item.service_id)
+        .bind(&item.service_name)
+        .bind(&item.service_track_id)
+        .bind(&item.service_album_id)
+        .bind(&item.target_title)
+        .bind(&item.target_artist)
+        .bind(&item.target_album)
+        .bind(&item.target_isrc)
+        .bind(item.smart_studio_origin.unwrap_or(false) as i64)
+        .bind(item.allow_fallback.unwrap_or(true) as i64)
+        .bind(item.job_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| error.to_string());
+
+        match id_result {
+            Ok(queue_id) => {
+                next_pos += 1;
+                seen_track_ids.insert(item.track_id, queue_id);
+                if let Some(isrc_key) = norm_isrc {
+                    seen_isrcs.insert(isrc_key, queue_id);
+                }
+                outcomes.push(Ok(BulkQueueEnqueueOutcome {
+                    queue_id,
+                    deduplicated_in_batch: false,
+                }));
+            }
+            Err(error) => {
+                outcomes.push(Err(error));
+            }
+        }
+    }
+
+    if let Err(error) = tx.commit().await {
+        return Err(crate::db::friendly_db_create_job_error_message(db, &error.to_string()).await);
+    }
+
+    Ok(outcomes)
+}
+
+/// Chunk size for SQLite `IN (...)` batch queries (well below SQLite's bind limit).
+pub(crate) const PREFLIGHT_SQL_CHUNK_SIZE: usize = 500;
+/// Maximum concurrent live catalog HTTP lookups per batch preflight call.
+pub(crate) const BATCH_LIVE_RESOLUTION_CONCURRENCY: usize = 5;
+
 // ==============================================
 // ==============================================
 // PREFLIGHT DOWNLOADABILITY & SAFE BATCH (S138A)
@@ -1853,6 +2002,1468 @@ async fn evaluate_track_preflight_inner(
     })
 }
 
+/// Shared batch preflight evaluator used by `perform_enqueue_tracks`,
+/// `preflight_download_batch`, and `perform_reconcile_queue`.
+///
+/// Hoists invariant lookups (`service_preferences`, active account counts,
+/// disabled services, and resolver accounts/entitlements) once per batch,
+/// loads track metadata, sources, failed queue history, and Guardrail C3 state
+/// in chunked `IN (...)` queries, runs live catalog resolution with bounded
+/// concurrency (`BATCH_LIVE_RESOLUTION_CONCURRENCY`), and returns results in
+/// the exact input `track_ids` order.
+pub async fn evaluate_tracks_preflight_batch(
+    db: &crate::DbPool,
+    track_ids: &[i64],
+    requested_service: Option<&str>,
+    requested_quality: Option<&str>,
+    strict_quality: bool,
+    allow_fallback: bool,
+) -> Result<Vec<TrackPreflightResult>, String> {
+    use futures::stream::{self, StreamExt};
+    use std::collections::{HashMap, HashSet};
+
+    if track_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Deduplicate track IDs for batch SQL queries while preserving input order
+    // for final output reassembly.
+    let mut unique_ids = Vec::with_capacity(track_ids.len());
+    let mut seen_unique = HashSet::with_capacity(track_ids.len());
+    for &tid in track_ids {
+        if seen_unique.insert(tid) {
+            unique_ids.push(tid);
+        }
+    }
+
+    let eff_req_service = requested_service.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() || trimmed == "all" || trimmed == "local" {
+            None
+        } else {
+            Some(trimmed.to_lowercase())
+        }
+    });
+    let eff_svc_ref = eff_req_service.as_deref();
+
+    // 1. Hoist invariant lookups ONCE per batch call.
+    let svc_prefs: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+        "SELECT service_name, priority FROM service_preferences",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+
+    let disabled = crate::download::resolver::disabled_download_services_or_none(db).await;
+
+    let active_accounts_by_service: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT service_id, COUNT(*) FROM accounts WHERE is_active = 1 GROUP BY service_id",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+
+    // Hoist catalog_services_by_priority using the already-loaded svc_prefs and disabled set.
+    let catalog_services: Vec<(String, i64)> = {
+        let raw_services: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT s.name, s.id FROM services s \
+             WHERE LOWER(s.name) IN ('qobuz', 'tidal') AND COALESCE(s.supports_download, 0) = 1",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+
+        let mut filtered: Vec<(String, String, i64)> = raw_services
+            .into_iter()
+            .filter_map(|(name, id)| {
+                let lower = name.to_ascii_lowercase();
+                if disabled.contains(&lower) {
+                    None
+                } else {
+                    Some((name, lower, id))
+                }
+            })
+            .collect();
+
+        filtered.sort_by(|a, b| {
+            let prio_a = svc_prefs
+                .get(&a.0)
+                .copied()
+                .unwrap_or(if a.1 == "qobuz" { 1 } else { 2 });
+            let prio_b = svc_prefs
+                .get(&b.0)
+                .copied()
+                .unwrap_or(if b.1 == "qobuz" { 1 } else { 2 });
+            prio_a.cmp(&prio_b).then_with(|| a.2.cmp(&b.2))
+        });
+
+        filtered
+            .into_iter()
+            .map(|(_, lower, id)| (lower, id))
+            .collect()
+    };
+
+    let resolver_ctx = crate::download::resolver::BatchResolverContext::load(
+        db,
+        &unique_ids,
+        disabled.clone(),
+        PREFLIGHT_SQL_CHUNK_SIZE,
+    )
+    .await?;
+
+    // 2. Chunked batch snapshots of tracks, downloads, queue state, and track_sources.
+    #[derive(sqlx::FromRow, Clone)]
+    struct BatchTrackMeta {
+        id: i64,
+        title: String,
+        artist: Option<String>,
+        album: Option<String>,
+        isrc: Option<String>,
+        musicbrainz_id: Option<String>,
+        duration_ms: Option<i64>,
+        track_number: Option<i32>,
+    }
+
+    #[derive(sqlx::FromRow, Clone)]
+    struct BatchDownloadRow {
+        track_id: i64,
+        file_path: String,
+        file_format: Option<String>,
+        bit_depth: Option<i64>,
+        sample_rate: Option<i64>,
+    }
+
+    #[derive(sqlx::FromRow, Clone)]
+    struct BatchActiveQueueRow {
+        id: i64,
+        track_id: i64,
+        service_name: Option<String>,
+        service_track_id: Option<String>,
+        quality_preference: Option<String>,
+    }
+
+    #[derive(sqlx::FromRow, Clone)]
+    struct BatchSourceRow {
+        id: i64,
+        track_id: i64,
+        service_id: i64,
+        service_name: String,
+        service_track_id: Option<String>,
+        format: Option<String>,
+        bit_depth: Option<i64>,
+        sample_rate: Option<i64>,
+        quality_score: Option<i64>,
+        available: i64,
+        availability_status: Option<String>,
+        supports_download: i64,
+    }
+
+    #[derive(Clone)]
+    struct BatchCandSource {
+        id: i64,
+        service_id: i64,
+        service_name: String,
+        service_track_id: Option<String>,
+        format: Option<String>,
+        bit_depth: Option<i64>,
+        sample_rate: Option<i64>,
+        quality_score: Option<i64>,
+        available: i64,
+        availability_status: Option<String>,
+        active_accounts: i64,
+        supports_download: i64,
+    }
+
+    let mut meta_by_id: HashMap<i64, BatchTrackMeta> = HashMap::with_capacity(unique_ids.len());
+    let mut downloads_by_id: HashMap<i64, Vec<BatchDownloadRow>> = HashMap::new();
+    let mut complete_prefs_by_id: HashMap<i64, Vec<Option<String>>> = HashMap::new();
+    let mut active_queue_by_id: HashMap<i64, BatchActiveQueueRow> = HashMap::new();
+    let mut failed_error_by_id: HashMap<i64, Option<String>> = HashMap::new();
+    let mut sources_by_id: HashMap<i64, Vec<BatchCandSource>> = HashMap::new();
+    let mut origin_service_by_id: HashMap<i64, String> = HashMap::new();
+
+    for chunk in unique_ids.chunks(PREFLIGHT_SQL_CHUNK_SIZE) {
+        // 2a. Tracks + artists + albums metadata
+        {
+            let mut qb = sqlx::QueryBuilder::new(
+                r#"
+                SELECT t.id,
+                       t.title,
+                       (SELECT GROUP_CONCAT(ar.name, ', ')
+                        FROM track_artists ta
+                        JOIN artists ar ON ar.id = ta.artist_id
+                        WHERE ta.track_id = t.id) as artist,
+                       alb.title as album,
+                       t.isrc,
+                       t.musicbrainz_id,
+                       t.duration_ms,
+                       t.track_number
+                FROM tracks t
+                LEFT JOIN albums alb ON alb.id = t.album_id
+                WHERE t.id IN (
+                "#,
+            );
+            let mut sep = qb.separated(", ");
+            for &tid in chunk {
+                sep.push_bind(tid);
+            }
+            qb.push(")");
+            let rows: Vec<BatchTrackMeta> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(|e| format!("DB error reading batch tracks: {}", e))?;
+            for row in rows {
+                meta_by_id.insert(row.id, row);
+            }
+        }
+
+        // 2b. Guardrail C3: downloads rows
+        {
+            let mut qb = sqlx::QueryBuilder::new(
+                "SELECT d.track_id, d.file_path, d.file_format, d.bit_depth, d.sample_rate \
+                 FROM downloads d \
+                 WHERE d.file_path IS NOT NULL AND TRIM(d.file_path) != '' AND d.track_id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for &tid in chunk {
+                sep.push_bind(tid);
+            }
+            qb.push(")");
+            let rows: Vec<BatchDownloadRow> =
+                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            for row in rows {
+                downloads_by_id.entry(row.track_id).or_default().push(row);
+            }
+        }
+
+        // 2c. Guardrail C3: active queue rows (ORDER BY id DESC -> keep first per track_id)
+        {
+            let mut qb = sqlx::QueryBuilder::new(
+                "SELECT dq.id, dq.track_id, dq.service_name, dq.service_track_id, dq.quality_preference \
+                 FROM download_queue dq \
+                 WHERE dq.status NOT IN ('cancelled', 'failed', 'complete') AND dq.track_id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for &tid in chunk {
+                sep.push_bind(tid);
+            }
+            qb.push(") ORDER BY dq.id DESC");
+            let rows: Vec<BatchActiveQueueRow> =
+                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            for row in rows {
+                active_queue_by_id.entry(row.track_id).or_insert(row);
+            }
+        }
+
+        // 2d. Failed download_queue history (ORDER BY id DESC -> keep latest per track_id)
+        {
+            let mut qb = sqlx::QueryBuilder::new(
+                "SELECT track_id, error_message FROM download_queue \
+                 WHERE status = 'failed' AND track_id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for &tid in chunk {
+                sep.push_bind(tid);
+            }
+            qb.push(") ORDER BY id DESC");
+            let rows: Vec<(i64, Option<String>)> =
+                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            for (tid, err_msg) in rows {
+                failed_error_by_id.entry(tid).or_insert(err_msg);
+            }
+        }
+
+        // 2e. Track sources (ORDER BY ts.id ASC -> first row is also origin_service_name)
+        {
+            let mut qb = sqlx::QueryBuilder::new(
+                r#"
+                SELECT ts.id,
+                       ts.track_id,
+                       ts.service_id,
+                       s.name as service_name,
+                       ts.service_track_id,
+                       ts.format,
+                       ts.bit_depth,
+                       ts.sample_rate,
+                       ts.quality_score,
+                       COALESCE(ts.available, 1) as available,
+                       ts.availability_status,
+                       COALESCE(s.supports_download, 0) as supports_download
+                FROM track_sources ts
+                JOIN services s ON s.id = ts.service_id
+                WHERE ts.track_id IN (
+                "#,
+            );
+            let mut sep = qb.separated(", ");
+            for &tid in chunk {
+                sep.push_bind(tid);
+            }
+            qb.push(") ORDER BY ts.id ASC");
+            let rows: Vec<BatchSourceRow> =
+                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            for row in rows {
+                origin_service_by_id
+                    .entry(row.track_id)
+                    .or_insert_with(|| row.service_name.clone());
+                let active_accounts = active_accounts_by_service
+                    .get(&row.service_id)
+                    .copied()
+                    .unwrap_or(0);
+                sources_by_id
+                    .entry(row.track_id)
+                    .or_default()
+                    .push(BatchCandSource {
+                        id: row.id,
+                        service_id: row.service_id,
+                        service_name: row.service_name,
+                        service_track_id: row.service_track_id,
+                        format: row.format,
+                        bit_depth: row.bit_depth,
+                        sample_rate: row.sample_rate,
+                        quality_score: row.quality_score,
+                        available: row.available,
+                        availability_status: row.availability_status,
+                        active_accounts,
+                        supports_download: row.supports_download,
+                    });
+            }
+        }
+    }
+
+    // 2f. Only query complete download_queue preferences if requested_quality could trigger an upgrade
+    // and at least one track in the batch has a downloads row.
+    let requested_tier = requested_audio_tier(requested_quality);
+    if requested_tier.is_some() && !downloads_by_id.is_empty() {
+        let dl_track_ids: Vec<i64> = downloads_by_id.keys().copied().collect();
+        for chunk in dl_track_ids.chunks(PREFLIGHT_SQL_CHUNK_SIZE) {
+            let mut qb = sqlx::QueryBuilder::new(
+                "SELECT track_id, quality_preference FROM download_queue \
+                 WHERE status = 'complete' AND track_id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for &tid in chunk {
+                sep.push_bind(tid);
+            }
+            qb.push(")");
+            let rows: Vec<(i64, Option<String>)> =
+                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            for (tid, q_pref) in rows {
+                complete_prefs_by_id.entry(tid).or_default().push(q_pref);
+            }
+        }
+    }
+
+    let switched_off = |name: &str| disabled.contains(&name.to_ascii_lowercase());
+
+    // Helper: evaluate direct candidates for a track using hoisted state.
+    let evaluate_direct = |tid: i64,
+                           meta: &BatchTrackMeta,
+                           all_sources: &[BatchCandSource],
+                           origin_service_name: &str|
+     -> Option<TrackPreflightResult> {
+        let downloadable_sources: Vec<BatchCandSource> = all_sources
+            .iter()
+            .filter(|c| {
+                c.supports_download == 1
+                    && !switched_off(&c.service_name)
+                    && c.available == 1
+                    && c.service_track_id
+                        .as_deref()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+
+        let direct_candidates: Vec<BatchCandSource> = if let Some(ref req_svc) = eff_req_service {
+            downloadable_sources
+                .iter()
+                .filter(|c| c.service_name.eq_ignore_ascii_case(req_svc))
+                .cloned()
+                .collect()
+        } else {
+            downloadable_sources
+        };
+
+        if direct_candidates.is_empty() {
+            return None;
+        }
+
+        let has_active_account = direct_candidates.iter().any(|c| c.active_accounts > 0);
+        if !has_active_account {
+            let svc_name = direct_candidates[0].service_name.clone();
+            return Some(TrackPreflightResult {
+                track_id: tid,
+                title: meta.title.clone(),
+                artist: meta.artist.clone(),
+                album: meta.album.clone(),
+                status: DownloadPreflightStatus::RequiresAuth,
+                is_eligible: false,
+                resolved_service_id: Some(direct_candidates[0].service_id),
+                resolved_service_name: Some(svc_name.clone()),
+                resolved_service_track_id: direct_candidates[0].service_track_id.clone(),
+                resolved_quality: None,
+                reason: format!("No active account connected for provider '{}'", svc_name),
+                match_method: Some("direct_source".to_string()),
+                quality_decision: None,
+            });
+        }
+
+        let active_direct: Vec<BatchCandSource> = direct_candidates
+            .into_iter()
+            .filter(|c| c.active_accounts > 0)
+            .collect();
+
+        let is_stale = active_direct.iter().all(|c| {
+            c.availability_status.as_deref() == Some("stale_404")
+                || c.availability_status.as_deref() == Some("not_found")
+        });
+
+        if is_stale {
+            return None;
+        }
+
+        let mut sorted_active = active_direct;
+        sorted_active.sort_by(|a, b| {
+            let prio_a = svc_prefs.get(&a.service_name).copied().unwrap_or_else(|| {
+                if a.service_name == "qobuz" {
+                    1
+                } else if a.service_name == "tidal" {
+                    2
+                } else {
+                    99
+                }
+            });
+            let prio_b = svc_prefs.get(&b.service_name).copied().unwrap_or_else(|| {
+                if b.service_name == "qobuz" {
+                    1
+                } else if b.service_name == "tidal" {
+                    2
+                } else {
+                    99
+                }
+            });
+            prio_a
+                .cmp(&prio_b)
+                .then_with(|| {
+                    b.quality_score
+                        .unwrap_or(0)
+                        .cmp(&a.quality_score.unwrap_or(0))
+                })
+                .then_with(|| b.bit_depth.unwrap_or(0).cmp(&a.bit_depth.unwrap_or(0)))
+        });
+
+        let resolver_inputs: Vec<crate::download::resolver::BatchSourceInput> = all_sources
+            .iter()
+            .filter_map(|s| {
+                let stid = s.service_track_id.as_ref()?.clone();
+                Some(crate::download::resolver::BatchSourceInput {
+                    id: s.id,
+                    service_id: s.service_id,
+                    service_name: s.service_name.clone(),
+                    service_track_id: stid,
+                    format: s.format.clone(),
+                    bit_depth: s.bit_depth,
+                    sample_rate: s.sample_rate,
+                    quality_score: s.quality_score,
+                    available: s.available,
+                    availability_status: s.availability_status.clone(),
+                    supports_download: s.supports_download,
+                    service_priority: svc_prefs.get(&s.service_name).copied(),
+                    isrc: meta.isrc.clone(),
+                })
+            })
+            .collect();
+
+        let resolver_primary = resolver_ctx.select_primary_candidate(
+            tid,
+            &resolver_inputs,
+            eff_svc_ref,
+            allow_fallback,
+        );
+
+        let chosen = match resolver_primary.as_ref().and_then(|(s_id, st_id)| {
+            sorted_active
+                .iter()
+                .find(|c| {
+                    c.service_id == *s_id && c.service_track_id.as_deref() == Some(st_id.as_str())
+                })
+                .cloned()
+        }) {
+            Some(candidate) => candidate,
+            None => sorted_active[0].clone(),
+        };
+
+        let cand_tier = classify_audio_tier(
+            chosen.bit_depth.map(|v| v as i32),
+            chosen.sample_rate.map(|v| v as i32),
+            None,
+            chosen.format.as_deref(),
+        );
+        let cand_quality_label = cand_tier.as_str();
+
+        let req_q = requested_quality.unwrap_or(cand_quality_label);
+        let q_decision = QualityPolicy::evaluate_preflight(
+            req_q,
+            Some(cand_quality_label),
+            chosen.format.as_deref(),
+            chosen.bit_depth,
+            origin_service_name,
+            &chosen.service_name,
+            strict_quality,
+            allow_fallback,
+        );
+
+        if q_decision.decision == QualityDecisionKind::RejectedQuality {
+            return Some(TrackPreflightResult {
+                track_id: tid,
+                title: meta.title.clone(),
+                artist: meta.artist.clone(),
+                album: meta.album.clone(),
+                status: DownloadPreflightStatus::RejectedQuality,
+                is_eligible: false,
+                resolved_service_id: Some(chosen.service_id),
+                resolved_service_name: Some(chosen.service_name),
+                resolved_service_track_id: chosen.service_track_id,
+                resolved_quality: Some(cand_quality_label.to_string()),
+                reason: q_decision.user_message.clone(),
+                match_method: Some("direct_source".to_string()),
+                quality_decision: Some(q_decision),
+            });
+        }
+
+        Some(TrackPreflightResult {
+            track_id: tid,
+            title: meta.title.clone(),
+            artist: meta.artist.clone(),
+            album: meta.album.clone(),
+            status: DownloadPreflightStatus::ReadyExactSource,
+            is_eligible: true,
+            resolved_service_id: Some(chosen.service_id),
+            resolved_service_name: Some(chosen.service_name),
+            resolved_service_track_id: chosen.service_track_id,
+            resolved_quality: Some(q_decision.effective_quality.clone()),
+            reason: "Direct source available and verified".to_string(),
+            match_method: Some("exact_source".to_string()),
+            quality_decision: Some(q_decision),
+        })
+    };
+
+    // 3. Phase 1: Missing tracks, Guardrail C3, and direct candidates.
+    let mut results_by_id: HashMap<i64, TrackPreflightResult> =
+        HashMap::with_capacity(unique_ids.len());
+    let mut unresolved_ids: Vec<i64> = Vec::new();
+
+    for &tid in &unique_ids {
+        let Some(meta) = meta_by_id.get(&tid) else {
+            results_by_id.insert(
+                tid,
+                TrackPreflightResult {
+                    track_id: tid,
+                    title: format!("Track #{}", tid),
+                    artist: None,
+                    album: None,
+                    status: DownloadPreflightStatus::NoDownloadProvider,
+                    is_eligible: false,
+                    resolved_service_id: None,
+                    resolved_service_name: None,
+                    resolved_service_track_id: None,
+                    resolved_quality: None,
+                    reason: format!("Track {} not found in library", tid),
+                    match_method: None,
+                    quality_decision: None,
+                },
+            );
+            continue;
+        };
+
+        // Guardrail C3: AlreadyDownloaded check
+        let mut already_downloaded_match: Option<i64> = None;
+        if let Some(dl_rows) = downloads_by_id.get(&tid) {
+            for dl in dl_rows {
+                match tokio::fs::metadata(&dl.file_path).await {
+                    Ok(metadata) if metadata.is_file() => {
+                        let existing_tier = existing_audio_tier(
+                            dl.file_format.as_deref(),
+                            dl.bit_depth,
+                            dl.sample_rate,
+                            &dl.file_path,
+                        );
+                        let is_upgrade = match (requested_tier, existing_tier) {
+                            (Some(requested), Some(existing)) => {
+                                let already_attempted = complete_prefs_by_id
+                                    .get(&dl.track_id)
+                                    .map(|prefs| {
+                                        prefs
+                                            .iter()
+                                            .filter_map(|p| requested_audio_tier(p.as_deref()))
+                                            .any(|attempted| attempted >= requested)
+                                    })
+                                    .unwrap_or(false);
+                                requested > existing && !already_attempted
+                            }
+                            _ => false,
+                        };
+                        if is_upgrade {
+                            continue;
+                        }
+                        already_downloaded_match = Some(dl.track_id);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if let Some(dl_track_id) = already_downloaded_match {
+            results_by_id.insert(
+                tid,
+                TrackPreflightResult {
+                    track_id: tid,
+                    title: meta.title.clone(),
+                    artist: meta.artist.clone(),
+                    album: meta.album.clone(),
+                    status: DownloadPreflightStatus::AlreadyDownloaded,
+                    is_eligible: false,
+                    resolved_service_id: None,
+                    resolved_service_name: None,
+                    resolved_service_track_id: None,
+                    resolved_quality: None,
+                    reason: format!(
+                        "Track is already downloaded in local library (matched track {})",
+                        dl_track_id
+                    ),
+                    match_method: None,
+                    quality_decision: None,
+                },
+            );
+            continue;
+        }
+
+        // Guardrail C3: AlreadyQueued check
+        if let Some(q_row) = active_queue_by_id.get(&tid) {
+            results_by_id.insert(
+                tid,
+                TrackPreflightResult {
+                    track_id: tid,
+                    title: meta.title.clone(),
+                    artist: meta.artist.clone(),
+                    album: meta.album.clone(),
+                    status: DownloadPreflightStatus::AlreadyQueued,
+                    is_eligible: false,
+                    resolved_service_id: None,
+                    resolved_service_name: q_row.service_name.clone(),
+                    resolved_service_track_id: q_row.service_track_id.clone(),
+                    resolved_quality: q_row.quality_preference.clone(),
+                    reason: format!(
+                        "Track is already in download queue (queue_id: {})",
+                        q_row.id
+                    ),
+                    match_method: None,
+                    quality_decision: None,
+                },
+            );
+            continue;
+        }
+
+        // Direct candidates check
+        let all_sources = sources_by_id.get(&tid).map(Vec::as_slice).unwrap_or(&[]);
+        let origin_service_name = origin_service_by_id
+            .get(&tid)
+            .map(String::as_str)
+            .unwrap_or("unknown");
+
+        if let Some(res) = evaluate_direct(tid, meta, all_sources, origin_service_name) {
+            results_by_id.insert(tid, res);
+            continue;
+        }
+
+        unresolved_ids.push(tid);
+    }
+
+    // 4. Phase 2: Chunked batch exact identity fallback (ISRC, then MusicBrainz ID)
+    #[derive(sqlx::FromRow)]
+    struct FallbackKeySourceRow {
+        match_key: String,
+        service_id: i64,
+        service_name: String,
+        service_track_id: Option<String>,
+        format: Option<String>,
+        bit_depth: Option<i64>,
+        sample_rate: Option<i64>,
+        quality_score: Option<i64>,
+    }
+
+    let sort_fallback_candidates = |cands: &mut Vec<BatchCandSource>| {
+        cands.sort_by(|a, b| {
+            let prio_a = svc_prefs.get(&a.service_name).copied();
+            let prio_b = svc_prefs.get(&b.service_name).copied();
+            prio_a
+                .cmp(&prio_b)
+                .then_with(|| {
+                    b.quality_score
+                        .unwrap_or(0)
+                        .cmp(&a.quality_score.unwrap_or(0))
+                })
+                .then_with(|| b.bit_depth.unwrap_or(0).cmp(&a.bit_depth.unwrap_or(0)))
+        });
+    };
+
+    if allow_fallback && !unresolved_ids.is_empty() {
+        // 4A. Exact ISRC batch lookup
+        let mut unique_isrcs: Vec<String> = Vec::new();
+        let mut seen_isrc_keys: HashSet<String> = HashSet::new();
+        for &tid in &unresolved_ids {
+            if let Some(isrc_code) = meta_by_id
+                .get(&tid)
+                .and_then(|m| m.isrc.as_deref())
+                .filter(|s| !s.trim().is_empty())
+            {
+                if seen_isrc_keys.insert(isrc_code.to_string()) {
+                    unique_isrcs.push(isrc_code.to_string());
+                }
+            }
+        }
+
+        if !unique_isrcs.is_empty() {
+            let mut isrc_matches_map: HashMap<String, Vec<BatchCandSource>> = HashMap::new();
+            for chunk in unique_isrcs.chunks(PREFLIGHT_SQL_CHUNK_SIZE) {
+                let mut qb = sqlx::QueryBuilder::new(
+                    r#"
+                    SELECT t2.isrc as match_key,
+                           ts.service_id,
+                           s.name as service_name,
+                           ts.service_track_id,
+                           ts.format,
+                           ts.bit_depth,
+                           ts.sample_rate,
+                           ts.quality_score
+                    FROM track_sources ts
+                    JOIN services s ON s.id = ts.service_id AND s.supports_download = 1
+                    JOIN tracks t2 ON t2.id = ts.track_id
+                    WHERE t2.isrc IN (
+                    "#,
+                );
+                let mut sep = qb.separated(", ");
+                for code in chunk {
+                    sep.push_bind(code);
+                }
+                qb.push(
+                    ") AND ts.available = 1 \
+                     AND ts.service_track_id IS NOT NULL AND TRIM(ts.service_track_id) != '' \
+                     AND COALESCE(ts.availability_status, '') NOT IN ('stale_404', 'not_found')",
+                );
+                let rows: Vec<FallbackKeySourceRow> =
+                    qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+                for row in rows {
+                    let active_accounts = active_accounts_by_service
+                        .get(&row.service_id)
+                        .copied()
+                        .unwrap_or(0);
+                    isrc_matches_map
+                        .entry(row.match_key)
+                        .or_default()
+                        .push(BatchCandSource {
+                            id: 0,
+                            service_id: row.service_id,
+                            service_name: row.service_name,
+                            service_track_id: row.service_track_id,
+                            format: row.format,
+                            bit_depth: row.bit_depth,
+                            sample_rate: row.sample_rate,
+                            quality_score: row.quality_score,
+                            available: 1,
+                            availability_status: None,
+                            active_accounts,
+                            supports_download: 1,
+                        });
+                }
+            }
+            for cands in isrc_matches_map.values_mut() {
+                sort_fallback_candidates(cands);
+            }
+
+            let mut still_unresolved = Vec::with_capacity(unresolved_ids.len());
+            for tid in unresolved_ids {
+                let meta = &meta_by_id[&tid];
+                let isrc_code = meta.isrc.as_deref().filter(|s| !s.trim().is_empty());
+                let matched_list = isrc_code.and_then(|c| isrc_matches_map.get(c));
+
+                if let (Some(isrc_code), Some(isrc_matches)) = (isrc_code, matched_list) {
+                    if isrc_matches.iter().any(|c| !switched_off(&c.service_name)) {
+                        let with_active: Vec<&BatchCandSource> = isrc_matches
+                            .iter()
+                            .filter(|c| {
+                                c.active_accounts > 0
+                                    && !switched_off(&c.service_name)
+                                    && eff_svc_ref
+                                        .is_none_or(|req| !c.service_name.eq_ignore_ascii_case(req))
+                            })
+                            .collect();
+
+                        if with_active.is_empty() {
+                            results_by_id.insert(
+                                tid,
+                                TrackPreflightResult {
+                                    track_id: tid,
+                                    title: meta.title.clone(),
+                                    artist: meta.artist.clone(),
+                                    album: meta.album.clone(),
+                                    status: DownloadPreflightStatus::RequiresAuth,
+                                    is_eligible: false,
+                                    resolved_service_id: None,
+                                    resolved_service_name: None,
+                                    resolved_service_track_id: None,
+                                    resolved_quality: None,
+                                    reason: "Exact ISRC match found on provider but no active authenticated account".to_string(),
+                                    match_method: Some("exact_isrc".to_string()),
+                                    quality_decision: None,
+                                },
+                            );
+                            continue;
+                        }
+
+                        let matched = with_active[0];
+                        let cand_tier = classify_audio_tier(
+                            matched.bit_depth.map(|v| v as i32),
+                            matched.sample_rate.map(|v| v as i32),
+                            None,
+                            matched.format.as_deref(),
+                        );
+                        let cand_q = cand_tier.as_str();
+                        let req_q = requested_quality.unwrap_or(cand_q);
+                        let origin_service_name = origin_service_by_id
+                            .get(&tid)
+                            .map(String::as_str)
+                            .unwrap_or("unknown");
+                        let q_decision = QualityPolicy::evaluate_preflight(
+                            req_q,
+                            Some(cand_q),
+                            matched.format.as_deref(),
+                            matched.bit_depth,
+                            origin_service_name,
+                            &matched.service_name,
+                            strict_quality,
+                            allow_fallback,
+                        );
+
+                        if q_decision.decision == QualityDecisionKind::RejectedQuality {
+                            results_by_id.insert(
+                                tid,
+                                TrackPreflightResult {
+                                    track_id: tid,
+                                    title: meta.title.clone(),
+                                    artist: meta.artist.clone(),
+                                    album: meta.album.clone(),
+                                    status: DownloadPreflightStatus::RejectedQuality,
+                                    is_eligible: false,
+                                    resolved_service_id: Some(matched.service_id),
+                                    resolved_service_name: Some(matched.service_name.clone()),
+                                    resolved_service_track_id: matched.service_track_id.clone(),
+                                    resolved_quality: Some(cand_q.to_string()),
+                                    reason: q_decision.user_message.clone(),
+                                    match_method: Some("exact_isrc".to_string()),
+                                    quality_decision: Some(q_decision),
+                                },
+                            );
+                        } else {
+                            results_by_id.insert(
+                                tid,
+                                TrackPreflightResult {
+                                    track_id: tid,
+                                    title: meta.title.clone(),
+                                    artist: meta.artist.clone(),
+                                    album: meta.album.clone(),
+                                    status: DownloadPreflightStatus::ReadyFallbackExactIdentity,
+                                    is_eligible: true,
+                                    resolved_service_id: Some(matched.service_id),
+                                    resolved_service_name: Some(matched.service_name.clone()),
+                                    resolved_service_track_id: matched.service_track_id.clone(),
+                                    resolved_quality: Some(q_decision.effective_quality.clone()),
+                                    reason: format!(
+                                        "Resolved fallback via exact ISRC ({})",
+                                        isrc_code
+                                    ),
+                                    match_method: Some("exact_isrc".to_string()),
+                                    quality_decision: Some(q_decision),
+                                },
+                            );
+                        }
+                        continue;
+                    }
+                }
+                still_unresolved.push(tid);
+            }
+            unresolved_ids = still_unresolved;
+        }
+
+        // 4B. Exact MusicBrainz Recording ID batch lookup
+        if !unresolved_ids.is_empty() {
+            let mut unique_mbids: Vec<String> = Vec::new();
+            let mut seen_mbid_keys: HashSet<String> = HashSet::new();
+            for &tid in &unresolved_ids {
+                if let Some(mb_code) = meta_by_id
+                    .get(&tid)
+                    .and_then(|m| m.musicbrainz_id.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    if seen_mbid_keys.insert(mb_code.to_string()) {
+                        unique_mbids.push(mb_code.to_string());
+                    }
+                }
+            }
+
+            if !unique_mbids.is_empty() {
+                let mut mb_matches_map: HashMap<String, Vec<BatchCandSource>> = HashMap::new();
+                for chunk in unique_mbids.chunks(PREFLIGHT_SQL_CHUNK_SIZE) {
+                    let mut qb = sqlx::QueryBuilder::new(
+                        r#"
+                        SELECT t2.musicbrainz_id as match_key,
+                               ts.service_id,
+                               s.name as service_name,
+                               ts.service_track_id,
+                               ts.format,
+                               ts.bit_depth,
+                               ts.sample_rate,
+                               ts.quality_score
+                        FROM track_sources ts
+                        JOIN services s ON s.id = ts.service_id AND s.supports_download = 1
+                        JOIN tracks t2 ON t2.id = ts.track_id
+                        WHERE t2.musicbrainz_id IN (
+                        "#,
+                    );
+                    let mut sep = qb.separated(", ");
+                    for code in chunk {
+                        sep.push_bind(code);
+                    }
+                    qb.push(
+                        ") AND ts.available = 1 \
+                         AND ts.service_track_id IS NOT NULL AND TRIM(ts.service_track_id) != '' \
+                         AND COALESCE(ts.availability_status, '') NOT IN ('stale_404', 'not_found')",
+                    );
+                    let rows: Vec<FallbackKeySourceRow> =
+                        qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+                    for row in rows {
+                        let active_accounts = active_accounts_by_service
+                            .get(&row.service_id)
+                            .copied()
+                            .unwrap_or(0);
+                        mb_matches_map
+                            .entry(row.match_key)
+                            .or_default()
+                            .push(BatchCandSource {
+                                id: 0,
+                                service_id: row.service_id,
+                                service_name: row.service_name,
+                                service_track_id: row.service_track_id,
+                                format: row.format,
+                                bit_depth: row.bit_depth,
+                                sample_rate: row.sample_rate,
+                                quality_score: row.quality_score,
+                                available: 1,
+                                availability_status: None,
+                                active_accounts,
+                                supports_download: 1,
+                            });
+                    }
+                }
+                for cands in mb_matches_map.values_mut() {
+                    sort_fallback_candidates(cands);
+                }
+
+                let mut still_unresolved = Vec::with_capacity(unresolved_ids.len());
+                for tid in unresolved_ids {
+                    let meta = &meta_by_id[&tid];
+                    let mb_code = meta
+                        .musicbrainz_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty());
+                    let matched_list = mb_code.and_then(|c| mb_matches_map.get(c));
+
+                    if let (Some(mb_code), Some(mb_matches)) = (mb_code, matched_list) {
+                        if mb_matches.iter().any(|c| !switched_off(&c.service_name)) {
+                            let with_active: Vec<&BatchCandSource> = mb_matches
+                                .iter()
+                                .filter(|c| {
+                                    c.active_accounts > 0
+                                        && !switched_off(&c.service_name)
+                                        && eff_svc_ref.is_none_or(|req| {
+                                            !c.service_name.eq_ignore_ascii_case(req)
+                                        })
+                                })
+                                .collect();
+
+                            if with_active.is_empty() {
+                                results_by_id.insert(
+                                    tid,
+                                    TrackPreflightResult {
+                                        track_id: tid,
+                                        title: meta.title.clone(),
+                                        artist: meta.artist.clone(),
+                                        album: meta.album.clone(),
+                                        status: DownloadPreflightStatus::RequiresAuth,
+                                        is_eligible: false,
+                                        resolved_service_id: None,
+                                        resolved_service_name: None,
+                                        resolved_service_track_id: None,
+                                        resolved_quality: None,
+                                        reason: "Exact MusicBrainz match found on provider but no active authenticated account".to_string(),
+                                        match_method: Some("musicbrainz_recording_id".to_string()),
+                                        quality_decision: None,
+                                    },
+                                );
+                                continue;
+                            }
+
+                            let matched = with_active[0];
+                            let cand_tier = classify_audio_tier(
+                                matched.bit_depth.map(|v| v as i32),
+                                matched.sample_rate.map(|v| v as i32),
+                                None,
+                                matched.format.as_deref(),
+                            );
+                            let cand_q = cand_tier.as_str();
+                            let req_q = requested_quality.unwrap_or(cand_q);
+                            let origin_service_name = origin_service_by_id
+                                .get(&tid)
+                                .map(String::as_str)
+                                .unwrap_or("unknown");
+                            let q_decision = QualityPolicy::evaluate_preflight(
+                                req_q,
+                                Some(cand_q),
+                                matched.format.as_deref(),
+                                matched.bit_depth,
+                                origin_service_name,
+                                &matched.service_name,
+                                strict_quality,
+                                allow_fallback,
+                            );
+
+                            if q_decision.decision == QualityDecisionKind::RejectedQuality {
+                                results_by_id.insert(
+                                    tid,
+                                    TrackPreflightResult {
+                                        track_id: tid,
+                                        title: meta.title.clone(),
+                                        artist: meta.artist.clone(),
+                                        album: meta.album.clone(),
+                                        status: DownloadPreflightStatus::RejectedQuality,
+                                        is_eligible: false,
+                                        resolved_service_id: Some(matched.service_id),
+                                        resolved_service_name: Some(matched.service_name.clone()),
+                                        resolved_service_track_id: matched.service_track_id.clone(),
+                                        resolved_quality: Some(cand_q.to_string()),
+                                        reason: q_decision.user_message.clone(),
+                                        match_method: Some("musicbrainz_recording_id".to_string()),
+                                        quality_decision: Some(q_decision),
+                                    },
+                                );
+                            } else {
+                                results_by_id.insert(
+                                    tid,
+                                    TrackPreflightResult {
+                                        track_id: tid,
+                                        title: meta.title.clone(),
+                                        artist: meta.artist.clone(),
+                                        album: meta.album.clone(),
+                                        status: DownloadPreflightStatus::ReadyFallbackExactIdentity,
+                                        is_eligible: true,
+                                        resolved_service_id: Some(matched.service_id),
+                                        resolved_service_name: Some(matched.service_name.clone()),
+                                        resolved_service_track_id: matched.service_track_id.clone(),
+                                        resolved_quality: Some(
+                                            q_decision.effective_quality.clone(),
+                                        ),
+                                        reason: format!(
+                                            "Resolved fallback via MusicBrainz Recording ID ({})",
+                                            mb_code
+                                        ),
+                                        match_method: Some("musicbrainz_recording_id".to_string()),
+                                        quality_decision: Some(q_decision),
+                                    },
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                    still_unresolved.push(tid);
+                }
+                unresolved_ids = still_unresolved;
+            }
+        }
+    }
+
+    // 5. Phase 3: Bounded-concurrency live catalog resolution (S197/#739).
+    // No SQLite write transaction is held across any HTTP await.
+    if !unresolved_ids.is_empty() && !catalog_services.is_empty() {
+        let mut live_candidates = Vec::new();
+        let mut non_live_unresolved = Vec::new();
+
+        for tid in unresolved_ids {
+            let meta = &meta_by_id[&tid];
+            let duration_ms = meta.duration_ms.unwrap_or(0);
+            let isrc = meta.isrc.as_deref().filter(|s| !s.trim().is_empty());
+            let searchable = isrc.is_some()
+                || (meta.artist.is_some() && duration_ms > 0 && !meta.title.trim().is_empty());
+            if s197_should_attempt_live_resolution(searchable, eff_svc_ref) {
+                live_candidates.push(tid);
+            } else {
+                non_live_unresolved.push(tid);
+            }
+        }
+
+        let live_results: Vec<(i64, Option<CatalogSource>)> = stream::iter(live_candidates)
+            .map(|tid| {
+                let meta = meta_by_id[&tid].clone();
+                let services = catalog_services.clone();
+                async move {
+                    let duration_ms = meta.duration_ms.unwrap_or(0);
+                    let isrc = meta.isrc.as_deref().filter(|s| !s.trim().is_empty());
+                    let expected_identity = crate::download::identity::IdentityCandidate::new(
+                        meta.title.clone(),
+                        meta.artist.clone().unwrap_or_default(),
+                        duration_ms,
+                    )
+                    .with_release(meta.album.clone(), meta.track_number);
+                    let hit = resolve_catalog_source_with_services(
+                        db,
+                        tid,
+                        isrc,
+                        &expected_identity,
+                        eff_svc_ref,
+                        &services,
+                    )
+                    .await;
+                    (tid, hit)
+                }
+            })
+            .buffer_unordered(BATCH_LIVE_RESOLUTION_CONCURRENCY)
+            .collect()
+            .await;
+
+        let mut persisted_recheck_ids = Vec::new();
+        let mut next_unresolved = non_live_unresolved;
+
+        for (tid, hit) in live_results {
+            match hit {
+                Some(hit) if hit.borrowed => {
+                    let meta = &meta_by_id[&tid];
+                    let origin_service_name = origin_service_by_id
+                        .get(&tid)
+                        .map(String::as_str)
+                        .unwrap_or("unknown");
+                    let cand_tier = classify_audio_tier(hit.bit_depth, hit.sample_rate, None, None);
+                    let cand_q = cand_tier.as_str();
+                    let q_decision = QualityPolicy::evaluate_preflight(
+                        requested_quality.unwrap_or(cand_q),
+                        Some(cand_q),
+                        Some("FLAC"),
+                        hit.bit_depth.map(i64::from),
+                        origin_service_name,
+                        &hit.service_name,
+                        strict_quality,
+                        allow_fallback,
+                    );
+                    let rejected = q_decision.decision == QualityDecisionKind::RejectedQuality;
+                    results_by_id.insert(
+                        tid,
+                        TrackPreflightResult {
+                            track_id: tid,
+                            title: meta.title.clone(),
+                            artist: meta.artist.clone(),
+                            album: meta.album.clone(),
+                            status: if rejected {
+                                DownloadPreflightStatus::RejectedQuality
+                            } else {
+                                DownloadPreflightStatus::ReadyFallbackExactIdentity
+                            },
+                            is_eligible: !rejected,
+                            resolved_service_id: Some(hit.service_id),
+                            resolved_service_name: Some(hit.service_name),
+                            resolved_service_track_id: Some(hit.service_track_id),
+                            resolved_quality: Some(q_decision.effective_quality.clone()),
+                            reason: if rejected {
+                                q_decision.user_message.clone()
+                            } else {
+                                "Resolved from the provider catalogue".to_string()
+                            },
+                            match_method: Some("catalog_search".to_string()),
+                            quality_decision: Some(q_decision),
+                        },
+                    );
+                }
+                Some(_) => {
+                    persisted_recheck_ids.push(tid);
+                }
+                None => {
+                    next_unresolved.push(tid);
+                }
+            }
+        }
+
+        // Re-evaluate tracks whose live catalog hit was persisted into track_sources
+        // using a single chunked refresh (never re-querying service_preferences).
+        if !persisted_recheck_ids.is_empty() {
+            for &tid in &persisted_recheck_ids {
+                sources_by_id.remove(&tid);
+                origin_service_by_id.remove(&tid);
+            }
+            for chunk in persisted_recheck_ids.chunks(PREFLIGHT_SQL_CHUNK_SIZE) {
+                let mut qb = sqlx::QueryBuilder::new(
+                    r#"
+                    SELECT ts.id,
+                           ts.track_id,
+                           ts.service_id,
+                           s.name as service_name,
+                           ts.service_track_id,
+                           ts.format,
+                           ts.bit_depth,
+                           ts.sample_rate,
+                           ts.quality_score,
+                           COALESCE(ts.available, 1) as available,
+                           ts.availability_status,
+                           COALESCE(s.supports_download, 0) as supports_download
+                    FROM track_sources ts
+                    JOIN services s ON s.id = ts.service_id
+                    WHERE ts.track_id IN (
+                    "#,
+                );
+                let mut sep = qb.separated(", ");
+                for &tid in chunk {
+                    sep.push_bind(tid);
+                }
+                qb.push(") ORDER BY ts.id ASC");
+                let rows: Vec<BatchSourceRow> =
+                    qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+                for row in rows {
+                    origin_service_by_id
+                        .entry(row.track_id)
+                        .or_insert_with(|| row.service_name.clone());
+                    let active_accounts = active_accounts_by_service
+                        .get(&row.service_id)
+                        .copied()
+                        .unwrap_or(0);
+                    sources_by_id
+                        .entry(row.track_id)
+                        .or_default()
+                        .push(BatchCandSource {
+                            id: row.id,
+                            service_id: row.service_id,
+                            service_name: row.service_name,
+                            service_track_id: row.service_track_id,
+                            format: row.format,
+                            bit_depth: row.bit_depth,
+                            sample_rate: row.sample_rate,
+                            quality_score: row.quality_score,
+                            available: row.available,
+                            availability_status: row.availability_status,
+                            active_accounts,
+                            supports_download: row.supports_download,
+                        });
+                }
+            }
+
+            for tid in persisted_recheck_ids {
+                let meta = &meta_by_id[&tid];
+                let all_sources = sources_by_id.get(&tid).map(Vec::as_slice).unwrap_or(&[]);
+                let origin_service_name = origin_service_by_id
+                    .get(&tid)
+                    .map(String::as_str)
+                    .unwrap_or("unknown");
+                if let Some(res) = evaluate_direct(tid, meta, all_sources, origin_service_name) {
+                    results_by_id.insert(tid, res);
+                } else {
+                    next_unresolved.push(tid);
+                }
+            }
+        }
+
+        unresolved_ids = next_unresolved;
+    }
+
+    // 6. Phase 4: Chunked loose-title fallback using the expression index
+    // `idx_tracks_lower_trim_title` on `tracks(LOWER(TRIM(title)))`.
+    if allow_fallback && !unresolved_ids.is_empty() {
+        let mut unique_norm_titles: Vec<String> = Vec::new();
+        let mut seen_titles: HashSet<String> = HashSet::new();
+        for &tid in &unresolved_ids {
+            let norm_title = meta_by_id[&tid].title.trim().to_lowercase();
+            if seen_titles.insert(norm_title.clone()) {
+                unique_norm_titles.push(norm_title);
+            }
+        }
+
+        let mut loose_title_hits: HashSet<String> = HashSet::new();
+        for chunk in unique_norm_titles.chunks(PREFLIGHT_SQL_CHUNK_SIZE) {
+            let mut qb = sqlx::QueryBuilder::new(
+                r#"
+                SELECT DISTINCT LOWER(TRIM(t2.title)) as norm_title, s.name as service_name
+                FROM tracks t2
+                JOIN track_sources ts ON ts.track_id = t2.id
+                JOIN services s ON s.id = ts.service_id AND s.supports_download = 1
+                WHERE LOWER(TRIM(t2.title)) IN (
+                "#,
+            );
+            let mut sep = qb.separated(", ");
+            for nt in chunk {
+                sep.push_bind(nt);
+            }
+            qb.push(
+                ") AND ts.available = 1 \
+                 AND ts.service_track_id IS NOT NULL AND TRIM(ts.service_track_id) != ''",
+            );
+            let rows: Vec<(String, String)> =
+                qb.build_query_as().fetch_all(db).await.unwrap_or_default();
+            for (norm_title, service_name) in rows {
+                if !switched_off(&service_name) {
+                    loose_title_hits.insert(norm_title);
+                }
+            }
+        }
+
+        let mut still_unresolved = Vec::with_capacity(unresolved_ids.len());
+        for tid in unresolved_ids {
+            let meta = &meta_by_id[&tid];
+            let norm_title = meta.title.trim().to_lowercase();
+            if loose_title_hits.contains(&norm_title) {
+                results_by_id.insert(
+                    tid,
+                    TrackPreflightResult {
+                        track_id: tid,
+                        title: meta.title.clone(),
+                        artist: meta.artist.clone(),
+                        album: meta.album.clone(),
+                        status: DownloadPreflightStatus::AmbiguousSource,
+                        is_eligible: false,
+                        resolved_service_id: None,
+                        resolved_service_name: None,
+                        resolved_service_track_id: None,
+                        resolved_quality: None,
+                        reason: "Only loose title/artist candidate exists without exact ISRC or MusicBrainz identity proof; automatic enqueuing blocked".to_string(),
+                        match_method: Some("loose_title_artist".to_string()),
+                        quality_decision: None,
+                    },
+                );
+            } else {
+                still_unresolved.push(tid);
+            }
+        }
+        unresolved_ids = still_unresolved;
+    }
+
+    // 7. Phase 5: Determine reason for remaining unresolvable cases.
+    for tid in unresolved_ids {
+        let meta = &meta_by_id[&tid];
+        let all_sources = sources_by_id.get(&tid).map(Vec::as_slice).unwrap_or(&[]);
+        let switched_off_source = all_sources
+            .iter()
+            .find(|c| c.supports_download == 1 && switched_off(&c.service_name))
+            .map(|c| c.service_name.clone());
+
+        if let Some(service) = switched_off_source {
+            results_by_id.insert(
+                tid,
+                TrackPreflightResult {
+                    track_id: tid,
+                    title: meta.title.clone(),
+                    artist: meta.artist.clone(),
+                    album: meta.album.clone(),
+                    status: DownloadPreflightStatus::NoDownloadProvider,
+                    is_eligible: false,
+                    resolved_service_id: None,
+                    resolved_service_name: None,
+                    resolved_service_track_id: None,
+                    resolved_quality: None,
+                    reason: format!(
+                        "Downloads are turned off for {service} in Settings › Services"
+                    ),
+                    match_method: None,
+                    quality_decision: None,
+                },
+            );
+            continue;
+        }
+
+        if let Some(Some(err)) = failed_error_by_id.get(&tid) {
+            if err.contains("404") || err.contains("NotFound") || err.contains("StaleSource") {
+                results_by_id.insert(
+                    tid,
+                    TrackPreflightResult {
+                        track_id: tid,
+                        title: meta.title.clone(),
+                        artist: meta.artist.clone(),
+                        album: meta.album.clone(),
+                        status: DownloadPreflightStatus::StaleSource,
+                        is_eligible: false,
+                        resolved_service_id: None,
+                        resolved_service_name: None,
+                        resolved_service_track_id: None,
+                        resolved_quality: None,
+                        reason: "Source is stale/404 on streaming provider and no exact fallback was found".to_string(),
+                        match_method: None,
+                        quality_decision: None,
+                    },
+                );
+                continue;
+            } else if err.contains("429") || err.contains("Network") || err.contains("timeout") {
+                results_by_id.insert(
+                    tid,
+                    TrackPreflightResult {
+                        track_id: tid,
+                        title: meta.title.clone(),
+                        artist: meta.artist.clone(),
+                        album: meta.album.clone(),
+                        status: DownloadPreflightStatus::NetworkRetryable,
+                        is_eligible: false,
+                        resolved_service_id: None,
+                        resolved_service_name: None,
+                        resolved_service_track_id: None,
+                        resolved_quality: None,
+                        reason: "Transient network or rate limit failure retryable".to_string(),
+                        match_method: None,
+                        quality_decision: None,
+                    },
+                );
+                continue;
+            }
+        }
+
+        results_by_id.insert(
+            tid,
+            TrackPreflightResult {
+                track_id: tid,
+                title: meta.title.clone(),
+                artist: meta.artist.clone(),
+                album: meta.album.clone(),
+                status: DownloadPreflightStatus::NoDownloadProvider,
+                is_eligible: false,
+                resolved_service_id: None,
+                resolved_service_name: None,
+                resolved_service_track_id: None,
+                resolved_quality: None,
+                reason: "Spotify tracks cannot be downloaded directly and no matching downloadable provider source (Qobuz/Tidal) was found".to_string(),
+                match_method: None,
+                quality_decision: None,
+            },
+        );
+    }
+
+    // 8. Reassemble in the exact input `track_ids` order.
+    let mut ordered = Vec::with_capacity(track_ids.len());
+    for &tid in track_ids {
+        if let Some(res) = results_by_id.get(&tid) {
+            ordered.push(res.clone());
+        }
+    }
+
+    Ok(ordered)
+}
+
 // ==============================================
 // S197: LIVE ISRC RESOLUTION HELPERS
 // ==============================================
@@ -2341,6 +3952,50 @@ pub(crate) async fn resolve_catalog_source_skipping(
     only_service: Option<&str>,
     skip: &[(String, String)],
 ) -> Option<CatalogSource> {
+    let services = catalog_services_by_priority(db).await;
+    resolve_catalog_source_with_services_skipping(
+        db,
+        track_id,
+        isrc,
+        expected,
+        only_service,
+        skip,
+        &services,
+    )
+    .await
+}
+
+/// [`resolve_catalog_source`] using a pre-loaded `catalog_services` slice so
+/// batch preflight does not re-query `service_preferences` per track.
+async fn resolve_catalog_source_with_services(
+    db: &crate::DbPool,
+    track_id: i64,
+    isrc: Option<&str>,
+    expected: &crate::download::identity::IdentityCandidate,
+    only_service: Option<&str>,
+    catalog_services: &[(String, i64)],
+) -> Option<CatalogSource> {
+    resolve_catalog_source_with_services_skipping(
+        db,
+        track_id,
+        isrc,
+        expected,
+        only_service,
+        &[],
+        catalog_services,
+    )
+    .await
+}
+
+async fn resolve_catalog_source_with_services_skipping(
+    db: &crate::DbPool,
+    track_id: i64,
+    isrc: Option<&str>,
+    expected: &crate::download::identity::IdentityCandidate,
+    only_service: Option<&str>,
+    skip: &[(String, String)],
+    catalog_services: &[(String, i64)],
+) -> Option<CatalogSource> {
     let isrc = isrc.map(str::trim).filter(|s| !s.is_empty());
     let text_searchable = !expected.title.trim().is_empty()
         && !expected.artist.trim().is_empty()
@@ -2370,7 +4025,7 @@ pub(crate) async fn resolve_catalog_source_skipping(
         expected
     };
 
-    for (service_name, service_id) in catalog_services_by_priority(db).await {
+    for &(ref service_name, service_id) in catalog_services {
         if only_service.is_some_and(|only| !only.eq_ignore_ascii_case(&service_name)) {
             continue;
         }
@@ -2638,15 +4293,14 @@ async fn claim_catalog_source(
     Ok(true)
 }
 
-/// Preflight evaluation for a batch of track IDs (dry-run without downloading audio)
-#[tauri::command]
-pub async fn preflight_download_batch(
+/// Core logic for batch preflight evaluation without downloading audio.
+pub async fn perform_preflight_download_batch(
+    db: &crate::DbPool,
     track_ids: Vec<i64>,
     service_name: Option<String>,
     quality_preference: Option<String>,
     strict_quality: Option<bool>,
     allow_fallback: Option<bool>,
-    state: State<'_, AppState>,
 ) -> Result<PreflightBatchResponse, String> {
     let requested_service = service_name.as_deref();
     let requested_quality = quality_preference.as_deref();
@@ -2655,19 +4309,18 @@ pub async fn preflight_download_batch(
 
     let mut summary = PreflightSummaryCounts::default();
     summary.requested_total = track_ids.len() as i64;
-    let mut tracks_result = Vec::with_capacity(track_ids.len());
 
-    for track_id in track_ids {
-        let res = evaluate_track_preflight(
-            &state.db,
-            track_id,
-            requested_service,
-            requested_quality,
-            strict,
-            fallback,
-        )
-        .await?;
+    let tracks_result = evaluate_tracks_preflight_batch(
+        db,
+        &track_ids,
+        requested_service,
+        requested_quality,
+        strict,
+        fallback,
+    )
+    .await?;
 
+    for res in &tracks_result {
         match res.status {
             DownloadPreflightStatus::ReadyExactSource => {
                 summary.ready_exact += 1;
@@ -2702,8 +4355,6 @@ pub async fn preflight_download_batch(
                 summary.network_retryable += 1;
             }
         }
-
-        tracks_result.push(res);
     }
 
     let est_mb = (summary.eligible_total as f64) * 35.0;
@@ -2713,6 +4364,27 @@ pub async fn preflight_download_batch(
         tracks: tracks_result,
         estimated_size_mb: est_mb,
     })
+}
+
+/// Preflight evaluation for a batch of track IDs (dry-run without downloading audio)
+#[tauri::command]
+pub async fn preflight_download_batch(
+    track_ids: Vec<i64>,
+    service_name: Option<String>,
+    quality_preference: Option<String>,
+    strict_quality: Option<bool>,
+    allow_fallback: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<PreflightBatchResponse, String> {
+    perform_preflight_download_batch(
+        &state.db,
+        track_ids,
+        service_name,
+        quality_preference,
+        strict_quality,
+        allow_fallback,
+    )
+    .await
 }
 
 /// Get the full download queue with track info and source identity

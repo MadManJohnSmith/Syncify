@@ -2,6 +2,8 @@
 //!
 //! Cada módulo es un fichero de `src-tauri/tests/`; ver `tests/README.md`.
 
+#[path = "../batch_preflight_bulk_enqueue_test.rs"]
+mod batch_preflight_bulk_enqueue_test;
 #[path = "../download_job_state_test.rs"]
 mod download_job_state_test;
 #[path = "../download_jobs_test.rs"]
