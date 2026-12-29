@@ -7,11 +7,13 @@
 
 use serde_json::Value;
 use syncify_lyrics_domain::{
-    close_lines_and_mark_pauses, is_no_lyrics_notice, karaoke_timings_apply, match_percent,
-    restore_censored_words, song_header_lines, strip_lrc_timestamps, strip_song_header,
-    LyricsResolution, MatchedTrack,
+    clean_lyrics_text, close_lines_and_mark_pauses, decode_html_entities, fits_the_audio,
+    is_no_lyrics_notice, karaoke_timings_apply, match_percent, repair_word_times,
+    restore_censored_words, song_header_lines, strip_lrc_timestamps, without_word_times,
+    LyricsResolution, MatchedTrack, VocalLyrics,
 };
 
+use crate::native::synced_lines;
 use crate::types::LyricsResponse;
 
 /// La canción que se pide a las Fuentes.
@@ -69,15 +71,21 @@ impl LyricsResponse {
         self.plain_lyrics.clone().unwrap_or_default()
     }
 
-    /// Quita la cabecera y, en una letra por palabra, cierra las líneas y marca
-    /// las pausas.
-    pub(crate) fn refine(&mut self, artist: &str, title: &str) {
+    /// Deja la letra como se entrega: sin entidades HTML, cabecera ni créditos, y
+    /// con tiempos coherentes con un audio de `duration_sec` (0 si no se sabe).
+    /// En una por palabra, además, cierra las líneas y marca las pausas.
+    pub(crate) fn refine(&mut self, artist: &str, title: &str, duration_sec: f64) {
+        self.lines.sort_by_key(|line| line.start_time_ms);
+        for line in &mut self.lines {
+            line.words = decode_html_entities(&line.words);
+        }
         let texts: Vec<&str> = self.lines.iter().map(|line| line.words.as_str()).collect();
         let header = song_header_lines(&texts, title, artist);
         let mut header = header.into_iter();
         self.lines
             .retain(|line| !header.next().unwrap_or(false) && !is_no_lyrics_notice(&line.words));
 
+        self.repair_word_times(artist, title);
         let line_ends: Vec<(i64, i64)> = self
             .lines
             .iter()
@@ -87,14 +95,64 @@ impl LyricsResponse {
             .elrc_content
             .take()
             .map(|elrc| {
-                close_lines_and_mark_pauses(&strip_song_header(&elrc, title, artist), &line_ends)
+                close_lines_and_mark_pauses(&clean_lyrics_text(&elrc, title, artist), &line_ends)
             })
             .filter(|elrc| !elrc.trim().is_empty());
         self.plain_lyrics = self
             .plain_lyrics
             .take()
-            .map(|plain| strip_song_header(&plain, title, artist))
+            .map(|plain| clean_lyrics_text(&plain, title, artist))
             .filter(|plain| !plain.trim().is_empty());
+
+        // Con marcas más allá del final, los tiempos son de otra grabación: queda
+        // el texto, y cualquier otra Fuente con tiempos buenos le gana.
+        let last_start = self.lines.iter().map(|line| line.start_time_ms).max();
+        if last_start.is_some_and(|last| !fits_the_audio(last, duration_sec)) {
+            tracing::info!(
+                source = %self.source,
+                "[LyricsRefine] Timestamps run past the end of the audio; keeping only the text"
+            );
+            self.drop_times();
+        }
+    }
+
+    /// Quita los tiempos de las líneas con palabras fuera de orden; si son
+    /// muchas, la letra pasa a ser por línea y compite como tal.
+    fn repair_word_times(&mut self, artist: &str, title: &str) {
+        let vocals = self.vocals.as_mut().map(|vocals| {
+            let check = vocals.clean(title, artist);
+            (check, vocals.to_elrc())
+        });
+        let check = match (vocals, self.elrc_content.as_mut()) {
+            (Some((check, elrc)), _) => {
+                if check.broken > 0 {
+                    self.elrc_content = elrc;
+                }
+                check
+            }
+            (None, Some(elrc)) => {
+                let (repaired, check) = repair_word_times(elrc);
+                *elrc = repaired;
+                check
+            }
+            (None, None) => return,
+        };
+        if !check.is_unreliable() {
+            return;
+        }
+        tracing::info!(
+            source = %self.source,
+            broken = check.broken,
+            timed = check.timed,
+            "[LyricsRefine] Word times out of order; keeping line times only"
+        );
+        if let Some(elrc) = self.elrc_content.take().filter(|_| self.lines.is_empty()) {
+            let by_line = clean_lyrics_text(&without_word_times(&elrc), title, artist);
+            self.lines = synced_lines(&by_line)
+                .map(|(lines, _)| lines)
+                .unwrap_or_default();
+        }
+        self.sync_type = "LINE_SYNCED".to_string();
     }
 
     /// Restaura las palabras tapadas con lo que digan las demás letras.
@@ -121,13 +179,28 @@ impl LyricsResponse {
                 line.words = words.to_string();
             }
         }
+        if let Some(vocals) = self.vocals.as_mut() {
+            vocals.restore_censored(references);
+        }
     }
 
     /// Una karaoke toma la letra de la original: con sus tiempos solo si las dos
     /// duran lo mismo; si no, sin tiempos.
     pub(crate) fn lend_to_karaoke(&mut self, track_sec: f64) {
         let original_sec = self.matched.as_ref().and_then(|m| m.duration_sec);
-        if karaoke_timings_apply(track_sec, original_sec) {
+        if !karaoke_timings_apply(track_sec, original_sec) {
+            self.drop_times();
+        }
+    }
+
+    /// Deja solo el texto.
+    fn drop_times(&mut self) {
+        // Sin tiempos no hay TTML, y con él se iría el crédito que la Fuente
+        // obliga a mostrar: esa letra no se presta.
+        if self.vocals.take().is_some_and(|v| v.credit.is_some()) {
+            self.lines.clear();
+            self.elrc_content = None;
+            self.plain_lyrics = None;
             return;
         }
         let plain = self
@@ -156,6 +229,14 @@ pub(crate) fn restore_censored_resolution(resolution: &mut LyricsResolution, ref
         .flatten()
     {
         *text = restore_censored_words(text, &[reference]);
+    }
+    if let Some(mut vocals) = resolution
+        .vocal_ttml
+        .as_deref()
+        .and_then(|ttml| VocalLyrics::parse_ttml(ttml).ok())
+    {
+        vocals.restore_censored(&[reference]);
+        resolution.vocal_ttml = Some(vocals.to_ttml());
     }
     let joined = resolution
         .lines

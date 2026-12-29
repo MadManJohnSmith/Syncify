@@ -15,6 +15,15 @@ use sqlx::{FromRow, SqlitePool};
 use crate::services::playlist_canonical::PlaylistConflictMode;
 use crate::services::playlist_push::{is_orphan_error, PushMode, PushStatus, ORPHAN_ERROR_PREFIX};
 
+/// Cuándo se envió de verdad a la cuenta `st`, o NULL. La migración 0123 siembra
+/// `last_synced_at` con la fecha de importación de la fuente, que no es un envío:
+/// solo vale con un envío terminado o apuntado antes en `playlist_sends`.
+pub(crate) const LAST_SENT_AT_SQL: &str = "CASE WHEN st.status = 'synced' OR EXISTS (
+        SELECT 1 FROM playlist_sends ps
+        WHERE ps.playlist_id = st.playlist_id AND ps.account_id = st.account_id
+          AND ps.created_at <= st.last_synced_at)
+    THEN st.last_synced_at END";
+
 /// Error del último envío tal como se enseña: sin el prefijo interno que marca
 /// una playlist que ya no existe en el servicio (eso lo dice `orphaned`).
 pub(crate) fn visible_push_error(error: &str) -> String {
@@ -97,7 +106,7 @@ pub async fn get_playlist_push_state_core(
 ) -> Result<PlaylistPushState, String> {
     let (playlist_mode, conflict_mode) = load_playlist_modes(db, playlist_id).await?;
 
-    let rows: Vec<PushSourceRow> = sqlx::query_as(
+    let rows: Vec<PushSourceRow> = sqlx::query_as(&format!(
         "SELECT target.account_id,
                 s.name AS service_name,
                 -- Nunca se expone el email de la cuenta (ADR-0007 decisión 7):
@@ -106,7 +115,7 @@ pub async fn get_playlist_push_state_core(
                 target.linked,
                 target.push_mode,
                 st.status,
-                st.last_synced_at,
+                {LAST_SENT_AT_SQL} AS last_synced_at,
                 st.last_error
          FROM (SELECT account_id, 1 AS linked, push_mode
                FROM playlist_sources WHERE playlist_id = ?1
@@ -121,8 +130,8 @@ pub async fn get_playlist_push_state_core(
          JOIN services s ON s.id = a.service_id
          LEFT JOIN playlist_push_state st
                 ON st.playlist_id = ?1 AND st.account_id = target.account_id
-         ORDER BY target.linked DESC, s.name ASC, target.account_id ASC",
-    )
+         ORDER BY target.linked DESC, s.name ASC, target.account_id ASC"
+    ))
     .bind(playlist_id)
     .fetch_all(db)
     .await

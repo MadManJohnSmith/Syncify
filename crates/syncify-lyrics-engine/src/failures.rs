@@ -39,6 +39,11 @@ impl LyricsFailureKind {
             Self::Failed => "failed",
         }
     }
+
+    /// La Fuente no llegó a decir nada de la pista: hay que volver a preguntar.
+    pub fn is_temporary(self) -> bool {
+        matches!(self, Self::RateLimited | Self::SourceUnavailable)
+    }
 }
 
 /// Un fallo observado al sondear una Fuente para una pista.
@@ -93,13 +98,13 @@ fn classify_http_failure(error: &reqwest::Error) -> LyricsFailureKind {
 }
 
 /// Vocabulario de motivos sobre el mensaje del fetcher. Los patrones siguen a
-/// los errores que producen las 12 Fuentes del motor; el orden importa: una
+/// los errores que producen las Fuentes del motor; el orden importa: una
 /// credencial caducada gana a un 403 genérico y un límite de tasa gana a un
 /// «request failed» de transporte. La palabra «token» por sí sola no es señal
 /// de auth: aparece en URLs de transporte (`?usertoken=…`) y en nombres de
 /// endpoint; las señales son el estado HTTP y los mensajes explícitos.
 pub fn classify_failure_message(message: &str) -> LyricsFailureKind {
-    let message = message.to_lowercase();
+    let message = without_urls(&message.to_lowercase());
 
     if has_any(
         &message,
@@ -126,6 +131,13 @@ pub fn classify_failure_message(message: &str) -> LyricsFailureKind {
     ) {
         return LyricsFailureKind::RequiresAuth;
     }
+    // Un 404 es la respuesta de la Fuente aunque el mensaje empiece por «request
+    // failed». LyricsPlus lo da por espejo: ahí ninguno llegó a contestar.
+    if has_any(&message, &["http 404", "404 not found", "status 404"])
+        && !message.contains("no server answered")
+    {
+        return LyricsFailureKind::NotFound;
+    }
     if has_any(
         &message,
         &[
@@ -140,7 +152,9 @@ pub fn classify_failure_message(message: &str) -> LyricsFailureKind {
             "500",
             "502",
             "503",
+            "504",
             "service unavailable",
+            "server error",
         ],
     ) {
         return LyricsFailureKind::SourceUnavailable;
@@ -159,6 +173,15 @@ pub fn classify_failure_message(message: &str) -> LyricsFailureKind {
         return LyricsFailureKind::Failed;
     }
     LyricsFailureKind::NotFound
+}
+
+/// El mensaje sin URLs: `?duration=403` no es un estado HTTP.
+fn without_urls(message: &str) -> String {
+    message
+        .split_whitespace()
+        .filter(|word| !word.contains("://"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Redacta credenciales que viajan en URLs antes de guardar el diagnóstico del

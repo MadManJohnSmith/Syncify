@@ -35,31 +35,34 @@ con `sccache` (opcional) y guarda las medidas del perfil de release.
 ```bash
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
 cargo check --workspace --all-targets --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
 cargo fmt --all -- --check
-cargo nextest run --workspace --locked --no-fail-fast   # 26 objetivos de test: recuento real
+cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers   # 26 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
-cargo test --locked --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 331 ficheros de test UI
-npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelo bidireccional 672
+cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_test -- --test-threads=1
+npm --prefix ui run build && npm --prefix ui run test:run                  # 332 ficheros de test UI
+npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelo bidireccional 670
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 486 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 487 tests (2 skipped)
 
 ```
+
+Sin `--features syncify-tauri/test-helpers` (la que pasa CI) las suites de
+integración que la piden se saltan sin avisar.
 
 Los ficheros de `src-tauri/tests/` (y los crates con múltiples tests de
 integración bajo `crates/*/tests/`) no son binarios sueltos: son módulos de
 suites en `tests/suites/`. Un fichero nuevo se declara en su suite; para correr
-uno solo: `cargo nextest run -p syncify-tauri -E 'test(/^mi_test::/)'`
+uno solo: `cargo nextest run -p syncify-tauri --features test-helpers -E 'test(/^mi_test::/)'`
 (`src-tauri/tests/README.md`). Para marcar tests lentos igual que en CI
 (`.config/nextest.toml`), pasa `--profile ci`:
-`cargo nextest run --workspace --locked --profile ci --no-fail-fast`.
+`cargo nextest run --workspace --locked --profile ci --no-fail-fast --features syncify-tauri/test-helpers`.
 
 Todo corre sin red salvo los 15 tests `#[ignore]`, que necesitan servicios reales.
 No los des-ignores en CI ni añadas `--skip`. La pata Ubuntu del CI lo comprueba:
 corre la suite en un namespace sin red (`unshare -rn`, solo loopback), así que un
 test que salga a la red sin `#[ignore]` falla ahí. En local:
-`unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --offline'`
+`unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --offline --features syncify-tauri/test-helpers'`
 tras compilar con red.
 
 ### Cifras del AGENTS.md

@@ -2,7 +2,7 @@
 //! resolución + sidecar con caché por identidad. La fachada aporta el
 //! constructor que consume la configuración persistida.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use syncify_lyrics_domain::{
@@ -10,16 +10,26 @@ use syncify_lyrics_domain::{
     SyncLevel,
 };
 
-use crate::cache::LYRICS_CACHE;
+use crate::cache::{CachedLyrics, LYRICS_CACHE};
 use crate::client::{response_sync_level, LyricsClient};
 use crate::config::{LyricsEngineConfig, LyricsStoragePolicy};
+use crate::failures::LyricsSourceFailure;
 use crate::native::{fetch_tidal_native_lyrics, TidalNativeAccess};
 use crate::refine::restore_censored_resolution;
-use crate::types::LyricsResponse;
+use crate::types::{LyricsResponse, ReleaseHints};
 
 /// Generate sidecar `.lrc` file content (only for valid synced lyrics)
 pub fn generate_sidecar_lrc(resolution: &LyricsResolution) -> Option<String> {
     resolution.generate_sidecar_lrc()
+}
+
+/// Lo que una descarga recibe del motor: la letra (o por qué no la hay), el `.lrc`
+/// si el formato de guardado lo pide, y qué falló en cada Fuente.
+#[derive(Debug, Clone)]
+pub struct LyricsDelivery {
+    pub resolution: LyricsResolution,
+    pub sidecar: Option<String>,
+    pub failures: Vec<LyricsSourceFailure>,
 }
 
 /// Explicit integration interface for audio download pipelines (Qobuz / Tidal)
@@ -40,23 +50,22 @@ impl LyricsPipelineService {
 
     /// The sidecar content only leaves the service when the storage format
     /// asks for a `.lrc` file. The identity cache keeps the unfiltered value.
-    fn apply_storage_policy(
-        &self,
-        (resolution, sidecar): (LyricsResolution, Option<String>),
-    ) -> (LyricsResolution, Option<String>) {
-        let sidecar = sidecar.filter(|_| self.storage_policy().write_sidecar);
-        (resolution, sidecar)
+    fn apply_storage_policy(&self, mut delivery: LyricsDelivery) -> LyricsDelivery {
+        delivery.sidecar = delivery
+            .sidecar
+            .filter(|_| self.storage_policy().write_sidecar);
+        delivery
     }
 
     /// Resolve lyrics and extract optional sidecar LRC content without touching audio files.
-    pub async fn resolve_lyrics_and_sidecar(
+    pub async fn resolve_lyrics_and_sidecar<'a>(
         &self,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
-    ) -> Result<(LyricsResolution, Option<String>), String> {
-        self.resolve_generic(artist, title, album, duration_sec)
+    ) -> Result<LyricsDelivery, String> {
+        self.resolve_generic(artist, title, release.into(), duration_sec)
             .await
             .map(|resolved| self.apply_storage_policy(resolved))
     }
@@ -65,14 +74,14 @@ impl LyricsPipelineService {
     /// (unless the user switched it off) and lets the candidate compete with
     /// the generic engine. A failed or empty request is logged and the generic
     /// result stands, so enabling the native source can never cost a lyric.
-    pub async fn resolve_lyrics_and_sidecar_with_tidal(
+    pub async fn resolve_lyrics_and_sidecar_with_tidal<'a>(
         &self,
         access: &TidalNativeAccess,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
-    ) -> Result<(LyricsResolution, Option<String>), String> {
+    ) -> Result<LyricsDelivery, String> {
         // Una instrumental no pregunta a nadie, tampoco al propio servicio.
         let sings = lyrics_query(artist, title).kind != RecordingKind::Instrumental;
         let native = if sings && self.client.config().tidal_native_enabled {
@@ -91,7 +100,7 @@ impl LyricsPipelineService {
         } else {
             None
         };
-        self.resolve_lyrics_and_sidecar_competing(artist, title, album, duration_sec, native)
+        self.resolve_lyrics_and_sidecar_competing(artist, title, release, duration_sec, native)
             .await
     }
 
@@ -108,19 +117,23 @@ impl LyricsPipelineService {
     /// source keeps its priority. `None`, a policy rejection or a coarser
     /// payload yields exactly what `resolve_lyrics_and_sidecar` returns, so a
     /// provider without a confirmed native endpoint cannot change resolution.
-    pub async fn resolve_lyrics_and_sidecar_competing(
+    pub async fn resolve_lyrics_and_sidecar_competing<'a>(
         &self,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
         native: Option<LyricsResponse>,
-    ) -> Result<(LyricsResolution, Option<String>), String> {
-        let (generic, _) = self
-            .resolve_generic(artist, title, album, duration_sec)
+    ) -> Result<LyricsDelivery, String> {
+        let LyricsDelivery {
+            resolution: generic,
+            failures,
+            ..
+        } = self
+            .resolve_generic(artist, title, release.into(), duration_sec)
             .await?;
         let native = native.map(|mut lyrics| {
-            lyrics.refine(artist, title);
+            lyrics.refine(artist, title, duration_sec);
             lyrics
         });
         // La que pierde puede decir las palabras tapadas de la que gana.
@@ -141,7 +154,11 @@ impl LyricsPipelineService {
         } else {
             None
         };
-        Ok(self.apply_storage_policy((winner, sidecar)))
+        Ok(self.apply_storage_policy(LyricsDelivery {
+            resolution: winner,
+            sidecar,
+            failures,
+        }))
     }
 
     /// Generic cascade with the identity cache. The cache stores this outcome
@@ -151,27 +168,31 @@ impl LyricsPipelineService {
         &self,
         artist: &str,
         title: &str,
-        album: Option<&str>,
+        release: ReleaseHints<'_>,
         duration_sec: f64,
-    ) -> Result<(LyricsResolution, Option<String>), String> {
+    ) -> Result<LyricsDelivery, String> {
         let cache_key = format!(
             "{}:::{}:::{}",
             artist.to_lowercase().trim(),
             title.to_lowercase().trim(),
-            album.unwrap_or("").to_lowercase().trim()
+            release.album.unwrap_or("").to_lowercase().trim()
         );
 
         // Check identity cache and snapshot generation before any async probe.
         let generation = match LYRICS_CACHE.read() {
             Ok(guard) => {
                 if let Some(ref cache) = guard.entries {
-                    if let Some(cached) = cache.get(&cache_key) {
+                    if let Some(cached) = cache.get(&cache_key).filter(|c| c.is_fresh()) {
                         tracing::debug!(
                             "[LyricsPipeline] Reusing cached lyrics for '{} - {}'",
                             artist,
                             title
                         );
-                        return Ok(cached.clone());
+                        return Ok(LyricsDelivery {
+                            resolution: cached.resolution.clone(),
+                            sidecar: cached.sidecar.clone(),
+                            failures: cached.failures.clone(),
+                        });
                     }
                 }
                 guard.generation
@@ -179,10 +200,11 @@ impl LyricsPipelineService {
             Err(_) => 0,
         };
 
-        let (resolution, _latency) = self
+        let report = self
             .client
-            .orchestrate_resolution(artist, title, album, duration_sec)
+            .orchestrate_resolution_reporting(artist, title, release, duration_sec, &HashSet::new())
             .await;
+        let resolution = report.resolution;
 
         let sidecar_content = if resolution.status == ResolutionStatus::Resolved {
             resolution.generate_sidecar_lrc()
@@ -190,17 +212,28 @@ impl LyricsPipelineService {
             None
         };
 
-        let result = (resolution, sidecar_content);
+        let delivery = LyricsDelivery {
+            resolution,
+            sidecar: sidecar_content,
+            failures: report.failures,
+        };
 
         // Only populate the cache if no invalidation occurred while probing.
         if let Ok(mut guard) = LYRICS_CACHE.write() {
             if guard.generation == generation {
                 let cache = guard.entries.get_or_insert_with(HashMap::new);
-                cache.insert(cache_key, result.clone());
+                cache.insert(
+                    cache_key,
+                    CachedLyrics::new(
+                        delivery.resolution.clone(),
+                        delivery.sidecar.clone(),
+                        delivery.failures.clone(),
+                    ),
+                );
             }
         }
 
-        Ok(result)
+        Ok(delivery)
     }
 }
 

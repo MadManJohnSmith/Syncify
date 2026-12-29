@@ -28,6 +28,7 @@ mismo arbol que el resto, no antes.
 """
 
 import importlib.util
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -113,6 +114,17 @@ class AgentsCountTests(unittest.TestCase):
                     measured,
                     message.format(claimed=claimed, measured=measured),
                 )
+
+    def test_eslint_floor_matches_the_ratchet_script(self):
+        claimed = re.search(
+            r"suelo bidireccional (\d+)", (REPO_ROOT / "AGENTS.md").read_text("utf-8")
+        )
+        floor = re.search(
+            r"^const WARNING_FLOOR = (\d+)$",
+            (REPO_ROOT / "ui/scripts/eslint-ratchet.mjs").read_text("utf-8"),
+            re.MULTILINE,
+        )
+        self.assertEqual(claimed.group(1), floor.group(1))
 
 
 if __name__ == "__main__":

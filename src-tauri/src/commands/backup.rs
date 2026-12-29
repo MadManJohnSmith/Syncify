@@ -43,6 +43,10 @@ pub struct BackupPlaylistDto {
     pub name: String,
     pub description: Option<String>,
     pub track_isrcs: Vec<String>,
+    /// Optional per-track `playlist_tracks.added_at` timestamps aligned 1:1 with
+    /// `track_isrcs`. Absent in legacy manifests (restores as `NULL`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_added_at: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -527,31 +531,49 @@ pub async fn export_library_with_bases(
             .await
             .map_err(|e| format!("Failed to export playlists: {}", e))?;
 
-    let playlist_track_rows: Vec<(i64, String)> = sqlx::query_as(
+    let playlist_track_rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
         r#"
-        SELECT pt.playlist_id, t.isrc
+        SELECT pt.playlist_id, t.isrc, pt.added_at
         FROM playlist_tracks pt
         JOIN tracks t ON t.id = pt.track_id
         WHERE t.isrc IS NOT NULL
-        ORDER BY pt.playlist_id ASC, pt.position ASC
+        ORDER BY pt.playlist_id ASC, pt.position ASC, pt.id ASC
         "#,
     )
     .fetch_all(&state.db)
     .await
     .map_err(|e| format!("Failed to export playlist tracks: {}", e))?;
 
-    let mut isrcs_by_playlist: std::collections::HashMap<i64, Vec<String>> =
+    let mut tracks_by_playlist: std::collections::HashMap<i64, Vec<(String, Option<String>)>> =
         std::collections::HashMap::with_capacity(playlists_rows.len());
-    for (pid, isrc) in playlist_track_rows {
-        isrcs_by_playlist.entry(pid).or_default().push(isrc);
+    for (pid, isrc, added_at) in playlist_track_rows {
+        tracks_by_playlist
+            .entry(pid)
+            .or_default()
+            .push((isrc, added_at));
     }
 
     let backup_playlists: Vec<BackupPlaylistDto> = playlists_rows
         .into_iter()
-        .map(|(pid, name, description)| BackupPlaylistDto {
-            name,
-            description,
-            track_isrcs: isrcs_by_playlist.remove(&pid).unwrap_or_default(),
+        .map(|(pid, name, description)| {
+            let entries = tracks_by_playlist.remove(&pid).unwrap_or_default();
+            let mut track_isrcs = Vec::with_capacity(entries.len());
+            let mut raw_added_at = Vec::with_capacity(entries.len());
+            for (isrc, added_at) in entries {
+                track_isrcs.push(isrc);
+                raw_added_at.push(added_at);
+            }
+            let track_added_at = if raw_added_at.iter().any(Option::is_some) {
+                raw_added_at
+            } else {
+                Vec::new()
+            };
+            BackupPlaylistDto {
+                name,
+                description,
+                track_isrcs,
+                track_added_at,
+            }
         })
         .collect();
 
@@ -1735,11 +1757,14 @@ pub async fn import_library_with_bases(
         }
     }
 
-    let mut playlist_track_links: Vec<(i64, i64, i64)> = Vec::new();
+    let mut playlist_track_links: Vec<(i64, i64, i64, Option<String>)> = Vec::new();
     for (pl, pl_id) in manifest.playlists.iter().zip(playlist_ids) {
         for (pos, isrc) in pl.track_isrcs.iter().enumerate() {
             if let Some(&tid) = track_ids_by_isrc.get(isrc) {
-                playlist_track_links.push((pl_id, tid, pos as i64));
+                let added_at = pl.track_added_at.get(pos).and_then(|v| {
+                    crate::services::import_pagination::normalize_optional_added_at(v.as_deref())
+                });
+                playlist_track_links.push((pl_id, tid, pos as i64, added_at));
             }
         }
         playlists_imported += 1;
@@ -1747,10 +1772,13 @@ pub async fn import_library_with_bases(
 
     for chunk in playlist_track_links.chunks(JUNCTION_INSERT_CHUNK_SIZE) {
         let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
-            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) ",
+            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at) ",
         );
-        qb.push_values(chunk, |mut b, &(pl_id, tid, pos)| {
-            b.push_bind(pl_id).push_bind(tid).push_bind(pos);
+        qb.push_values(chunk, |mut b, (pl_id, tid, pos, added_at)| {
+            b.push_bind(*pl_id)
+                .push_bind(*tid)
+                .push_bind(*pos)
+                .push_bind(added_at.as_deref());
         });
         let _ = crate::db::write_or_log("restore_backup", qb.build().execute(&mut *tx)).await;
     }
