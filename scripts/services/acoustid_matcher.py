@@ -292,7 +292,9 @@ class AcoustIDMatcher:
             return sorted(matches, key=lambda x: x.score, reverse=True)
             
         except Exception as e:
-            self._log(f"Error: {e}")
+            # requests puts the URL, API key included, in its error text.
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            self._log(f"Lookup failed: {type(e).__name__}" + (f" (HTTP {status})" if status else ""))
             return []
     
     def find_duplicates(self, audio_paths: list[Path]) -> dict[str, list[Path]]:

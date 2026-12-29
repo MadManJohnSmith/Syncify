@@ -332,3 +332,47 @@ async fn set_migration_template_schedule_enabled_toggles_and_rejects_missing() {
         .unwrap_err();
     assert!(missing_err.contains("not found"), "{missing_err}");
 }
+
+/// «Run now» runs a paused template, but never while one of its services is
+/// already syncing.
+#[tokio::test]
+async fn run_now_accepts_a_paused_template_and_waits_for_the_service_gate() {
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+    perform_save_migration_template(&db, "paused", None, "spotify", "qobuz", options())
+        .await
+        .expect("save");
+    let id: i64 = sqlx::query_scalar("SELECT id FROM migration_templates WHERE name = 'paused'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let app = tauri::test::mock_app();
+    let run = || {
+        syncify_tauri_lib::commands::migration::run_migration_template_on_demand(
+            app.handle(),
+            &db,
+            id,
+        )
+    };
+
+    let busy =
+        syncify_tauri_lib::services::concurrency_manager::acquire_service_sync_gate("qobuz").await;
+    let blocked = tokio::time::timeout(std::time::Duration::from_millis(300), run()).await;
+    assert!(blocked.is_err(), "ran while the destination was syncing");
+    drop(busy);
+
+    if let Err(error) = run().await {
+        assert!(!error.contains("scheduling disabled"), "{error}");
+    }
+}
+
+fn options() -> serde_json::Value {
+    json!({
+        "match_threshold": 0.8, "skip_unmatched": false, "create_playlists": true,
+        "merge_existing": false, "download_matched": false
+    })
+}

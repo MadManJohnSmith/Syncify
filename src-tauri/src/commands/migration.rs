@@ -6004,6 +6004,34 @@ pub async fn run_scheduled_migration_template<R: tauri::Runtime>(
     db: &sqlx::SqlitePool,
     template_id: i64,
 ) -> Result<String, String> {
+    run_saved_migration_template(app, db, template_id, true).await
+}
+
+/// «Run now»: also runs a paused template, and waits its turn on the same
+/// service gates the scheduler takes.
+pub async fn run_migration_template_on_demand<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &sqlx::SqlitePool,
+    template_id: i64,
+) -> Result<String, String> {
+    let (source, destination): (String, String) = sqlx::query_as(
+        "SELECT source_service, destination_service FROM migration_templates WHERE id = ?",
+    )
+    .bind(template_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to load scheduled template {}: {}", template_id, e))?
+    .ok_or_else(|| format!("Scheduled migration template {} not found", template_id))?;
+    let _guards = crate::sync_scheduler::acquire_template_sync_gates(&source, &destination).await;
+    run_saved_migration_template(app, db, template_id, false).await
+}
+
+async fn run_saved_migration_template<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &sqlx::SqlitePool,
+    template_id: i64,
+    require_enabled: bool,
+) -> Result<String, String> {
     let template =
         sqlx::query_as::<_, MigrationTemplate>("SELECT * FROM migration_templates WHERE id = ?")
             .bind(template_id)
@@ -6012,7 +6040,7 @@ pub async fn run_scheduled_migration_template<R: tauri::Runtime>(
             .map_err(|e| format!("Failed to load scheduled template {}: {}", template_id, e))?
             .ok_or_else(|| format!("Scheduled migration template {} not found", template_id))?;
 
-    if !template.schedule_enabled {
+    if require_enabled && !template.schedule_enabled {
         return Err(format!(
             "Migration template {} has scheduling disabled",
             template_id
@@ -7911,7 +7939,7 @@ pub async fn run_scheduled_migration_template_now(
             .map_err(|e| format!("Failed to load scheduled template {}: {}", template_id, e))?
             .flatten();
 
-    match run_scheduled_migration_template(&app, &state.db, template_id).await {
+    match run_migration_template_on_demand(&app, &state.db, template_id).await {
         Ok(job_id) => {
             let interval = crate::sync_scheduler::interval_duration(
                 interval_hours.unwrap_or(24).max(1) as u32,

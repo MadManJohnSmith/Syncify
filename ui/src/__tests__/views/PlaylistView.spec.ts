@@ -171,6 +171,32 @@ describe('PlaylistView', () => {
         expect(invokeCalls.find(c => c.cmd === 'enqueue_downloads')).toBeUndefined();
     });
 
+    it('Play follows the view sort when only the first page is loaded', async () => {
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args: args as Record<string, unknown> });
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') {
+                const limit = (args as { limit?: number }).limit;
+                return { ...mockPlaylistTracks, total: 501, has_more: limit === 100 };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        await wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'))!.trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        await wrapper.findAll('button').find((el) => el.text().includes('Play All'))!.trigger('click');
+        await flushPromises();
+
+        expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks').pop()?.args)
+            .toMatchObject({ limit: 500, sortBy: 'title', direction: 'asc' });
+        expect(invokeCalls.some(c => c.cmd === 'get_playlist_queue_tracks')).toBe(false);
+    });
+
     it('Modo A exports the complete M3U even when only the first page is loaded', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
