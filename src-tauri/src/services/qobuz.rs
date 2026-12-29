@@ -306,8 +306,8 @@ impl QobuzClient {
 
             if let Some(token) = &self.user_auth_token {
                 if !token.trim().is_empty() {
-                    if crate::services::session_verdict::refuses(token) {
-                        return Err(crate::services::session_verdict::blocked_error("qobuz"));
+                    if let Some(refused) = crate::services::session_verdict::refusal(token) {
+                        return Err(refused);
                     }
                     request = request.header("X-User-Auth-Token", token);
                 } else if require_auth {

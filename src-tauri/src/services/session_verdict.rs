@@ -13,7 +13,7 @@
 //! con ese token, no se rota a otra cuenta del mismo servicio y la cola del
 //! servicio se para hasta que la persona pida volver a comprobarlo.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -35,8 +35,9 @@ const PROVIDER_BLOCK_CODE: &str = "USER_BLOCKED";
 pub const ACCOUNT_BLOCKED_REASON: &str = "account_blocked";
 const BLOCKED_MESSAGE: &str = "Qobuz blocked this account. Contact Qobuz support.";
 
-/// Tokens que el proveedor ya ha rechazado por bloqueo: no se vuelven a enviar.
-static REFUSED_TOKENS: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(Default::default);
+/// Tokens de Qobuz cuyo rechazo ya está confirmado (`true`: cuenta bloqueada).
+/// No se vuelven a enviar, tampoco desde las descargas que ya iban en vuelo.
+static REFUSED_TOKENS: LazyLock<RwLock<HashMap<String, bool>>> = LazyLock::new(Default::default);
 /// Base en la que se anota un bloqueo visto por un cliente HTTP.
 static STORE: LazyLock<RwLock<Option<SqlitePool>>> = LazyLock::new(Default::default);
 /// Servicios cuya cuenta se está comprobando: aún no se usan.
@@ -139,21 +140,34 @@ pub async fn install(db: &SqlitePool) {
         *store = Some(db.clone());
     }
     for (_, token) in qobuz_tokens(db, true).await {
-        refuse(&token);
+        refuse(&token, true);
     }
 }
 
-fn refuse(token: &str) {
+fn refuse(token: &str, blocked: bool) {
     if let Ok(mut tokens) = REFUSED_TOKENS.write() {
-        tokens.insert(token.to_string());
+        let known = tokens.entry(token.to_string()).or_default();
+        *known |= blocked;
     }
 }
 
-/// ¿Ya se sabe que el proveedor bloquea la cuenta de este token?
-pub fn refuses(token: &str) -> bool {
-    REFUSED_TOKENS
-        .read()
-        .is_ok_and(|tokens| tokens.contains(token))
+async fn refuse_account(db: &SqlitePool, account_id: i64, blocked: bool) {
+    for (id, token) in qobuz_tokens(db, false).await {
+        if id == account_id {
+            refuse(&token, blocked);
+        }
+    }
+}
+
+/// El error con el que se responde, sin salir a la red, a un token ya
+/// rechazado.
+pub fn refusal(token: &str) -> Option<String> {
+    let blocked = *REFUSED_TOKENS.read().ok()?.get(token)?;
+    Some(if blocked {
+        blocked_error("qobuz")
+    } else {
+        expired_error("qobuz")
+    })
 }
 
 async fn qobuz_tokens(db: &SqlitePool, only_blocked: bool) -> Vec<(i64, String)> {
@@ -185,7 +199,7 @@ async fn qobuz_tokens(db: &SqlitePool, only_blocked: bool) -> Vec<(i64, String)>
 
 /// Un cliente HTTP ha visto el bloqueo con este token.
 pub async fn report_blocked(token: &str) {
-    refuse(token);
+    refuse(token, true);
     let store = STORE.read().ok().and_then(|store| store.clone());
     let Some(db) = store else { return };
     for (account_id, stored) in qobuz_tokens(&db, false).await {
@@ -197,6 +211,7 @@ pub async fn report_blocked(token: &str) {
 
 /// Marca la cuenta como bloqueada y avisa una vez.
 pub async fn mark_blocked(db: &SqlitePool, account_id: i64) {
+    refuse_account(db, account_id, true).await;
     let marked = crate::db::write_or_log(
         "session_mark_blocked",
         sqlx::query(
@@ -384,6 +399,7 @@ pub async fn verify(
             return if is_provider_blocked(db, &service).await {
                 Verdict::Blocked
             } else {
+                refuse_account(db, account_id, false).await;
                 Verdict::Expired
             }
         }
@@ -443,10 +459,14 @@ pub async fn verify(
     .await
     {
         Ok(RejectionOutcome::MarkedForReauth) => {
+            refuse_account(db, account_id, false).await;
             announce_expired(db, &service, account_id).await;
             Verdict::Expired
         }
-        Ok(RejectionOutcome::AlreadyMarked) => Verdict::Expired,
+        Ok(RejectionOutcome::AlreadyMarked) => {
+            refuse_account(db, account_id, false).await;
+            Verdict::Expired
+        }
         // Credencial renovada o renovación que no llegó: se reintenta.
         Ok(_) => Verdict::Unreachable,
         Err(error) => {

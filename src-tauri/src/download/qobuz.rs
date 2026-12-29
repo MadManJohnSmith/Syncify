@@ -358,6 +358,7 @@ fn is_account_rejection(error: &anyhow::Error) -> bool {
 /// ¿El fallo del stream oficial es la sesión caducada o rechazada?
 fn rejects_the_session(error: &str) -> bool {
     crate::services::session_verdict::is_blocked_response(error)
+        || crate::services::session_verdict::expired_service(error).is_some()
         || error.contains("RequiresAuth")
         || crate::download::resolver::mentions_auth_status(error)
 }
@@ -391,14 +392,12 @@ async fn account_block(response: reqwest::Response, token: Option<&str>) -> Opti
     )))
 }
 
-/// Un token bloqueado no se vuelve a enviar.
-fn refuse_blocked_token(token: Option<&str>) -> Result<()> {
-    if token.is_some_and(crate::services::session_verdict::refuses) {
-        return Err(anyhow!(crate::services::session_verdict::blocked_error(
-            "qobuz"
-        )));
+/// Un token ya rechazado no se vuelve a enviar.
+fn refuse_rejected_token(token: Option<&str>) -> Result<()> {
+    match token.and_then(crate::services::session_verdict::refusal) {
+        Some(refused) => Err(anyhow!(refused)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
@@ -720,7 +719,7 @@ impl QobuzDownloader {
                 format_id, track_id_str
             );
 
-            refuse_blocked_token(Some(user_auth_token))?;
+            refuse_rejected_token(Some(user_auth_token))?;
             let response = self
                 .client
                 .get(&get_url)
@@ -951,7 +950,7 @@ impl QobuzDownloader {
             }
         }
 
-        refuse_blocked_token(user_auth_token)?;
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
         let status = response.status();
@@ -1585,7 +1584,7 @@ impl QobuzDownloader {
             }
         }
 
-        refuse_blocked_token(user_auth_token)?;
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
         let status = response.status();
@@ -1634,7 +1633,7 @@ impl QobuzDownloader {
             }
         }
 
-        refuse_blocked_token(user_auth_token)?;
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
         let status = response.status();
@@ -1823,7 +1822,7 @@ impl QobuzDownloader {
             }
         }
 
-        refuse_blocked_token(user_auth_token)?;
+        refuse_rejected_token(user_auth_token)?;
         let response = req.send().await?;
 
         let status = response.status();

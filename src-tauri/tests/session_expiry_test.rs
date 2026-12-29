@@ -17,7 +17,7 @@ use std::time::Duration;
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_tauri_lib::commands::account_subscription_refresh::ProductionSubscriptionReader;
 use syncify_tauri_lib::commands::auth::save_auth_result_with;
-use syncify_tauri_lib::commands::queue::perform_get_queue;
+use syncify_tauri_lib::commands::queue::{perform_get_queue, perform_preflight_download_batch};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::{DownloadRequest, DownloadResult};
@@ -134,6 +134,10 @@ impl Providers {
             .find(|(name, _)| name.eq_ignore_ascii_case("x-user-auth-token"))
             .map_or("", |(_, token)| token.trim());
         let (status, kind, body) = self.route(path, query, token);
+        // Con latencia, las peticiones en paralelo están de verdad en vuelo.
+        if status == 401 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         let head = format!(
             "HTTP/1.1 {status} Mock\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -622,7 +626,7 @@ async fn an_expired_session_keeps_the_queue_and_resumes_after_reconnecting() {
         "una canción y la comprobación: {:?}",
         app.providers.requests()
     );
-    let listed = perform_get_queue(&app.db, None, None, None)
+    let listed = perform_get_queue(&app.db, None, None, None, None)
         .await
         .expect("queue");
     assert!(
@@ -681,7 +685,7 @@ async fn a_block_found_on_reconnect_requeues_nothing_and_sends_nothing_more() {
     assert_eq!(app.providers.requests().len(), after_check);
     assert_eq!(app.row(legacy).await.status, "failed", "no se re-encola");
     assert_eq!(app.row(waiting).await.status, "queued");
-    let listed = perform_get_queue(&app.db, None, None, None)
+    let listed = perform_get_queue(&app.db, None, None, None, None)
         .await
         .expect("queue");
     assert!(listed
@@ -835,4 +839,101 @@ async fn a_stray_401_or_a_403_does_not_condemn_the_account_nor_the_other_route()
         assert_eq!(delivered.effective_service.as_deref(), Some("tidal"));
         assert_eq!(app.mark(account).await.0, 0, "{session:?}");
     }
+}
+
+// ── Una cola grande ──────────────────────────────────────────────────────────
+
+const LARGE: i64 = 1000;
+const PARALLEL: usize = 10;
+
+impl App {
+    /// Pistas `TRACKS + 1 ..= LARGE`, sin fuente.
+    async fn grow_library(&self) {
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i + 1 FROM n WHERE i < ?) \
+             INSERT INTO tracks (id, title, duration_ms, isrc, track_number, disc_number, album_id) \
+             SELECT i, 'Session Song ' || i, ?, printf('USSES26%05d', i), 1, 1, 1 FROM n",
+        )
+        .bind(TRACKS + 1)
+        .bind(LARGE)
+        .bind(SECONDS * 1000)
+        .execute(&self.db)
+        .await
+        .expect("tracks");
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) \
+             SELECT id, 1, 'primary' FROM tracks WHERE id > ?",
+        )
+        .bind(TRACKS)
+        .execute(&self.db)
+        .await
+        .expect("artists");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thousand_queued_songs_send_only_what_was_in_flight_and_one_check() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    app.add_account("qobuz", EMAIL, "large_dead_token_01", false)
+        .await;
+    app.providers
+        .set_session("large_dead_token_01", Session::Expired);
+    app.grow_library().await;
+    for track in 1..=LARGE {
+        app.enqueue(track, true).await;
+    }
+    sqlx::query("UPDATE sync_settings SET max_concurrent_downloads = ? WHERE id = 1")
+        .bind(PARALLEL as i64)
+        .execute(&app.db)
+        .await
+        .expect("concurrency");
+    app.start_worker();
+
+    let mut left = LARGE;
+    for _ in 0..1200 {
+        left = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM download_queue \
+             WHERE COALESCE(failure_class, '') NOT LIKE 'waiting_reconnect:%'",
+        )
+        .fetch_one(&app.db)
+        .await
+        .expect("count");
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    app.worker.stop();
+
+    assert_eq!(left, 0, "todas quedan esperando");
+    assert_eq!(app.providers.count("/qobuz/user/get"), 1);
+    assert!(
+        app.providers.requests().len() <= PARALLEL + 1,
+        "{} peticiones",
+        app.providers.requests().len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn catalogue_searches_stop_at_the_first_confirmed_rejection() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    app.add_account("qobuz", EMAIL, "search_dead_token_01", false)
+        .await;
+    app.providers
+        .set_session("search_dead_token_01", Session::Expired);
+    app.grow_library().await;
+
+    perform_preflight_download_batch(&app.db, (1..=LARGE).collect(), None, None, None, Some(true))
+        .await
+        .expect("preflight");
+
+    assert_eq!(app.providers.count("/qobuz/user/get"), 1);
+    // El preflight busca de cinco en cinco.
+    assert!(
+        app.providers.requests().len() <= 5 + 1,
+        "{} peticiones",
+        app.providers.requests().len()
+    );
 }
