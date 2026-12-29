@@ -619,7 +619,6 @@ const artistContextMenuItems = computed<MenuItem[]>(() => {
     }
     return trackMenu(subject, {
       ...entityActions.trackHandlers(subject),
-      playNow: () => playAppearancesFrom(menu.index),
       playFromHere: () => playAppearancesFrom(menu.index),
       download: () => downloadTrack(t.id, t.title),
     })
@@ -639,7 +638,6 @@ const artistContextMenuItems = computed<MenuItem[]>(() => {
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playTracksFrom(menu.index),
     playFromHere: () => playTracksFrom(menu.index),
     download: () => downloadTrack(t.id, t.title),
   })

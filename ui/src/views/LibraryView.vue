@@ -3814,6 +3814,7 @@ const libraryTrackMenu = computed<MenuItem[]>(() => {
   }
   const base = entityActions.trackHandlers(track)
   return trackMenu(track, {
+    showShortcuts: true,
     playNow: () => handlePlayNow(track),
     // #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta.
     playFromHere: groupBy.value === 'none' ? () => handlePlayFromHere(track) : undefined,
