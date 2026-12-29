@@ -1008,6 +1008,32 @@ pub async fn test_memory_pool_through(max_version: Option<i64>, foreign_keys: bo
     pool
 }
 
+/// Opciones SQLite rápidas solo para tests en disco (`journal_mode=MEMORY`,
+/// `synchronous=OFF`). Evita flushes síncronos en NTFS al migrar o sembrar
+/// bases desechables (incluidos los tests de upgrade paso a paso).
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn test_fast_file_connect_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Memory)
+        .synchronous(sqlx::sqlite::SqliteSynchronous::Off)
+}
+
+/// Provisiona un fichero SQLite aislado en `path` desde la plantilla migrada y
+/// abre un pool de 1 conexión con pragmas rápidos de test.
+#[cfg(any(test, feature = "test-helpers"))]
+pub async fn test_migrated_file_pool(path: &Path) -> DbPool {
+    populate_migrated_file_db(path)
+        .await
+        .expect("poblar plantilla de BD migrada en fichero");
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(test_fast_file_connect_options(path))
+        .await
+        .expect("abrir pool SQLite de test desde plantilla")
+}
+
 #[cfg(test)]
 mod write_boundary_tests {}
 
@@ -1109,6 +1135,77 @@ mod tests {
             .await
             .expect("integrity_check");
         assert_eq!(integrity, "ok");
+    }
+
+    /// `test_migrated_file_pool` abre una copia aislada con el esquema completo
+    /// y pragmas rápidos (`journal_mode=memory`, `synchronous=0`) para tests.
+    #[tokio::test]
+    async fn test_migrated_file_pool_is_complete_isolated_and_fast() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path_a = dir.path().join("a.sqlite");
+        let path_b = dir.path().join("b.sqlite");
+
+        let (pool_a, pool_b) = tokio::join!(
+            test_migrated_file_pool(&path_a),
+            test_migrated_file_pool(&path_b),
+        );
+
+        let applied: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success = 1")
+                .fetch_one(&pool_a)
+                .await
+                .expect("_sqlx_migrations");
+        assert_eq!(applied as usize, MIGRATOR.iter().count());
+
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool_a)
+            .await
+            .expect("PRAGMA journal_mode");
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&pool_a)
+            .await
+            .expect("PRAGMA synchronous");
+        assert_eq!(journal_mode.to_ascii_lowercase(), "memory");
+        assert_eq!(synchronous, 0);
+
+        sqlx::query("INSERT INTO tracks (title) VALUES ('solo en fichero A')")
+            .execute(&pool_a)
+            .await
+            .expect("insert A");
+        let in_b: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE title = 'solo en fichero A'")
+                .fetch_one(&pool_b)
+                .await
+                .expect("count B");
+        assert_eq!(in_b, 0, "pool_b debe estar aislado de pool_a");
+
+        pool_a.close().await;
+        pool_b.close().await;
+    }
+
+    /// `test_fast_file_connect_options` configura pragmas rápidos para upgrades
+    /// paso a paso en disco.
+    #[tokio::test]
+    async fn test_fast_file_connect_options_sets_memory_journal_and_sync_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("stepwise.sqlite");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(test_fast_file_connect_options(&path))
+            .await
+            .expect("connect fast file pool");
+
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .expect("PRAGMA journal_mode");
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&pool)
+            .await
+            .expect("PRAGMA synchronous");
+        assert_eq!(journal_mode.to_ascii_lowercase(), "memory");
+        assert_eq!(synchronous, 0);
+        pool.close().await;
     }
 
     /// Dos clones son BDs independientes: una escritura en A no existe en B.

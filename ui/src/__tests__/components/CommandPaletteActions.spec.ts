@@ -19,7 +19,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('@/api/library', () => ({
     searchTracks: vi.fn(),
-    getFavoriteTracks: vi.fn(),
+    getFavoriteTrackIds: vi.fn(),
 }))
 
 vi.mock('@/api/downloadEnqueue', () => ({
@@ -70,14 +70,8 @@ describe('CommandPalette — actions run real operations (audit 2)', () => {
         document.body.innerHTML = ''
     })
 
-    it('collects every favorite page before queueing downloads', async () => {
-        vi.mocked(libraryApi.getFavoriteTracks)
-            .mockResolvedValueOnce({
-                tracks: [{ id: 1 }, { id: 2 }], total: 3, offset: 0, limit: 200, has_more: true
-            } as any)
-            .mockResolvedValueOnce({
-                tracks: [{ id: 3 }], total: 3, offset: 2, limit: 200, has_more: false
-            } as any)
+    it('collects all favorite track IDs in a single query before queueing downloads', async () => {
+        vi.mocked(libraryApi.getFavoriteTrackIds).mockResolvedValueOnce([1, 2, 3])
         vi.mocked(downloadEnqueue.enqueueDownloads).mockResolvedValue({ enqueued: 3 } as any)
 
         const { wrapper, host } = await openPaletteWith('Download all favorites')
@@ -85,7 +79,7 @@ describe('CommandPalette — actions run real operations (audit 2)', () => {
         await vi.advanceTimersByTimeAsync(10)
         await flushPromises()
 
-        expect(libraryApi.getFavoriteTracks).toHaveBeenCalledTimes(2)
+        expect(libraryApi.getFavoriteTrackIds).toHaveBeenCalledTimes(1)
         expect(downloadEnqueue.enqueueDownloads).toHaveBeenCalledWith({
             target: 'tracks',
             trackIds: [1, 2, 3],

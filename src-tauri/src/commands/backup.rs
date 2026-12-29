@@ -1,6 +1,7 @@
-#[allow(unused_imports)]
-use super::*;
-
+use super::{detect_schema_version, is_sensitive_setting_key};
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use tauri::State;
 // Backup & Restore Commands - submodule of crate::commands
 // Manages JSON/SQLite library backup export and atomic restore across machines
 
@@ -519,36 +520,40 @@ pub async fn export_library_with_bases(
         )
         .collect();
 
-    // 4. Query playlists
+    // 4. Query playlists (2 queries total regardless of playlist count)
     let playlists_rows: Vec<(i64, String, Option<String>)> =
         sqlx::query_as("SELECT id, name, description FROM playlists ORDER BY name ASC")
             .fetch_all(&state.db)
             .await
             .map_err(|e| format!("Failed to export playlists: {}", e))?;
 
-    let mut backup_playlists: Vec<BackupPlaylistDto> = Vec::new();
-    for (pid, name, description) in playlists_rows {
-        let isrcs: Vec<(Option<String>,)> = sqlx::query_as(
-            r#"
-            SELECT t.isrc
-            FROM playlist_tracks pt
-            JOIN tracks t ON t.id = pt.track_id
-            WHERE pt.playlist_id = ?
-            ORDER BY pt.position ASC
-            "#,
-        )
-        .bind(pid)
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default();
+    let playlist_track_rows: Vec<(i64, String)> = sqlx::query_as(
+        r#"
+        SELECT pt.playlist_id, t.isrc
+        FROM playlist_tracks pt
+        JOIN tracks t ON t.id = pt.track_id
+        WHERE t.isrc IS NOT NULL
+        ORDER BY pt.playlist_id ASC, pt.position ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| format!("Failed to export playlist tracks: {}", e))?;
 
-        let track_isrcs: Vec<String> = isrcs.into_iter().filter_map(|(i,)| i).collect();
-        backup_playlists.push(BackupPlaylistDto {
+    let mut isrcs_by_playlist: std::collections::HashMap<i64, Vec<String>> =
+        std::collections::HashMap::with_capacity(playlists_rows.len());
+    for (pid, isrc) in playlist_track_rows {
+        isrcs_by_playlist.entry(pid).or_default().push(isrc);
+    }
+
+    let backup_playlists: Vec<BackupPlaylistDto> = playlists_rows
+        .into_iter()
+        .map(|(pid, name, description)| BackupPlaylistDto {
             name,
             description,
-            track_isrcs,
-        });
-    }
+            track_isrcs: isrcs_by_playlist.remove(&pid).unwrap_or_default(),
+        })
+        .collect();
 
     let tracks_count = backup_tracks.len();
     let albums_count = backup_albums.len();
@@ -1133,6 +1138,96 @@ fn artist_name_is_restorable(name: &str) -> bool {
         )
 }
 
+/// Conservative chunk sizes for multi-row SQLite statements so every query
+/// stays well below SQLite's bind-parameter limit (<= 2,000 params per query).
+const ARTIST_UPSERT_CHUNK_SIZE: usize = 500; // 2 params/row -> 1,000
+const ARTIST_INSERT_CHUNK_SIZE: usize = 500; // 1 param/row  ->   500
+const ALBUM_INSERT_CHUNK_SIZE: usize = 400; // 4 params/row -> 1,600
+const TRACK_INSERT_CHUNK_SIZE: usize = 200; // 8 params/row -> 1,600
+const JUNCTION_INSERT_CHUNK_SIZE: usize = 500; // 2-3 params/row -> 1,000-1,500
+const FAVORITE_UPDATE_CHUNK_SIZE: usize = 500; // 3 params/row -> 1,500
+const PLAYLIST_INSERT_CHUNK_SIZE: usize = 400; // 4 params/row -> 1,600
+
+async fn ensure_artists_exist<'a>(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    artist_ids: &mut std::collections::HashMap<String, i64>,
+    candidate_names: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let mut missing: Vec<&'a str> = Vec::new();
+    let mut seen_missing: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    for name in candidate_names {
+        if artist_name_is_restorable(name)
+            && !artist_ids.contains_key(name)
+            && seen_missing.insert(name)
+        {
+            missing.push(name);
+        }
+    }
+
+    for chunk in missing.chunks(ARTIST_INSERT_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> =
+            sqlx::QueryBuilder::new("INSERT INTO artists (name) ");
+        qb.push_values(chunk, |mut b, name| {
+            b.push_bind(*name);
+        });
+        qb.push(" RETURNING id, name");
+
+        let rows: Vec<(i64, String)> = qb
+            .build_query_as()
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| format!("Failed to create artists batch: {}", e))?;
+        for (id, name) in rows {
+            artist_ids.insert(name, id);
+        }
+    }
+
+    Ok(())
+}
+
+async fn batch_update_favorite_at(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    table: &'static str,
+    updates: &[(i64, &str)],
+) {
+    if updates.is_empty() {
+        return;
+    }
+
+    // Keep the last favorite_at per id to match sequential UPDATE semantics.
+    let mut dedup_idx: std::collections::HashMap<i64, usize> =
+        std::collections::HashMap::with_capacity(updates.len());
+    let mut deduped: Vec<(i64, &str)> = Vec::with_capacity(updates.len());
+    for &(id, fav) in updates {
+        if let Some(&idx) = dedup_idx.get(&id) {
+            deduped[idx].1 = fav;
+        } else {
+            dedup_idx.insert(id, deduped.len());
+            deduped.push((id, fav));
+        }
+    }
+
+    for chunk in deduped.chunks(FAVORITE_UPDATE_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> =
+            sqlx::QueryBuilder::new(format!("UPDATE {} SET favorite_at = CASE id ", table));
+        for &(id, fav) in chunk {
+            qb.push("WHEN ");
+            qb.push_bind(id);
+            qb.push(" THEN ");
+            qb.push_bind(fav);
+            qb.push(" ");
+        }
+        qb.push("ELSE favorite_at END WHERE id IN (");
+        let mut separated = qb.separated(", ");
+        for &(id, _) in chunk {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+
+        let _ = crate::db::write_or_log("restore_backup", qb.build().execute(&mut **tx)).await;
+    }
+}
+
 /// Import a backup manifest into the database with validation and atomic rollback
 #[tauri::command]
 pub async fn import_library(
@@ -1217,315 +1312,447 @@ pub async fn import_library_with_bases(
         .await
         .map_err(|e| format!("Failed to start database transaction: {}", e))?;
 
+    // Preload entity lookup caches in 3 bulk SELECTs to avoid per-row lookups
+    let existing_artists: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM artists")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to preload artists: {}", e))?;
+    let mut artist_ids: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::with_capacity(existing_artists.len() + manifest.artists.len());
+    for (id, name) in existing_artists {
+        artist_ids.entry(name).or_insert(id);
+    }
+
+    let existing_albums: Vec<(i64, String)> = sqlx::query_as("SELECT id, title FROM albums")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to preload albums: {}", e))?;
+    let mut album_ids: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::with_capacity(existing_albums.len() + manifest.albums.len());
+    for (id, title) in existing_albums {
+        album_ids.entry(title).or_insert(id);
+    }
+
+    let existing_tracks: Vec<(i64, Option<String>, String, Option<i64>)> =
+        sqlx::query_as("SELECT id, isrc, title, album_id FROM tracks")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to preload tracks: {}", e))?;
+    let mut track_ids_by_isrc: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::with_capacity(existing_tracks.len() + manifest.tracks.len());
+    let mut track_ids_by_title_album: std::collections::HashMap<(String, Option<i64>), i64> =
+        std::collections::HashMap::with_capacity(existing_tracks.len() + manifest.tracks.len());
+    for (id, isrc, title, album_id) in existing_tracks {
+        if let Some(isrc_val) = isrc {
+            track_ids_by_isrc.entry(isrc_val).or_insert(id);
+        }
+        track_ids_by_title_album
+            .entry((title, album_id))
+            .or_insert(id);
+    }
+
     let mut artists_imported = 0i64;
     let mut albums_imported = 0i64;
     let mut tracks_imported = 0i64;
     let mut playlists_imported = 0i64;
     let mut favorites_restored = 0i64;
 
-    // 1. Import Artists
+    // 1. Import Artists (deduplicated within manifest, chunked upserts)
+    struct DedupArtist<'a> {
+        name: &'a str,
+        favorite_at: Option<&'a str>,
+        occurrences: i64,
+        favorite_occurrences: i64,
+    }
+    let mut dedup_artists: Vec<DedupArtist<'_>> = Vec::new();
+    let mut seen_artist_idx: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
     for artist in manifest
         .artists
         .iter()
         .filter(|a| artist_name_is_restorable(&a.name))
     {
-        let res = sqlx::query(
-            r#"
-            INSERT INTO artists (name, favorite_at)
-            VALUES (?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                favorite_at = COALESCE(excluded.favorite_at, artists.favorite_at)
-            "#,
-        )
-        .bind(&artist.name)
-        .bind(&artist.favorite_at)
-        .execute(&mut *tx)
-        .await;
+        if let Some(&idx) = seen_artist_idx.get(artist.name.as_str()) {
+            dedup_artists[idx].occurrences += 1;
+            if let Some(fav) = artist.favorite_at.as_deref() {
+                dedup_artists[idx].favorite_at = Some(fav);
+                dedup_artists[idx].favorite_occurrences += 1;
+            }
+        } else {
+            let fav_count = i64::from(artist.favorite_at.is_some());
+            seen_artist_idx.insert(artist.name.as_str(), dedup_artists.len());
+            dedup_artists.push(DedupArtist {
+                name: artist.name.as_str(),
+                favorite_at: artist.favorite_at.as_deref(),
+                occurrences: 1,
+                favorite_occurrences: fav_count,
+            });
+        }
+    }
 
-        if res.is_ok() {
-            artists_imported += 1;
-            if artist.favorite_at.is_some() {
-                favorites_restored += 1;
+    for chunk in dedup_artists.chunks(ARTIST_UPSERT_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> =
+            sqlx::QueryBuilder::new("INSERT INTO artists (name, favorite_at) ");
+        qb.push_values(chunk, |mut b, artist| {
+            b.push_bind(artist.name).push_bind(artist.favorite_at);
+        });
+        qb.push(
+            " ON CONFLICT(name) DO UPDATE SET \
+             favorite_at = COALESCE(excluded.favorite_at, artists.favorite_at) \
+             RETURNING id, name",
+        );
+
+        match qb
+            .build_query_as::<(i64, String)>()
+            .fetch_all(&mut *tx)
+            .await
+        {
+            Ok(rows) => {
+                for (id, name) in rows {
+                    artist_ids.insert(name, id);
+                }
+                for artist in chunk {
+                    artists_imported += artist.occurrences;
+                    favorites_restored += artist.favorite_occurrences;
+                }
+            }
+            Err(_) => {
+                // Fallback per row for this chunk if a legacy manifest contains a
+                // name rejected by a DB trigger (e.g. migration 0080-0082), matching
+                // baseline `if res.is_ok()` resilience.
+                for artist in chunk {
+                    if let Ok((id, name)) = sqlx::query_as::<_, (i64, String)>(
+                        r#"
+                        INSERT INTO artists (name, favorite_at)
+                        VALUES (?, ?)
+                        ON CONFLICT(name) DO UPDATE SET
+                            favorite_at = COALESCE(excluded.favorite_at, artists.favorite_at)
+                        RETURNING id, name
+                        "#,
+                    )
+                    .bind(artist.name)
+                    .bind(artist.favorite_at)
+                    .fetch_one(&mut *tx)
+                    .await
+                    {
+                        artist_ids.insert(name, id);
+                        artists_imported += artist.occurrences;
+                        favorites_restored += artist.favorite_occurrences;
+                    }
+                }
             }
         }
     }
 
-    // 2. Import Albums
+    // 2. Import Albums (batch missing artists, batch new albums, batch links & favorites)
+    ensure_artists_exist(
+        &mut tx,
+        &mut artist_ids,
+        manifest.albums.iter().map(|a| a.artist.as_str()),
+    )
+    .await?;
+
+    struct PendingNewAlbum<'a> {
+        album: &'a BackupAlbumDto,
+        favorite_at: Option<&'a str>,
+    }
+    let mut new_albums: Vec<PendingNewAlbum<'_>> = Vec::new();
+    let mut pending_album_idx: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let mut album_fav_updates: Vec<(i64, &str)> = Vec::new();
+
     for album in &manifest.albums {
-        // Ensure artist exists. El export fabrica 'Unknown Artist' cuando el
-        // álbum no tiene artista enlazado; la migración 0079 rechaza ese
-        // nombre como basura (trg_artists_reject_garbage_ins), así que el
-        // import lo trata como «sin artista»: no crea la fila ni la enlaza.
-        let artist_id: Option<i64> = if artist_name_is_restorable(&album.artist) {
-            Some(
-                match sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE name = ?")
-                    .bind(&album.artist)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .ok()
-                    .flatten()
-                {
-                    Some(id) => id,
-                    None => {
-                        sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
-                            .bind(&album.artist)
-                            .fetch_one(&mut *tx)
-                            .await
-                            .map_err(|e| {
-                                format!("Failed to create artist {}: {}", album.artist, e)
-                            })?
-                    }
-                },
-            )
+        if let Some(&existing_id) = album_ids.get(&album.title) {
+            if let Some(fav) = album.favorite_at.as_deref() {
+                album_fav_updates.push((existing_id, fav));
+            }
+        } else if let Some(&idx) = pending_album_idx.get(album.title.as_str()) {
+            if let Some(fav) = album.favorite_at.as_deref() {
+                new_albums[idx].favorite_at = Some(fav);
+            }
         } else {
-            None
-        };
-
-        let album_id: i64 = match sqlx::query_scalar::<_, i64>("SELECT id FROM albums WHERE title = ?")
-            .bind(&album.title)
-            .fetch_optional(&mut *tx)
-            .await
-            .ok()
-            .flatten()
-        {
-            Some(id) => {
-                if let Some(fav) = &album.favorite_at {
-                    let _ = crate::db::write_or_log(
-                        "restore_backup",
-                        sqlx::query("UPDATE albums SET favorite_at = ? WHERE id = ?")
-                            .bind(fav)
-                            .bind(id)
-                            .execute(&mut *tx),
-                    )
-                    .await;
-                }
-                id
-            }
-            None => {
-                sqlx::query_scalar(
-                    "INSERT INTO albums (title, upc, release_date, favorite_at) VALUES (?, ?, ?, ?) RETURNING id"
-                )
-                .bind(&album.title)
-                .bind(&album.upc)
-                .bind(&album.release_date)
-                .bind(&album.favorite_at)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|e| format!("Failed to insert album {}: {}", album.title, e))?
-            }
-        };
-
-        // Link album_artists (solo si el manifest trajo artista restaurable)
-        if let Some(artist_id) = artist_id {
-            let _ = crate::db::write_or_log(
-                "restore_backup",
-                sqlx::query(
-                    "INSERT OR IGNORE INTO album_artists (album_id, artist_id) VALUES (?, ?)",
-                )
-                .bind(album_id)
-                .bind(artist_id)
-                .execute(&mut *tx),
-            )
-            .await;
+            pending_album_idx.insert(album.title.as_str(), new_albums.len());
+            new_albums.push(PendingNewAlbum {
+                album,
+                favorite_at: album.favorite_at.as_deref(),
+            });
         }
+    }
 
+    for chunk in new_albums.chunks(ALBUM_INSERT_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> =
+            sqlx::QueryBuilder::new("INSERT INTO albums (title, upc, release_date, favorite_at) ");
+        qb.push_values(chunk, |mut b, pending| {
+            b.push_bind(&pending.album.title)
+                .push_bind(&pending.album.upc)
+                .push_bind(&pending.album.release_date)
+                .push_bind(pending.favorite_at);
+        });
+        qb.push(" RETURNING id, title");
+
+        let rows: Vec<(i64, String)> = qb
+            .build_query_as()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to insert albums batch: {}", e))?;
+        for (id, title) in rows {
+            album_ids.insert(title, id);
+        }
+    }
+
+    batch_update_favorite_at(&mut tx, "albums", &album_fav_updates).await;
+
+    let mut album_artist_links: Vec<(i64, i64)> = Vec::with_capacity(manifest.albums.len());
+    let mut seen_album_artists: std::collections::HashSet<(i64, i64)> =
+        std::collections::HashSet::with_capacity(manifest.albums.len());
+    for album in &manifest.albums {
+        if let Some(&album_id) = album_ids.get(&album.title) {
+            if artist_name_is_restorable(&album.artist) {
+                if let Some(&artist_id) = artist_ids.get(&album.artist) {
+                    if seen_album_artists.insert((album_id, artist_id)) {
+                        album_artist_links.push((album_id, artist_id));
+                    }
+                }
+            }
+        }
         albums_imported += 1;
         if album.favorite_at.is_some() {
             favorites_restored += 1;
         }
     }
 
-    // 3. Import Tracks
+    for chunk in album_artist_links.chunks(JUNCTION_INSERT_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> =
+            sqlx::QueryBuilder::new("INSERT OR IGNORE INTO album_artists (album_id, artist_id) ");
+        qb.push_values(chunk, |mut b, &(album_id, artist_id)| {
+            b.push_bind(album_id).push_bind(artist_id);
+        });
+        let _ = crate::db::write_or_log("restore_backup", qb.build().execute(&mut *tx)).await;
+    }
+
+    // 3. Import Tracks (batch missing artists, batch new tracks, batch links & favorites)
+    ensure_artists_exist(
+        &mut tx,
+        &mut artist_ids,
+        manifest.tracks.iter().map(|t| t.artist.as_str()),
+    )
+    .await?;
+
+    struct PendingNewTrack<'a> {
+        track: &'a BackupTrackDto,
+        album_id: Option<i64>,
+        favorite_at: Option<&'a str>,
+    }
+    enum ResolvedTrack {
+        Existing(i64),
+        Pending(usize),
+    }
+
+    let mut new_tracks: Vec<PendingNewTrack<'_>> = Vec::new();
+    let mut pending_by_isrc: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let mut pending_by_title_album: std::collections::HashMap<(&str, Option<i64>), usize> =
+        std::collections::HashMap::new();
+    let mut track_fav_updates: Vec<(i64, &str)> = Vec::new();
+    let mut resolved_tracks: Vec<ResolvedTrack> = Vec::with_capacity(manifest.tracks.len());
+
     for track in &manifest.tracks {
-        // Resolve artist. Mismo trato que los álbumes: el sentinel
-        // 'Unknown Artist' del export no es un artista restaurable (0079).
-        let artist_id: Option<i64> = if artist_name_is_restorable(&track.artist) {
-            Some(
-                match sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE name = ?")
-                    .bind(&track.artist)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .ok()
-                    .flatten()
-                {
-                    Some(id) => id,
-                    None => {
-                        sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
-                            .bind(&track.artist)
-                            .fetch_one(&mut *tx)
-                            .await
-                            .map_err(|e| {
-                                format!("Failed to create artist {}: {}", track.artist, e)
-                            })?
-                    }
-                },
-            )
-        } else {
-            None
-        };
+        let album_id: Option<i64> = track
+            .album
+            .as_deref()
+            .and_then(|alb_name| album_ids.get(alb_name).copied());
 
-        // Resolve album if any
-        let album_id: Option<i64> = if let Some(alb_name) = &track.album {
-            sqlx::query_scalar::<_, i64>("SELECT id FROM albums WHERE title = ?")
-                .bind(alb_name)
-                .fetch_optional(&mut *tx)
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-
-        // Upsert track (deduplicating by ISRC if present, otherwise by title & album_id)
-        let track_id: i64 = if let Some(isrc_val) = &track.isrc {
-            match sqlx::query_scalar::<_, i64>("SELECT id FROM tracks WHERE isrc = ?")
-                .bind(isrc_val)
-                .fetch_optional(&mut *tx)
-                .await
-                .ok()
-                .flatten()
-            {
-                Some(existing_id) => {
-                    if let Some(fav) = &track.favorite_at {
-                        let _ = crate::db::write_or_log(
-                            "restore_backup",
-                            sqlx::query("UPDATE tracks SET favorite_at = ? WHERE id = ?")
-                                .bind(fav)
-                                .bind(existing_id)
-                                .execute(&mut *tx),
-                        )
-                        .await;
-                    }
-                    existing_id
+        let resolved = if let Some(isrc_val) = track.isrc.as_deref() {
+            if let Some(&existing_id) = track_ids_by_isrc.get(isrc_val) {
+                if let Some(fav) = track.favorite_at.as_deref() {
+                    track_fav_updates.push((existing_id, fav));
                 }
-                None => {
-                    sqlx::query_scalar(
-                        r#"
-                        INSERT INTO tracks (title, album_id, duration_ms, track_number, disc_number, isrc, explicit, favorite_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        RETURNING id
-                        "#
-                    )
-                    .bind(&track.title)
-                    .bind(album_id)
-                    .bind(track.duration_ms)
-                    .bind(track.track_number)
-                    .bind(track.disc_number.unwrap_or(1))
-                    .bind(&track.isrc)
-                    .bind(track.explicit.unwrap_or(0))
-                    .bind(&track.favorite_at)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(|e| format!("Failed to insert track {}: {}", track.title, e))?
+                ResolvedTrack::Existing(existing_id)
+            } else if let Some(&idx) = pending_by_isrc.get(isrc_val) {
+                if let Some(fav) = track.favorite_at.as_deref() {
+                    new_tracks[idx].favorite_at = Some(fav);
                 }
+                ResolvedTrack::Pending(idx)
+            } else {
+                let idx = new_tracks.len();
+                new_tracks.push(PendingNewTrack {
+                    track,
+                    album_id,
+                    favorite_at: track.favorite_at.as_deref(),
+                });
+                pending_by_isrc.insert(isrc_val, idx);
+                pending_by_title_album
+                    .entry((track.title.as_str(), album_id))
+                    .or_insert(idx);
+                ResolvedTrack::Pending(idx)
             }
-        } else {
-            match sqlx::query_scalar::<_, i64>("SELECT id FROM tracks WHERE title = ? AND (album_id = ? OR (album_id IS NULL AND ? IS NULL))")
-                .bind(&track.title)
-                .bind(album_id)
-                .bind(album_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .ok()
-                .flatten()
-            {
-                Some(existing_id) => {
-                    if let Some(fav) = &track.favorite_at {
-                        let _ = crate::db::write_or_log(
-                            "restore_backup",
-                            sqlx::query("UPDATE tracks SET favorite_at = ? WHERE id = ?")
-                                .bind(fav)
-                                .bind(existing_id)
-                                .execute(&mut *tx),
-                        )
-                        .await;
-                    }
-                    existing_id
-                }
-                None => {
-                    sqlx::query_scalar(
-                        r#"
-                        INSERT INTO tracks (title, album_id, duration_ms, track_number, disc_number, isrc, explicit, favorite_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        RETURNING id
-                        "#
-                    )
-                    .bind(&track.title)
-                    .bind(album_id)
-                    .bind(track.duration_ms)
-                    .bind(track.track_number)
-                    .bind(track.disc_number.unwrap_or(1))
-                    .bind(&track.isrc)
-                    .bind(track.explicit.unwrap_or(0))
-                    .bind(&track.favorite_at)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(|e| format!("Failed to insert track {}: {}", track.title, e))?
-                }
+        } else if let Some(&existing_id) =
+            track_ids_by_title_album.get(&(track.title.clone(), album_id))
+        {
+            if let Some(fav) = track.favorite_at.as_deref() {
+                track_fav_updates.push((existing_id, fav));
             }
+            ResolvedTrack::Existing(existing_id)
+        } else if let Some(&idx) = pending_by_title_album.get(&(track.title.as_str(), album_id)) {
+            if let Some(fav) = track.favorite_at.as_deref() {
+                new_tracks[idx].favorite_at = Some(fav);
+            }
+            ResolvedTrack::Pending(idx)
+        } else {
+            let idx = new_tracks.len();
+            new_tracks.push(PendingNewTrack {
+                track,
+                album_id,
+                favorite_at: track.favorite_at.as_deref(),
+            });
+            pending_by_title_album.insert((track.title.as_str(), album_id), idx);
+            ResolvedTrack::Pending(idx)
         };
 
-        // Link track_artists (solo si el manifest trajo artista restaurable)
-        if let Some(artist_id) = artist_id {
-            let _ = crate::db::write_or_log(
-                "restore_backup",
-                sqlx::query(
-                    "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')"
-                )
-                .bind(track_id)
-                .bind(artist_id)
-                .execute(&mut *tx),
-            )
-            .await;
+        resolved_tracks.push(resolved);
+    }
+
+    let mut pending_track_ids: Vec<i64> = Vec::with_capacity(new_tracks.len());
+    for chunk in new_tracks.chunks(TRACK_INSERT_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
+            "INSERT INTO tracks (title, album_id, duration_ms, track_number, disc_number, isrc, explicit, favorite_at) ",
+        );
+        qb.push_values(chunk, |mut b, pending| {
+            b.push_bind(&pending.track.title)
+                .push_bind(pending.album_id)
+                .push_bind(pending.track.duration_ms)
+                .push_bind(pending.track.track_number)
+                .push_bind(pending.track.disc_number.unwrap_or(1))
+                .push_bind(&pending.track.isrc)
+                .push_bind(pending.track.explicit.unwrap_or(0))
+                .push_bind(pending.favorite_at);
+        });
+        qb.push(" RETURNING id, title, album_id, isrc");
+
+        // SQLite returns RETURNING rows in arbitrary order: match them by key.
+        type TrackKey = (String, Option<i64>, Option<String>);
+        let rows: Vec<(i64, String, Option<i64>, Option<String>)> = qb
+            .build_query_as()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to insert tracks batch: {}", e))?;
+        let mut ids_by_key: std::collections::HashMap<TrackKey, Vec<i64>> =
+            std::collections::HashMap::with_capacity(rows.len());
+        for (id, title, album_id, isrc) in rows {
+            ids_by_key
+                .entry((title, album_id, isrc))
+                .or_default()
+                .push(id);
         }
 
+        for pending in chunk {
+            let key: TrackKey = (
+                pending.track.title.clone(),
+                pending.album_id,
+                pending.track.isrc.clone(),
+            );
+            let id = ids_by_key
+                .get_mut(&key)
+                .and_then(Vec::pop)
+                .ok_or_else(|| format!("Restored track '{}' has no row id", key.0))?;
+            pending_track_ids.push(id);
+            if let Some(isrc_val) = &pending.track.isrc {
+                track_ids_by_isrc.entry(isrc_val.clone()).or_insert(id);
+            }
+            track_ids_by_title_album
+                .entry((pending.track.title.clone(), pending.album_id))
+                .or_insert(id);
+        }
+    }
+
+    batch_update_favorite_at(&mut tx, "tracks", &track_fav_updates).await;
+
+    let mut track_artist_links: Vec<(i64, i64)> = Vec::with_capacity(manifest.tracks.len());
+    let mut seen_track_artists: std::collections::HashSet<(i64, i64)> =
+        std::collections::HashSet::with_capacity(manifest.tracks.len());
+    for (track, resolved) in manifest.tracks.iter().zip(resolved_tracks) {
+        let track_id = match resolved {
+            ResolvedTrack::Existing(id) => id,
+            ResolvedTrack::Pending(idx) => pending_track_ids[idx],
+        };
+        if artist_name_is_restorable(&track.artist) {
+            if let Some(&artist_id) = artist_ids.get(&track.artist) {
+                if seen_track_artists.insert((track_id, artist_id)) {
+                    track_artist_links.push((track_id, artist_id));
+                }
+            }
+        }
         tracks_imported += 1;
         if track.favorite_at.is_some() {
             favorites_restored += 1;
         }
     }
 
-    // 4. Import Playlists
-    for pl in &manifest.playlists {
-        // Find or create playlist
+    for chunk in track_artist_links.chunks(JUNCTION_INSERT_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
+            "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) ",
+        );
+        qb.push_values(chunk, |mut b, &(track_id, artist_id)| {
+            b.push_bind(track_id).push_bind(artist_id).push("'primary'");
+        });
+        let _ = crate::db::write_or_log("restore_backup", qb.build().execute(&mut *tx)).await;
+    }
+
+    // 4. Import Playlists (batch playlists, resolve ISRCs in memory, batch playlist_tracks)
+    let mut playlist_ids: Vec<i64> = Vec::with_capacity(manifest.playlists.len());
+    for chunk in manifest.playlists.chunks(PLAYLIST_INSERT_CHUNK_SIZE) {
         // PL00 (#153): las playlists restauradas son locales, sin cuenta y con
         // local_uuid propio (antes colgaban de la cuenta 1).
-        let local_uuid = uuid::Uuid::new_v4().to_string();
-        let pl_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description)
-               VALUES (NULL, 'local_' || ?, ?, ?, ?) RETURNING id"#,
-        )
-        .bind(&pl.name)
-        .bind(&local_uuid)
-        .bind(&pl.name)
-        .bind(&pl.description)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| format!("Failed to create playlist {}: {}", pl.name, e))?;
+        let local_uuids: Vec<String> = chunk
+            .iter()
+            .map(|_| uuid::Uuid::new_v4().to_string())
+            .collect();
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
+            "INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description) ",
+        );
+        qb.push_values(chunk.iter().zip(&local_uuids), |mut b, (pl, local_uuid)| {
+            let service_playlist_id = format!("local_{}", pl.name);
+            b.push("NULL")
+                .push_bind(service_playlist_id)
+                .push_bind(local_uuid)
+                .push_bind(&pl.name)
+                .push_bind(&pl.description);
+        });
+        qb.push(" RETURNING id, local_uuid");
 
+        let rows: Vec<(i64, String)> = qb
+            .build_query_as()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to create playlists batch: {}", e))?;
+        let ids_by_uuid: std::collections::HashMap<String, i64> =
+            rows.into_iter().map(|(id, uuid)| (uuid, id)).collect();
+        for uuid in &local_uuids {
+            let id = ids_by_uuid
+                .get(uuid)
+                .ok_or_else(|| "Restored playlist has no row id".to_string())?;
+            playlist_ids.push(*id);
+        }
+    }
+
+    let mut playlist_track_links: Vec<(i64, i64, i64)> = Vec::new();
+    for (pl, pl_id) in manifest.playlists.iter().zip(playlist_ids) {
         for (pos, isrc) in pl.track_isrcs.iter().enumerate() {
-            if let Some(tid) = sqlx::query_scalar::<_, i64>("SELECT id FROM tracks WHERE isrc = ?")
-                .bind(isrc)
-                .fetch_optional(&mut *tx)
-                .await
-                .ok()
-                .flatten()
-            {
-                let _ = crate::db::write_or_log(
-                    "restore_backup",
-                    sqlx::query(
-                        "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)"
-                    )
-                    .bind(pl_id)
-                    .bind(tid)
-                    .bind(pos as i64)
-                    .execute(&mut *tx),
-                )
-                .await;
+            if let Some(&tid) = track_ids_by_isrc.get(isrc) {
+                playlist_track_links.push((pl_id, tid, pos as i64));
             }
         }
-
         playlists_imported += 1;
+    }
+
+    for chunk in playlist_track_links.chunks(JUNCTION_INSERT_CHUNK_SIZE) {
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
+            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) ",
+        );
+        qb.push_values(chunk, |mut b, &(pl_id, tid, pos)| {
+            b.push_bind(pl_id).push_bind(tid).push_bind(pos);
+        });
+        let _ = crate::db::write_or_log("restore_backup", qb.build().execute(&mut *tx)).await;
     }
 
     // 5. Manifest v2 (ADR-0020): ajustes por superficie y metadatos de cuenta.

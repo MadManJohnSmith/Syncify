@@ -136,16 +136,11 @@ async fn legacy_collision_audit_and_no_reassignment() {
 }
 #[tokio::test]
 async fn upgrade_audits_legacy_collision_without_merging() {
-    use sqlx::sqlite::SqliteConnectOptions;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("upgrade.db");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
-        .connect_with(
-            SqliteConnectOptions::new()
-                .filename(&file)
-                .create_if_missing(true),
-        )
+        .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(&file))
         .await
         .unwrap();
     sqlx::query("PRAGMA foreign_keys = ON")

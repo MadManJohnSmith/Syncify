@@ -7,7 +7,6 @@
 //! 4. Fallbacks by file extension work as intended for unknown format strings.
 //! 5. Inserting normalized formats succeeds and persists correctly in `downloads`.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use tempfile::TempDir;
 
 fn normalize_physical_format(eff_fmt: Option<&str>, file_path: &str) -> String {
@@ -33,20 +32,7 @@ fn normalize_physical_format(eff_fmt: Option<&str>, file_path: &str) -> String {
 async fn test_downloads_format_case_sensitivity_and_normalization() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("format_normalization_test.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Failed to connect to test DB");
-
-    // Run migrations to get the real production schema including downloads CHECK constraint
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&pool)
-        .await
-        .expect("Migrations must run cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     // Setup base records: service, artist, album, tracks
     sqlx::query("INSERT INTO services (id, name, supports_download, max_quality) VALUES (1, 'qobuz', 1, 'hires'), (2, 'tidal', 1, 'hires') ON CONFLICT(id) DO NOTHING")

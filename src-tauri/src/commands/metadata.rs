@@ -1,9 +1,10 @@
-#[allow(unused_imports)]
-use super::*;
-
+use super::LibraryTrack;
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use tauri::State;
 // Metadata Commands - submodule of crate::commands
 
-use sqlx::Row; // Required for .get()
+use sqlx::{Acquire, Row}; // Required for .get() and savepoint .begin()
 
 use crate::services::metadata_review::{
     self, MetadataResolution, MetadataReview, ResolvedReview, ReviewStatusFilter,
@@ -147,15 +148,30 @@ async fn manual_fields(
     })
 }
 
-#[tauri::command]
-pub async fn update_track_metadata(
-    state: State<'_, AppState>,
-    track_id: i64,
-    metadata: UpdateTrackMetadata,
-) -> Result<LibraryTrack, String> {
-    tracing::info!("Updating metadata for track {}: {:?}", track_id, metadata);
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTrackMetadataUpdate {
+    pub track_id: i64,
+    pub metadata: UpdateTrackMetadata,
+}
 
-    let has_track_updates = metadata.title.is_some()
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTrackMetadataError {
+    pub track_id: i64,
+    pub error: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchMetadataUpdateResult {
+    pub updated: usize,
+    pub failed: usize,
+    pub errors: Vec<BatchTrackMetadataError>,
+}
+
+fn has_metadata_updates(metadata: &UpdateTrackMetadata) -> bool {
+    metadata.title.is_some()
         || metadata.track_number.is_some()
         || metadata.disc_number.is_some()
         || metadata.isrc.is_some()
@@ -167,25 +183,21 @@ pub async fn update_track_metadata(
         || metadata.mb_track_id.is_some()
         || metadata.label.is_some()
         || metadata.subgenre.is_some()
-        || !metadata.clear.is_empty();
+        || !metadata.clear.is_empty()
+        || metadata.artist_name.is_some()
+        || metadata.album_name.is_some()
+        || metadata.cover_art_url.is_some()
+}
 
-    if !has_track_updates
-        && metadata.artist_name.is_none()
-        && metadata.album_name.is_none()
-        && metadata.cover_art_url.is_none()
-    {
-        return get_track_details(&state.db, track_id)
-            .await
-            .map_err(|e| e.to_string());
-    }
-
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| format!("Failed to start transaction: {}", e))?;
-
-    let before = manual_fields(&mut tx, track_id).await?;
+/// Applies all metadata mutations for a single track inside an open SQLite
+/// transaction or savepoint, preserving every domain rule and recording a
+/// `decision_log` entry when any manual field changed.
+async fn apply_track_metadata_update(
+    conn: &mut sqlx::SqliteConnection,
+    track_id: i64,
+    metadata: &UpdateTrackMetadata,
+) -> Result<(), String> {
+    let before = manual_fields(conn, track_id).await?;
 
     // 1. Update basic track fields
     let mut has_updates = false;
@@ -272,34 +284,38 @@ pub async fn update_track_metadata(
     if has_updates {
         qb.push(" WHERE id = ").push_bind(track_id);
         qb.build()
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await
             .map_err(|e| format!("Failed to update track fields: {}", e))?;
     }
 
     // 2. Handle Artist Change
-    if let Some(raw_artist_name) = metadata.artist_name {
+    if let Some(ref raw_artist_name) = metadata.artist_name {
         // Un campo vacío no es un artista nuevo: se guarda el resto y se deja
         // el artista actual. Antes abortaba dentro del trigger de 0079.
-        let artist_name = match artista_de_edicion(&raw_artist_name)? {
+        let artist_name = match artista_de_edicion(raw_artist_name)? {
             ArtistaDeEdicion::SinCambios => String::new(),
             ArtistaDeEdicion::Usar(nombre) => nombre,
         };
         if !artist_name.is_empty() {
             // Find or create artist
-            let artist_id: i64 = match sqlx::query_scalar("SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1")
-                .bind(&artist_name)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| format!("DB error: {}", e))?
+            let artist_id: i64 = match sqlx::query_scalar(
+                "SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1",
+            )
+            .bind(&artist_name)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| format!("DB error: {}", e))?
             {
                 Some(id) => id,
-                None => sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-                    .bind(&artist_name)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(|e| format!("Failed to insert artist: {}", e))?
-                    .get(0),
+                None => sqlx::query(
+                    "INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id",
+                )
+                .bind(&artist_name)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|e| format!("Failed to insert artist: {}", e))?
+                .get(0),
             };
 
             // PL-01 (#58): solo cambia el artista PRINCIPAL. Antes se borraban
@@ -313,7 +329,7 @@ pub async fn update_track_metadata(
                  ORDER BY role = 'primary' DESC, rowid LIMIT 1",
             )
             .bind(track_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -322,7 +338,7 @@ pub async fn update_track_metadata(
                     "DELETE FROM track_artists WHERE track_id = ? AND role IN ('primary', 'main')",
                 )
                 .bind(track_id)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
 
@@ -331,7 +347,7 @@ pub async fn update_track_metadata(
                 )
                 .bind(track_id)
                 .bind(artist_id)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
             }
@@ -344,13 +360,13 @@ pub async fn update_track_metadata(
     // principal de la pista (no en toda la biblioteca, donde el mismo título
     // puede ser de otro artista). Si no existe, se crea con ese artista y con
     // el año editado, o sin fecha: nunca con un año inventado.
-    if let Some(raw_album_name) = metadata.album_name {
+    if let Some(ref raw_album_name) = metadata.album_name {
         let album_name = raw_album_name.trim().to_string();
         let current_title: Option<String> = sqlx::query_scalar(
             "SELECT al.title FROM tracks t JOIN albums al ON al.id = t.album_id WHERE t.id = ?",
         )
         .bind(track_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| e.to_string())?;
         let unchanged = current_title
@@ -363,7 +379,7 @@ pub async fn update_track_metadata(
                  ORDER BY rowid LIMIT 1",
             )
             .bind(track_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -376,7 +392,7 @@ pub async fn update_track_metadata(
                 )
                 .bind(&album_name)
                 .bind(artist_id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?,
                 None => None,
@@ -391,7 +407,7 @@ pub async fn update_track_metadata(
                     )
                     .bind(&album_name)
                     .bind(release_date)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut *conn)
                     .await
                     .map_err(|e| e.to_string())?
                     .get(0);
@@ -401,7 +417,7 @@ pub async fn update_track_metadata(
                         )
                         .bind(id)
                         .bind(artist_id)
-                        .execute(&mut *tx)
+                        .execute(&mut *conn)
                         .await
                         .map_err(|e| e.to_string())?;
                     }
@@ -412,14 +428,14 @@ pub async fn update_track_metadata(
             sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
                 .bind(album_id)
                 .bind(track_id)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
         }
     }
 
     // 4. Persist an explicitly selected album cover for the track's current album.
-    if let Some(raw_cover_art_url) = metadata.cover_art_url {
+    if let Some(ref raw_cover_art_url) = metadata.cover_art_url {
         let cover_art_url = raw_cover_art_url.trim();
         if !(cover_art_url.starts_with("https://") || cover_art_url.starts_with("http://")) {
             return Err("Album cover must use an http:// or https:// URL".to_string());
@@ -429,7 +445,7 @@ pub async fn update_track_metadata(
         )
         .bind(cover_art_url)
         .bind(track_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
         .map_err(|e| format!("Failed to update album cover: {}", e))?;
         if updated.rows_affected() == 0 {
@@ -438,10 +454,10 @@ pub async fn update_track_metadata(
     }
 
     // Corrección a mano: queda lo que había y lo que la persona puso.
-    let after = manual_fields(&mut tx, track_id).await?;
+    let after = manual_fields(conn, track_id).await?;
     if after != before {
         crate::services::decision_log::record(
-            &mut tx,
+            conn,
             "manual_edit",
             track_id,
             "corrected",
@@ -451,6 +467,31 @@ pub async fn update_track_metadata(
         .await
         .map_err(|e| e.to_string())?;
     }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_track_metadata(
+    state: State<'_, AppState>,
+    track_id: i64,
+    metadata: UpdateTrackMetadata,
+) -> Result<LibraryTrack, String> {
+    tracing::info!("Updating metadata for track {}: {:?}", track_id, metadata);
+
+    if !has_metadata_updates(&metadata) {
+        return get_track_details(&state.db, track_id)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let mut tx = state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    apply_track_metadata_update(&mut tx, track_id, &metadata).await?;
 
     tx.commit()
         .await
@@ -474,6 +515,97 @@ pub async fn update_track_metadata(
     get_track_details(&state.db, track_id)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn batch_update_track_metadata(
+    state: State<'_, AppState>,
+    items: Vec<BatchTrackMetadataUpdate>,
+) -> Result<BatchMetadataUpdateResult, String> {
+    tracing::info!("Batch updating metadata for {} tracks", items.len());
+    batch_update_track_metadata_with_pool(&state.db, items).await
+}
+
+/// Core implementation of `batch_update_track_metadata` against a `SqlitePool`.
+pub async fn batch_update_track_metadata_with_pool(
+    db: &sqlx::SqlitePool,
+    items: Vec<BatchTrackMetadataUpdate>,
+) -> Result<BatchMetadataUpdateResult, String> {
+    if !items
+        .iter()
+        .any(|item| has_metadata_updates(&item.metadata))
+    {
+        return Ok(BatchMetadataUpdateResult {
+            updated: 0,
+            failed: 0,
+            errors: Vec::new(),
+        });
+    }
+
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let mut updated = 0usize;
+    let mut errors = Vec::new();
+    let mut modified_track_ids = Vec::new();
+
+    for item in items {
+        if !has_metadata_updates(&item.metadata) {
+            continue;
+        }
+
+        let mut sp = tx
+            .begin()
+            .await
+            .map_err(|e| format!("Failed to start savepoint: {}", e))?;
+
+        match apply_track_metadata_update(&mut sp, item.track_id, &item.metadata).await {
+            Ok(()) => {
+                sp.commit()
+                    .await
+                    .map_err(|e| format!("Failed to release savepoint: {}", e))?;
+                updated += 1;
+                modified_track_ids.push(item.track_id);
+            }
+            Err(error) => {
+                if let Err(rb_error) = sp.rollback().await {
+                    tracing::warn!(
+                        track_id = item.track_id,
+                        error = %rb_error,
+                        "no se pudo revertir el savepoint tras error de metadatos"
+                    );
+                }
+                errors.push(BatchTrackMetadataError {
+                    track_id: item.track_id,
+                    error,
+                });
+            }
+        }
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit changes: {}", e))?;
+
+    if !modified_track_ids.is_empty() {
+        if let Err(error) =
+            crate::services::lyrics_negative_cache::clear_for_tracks(db, &modified_track_ids).await
+        {
+            tracing::warn!(
+                count = modified_track_ids.len(),
+                error = %error,
+                "no se pudo invalidar la caché negativa de letras tras editar metadatos en lote"
+            );
+        }
+    }
+
+    Ok(BatchMetadataUpdateResult {
+        updated,
+        failed: errors.len(),
+        errors,
+    })
 }
 
 #[tauri::command]

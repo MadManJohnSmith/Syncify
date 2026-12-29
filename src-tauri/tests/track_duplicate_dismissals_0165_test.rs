@@ -1,6 +1,6 @@
 //! DT-B (#516): «no es duplicado» sobre una BD que sube desde 0164.
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::db::run_test_migrations_through;
 use syncify_tauri_lib::services::track_duplicates::{
@@ -57,11 +57,9 @@ fn group(ids: &[i64], reason: &str, key: &str) -> DismissalGroup {
 async fn upgraded_database_dismisses_and_restores_strong_key_clusters() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = SqlitePoolOptions::new()
-        .connect_with(
-            SqliteConnectOptions::new()
-                .filename(dir.path().join("upgrade.db"))
-                .create_if_missing(true),
-        )
+        .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(
+            &dir.path().join("upgrade.db"),
+        ))
         .await
         .expect("pool");
     run_test_migrations_through(&pool, Some(164)).await;

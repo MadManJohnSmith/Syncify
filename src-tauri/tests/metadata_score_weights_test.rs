@@ -168,7 +168,7 @@ async fn un_peso_cambiado_se_ve_en_lista_orden_ficha_y_playlist() {
     assert_eq!(listed(&pool).await, rows(expected.0, expected.1));
     let detail = get_track_detail(&pool, 2).await.unwrap();
     assert_eq!(detail.track.metadata_score, Some(expected.1));
-    let playlist = fetch_local_playlist_tracks_page(&pool, 1, 0, 10)
+    let playlist = fetch_local_playlist_tracks_page(&pool, 1, 0, 10, None, None)
         .await
         .unwrap();
     assert_eq!(

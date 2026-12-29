@@ -1,7 +1,7 @@
 //! ADR-0027 §6: álbumes vacíos con UPC en Reviews, sobre una BD que sube desde
 //! 0165.
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::db::run_test_migrations_through;
 use syncify_tauri_lib::services::empty_upc_albums::{decide, list, undo, AlbumReviewDecision};
@@ -38,11 +38,9 @@ async fn log(pool: &SqlitePool) -> Vec<(String, i64)> {
 async fn upgraded_database_classifies_decides_and_undoes_without_deleting() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = SqlitePoolOptions::new()
-        .connect_with(
-            SqliteConnectOptions::new()
-                .filename(dir.path().join("upgrade.db"))
-                .create_if_missing(true),
-        )
+        .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(
+            &dir.path().join("upgrade.db"),
+        ))
         .await
         .expect("pool");
     run_test_migrations_through(&pool, Some(165)).await;

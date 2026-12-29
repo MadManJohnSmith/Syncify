@@ -9,6 +9,6 @@ pub mod client;
 pub mod envelope;
 pub mod error;
 
-pub use client::{BridgeClient, CallOptions};
+pub use client::{BridgeClient, BridgeStreamFrame, CallOptions};
 pub use envelope::BridgeEnvelope;
 pub use error::BridgeError;

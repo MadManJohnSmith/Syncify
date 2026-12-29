@@ -7,7 +7,6 @@
 //! D. Spotify -> Qobuz FLAC -> downloads row FLAC, CompletedWithProviderFallback, provider_fallback_used=1, quality_fallback_used=0
 //! E. Spotify -> Tidal AAC fallback -> both provider_fallback_used=1 and quality_fallback_used=1, CompletedWithQualityFallback
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::quality::{QualityDecisionKind, QualityPolicy};
 use tempfile::TempDir;
 
@@ -15,20 +14,7 @@ use tempfile::TempDir;
 async fn test_quality_fallback_real_db_persistence_matrix() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("quality_persistence_test.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Failed to connect to test DB");
-
-    // Run all migrations including 0060
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&pool)
-        .await
-        .expect("Migrations must run cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     // Seed services and test tracks
     sqlx::query(

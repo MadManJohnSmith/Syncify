@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use id3::TagLike;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::full_album::{build_full_album_tracklist, AlbumCache};
 use syncify_tauri_lib::db::run_test_migrations_through;
@@ -21,11 +21,9 @@ mod synthetic_media;
 
 async fn pool_at(dir: &Path, version: Option<i64>) -> SqlitePool {
     let pool = SqlitePoolOptions::new()
-        .connect_with(
-            SqliteConnectOptions::new()
-                .filename(dir.join("library.db"))
-                .create_if_missing(true),
-        )
+        .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(
+            &dir.join("library.db"),
+        ))
         .await
         .expect("pool");
     run_test_migrations_through(&pool, version).await;

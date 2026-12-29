@@ -460,6 +460,8 @@ fn main() {
                 worker_state,
                 enrichment_state,
                 concurrency_manager: concurrency_manager.clone(),
+                identity_duplicates_cache:
+                    services::identity_duplicates::IdentityDuplicatesCache::default(),
             });
             app.manage(import_lock);
             // Fase 1 del player: motor nativo (rodio + symphonia). El motor de
@@ -1263,6 +1265,8 @@ fn main() {
             // L08 (#105): pestaña de artistas y detalle paginado de pistas.
             commands::query_library_artists,
             commands::query_library_artist_tracks,
+            commands::get_artist_track_ids,
+            commands::get_artist_queue_tracks,
             // L05 (#102): vista previa y runner de acciones por lotes.
             commands::preview_library_action,
             commands::run_library_action,
@@ -1284,6 +1288,7 @@ fn main() {
             commands::delete_playlist,
             commands::remove_from_playlist,
             commands::reorder_playlist_tracks,
+            commands::move_playlist_track,
             commands::clone_playlist,
             commands::merge_playlists,
             commands::split_playlist,
@@ -1299,7 +1304,9 @@ fn main() {
             commands::toggle_favorite,
             commands::set_track_favorite,
             commands::get_favorite_tracks,
+            commands::get_favorite_track_ids,
             commands::get_favorites_tracks,
+            commands::get_favorite_queue_tracks,
             commands::get_favorites_albums,
             commands::get_favorites_artists,
             commands::sync_favorites,
@@ -1462,13 +1469,18 @@ fn main() {
             commands::disconnect_lastfm,
             commands::validate_and_save_listenbrainz_token,
             commands::disconnect_listenbrainz,
+            commands::retry_scrobble_queue,
+            commands::clear_scrobble_queue,
             commands::delete_lyrics,
+            commands::batch_delete_lyrics,
+            commands::batch_export_lyrics,
             commands::search_lyrics,
             commands::fetch_and_save_lyrics,
             commands::batch_fetch_lyrics,
             commands::batch_fetch_lyrics_with_progress,
             commands::cancel_batch_fetch_lyrics,
             commands::fetch_missing_lyrics,
+            commands::get_missing_lyrics_track_ids,
             commands::embed_lyrics,
             commands::batch_embed_lyrics,
             // S202: karaoke refetch + animated covers
@@ -1533,6 +1545,7 @@ fn main() {
             // Fingerprinting
             commands::check_fingerprint_available,
             commands::identify_audio,
+            commands::batch_identify_audio,
             commands::find_audio_duplicates,
             // Conversion (FFmpeg)
             commands::check_ffmpeg_available,
@@ -1549,6 +1562,8 @@ fn main() {
             commands::batch_enrich_metadata,
             // Playlist Commands
             commands::get_playlist_tracks,
+            commands::get_playlist_missing_download_track_ids,
+            commands::get_playlist_queue_tracks,
             commands::fetch_remote_playlist_tracks,
             commands::export_playlist,
             commands::match_playlist_to_service,
@@ -1732,6 +1747,8 @@ fn main() {
             commands::delete_migration,
             commands::get_migration_templates,
             commands::save_migration_template,
+            commands::run_scheduled_migration_template_now,
+            commands::set_migration_template_schedule_enabled,
             commands::delete_migration_template,
             commands::use_migration_template,
             commands::search_destination_track,
@@ -1741,6 +1758,7 @@ fn main() {
             commands::run_migration_audit,
             // Metadata Tab
             commands::update_track_metadata,
+            commands::batch_update_track_metadata,
             commands::get_metadata_stats,
             // 80c (#437): revisión y resolución de contradicciones de metadatos.
             commands::delete_decision_history,

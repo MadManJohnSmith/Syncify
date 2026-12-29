@@ -1,5 +1,6 @@
 <template>
   <div
+    :title="disabled && disabledReason ? disabledReason : undefined"
     :class="[
       'inline-flex items-center gap-1',
       revealOnHover
@@ -12,8 +13,8 @@
       data-reorder-control="prev"
       :disabled="disabled || disablePrev"
       :aria-label="prevLabel"
-      :title="prevLabel"
-      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-30 disabled:hover:text-ink-2"
+      :title="disabled && disabledReason ? disabledReason : prevLabel"
+      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:focus-ring disabled:opacity-30 disabled:hover:text-ink-2"
       @click.stop="emit('move-prev')"
     >
       <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ prevIcon }}</span>
@@ -23,8 +24,8 @@
       data-reorder-control="next"
       :disabled="disabled || disableNext"
       :aria-label="nextLabel"
-      :title="nextLabel"
-      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-30 disabled:hover:text-ink-2"
+      :title="disabled && disabledReason ? disabledReason : nextLabel"
+      class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated focus-visible:focus-ring disabled:opacity-30 disabled:hover:text-ink-2"
       @click.stop="emit('move-next')"
     >
       <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ nextIcon }}</span>
@@ -42,6 +43,7 @@ const props = withDefaults(
     disablePrev?: boolean
     disableNext?: boolean
     disabled?: boolean
+    disabledReason?: string
     revealOnHover?: boolean
   }>(),
   {
@@ -49,6 +51,7 @@ const props = withDefaults(
     disablePrev: false,
     disableNext: false,
     disabled: false,
+    disabledReason: undefined,
     revealOnHover: true,
   },
 )

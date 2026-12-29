@@ -23,8 +23,8 @@ use crate::services::album_editions::{
 };
 use crate::services::catalog_search::CatalogAlbumTrack;
 use crate::services::enriched_file_tags::{
-    mp3_audio_hash, persist_file_fingerprint, refresh_file_fingerprint,
-    replace_atomically_checking, FileFingerprint,
+    container_of, mp3_audio_hash, persist_file_fingerprint, refresh_file_fingerprint,
+    replace_atomically_checking, Container, FileFingerprint,
 };
 use crate::services::repair_guardrail::{
     compute_bytes_sha256, extract_audio_content_hash_from_bytes,
@@ -161,27 +161,6 @@ pub async fn last_operation(db: &DbPool, album_id: i64) -> Result<Option<ExportO
 }
 
 // ---------------------------------------------------------------- etiquetas
-
-#[derive(Clone, Copy, PartialEq)]
-enum Container {
-    Flac,
-    Mp4,
-    Mp3,
-}
-
-fn container_of(path: &Path) -> Option<Container> {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("flac") => Some(Container::Flac),
-        Some("m4a" | "mp4") => Some(Container::Mp4),
-        Some("mp3") => Some(Container::Mp3),
-        _ => None,
-    }
-}
 
 fn entry(key: &str, value: Option<String>) -> (String, Vec<String>) {
     (key.to_string(), value.into_iter().collect())

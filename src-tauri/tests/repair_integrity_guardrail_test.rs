@@ -442,15 +442,7 @@ async fn setup_disambiguation_db() -> (sqlx::SqlitePool, TempDir) {
 
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("test_guardrail.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (2, 'qobuz', 1, 'hires')")
         .execute(&pool)

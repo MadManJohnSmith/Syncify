@@ -36,6 +36,7 @@ pub mod sim;
 
 pub use crate::device::{
     list_output_devices, resolve_output_device_status, OutputDeviceInfo, OutputDeviceStatus,
+    OUTPUT_DEVICE_OPEN_FAILED_REASON, OUTPUT_DEVICE_UNAVAILABLE_REASON,
 };
 
 /// Errores del motor. Texto legible en inglés (la UI los sanea antes de mostrarlos).

@@ -1,7 +1,5 @@
 use super::*;
 use crate::services::track_duplicates::not_merged_sql;
-#[allow(unused_imports)]
-use sqlx::Row;
 
 // Library Commands - submodule of crate::commands
 //
@@ -28,17 +26,36 @@ async fn with_computed_columns(db: &sqlx::SqlitePool, sql: &str) -> String {
 /// so a later page refresh observes files removed or restored since the previous call.
 /// `pub(crate)`: la comparte `query_library` (commands/library_query.rs, L01).
 pub(crate) async fn verify_page_files(tracks: &mut [LibraryTrack]) -> Result<(), String> {
-    use futures::stream::{self, StreamExt};
-    use std::collections::HashMap;
-    use std::io::ErrorKind;
-
-    let mut paths = tracks
+    let paths = tracks
         .iter()
         .filter(|track| track.download_status.as_deref() == Some("downloaded"))
         .filter_map(|track| track.file_path.as_ref())
         .filter(|path| !path.trim().is_empty())
         .cloned()
         .collect::<Vec<_>>();
+    let present = files_present(paths).await?;
+    for track in tracks {
+        if track.download_status.as_deref() == Some("downloaded")
+            && !track
+                .file_path
+                .as_ref()
+                .and_then(|path| present.get(path))
+                .copied()
+                .unwrap_or(false)
+        {
+            track.download_status = Some("not_downloaded".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Which of these paths are regular files on disk right now.
+async fn files_present(
+    mut paths: Vec<String>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    use futures::stream::{self, StreamExt};
+    use std::io::ErrorKind;
+
     paths.sort_unstable();
     paths.dedup();
     let checks = stream::iter(paths.into_iter().map(|path| async move {
@@ -57,20 +74,7 @@ pub(crate) async fn verify_page_files(tracks: &mut [LibraryTrack]) -> Result<(),
     .buffer_unordered(16)
     .collect::<Vec<_>>()
     .await;
-    let present: HashMap<String, bool> = checks.into_iter().collect::<Result<_, _>>()?;
-    for track in tracks {
-        if track.download_status.as_deref() == Some("downloaded")
-            && !track
-                .file_path
-                .as_ref()
-                .and_then(|path| present.get(path))
-                .copied()
-                .unwrap_or(false)
-        {
-            track.download_status = Some("not_downloaded".to_owned());
-        }
-    }
-    Ok(())
+    checks.into_iter().collect::<Result<_, _>>()
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -670,7 +674,7 @@ pub async fn query_library(
     state: State<'_, AppState>,
     query: library_query::LibraryQuery,
 ) -> Result<library_query::LibraryQueryResult, String> {
-    library_query::query_library(&state.db, query).await
+    library_query::query_library_cached(&state.db, &state.identity_duplicates_cache, query).await
 }
 
 /// #619: contadores de cabecera en una llamada APARTE de la primera página.
@@ -682,7 +686,8 @@ pub async fn query_library_counts(
     state: State<'_, AppState>,
     query: library_query::LibraryQuery,
 ) -> Result<library_query::LibraryQueryCounts, String> {
-    library_query::query_library_counts(&state.db, query).await
+    library_query::query_library_counts_cached(&state.db, &state.identity_duplicates_cache, query)
+        .await
 }
 
 /// L04 (issue #101): panel lateral de detalle de pista — UNA llamada IPC con
@@ -1484,6 +1489,46 @@ async fn release_track_rows(
     sqlx::query_as(&sql).bind(track_id).fetch_all(db).await
 }
 
+fn playlist_tracks_order_by_sql(
+    sort_by: Option<PlaylistSortBy>,
+    direction: Option<PlaylistSortDirection>,
+) -> &'static str {
+    let dir = direction.unwrap_or(PlaylistSortDirection::Asc);
+    match (sort_by, dir) {
+        (Some(PlaylistSortBy::Title), PlaylistSortDirection::Asc) => {
+            "LOWER(t.title) ASC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::Title), PlaylistSortDirection::Desc) => {
+            "LOWER(t.title) DESC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::Artist), PlaylistSortDirection::Asc) => {
+            "LOWER(COALESCE(artist_name, '')) ASC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::Artist), PlaylistSortDirection::Desc) => {
+            "LOWER(COALESCE(artist_name, '')) DESC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::Album), PlaylistSortDirection::Asc) => {
+            "LOWER(COALESCE(al.title, '')) ASC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::Album), PlaylistSortDirection::Desc) => {
+            "LOWER(COALESCE(al.title, '')) DESC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::AddedAt), PlaylistSortDirection::Asc) => {
+            "COALESCE(pt.added_at, '') ASC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::AddedAt), PlaylistSortDirection::Desc) => {
+            "COALESCE(pt.added_at, '') DESC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::Duration), PlaylistSortDirection::Asc) => {
+            "COALESCE(t.duration_ms, 0) ASC, pt.position ASC, pt.id ASC"
+        }
+        (Some(PlaylistSortBy::Duration), PlaylistSortDirection::Desc) => {
+            "COALESCE(t.duration_ms, 0) DESC, pt.position ASC, pt.id ASC"
+        }
+        (None | Some(PlaylistSortBy::Shuffle), _) => "pt.position ASC, pt.id ASC",
+    }
+}
+
 /// Get tracks in a playlist - paginated
 #[tauri::command]
 pub async fn get_playlist_tracks(
@@ -1491,15 +1536,19 @@ pub async fn get_playlist_tracks(
     playlist_id: i64,
     offset: Option<i64>,
     limit: Option<i64>,
+    sort_by: Option<PlaylistSortBy>,
+    direction: Option<PlaylistSortDirection>,
 ) -> Result<LibraryPage, String> {
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(100).min(500);
 
     tracing::info!(
-        "get_playlist_tracks called for playlist_id={}, offset={}, limit={}",
+        "get_playlist_tracks called for playlist_id={}, offset={}, limit={}, sort_by={:?}, direction={:?}",
         playlist_id,
         offset,
-        limit
+        limit,
+        sort_by,
+        direction
     );
 
     // Abrir una smart playlist la recalcula. Solo en la primera página: a mitad
@@ -1521,7 +1570,9 @@ pub async fn get_playlist_tracks(
             .await
             .map_err(|e| format!("Count error: {}", e))?;
 
-    let tracks = fetch_local_playlist_tracks_page(&state.db, playlist_id, offset, limit).await?;
+    let tracks =
+        fetch_local_playlist_tracks_page(&state.db, playlist_id, offset, limit, sort_by, direction)
+            .await?;
 
     let has_more = offset + (tracks.len() as i64) < total.0;
 
@@ -1541,8 +1592,10 @@ pub async fn get_local_playlist_tracks(
     playlist_id: i64,
     offset: Option<i64>,
     limit: Option<i64>,
+    sort_by: Option<PlaylistSortBy>,
+    direction: Option<PlaylistSortDirection>,
 ) -> Result<LibraryPage, String> {
-    get_playlist_tracks(state, playlist_id, offset, limit).await
+    get_playlist_tracks(state, playlist_id, offset, limit, sort_by, direction).await
 }
 
 /// S201: page fetch shared by `get_playlist_tracks` and `get_local_playlist_tracks`.
@@ -1555,9 +1608,38 @@ pub async fn fetch_local_playlist_tracks_page(
     playlist_id: i64,
     offset: i64,
     limit: i64,
+    sort_by: Option<PlaylistSortBy>,
+    direction: Option<PlaylistSortDirection>,
 ) -> Result<Vec<LibraryTrack>, String> {
-    let sql = with_computed_columns(
-        db,
+    // The saved order pages `playlist_tracks` before joining. A view sort needs
+    // the joined columns first. Both forms bind playlist_id, limit, offset.
+    let saved_order = matches!(sort_by, None | Some(PlaylistSortBy::Shuffle));
+    let (from_clause, page_clause) = if saved_order {
+        (
+            "FROM (
+            SELECT id, track_id, position, added_at
+            FROM playlist_tracks
+            WHERE playlist_id = ?
+            ORDER BY position ASC, id ASC
+            LIMIT ? OFFSET ?
+        ) pt
+        INNER JOIN tracks t ON t.id = pt.track_id",
+            "",
+        )
+    } else {
+        (
+            "FROM tracks t
+        INNER JOIN playlist_tracks pt ON pt.track_id = t.id",
+            "LIMIT ? OFFSET ?",
+        )
+    };
+    let where_clause = if saved_order {
+        ""
+    } else {
+        "WHERE pt.playlist_id = ?"
+    };
+    let order_by = playlist_tracks_order_by_sql(sort_by, direction);
+    let template = format!(
         r#"
         SELECT
             t.id,
@@ -1601,8 +1683,8 @@ pub async fn fetch_local_playlist_tracks_page(
                      LIMIT 1),
                     'not_downloaded')
             END as download_status,
-            {metadata_score} as metadata_score,
-            {lyrics_type} as lyrics_type,
+            {{metadata_score}} as metadata_score,
+            {{lyrics_type}} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
             t.track_number,
@@ -1618,20 +1700,19 @@ pub async fn fetch_local_playlist_tracks_page(
             t.display_title,
             COALESCE(t.source_title, t.title) as source_title,
             COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator
-        FROM tracks t
-        INNER JOIN playlist_tracks pt ON pt.track_id = t.id
+        {from_clause}
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
-        WHERE pt.playlist_id = ?
+        {where_clause}
         GROUP BY pt.id, pt.position
-        ORDER BY pt.position ASC
-        LIMIT ? OFFSET ?
-        "#,
-    )
-    .await;
+        ORDER BY {order_by}
+        {page_clause}
+        "#
+    );
+    let sql = with_computed_columns(db, &template).await;
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(playlist_id)
         .bind(limit)
@@ -1641,6 +1722,180 @@ pub async fn fetch_local_playlist_tracks_page(
         .map_err(|e| format!("Database error: {}", e))?;
     verify_page_files(&mut tracks).await?;
     Ok(tracks)
+}
+
+/// Single-query missing download track IDs for a playlist.
+/// Refreshes smart playlists on `playlist_id` before reading `playlist_tracks`
+/// and filters out tracks that already have an active `downloads` row
+/// (`d.missing_since IS NULL AND d.file_path IS NOT NULL`).
+pub async fn query_playlist_missing_download_track_ids(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    if let Err(error) =
+        crate::commands::playlists::refresh_smart_playlist_core(db, playlist_id).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "[smart-playlists] no se pudo recalcular antes de resolver faltantes"
+        );
+    }
+
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        r#"
+        SELECT pt.track_id
+        FROM playlist_tracks pt
+        WHERE pt.playlist_id = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM downloads d
+              WHERE d.track_id = pt.track_id
+                AND d.missing_since IS NULL
+                AND d.file_path IS NOT NULL
+          )
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    let mut ids = Vec::with_capacity(rows.len());
+    for (track_id,) in rows {
+        if seen.insert(track_id) {
+            ids.push(track_id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Database answer plus a disk check: a file deleted outside the app keeps
+/// `missing_since IS NULL`, and it has to be offered for download again.
+pub async fn query_playlist_missing_download_track_ids_verified(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    let unrecorded: std::collections::HashSet<i64> =
+        query_playlist_missing_download_track_ids(db, playlist_id)
+            .await?
+            .into_iter()
+            .collect();
+
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT pt.track_id, d.file_path
+        FROM playlist_tracks pt
+        LEFT JOIN downloads d ON d.track_id = pt.track_id AND d.missing_since IS NULL
+        WHERE pt.playlist_id = ?
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+
+    let present = files_present(
+        rows.iter()
+            .filter(|(track_id, _)| !unrecorded.contains(track_id))
+            .filter_map(|(_, path)| path.clone())
+            .filter(|path| !path.trim().is_empty())
+            .collect(),
+    )
+    .await?;
+    let on_disk: std::collections::HashSet<i64> = rows
+        .iter()
+        .filter(|(_, path)| {
+            path.as_ref()
+                .is_some_and(|path| present.get(path) == Some(&true))
+        })
+        .map(|(track_id, _)| *track_id)
+        .collect();
+
+    let mut seen = std::collections::HashSet::new();
+    Ok(rows
+        .into_iter()
+        .map(|(track_id, _)| track_id)
+        .filter(|track_id| !on_disk.contains(track_id) && seen.insert(*track_id))
+        .collect())
+}
+
+/// Return missing-download track IDs for a playlist in a single query.
+#[tauri::command]
+pub async fn get_playlist_missing_download_track_ids(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    query_playlist_missing_download_track_ids_verified(&state.db, playlist_id).await
+}
+
+/// Single-query lightweight playback queue projection for a playlist.
+/// Refreshes smart playlists on `playlist_id` and preserves duplicate
+/// occurrences in playlist order without `COUNT(*)`, `metadata_score`,
+/// `lyrics_type`, `availability_summary`, or `verify_page_files`.
+pub async fn query_playlist_queue_tracks(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    if let Err(error) =
+        crate::commands::playlists::refresh_smart_playlist_core(db, playlist_id).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "[smart-playlists] no se pudo recalcular antes de construir la cola"
+        );
+    }
+
+    sqlx::query_as::<_, QueueTrackRow>(
+        r#"
+        SELECT
+            t.id,
+            t.title,
+            t.display_title,
+            (SELECT a2.name FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_name,
+            (SELECT a2.id FROM track_artists ta2
+             JOIN artists a2 ON a2.id = ta2.artist_id
+             WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+             LIMIT 1) as artist_id,
+            al.title as album_name,
+            al.id as album_id,
+            al.cover_art_url as cover_art_url,
+            t.duration_ms,
+            COALESCE(
+                (SELECT d.file_format FROM downloads d
+                 WHERE d.track_id = t.id AND d.missing_since IS NULL
+                 LIMIT 1),
+                (SELECT ts.format FROM track_sources ts
+                 WHERE ts.track_id = t.id
+                 LIMIT 1)
+            ) as quality,
+            t.explicit
+        FROM playlist_tracks pt
+        INNER JOIN tracks t ON t.id = pt.track_id
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE pt.playlist_id = ?
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))
+}
+
+/// Return lightweight queue rows for all tracks in a playlist in one query.
+#[tauri::command]
+pub async fn get_playlist_queue_tracks(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Vec<QueueTrackRow>, String> {
+    query_playlist_queue_tracks(&state.db, playlist_id).await
 }
 
 /// Enrich track metadata using MusicBrainz ISRC lookups (batch) with progress events
@@ -2118,6 +2373,7 @@ pub const RESET_PRESERVED_TABLES: &[&str] = &[
     "service_sync_settings",
     "sync_settings",
     "service_health_cache",
+    "identity_duplicate_epoch",
     "player_state",
     "mb_dump_artist",
     "mb_dump_artist_credit_name",
@@ -2408,6 +2664,8 @@ pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, 
                 )
             ) as image_url,
             COALESCE(p.source_service, s.name) as service_name,
+            p.account_id,
+            p.external_id AS service_playlist_id,
             p.is_smart,
             p.rules_json,
             {missing_total} AS provider_track_total,
@@ -2735,7 +2993,12 @@ const FAVORITE_ROWS_CTE: &str = r#"
                COALESCE(MIN(m.item_album), al_canon.title) AS display_album,
                MIN(m.service_item_id) AS edition_item_id,
                t.favorite_at AS favorite_at,
-               t.title AS sort_title
+               t.title AS sort_title,
+               t.duration_ms AS duration_ms,
+               (SELECT a2.name FROM track_artists ta2
+                JOIN artists a2 ON a2.id = ta2.artist_id
+                WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+                LIMIT 1) AS sort_artist
         FROM mapped m
         JOIN tracks t ON t.id = m.track_id AND t.is_favorite = 1
         LEFT JOIN albums al_canon ON al_canon.id = t.album_id
@@ -2746,7 +3009,12 @@ const FAVORITE_ROWS_CTE: &str = r#"
                al_canon.title,
                NULL,
                t.favorite_at,
-               t.title
+               t.title,
+               t.duration_ms,
+               (SELECT a2.name FROM track_artists ta2
+                JOIN artists a2 ON a2.id = ta2.artist_id
+                WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+                LIMIT 1)
         FROM tracks t
         LEFT JOIN albums al_canon ON al_canon.id = t.album_id
         WHERE t.is_favorite = 1
@@ -2754,25 +3022,118 @@ const FAVORITE_ROWS_CTE: &str = r#"
     )
 "#;
 
+fn favorite_tracks_order_by_sql(
+    sort_by: Option<PlaylistSortBy>,
+    direction: Option<PlaylistSortDirection>,
+) -> (&'static str, &'static str) {
+    let dir = direction.unwrap_or(PlaylistSortDirection::Asc);
+    match (sort_by, dir) {
+        (Some(PlaylistSortBy::Title), PlaylistSortDirection::Asc) => (
+            "LOWER(sort_title) ASC, favorite_at DESC, display_album ASC, edition_item_id ASC",
+            "LOWER(t.title) ASC, t.favorite_at DESC, p.display_album ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::Title), PlaylistSortDirection::Desc) => (
+            "LOWER(sort_title) DESC, favorite_at DESC, display_album ASC, edition_item_id ASC",
+            "LOWER(t.title) DESC, t.favorite_at DESC, p.display_album ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::Artist), PlaylistSortDirection::Asc) => (
+            "LOWER(COALESCE(sort_artist, '')) ASC, favorite_at DESC, sort_title ASC, edition_item_id ASC",
+            "LOWER(COALESCE(artist_name, '')) ASC, t.favorite_at DESC, t.title ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::Artist), PlaylistSortDirection::Desc) => (
+            "LOWER(COALESCE(sort_artist, '')) DESC, favorite_at DESC, sort_title ASC, edition_item_id ASC",
+            "LOWER(COALESCE(artist_name, '')) DESC, t.favorite_at DESC, t.title ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::Album), PlaylistSortDirection::Asc) => (
+            "LOWER(COALESCE(display_album, '')) ASC, favorite_at DESC, sort_title ASC, edition_item_id ASC",
+            "LOWER(COALESCE(p.display_album, '')) ASC, t.favorite_at DESC, t.title ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::Album), PlaylistSortDirection::Desc) => (
+            "LOWER(COALESCE(display_album, '')) DESC, favorite_at DESC, sort_title ASC, edition_item_id ASC",
+            "LOWER(COALESCE(p.display_album, '')) DESC, t.favorite_at DESC, t.title ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::AddedAt), PlaylistSortDirection::Asc) => (
+            "COALESCE(favorite_at, '') ASC, sort_title ASC, display_album ASC, edition_item_id ASC",
+            "COALESCE(t.favorite_at, '') ASC, t.title ASC, p.display_album ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::AddedAt), PlaylistSortDirection::Desc) => (
+            "COALESCE(favorite_at, '') DESC, sort_title ASC, display_album ASC, edition_item_id ASC",
+            "COALESCE(t.favorite_at, '') DESC, t.title ASC, p.display_album ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::Duration), PlaylistSortDirection::Asc) => (
+            "COALESCE(duration_ms, 0) ASC, favorite_at DESC, sort_title ASC, edition_item_id ASC",
+            "COALESCE(t.duration_ms, 0) ASC, t.favorite_at DESC, t.title ASC, p.edition_item_id ASC",
+        ),
+        (Some(PlaylistSortBy::Duration), PlaylistSortDirection::Desc) => (
+            "COALESCE(duration_ms, 0) DESC, favorite_at DESC, sort_title ASC, edition_item_id ASC",
+            "COALESCE(t.duration_ms, 0) DESC, t.favorite_at DESC, t.title ASC, p.edition_item_id ASC",
+        ),
+        (None | Some(PlaylistSortBy::Shuffle), _) => (
+            "favorite_at DESC, sort_title ASC, display_album ASC, edition_item_id ASC",
+            "t.favorite_at DESC, t.title ASC, p.display_album ASC, p.edition_item_id ASC",
+        ),
+    }
+}
+
 /// Get all favorite tracks in the library - paginated
 #[tauri::command]
 pub async fn get_favorite_tracks(
     state: State<'_, AppState>,
     offset: Option<i64>,
     limit: Option<i64>,
+    sort_by: Option<PlaylistSortBy>,
+    direction: Option<PlaylistSortDirection>,
 ) -> Result<LibraryPage, String> {
-    query_favorite_tracks(&state.db, offset, limit).await
+    query_favorite_tracks_sorted(&state.db, offset, limit, sort_by, direction).await
+}
+
+/// Return all unique live favorite track IDs in a single query reusing `FAVORITE_ROWS_CTE`
+/// and `not_merged_sql`.
+pub async fn query_favorite_track_ids(db: &DbPool) -> Result<Vec<i64>, String> {
+    let live = crate::services::track_duplicates::not_merged_sql("t");
+    let sql = format!(
+        "{FAVORITE_ROWS_CTE} \
+         SELECT fr.track_id \
+         FROM favorite_rows fr \
+         JOIN tracks t ON t.id = fr.track_id \
+         WHERE {live} \
+         GROUP BY fr.track_id \
+         ORDER BY MAX(fr.favorite_at) DESC, MIN(fr.sort_title) ASC, fr.track_id ASC"
+    );
+    let rows: Vec<(i64,)> = sqlx::query_as(&sql)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Get all favorite track IDs in a single query.
+#[tauri::command]
+pub async fn get_favorite_track_ids(state: State<'_, AppState>) -> Result<Vec<i64>, String> {
+    query_favorite_track_ids(&state.db).await
 }
 
 /// Route 2 (2026-10-18): shared body of `get_favorite_tracks` so the expanded
 /// per-release rows can be exercised without a full Tauri `AppState`.
+#[cfg(test)]
 pub(crate) async fn query_favorite_tracks(
     db: &DbPool,
     offset: Option<i64>,
     limit: Option<i64>,
 ) -> Result<LibraryPage, String> {
+    query_favorite_tracks_sorted(db, offset, limit, None, None).await
+}
+
+pub(crate) async fn query_favorite_tracks_sorted(
+    db: &DbPool,
+    offset: Option<i64>,
+    limit: Option<i64>,
+    sort_by: Option<PlaylistSortBy>,
+    direction: Option<PlaylistSortDirection>,
+) -> Result<LibraryPage, String> {
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(100).min(500);
+    let (inner_order_by, outer_order_by) = favorite_tracks_order_by_sql(sort_by, direction);
 
     let total: (i64,) = sqlx::query_as(&format!(
         "{FAVORITE_ROWS_CTE} SELECT COUNT(*) FROM favorite_rows"
@@ -2847,7 +3208,7 @@ pub(crate) async fn query_favorite_tracks(
             d.file_path
         FROM tracks t
         JOIN (SELECT track_id, display_album, edition_item_id FROM favorite_rows
-              ORDER BY favorite_at DESC, sort_title ASC, display_album ASC, edition_item_id ASC
+              ORDER BY {inner_order_by}
               LIMIT ? OFFSET ?) p ON p.track_id = t.id
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN track_sources ts ON ts.track_id = t.id
@@ -2856,7 +3217,7 @@ pub(crate) async fn query_favorite_tracks(
         LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         GROUP BY t.id, p.display_album, p.edition_item_id
-        ORDER BY t.favorite_at DESC, t.title ASC, p.display_album ASC, p.edition_item_id ASC
+        ORDER BY {outer_order_by}
         "#
     );
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&favorites_query)

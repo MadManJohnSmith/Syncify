@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { formatActionError } from '@/composables/useActionError'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 /**
  * LibraryAlbumsView.vue — L07 (#104, spec #96): pestaña de álbumes.
@@ -32,45 +31,31 @@ import { ICONS } from '@/design/icons'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import ServicesSummary from '@/components/ServicesSummary.vue'
 import ViewModeToggle from '@/components/ui/ViewModeToggle.vue'
-import { chunkRows, useGridColumns, useViewMode } from '@/composables/useViewMode'
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import type {
-  Account,
   AlbumCoverageFilter,
   LibraryAlbumQuery,
   LibraryAlbumRow,
   LibraryAlbumSortKey,
-  Service,
-  SortDirection,
+  LibraryAlbumsResult,
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
 import TrackCover from '@/components/TrackCover.vue'
-import { useVirtualWindow } from '@/composables/useVirtualWindow'
-import { useScrollMemory } from '@/composables/useScrollMemory'
-import { pageQueryKey } from '@/composables/usePagedQueryCache'
+import { sharedAlbumPages } from '@/composables/libraryTabCaches'
 import {
-  getSharedAccounts,
-  getSharedServices,
-  sharedAlbumPages,
-} from '@/composables/libraryTabCaches'
-import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
-import { useLibraryCacheInvalidation } from '@/composables/useLibraryCacheInvalidation'
-import { DENSITY_ROW_HEIGHTS } from '@/design/system'
-import { useDensity } from '@/composables/useDensity'
+  accountLabel,
+  serviceLabel,
+  usePagedLibraryCollection,
+} from '@/composables/usePagedLibraryCollection'
+import { DENSITY_ROW_HEIGHTS, type DensityMode } from '@/design/system'
 
 defineOptions({ name: 'LibraryAlbumsView' })
 
-const PAGE_SIZE = 100
-const OVERSCAN = 8
-const SCROLL_THROTTLE_MS = 120
-const END_OF_LIST_FOOTER_PX = 48
-const TEXT_DEBOUNCE_MS = 250
 /** C-52: card grid geometry per density, for a card with no download-state
  * badges; each badge adds its own line so none is ever cut. */
-const GRID_ROW_HEIGHTS = { cozy: 346, compact: 314 }
+const GRID_ROW_HEIGHTS: Record<DensityMode, number> = { cozy: 346, compact: 314 }
 const GRID_STATE_LINE_PX = 26
-const GRID_MIN_CARD_PX = 210
 
 const ALBUM_SORT_VALUES: readonly LibraryAlbumSortKey[] = [
   'dateAdded',
@@ -78,40 +63,6 @@ const ALBUM_SORT_VALUES: readonly LibraryAlbumSortKey[] = [
   'artist',
   'year',
 ]
-
-const route = useRoute()
-const router = useRouter()
-
-function firstQueryValue(value: unknown): string {
-  if (Array.isArray(value)) {
-    return typeof value[0] === 'string' ? value[0] : ''
-  }
-  return typeof value === 'string' ? value : ''
-}
-
-function initialSort(): LibraryAlbumSortKey {
-  const raw = firstQueryValue(route?.query?.sort)
-  return ALBUM_SORT_VALUES.includes(raw as LibraryAlbumSortKey)
-    ? (raw as LibraryAlbumSortKey)
-    : 'dateAdded'
-}
-
-const albums = ref<LibraryAlbumRow[]>([])
-const total = ref(0)
-const hasMore = ref(false)
-const loading = ref(true)
-const loadingMore = ref(false)
-const error = ref<string | null>(null)
-const accounts = ref<Account[]>([])
-const services = ref<Service[]>([])
-
-const text = ref(firstQueryValue(route?.query?.q))
-const appliedText = ref(text.value.trim())
-const accountId = ref<number | null>(null)
-const serviceId = ref<number | null>(null)
-const coverage = ref<AlbumCoverageFilter | ''>('')
-const sort = ref<LibraryAlbumSortKey>(initialSort())
-const direction = ref<SortDirection>(firstQueryValue(route?.query?.dir) === 'asc' ? 'asc' : 'desc')
 
 const sortOptions: Array<{ value: LibraryAlbumSortKey; label: string }> = [
   { value: 'dateAdded', label: 'Date added' },
@@ -126,23 +77,8 @@ const coverageOptions: Array<{ value: AlbumCoverageFilter; label: string }> = [
   { value: 'none', label: 'Not downloaded' },
 ]
 
-function buildQuery(offset: number): LibraryAlbumQuery {
-  return {
-    text: appliedText.value || null,
-    serviceIds: serviceId.value === null ? [] : [serviceId.value],
-    accountIds: accountId.value === null ? [] : [accountId.value],
-    coverage: coverage.value ? [coverage.value] : [],
-    sort: sort.value,
-    direction: direction.value,
-    offset,
-    limit: PAGE_SIZE,
-  }
-}
-
-const { density } = useDensity()
-const viewMode = useViewMode('library:albums')
-const columns = ref(1)
-const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.album[density.value])
+const router = useRouter()
+const coverage = ref<AlbumCoverageFilter | ''>('')
 
 function stateCount(album: LibraryAlbumRow): number {
   return [album.queuedCount, album.downloadingCount, album.failedCount, album.notDownloadedCount]
@@ -150,154 +86,72 @@ function stateCount(album: LibraryAlbumRow): number {
 }
 
 /** A grid row is as tall as its card with the most badges. */
-function gridRowHeight(row: LibraryAlbumRow[]): number {
-  return GRID_ROW_HEIGHTS[density.value] + GRID_STATE_LINE_PX * Math.max(0, ...row.map(stateCount))
+function gridRowHeight(row: LibraryAlbumRow[], currentDensity: DensityMode): number {
+  return GRID_ROW_HEIGHTS[currentDensity] + GRID_STATE_LINE_PX * Math.max(0, ...row.map(stateCount))
 }
-
-const albumPages = sharedAlbumPages
-useLibraryCacheInvalidation()
-
-let isActive = true
-let dirtyWhileInactive = false
-let lastSyncedFilterKey = ''
-let suppressFilterWatch = false
-let requestSeq = 0
-
-function currentFilterKey(): string {
-  return JSON.stringify([appliedText.value, accountId.value, serviceId.value, coverage.value, sort.value, direction.value])
-}
-
-async function loadPage(refresh: boolean, options?: { silent?: boolean }): Promise<void> {
-  const seq = ++requestSeq
-  const offset = refresh ? 0 : albums.value.length
-  if (refresh) {
-    if (!options?.silent) loading.value = true
-    error.value = null
-  } else {
-    loadingMore.value = true
-  }
-
-  try {
-    const result = await albumPages.load(buildQuery(offset))
-    if (seq !== requestSeq) return
-    // Una invalidación en vuelo no se pinta: el evento ya programó la recarga.
-    if (result.generation !== albumPages.generation.value) return
-    albums.value = refresh ? result.page.albums : albums.value.concat(result.page.albums)
-    total.value = result.page.total
-    hasMore.value = result.page.hasMore
-    lastSyncedFilterKey = currentFilterKey()
-  } catch (e) {
-    if (seq !== requestSeq) return
-    error.value = formatActionError(e)
-  } finally {
-    if (seq === requestSeq) {
-      loading.value = false
-      loadingMore.value = false
-    }
-  }
-}
-
-function loadMore(): void {
-  if (!hasMore.value || loading.value || loadingMore.value) return
-  void loadPage(false)
-}
-
-function reload(options?: { silent?: boolean }): void {
-  if (!options?.silent) resetVirtualScroll()
-  void loadPage(true, options)
-}
-
-let reloadTimer: ReturnType<typeof setTimeout> | null = null
-function scheduleReload(): void {
-  if (!isActive) {
-    dirtyWhileInactive = true
-    return
-  }
-  if (reloadTimer) clearTimeout(reloadTimer)
-  reloadTimer = setTimeout(() => {
-    reloadTimer = null
-    reload()
-  }, 350)
-}
-
-const offLibraryInvalidated = onLibraryPagesInvalidated(() => {
-  albumPages.invalidate()
-  scheduleReload()
-})
-
-onUnmounted(() => {
-  isActive = false
-  offLibraryInvalidated()
-  if (reloadTimer) clearTimeout(reloadTimer)
-  if (textTimer) clearTimeout(textTimer)
-})
-
-/** Texto y orden comparten URL con la pestaña de pistas (L03). Cuenta,
- * servicio y cobertura son propios de esta lista y no se escriben. */
-function syncUrl(): void {
-  if (!route || !isActive || route.path !== '/library/albums') return
-  const query: Record<string, string> = {}
-  if (appliedText.value) query.q = appliedText.value
-  if (sort.value !== 'dateAdded') query.sort = sort.value
-  if (direction.value !== 'desc') query.dir = direction.value
-  void router.replace({ path: route.path, query })
-}
-
-let textTimer: ReturnType<typeof setTimeout> | null = null
-watch(text, (value) => {
-  if (suppressFilterWatch) return
-  if (textTimer) clearTimeout(textTimer)
-  textTimer = setTimeout(() => {
-    textTimer = null
-    appliedText.value = value.trim()
-  }, TEXT_DEBOUNCE_MS)
-})
-
-watch([appliedText, accountId, serviceId, coverage, sort, direction], () => {
-  if (suppressFilterWatch || !isActive) return
-  syncUrl()
-  forgetScrollPosition()
-  reload()
-})
-
-const rows = computed(() => chunkRows(albums.value, columns.value))
 
 const {
-  containerRef,
-  totalHeight: totalVirtualHeight,
-  offsetY: virtualOffsetY,
-  visibleItems: visibleRows,
-  handleScroll,
-  reset: resetVirtualScroll,
-} = useVirtualWindow(rows, {
+  total,
+  loading,
+  loadingMore,
+  error,
+  accounts,
+  services,
+  isEmpty,
+  text,
+  accountId,
+  serviceId,
+  sort,
+  direction,
+  density,
   rowHeight,
-  rowHeightFor: (index) => (viewMode.value === 'grid' ? gridRowHeight(rows.value[index]!) : rowHeight.value),
-  overscan: OVERSCAN,
-  footerHeight: () => (hasMore.value ? 0 : END_OF_LIST_FOOTER_PX),
-  scrollThrottleMs: SCROLL_THROTTLE_MS,
-  onScrollMeasured: (scrollBottom) => {
-    if (scrollBottom < 300) loadMore()
+  containerRef,
+  totalVirtualHeight,
+  virtualOffsetY,
+  visibleRows,
+  visibleItems: visibleAlbums,
+  columns,
+  viewMode,
+  handleScroll,
+  reload,
+  activeFilterCount,
+  hasActiveFilter,
+  clearFilters,
+  clearAllFilters,
+} = usePagedLibraryCollection<LibraryAlbumQuery, LibraryAlbumsResult, LibraryAlbumRow, LibraryAlbumSortKey>({
+  routePath: '/library/albums',
+  allowedSorts: ALBUM_SORT_VALUES,
+  defaultSort: 'dateAdded',
+  defaultDirection: 'desc',
+  pages: sharedAlbumPages,
+  buildQuery: ({ text: queryText, accountId: nextAccountId, serviceId: nextServiceId, sort: nextSort, direction: nextDirection, offset, limit }) => ({
+    text: queryText,
+    serviceIds: nextServiceId === null ? [] : [nextServiceId],
+    accountIds: nextAccountId === null ? [] : [nextAccountId],
+    coverage: coverage.value ? [coverage.value] : [],
+    sort: nextSort,
+    direction: nextDirection,
+    offset,
+    limit,
+  }),
+  extractItems: (page) => page.albums,
+  viewModeScope: 'library:albums',
+  densityRowHeight: DENSITY_ROW_HEIGHTS.album,
+  gridRowHeight,
+  extraFilters: [coverage],
+  resetExtraFilters: () => {
+    coverage.value = ''
   },
 })
 
-useGridColumns(containerRef, viewMode, columns, GRID_MIN_CARD_PX)
-watch(viewMode, () => resetVirtualScroll())
-const visibleAlbums = computed(() => visibleRows.value.flat())
 const cardHeights = computed(
-  () => new Map(visibleRows.value.flatMap((row) => row.map((album) => [album.albumId, gridRowHeight(row) - 12] as const))),
+  () =>
+    new Map(
+      visibleRows.value.flatMap((row) =>
+        row.map((album) => [album.albumId, gridRowHeight(row, density.value) - 12] as const),
+      ),
+    ),
 )
-
-const scrollMemoryKey = computed(
-  () => `/library/albums?${pageQueryKey(buildQuery(0))}${viewMode.value === 'grid' ? '&view=grid' : ''}`
-)
-const {
-  restore: restoreScrollPosition,
-  reapply: reapplyScrollPosition,
-  forget: forgetScrollPosition,
-} = useScrollMemory(containerRef, scrollMemoryKey)
-watch(totalVirtualHeight, () => reapplyScrollPosition())
-
-const isEmpty = computed(() => !loading.value && !error.value && albums.value.length === 0)
 
 const entityActions = useEntityActions()
 const albumMenu = ref<{ x: number; y: number; row: { albumId: number } } | null>(null)
@@ -319,109 +173,6 @@ function coveragePercent(value: number | null): number {
   if (value === null || !Number.isFinite(value)) return 0
   return Math.max(0, Math.min(100, value * 100))
 }
-
-function accountLabel(account: Account): string {
-  return account.display_name || account.service_name || `Account ${account.id}`
-}
-
-function serviceLabel(service: Service): string {
-  return service.display_name || service.name
-}
-
-const activeFilterCount = computed(
-  () => (accountId.value === null ? 0 : 1) + (serviceId.value === null ? 0 : 1) + (coverage.value ? 1 : 0),
-)
-
-const hasActiveFilter = computed(
-  () => appliedText.value.length > 0 || activeFilterCount.value > 0,
-)
-
-function clearFilters(): void {
-  accountId.value = null
-  serviceId.value = null
-  coverage.value = ''
-}
-
-function clearAllFilters(): void {
-  if (textTimer) {
-    clearTimeout(textTimer)
-    textTimer = null
-  }
-  text.value = ''
-  appliedText.value = ''
-  clearFilters()
-}
-
-function reconcileQueryFromRoute(): boolean {
-  if (!route || route.path !== '/library/albums') return false
-  const nextText = firstQueryValue(route.query.q)
-  const nextApplied = nextText.trim()
-  const nextSort = initialSort()
-  const nextDir: SortDirection = firstQueryValue(route.query.dir) === 'asc' ? 'asc' : 'desc'
-  const changed = nextApplied !== appliedText.value || nextSort !== sort.value || nextDir !== direction.value
-  if (changed) {
-    suppressFilterWatch = true
-    text.value = nextText
-    appliedText.value = nextApplied
-    sort.value = nextSort
-    direction.value = nextDir
-    suppressFilterWatch = false
-  }
-  return changed
-}
-
-onMounted(async () => {
-  // La URL es la fuente del texto/orden compartidos; se normaliza al montar
-  // (un sort de pistas que no aplica a álbumes cae a fecha añadida).
-  syncUrl()
-  void getSharedAccounts()
-    .then((rows) => {
-      accounts.value = rows
-    })
-    .catch(() => undefined)
-  void getSharedServices()
-    .then((rows) => {
-      services.value = rows
-    })
-    .catch(() => undefined)
-  const cached = albumPages.peek(buildQuery(0))
-  if (cached) {
-    albums.value = cached.albums
-    total.value = cached.total
-    hasMore.value = cached.hasMore
-    loading.value = false
-    lastSyncedFilterKey = currentFilterKey()
-    await nextTick()
-    restoreScrollPosition()
-    return
-  }
-  await loadPage(true)
-  // #602: volver del detalle remonta la vista; devolver el scroll guardado.
-  restoreScrollPosition()
-})
-
-onActivated(() => {
-  isActive = true
-  const queryChanged = reconcileQueryFromRoute()
-  if (queryChanged || dirtyWhileInactive || currentFilterKey() !== lastSyncedFilterKey) {
-    dirtyWhileInactive = false
-    syncUrl()
-    void loadPage(true, { silent: albums.value.length > 0 })
-  }
-  restoreScrollPosition()
-})
-
-onDeactivated(() => {
-  isActive = false
-  if (reloadTimer) {
-    clearTimeout(reloadTimer)
-    reloadTimer = null
-  }
-  if (textTimer) {
-    clearTimeout(textTimer)
-    textTimer = null
-  }
-})
 </script>
 
 <template>

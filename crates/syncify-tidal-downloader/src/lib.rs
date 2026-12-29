@@ -3,19 +3,15 @@
 
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 use syncify_core_domain::library_signals::{impostor_markers, TrackText};
-use syncify_core_domain::url_guard::{
-    check_ip_allowed, redact_url_queries, validate_resolved_ips, validate_url_syntax,
-    OutboundUrlPolicy, UrlValidationError, ValidatedUrl, MAX_REDIRECT_HOPS,
-};
+use syncify_core_domain::reqwest_guard::{apply_ssrf_guards, validate_outbound_url};
+use syncify_core_domain::url_guard::{redact_url_queries, OutboundUrlPolicy};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{debug, info, warn};
@@ -850,82 +846,16 @@ struct DirectUrl {
     url: String,
 }
 
-struct SsrfSafeDnsResolver {
-    policy: OutboundUrlPolicy,
-}
-
-impl SsrfSafeDnsResolver {
-    fn new(policy: OutboundUrlPolicy) -> Self {
-        Self { policy }
-    }
-}
-
-impl Resolve for SsrfSafeDnsResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_string();
-        let policy = self.policy;
-        Box::pin(async move {
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?
-                .collect();
-            let ips: Vec<IpAddr> = resolved.iter().map(SocketAddr::ip).collect();
-            validate_resolved_ips(&host, &ips, policy)
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
-            let addrs: Addrs = Box::new(resolved.into_iter());
-            Ok(addrs)
-        })
-    }
-}
-
-fn ssrf_safe_redirect_policy(policy: OutboundUrlPolicy) -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
-            return attempt.error(format!("too many redirects (max {})", MAX_REDIRECT_HOPS));
-        }
-        let target = attempt.url().as_str();
-        if let Err(err) = validate_url_syntax(target, policy) {
-            warn!(
-                redirect_target = %redact_url_queries(target),
-                error = %err,
-                "[Tidal SSRF] Blocked redirect to disallowed target"
-            );
-            return attempt.error(err);
-        }
-        attempt.follow()
-    })
-}
+const TIDAL_SSRF_LOG_PREFIX: &str = "[Tidal SSRF]";
 
 fn build_tidal_http_client(policy: OutboundUrlPolicy) -> Client {
-    Client::builder()
-        .timeout(Duration::from_secs(30))
-        .redirect(ssrf_safe_redirect_policy(policy))
-        .dns_resolver(Arc::new(SsrfSafeDnsResolver::new(policy)))
-        .build()
-        .expect("failed to build SSRF-safe Tidal HTTP client")
-}
-
-async fn validate_outbound_url(
-    raw_url: &str,
-    policy: OutboundUrlPolicy,
-) -> Result<ValidatedUrl, UrlValidationError> {
-    let validated = validate_url_syntax(raw_url, policy)?;
-    if validated.is_ip_literal() {
-        return Ok(validated);
-    }
-
-    let addrs = tokio::net::lookup_host((validated.host(), validated.port()))
-        .await
-        .map_err(|e| UrlValidationError::DnsResolutionFailed {
-            host: validated.host().to_string(),
-            reason: e.to_string(),
-        })?;
-    let ips: Vec<IpAddr> = addrs.map(|addr| addr.ip()).collect();
-    for &ip in &ips {
-        check_ip_allowed(ip, policy)?;
-    }
-    validate_resolved_ips(validated.host(), &ips, policy)?;
-    Ok(validated)
+    apply_ssrf_guards(
+        Client::builder().timeout(Duration::from_secs(30)),
+        policy,
+        TIDAL_SSRF_LOG_PREFIX,
+    )
+    .build()
+    .expect("failed to build SSRF-safe Tidal HTTP client")
 }
 
 pub struct TidalDownloader {

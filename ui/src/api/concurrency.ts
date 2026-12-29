@@ -92,8 +92,6 @@ export function createLatestAsyncCaller<TArgs extends any[], TResult>(
 
                 latestResolvedSequence = seq;
                 return { status: 'resolved', data: result, sequence: seq };
-            } catch (err) {
-                throw err;
             } finally {
                 pendingCount = Math.max(0, pendingCount - 1);
             }

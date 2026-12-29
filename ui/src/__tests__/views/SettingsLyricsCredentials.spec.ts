@@ -104,6 +104,23 @@ describe('SettingsLyricsCredentials', () => {
     await flushPromises()
 
     expect(calls.some(c => c.cmd === 'save_lyrics_source_credential')).toBe(false)
-    expect(wrapper.get('[data-testid="credential-error-spotify_color"]').text()).toContain('spaces')
+    const errorEl = wrapper.get('[data-testid="credential-error-spotify_color"]')
+    expect(errorEl.text()).toContain('spaces')
+    expect(errorEl.attributes('role')).toBe('alert')
+    expect(errorEl.attributes('id')).toBe('credential-error-spotify_color')
+    expect(input.attributes('aria-invalid')).toBe('true')
+    expect(input.attributes('aria-describedby')).toBe('credential-error-spotify_color')
+  })
+
+  it('announces probe results via a polite status live region', async () => {
+    const wrapper = mount(SettingsLyricsCredentials)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="test-source-spotify_color"]').trigger('click')
+    await flushPromises()
+
+    const probeEl = wrapper.get('[data-testid="probe-status-spotify_color"]')
+    expect(probeEl.attributes('role')).toBe('status')
+    expect(probeEl.attributes('aria-live')).toBe('polite')
   })
 })

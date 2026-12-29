@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import PlaylistView from '@/views/PlaylistView.vue';
 import { mockInvoke, resetMocks } from '../setup';
-import { useDialog } from '@/composables/useToast';
+import { useDialog, useToast } from '@/composables/useToast';
 import { DENSITY_ROW_HEIGHTS } from '@/design/system';
 
 const ROW = DENSITY_ROW_HEIGHTS.playlistTrack.cozy;
@@ -98,6 +98,9 @@ describe('PlaylistView', () => {
                     { id: 303, title: 'T3', duration_ms: 3000, download_status: 'queued' }
                 ]);
             }
+            if (cmd === 'get_playlist_missing_download_track_ids') {
+                return [302, 303];
+            }
             if (cmd === 'enqueue_downloads') {
                 return { jobId: 1, selected: 2, enqueued: 2, deduplicated: 0, skipped: 0 };
             }
@@ -118,6 +121,7 @@ describe('PlaylistView', () => {
         modeB!.click();
         await flushPromises();
 
+        expect(invokeCalls.filter(c => c.cmd === 'get_playlist_missing_download_track_ids')).toHaveLength(1);
         const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(batchCall).toBeDefined();
         expect(batchCall?.args).toEqual({
@@ -165,6 +169,32 @@ describe('PlaylistView', () => {
         expect(writeCalls).toHaveLength(1);
         expect(writeCalls[0].args).toEqual({ playlistId: 1 });
         expect(invokeCalls.find(c => c.cmd === 'enqueue_downloads')).toBeUndefined();
+    });
+
+    it('Play follows the view sort when only the first page is loaded', async () => {
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args: args as Record<string, unknown> });
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') {
+                const limit = (args as { limit?: number }).limit;
+                return { ...mockPlaylistTracks, total: 501, has_more: limit === 100 };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        await wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'))!.trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        await wrapper.findAll('button').find((el) => el.text().includes('Play All'))!.trigger('click');
+        await flushPromises();
+
+        expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks').pop()?.args)
+            .toMatchObject({ limit: 500, sortBy: 'title', direction: 'asc' });
+        expect(invokeCalls.some(c => c.cmd === 'get_playlist_queue_tracks')).toBe(false);
     });
 
     it('Modo A exports the complete M3U even when only the first page is loaded', async () => {
@@ -832,9 +862,25 @@ describe('PlaylistView smart playlist builder (#430)', () => {
         expect(playlistItem).toBeDefined();
         await playlistItem!.trigger('click');
         await flushPromises();
-        const openBtn = wrapper.findAll('button').find((b) => b.text().includes('Download Playlist'));
-        expect(openBtn).toBeDefined();
-        await openBtn!.trigger('click');
+
+        // Download Playlist modal no longer houses portable CSV/JSON/TXT export.
+        const openDownloadBtn = wrapper.findAll('button').find((b) => b.text().includes('Download Playlist'));
+        expect(openDownloadBtn).toBeDefined();
+        await openDownloadBtn!.trigger('click');
+        await flushPromises();
+        expect(document.body.querySelector('[data-testid="portable-playlist-export"]')).toBeNull();
+        const closeDownloadBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Close');
+        closeDownloadBtn?.click();
+        await flushPromises();
+
+        // Open portable export from the Tools menu.
+        const toolsBtn = wrapper.find('[data-testid="playlist-tools-button"]');
+        expect(toolsBtn.exists()).toBe(true);
+        await toolsBtn.trigger('click');
+        await flushPromises();
+        const exportMenuItem = document.body.querySelector('[data-testid="playlist-tools-export"]') as HTMLButtonElement | null;
+        expect(exportMenuItem).not.toBeNull();
+        exportMenuItem!.click();
         await flushPromises();
 
         const csvBtn = document.body.querySelector('[data-testid="export-playlist-csv"]') as HTMLButtonElement | null;
@@ -854,8 +900,12 @@ describe('PlaylistView smart playlist builder (#430)', () => {
             grantToken: 'grant-csv-1',
         });
 
-        // Re-open modal and cancel save dialog -> export_playlist_file must not be called again.
-        await openBtn!.trigger('click');
+        // Re-open export modal via Tools menu and cancel save dialog -> export_playlist_file must not be called again.
+        await toolsBtn.trigger('click');
+        await flushPromises();
+        const exportMenuItem2 = document.body.querySelector('[data-testid="playlist-tools-export"]') as HTMLButtonElement | null;
+        expect(exportMenuItem2).not.toBeNull();
+        exportMenuItem2!.click();
         await flushPromises();
 
         saveResponse = null;
@@ -864,5 +914,463 @@ describe('PlaylistView smart playlist builder (#430)', () => {
         await flushPromises();
 
         expect(invokeCalls.filter(c => c.cmd === 'export_playlist_file')).toHaveLength(1);
+    });
+
+    it('exposes aria-pressed and direction-aware aria-label on track sort buttons', async () => {
+        const playlists = [{ id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 }];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return playlists;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'sort_playlist_tracks') return true;
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const playlistItem = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        expect(playlistItem).toBeDefined();
+        await playlistItem!.trigger('click');
+        await flushPromises();
+
+        const titleBtn = wrapper.get('[data-testid="playlist-sort-title"]');
+        const artistBtn = wrapper.get('[data-testid="playlist-sort-artist"]');
+        const albumBtn = wrapper.get('[data-testid="playlist-sort-album"]');
+        const addedBtn = wrapper.get('[data-testid="playlist-sort-added"]');
+        const durationBtn = wrapper.get('[data-testid="playlist-sort-duration"]');
+
+        expect(titleBtn.attributes('aria-pressed')).toBe('false');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title');
+        expect(artistBtn.attributes('aria-pressed')).toBe('false');
+        expect(artistBtn.attributes('aria-label')).toBe('Sort by Artist');
+        expect(albumBtn.attributes('aria-pressed')).toBe('false');
+        expect(albumBtn.attributes('aria-label')).toBe('Sort by Album');
+        expect(addedBtn.attributes('aria-pressed')).toBe('false');
+        expect(addedBtn.attributes('aria-label')).toBe('Sort by Added');
+        expect(durationBtn.attributes('aria-pressed')).toBe('false');
+        expect(durationBtn.attributes('aria-label')).toBe('Sort by Duration');
+
+        // First click on Title sorts ascending
+        await titleBtn.trigger('click');
+        await flushPromises();
+        expect(titleBtn.attributes('aria-pressed')).toBe('true');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title, ascending');
+        expect(artistBtn.attributes('aria-pressed')).toBe('false');
+        expect(artistBtn.attributes('aria-label')).toBe('Sort by Artist');
+
+        // Second click on Title toggles to descending
+        await titleBtn.trigger('click');
+        await flushPromises();
+        expect(titleBtn.attributes('aria-pressed')).toBe('true');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title, descending');
+
+        // Clicking Duration switches active column and resets Title
+        await durationBtn.trigger('click');
+        await flushPromises();
+        expect(durationBtn.attributes('aria-pressed')).toBe('true');
+        expect(durationBtn.attributes('aria-label')).toBe('Sort by Duration, ascending');
+        expect(titleBtn.attributes('aria-pressed')).toBe('false');
+        expect(titleBtn.attributes('aria-label')).toBe('Sort by Title');
+
+        wrapper.unmount();
+    });
+
+    it('exposes role=group, aria-pressed, and fieldset/legend semantics in Merge and Split modals', async () => {
+        const playlists = [
+            { id: 1, name: 'Chill Vibes', track_count: 4, is_favorite: false, account_id: 1 },
+            { id: 2, name: 'Road Trip', track_count: 3, is_favorite: false, account_id: 1 },
+            { id: 3, name: 'Smart Mix', track_count: 4, is_favorite: false, is_smart: true, account_id: null },
+        ];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return playlists;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'get_smart_playlist_tracks') return tracksPage;
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const regularItem = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        expect(regularItem).toBeDefined();
+        await regularItem!.trigger('click');
+        await flushPromises();
+
+        // Open Merge modal via playlist tools menu
+        await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
+        await flushPromises();
+        const mergeMenuItem = document.body.querySelector('[data-testid="playlist-tools-merge"]') as HTMLButtonElement | null;
+        expect(mergeMenuItem).not.toBeNull();
+        mergeMenuItem!.click();
+        await flushPromises();
+
+        const mergeModal = document.body.querySelector('[data-testid="merge-playlists-modal"]') as HTMLElement | null;
+        expect(mergeModal).not.toBeNull();
+
+        const mergeGroup = mergeModal!.querySelector('[role="group"][aria-label="Merge mode"]');
+        expect(mergeGroup).not.toBeNull();
+
+        const appendBtn = mergeGroup!.querySelector('[data-testid="merge-mode-append"]') as HTMLButtonElement;
+        const joinBtn = mergeGroup!.querySelector('[data-testid="merge-mode-join"]') as HTMLButtonElement;
+        expect(appendBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(joinBtn.getAttribute('aria-pressed')).toBe('false');
+
+        // Checklist is wrapped in <fieldset> with <legend class="form-label">
+        const fieldset = mergeModal!.querySelector('fieldset');
+        expect(fieldset).not.toBeNull();
+        const legend = fieldset!.querySelector('legend.form-label');
+        expect(legend).not.toBeNull();
+        expect(legend!.textContent?.trim()).toBe('Select playlists to append');
+        expect(fieldset!.querySelector('[data-testid="merge-source-2"]')).not.toBeNull();
+
+        // Switching to Join mode updates aria-pressed and legend text
+        joinBtn.click();
+        await flushPromises();
+        expect(appendBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(joinBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(legend!.textContent?.trim()).toBe('Select playlists to join (at least 2)');
+
+        // Close Merge modal and open Split modal
+        const cancelMerge = Array.from(document.body.querySelectorAll('.modal-footer button')).find(
+            (b) => b.textContent?.trim() === 'Cancel',
+        ) as HTMLButtonElement;
+        cancelMerge.click();
+        await flushPromises();
+
+        await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
+        await flushPromises();
+        const splitMenuItem = document.body.querySelector('[data-testid="playlist-tools-split"]') as HTMLButtonElement | null;
+        expect(splitMenuItem).not.toBeNull();
+        splitMenuItem!.click();
+        await flushPromises();
+
+        const splitModal = document.body.querySelector('[data-testid="split-playlist-modal"]') as HTMLElement | null;
+        expect(splitModal).not.toBeNull();
+
+        const splitGroup = splitModal!.querySelector('[role="group"][aria-label="Split mode"]');
+        expect(splitGroup).not.toBeNull();
+        const partsBtn = splitGroup!.querySelector('[data-testid="split-mode-parts"]') as HTMLButtonElement;
+        const tracksBtn = splitGroup!.querySelector('[data-testid="split-mode-tracks"]') as HTMLButtonElement;
+        expect(partsBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(tracksBtn.getAttribute('aria-pressed')).toBe('false');
+
+        tracksBtn.click();
+        await flushPromises();
+        expect(partsBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(tracksBtn.getAttribute('aria-pressed')).toBe('true');
+
+        // Close Split modal and test smart playlist edge case (cannot append -> append disabled + aria-pressed="false")
+        const cancelSplit = Array.from(document.body.querySelectorAll('.modal-footer button')).find(
+            (b) => b.textContent?.trim() === 'Cancel',
+        ) as HTMLButtonElement;
+        cancelSplit.click();
+        await flushPromises();
+
+        const smartItem = wrapper.findAll('.group').find((el) => el.text().includes('Smart Mix'));
+        expect(smartItem).toBeDefined();
+        await smartItem!.trigger('click');
+        await flushPromises();
+
+        // Column sort is view-only, so it is offered here too; saving an order is not.
+        await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="playlist-sort-save-order"]').exists()).toBe(false);
+
+        await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
+        await flushPromises();
+        const smartMergeItem = document.body.querySelector('[data-testid="playlist-tools-merge"]') as HTMLButtonElement | null;
+        expect(smartMergeItem).not.toBeNull();
+        smartMergeItem!.click();
+        await flushPromises();
+
+        const smartAppendBtn = document.body.querySelector('[data-testid="merge-mode-append"]') as HTMLButtonElement;
+        const smartJoinBtn = document.body.querySelector('[data-testid="merge-mode-join"]') as HTMLButtonElement;
+        expect(smartAppendBtn.disabled).toBe(true);
+        expect(smartAppendBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(smartJoinBtn.getAttribute('aria-pressed')).toBe('true');
+
+        wrapper.unmount();
+    });
+
+    it('cycles view-only column sort asc/desc/saved without mutating SQLite and disables manual reorder', async () => {
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
+        const twoPlaylists = [
+            { id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 },
+            { id: 2, name: 'Road Trip', track_count: 2, is_favorite: false, account_id: 1 },
+        ];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_playlists') return twoPlaylists;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'get_playlist_conflict_state') {
+                return { playlist_id: args?.playlistId ?? 1, conflict_mode: 'editable', is_remote: false, requires_mode_choice: false, pending_reviews: [] };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const firstPl = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        await firstPl!.trigger('click');
+        await flushPromises();
+
+        // Initially no sort banner and rows are draggable.
+        expect(wrapper.find('[data-testid="playlist-sort-banner"]').exists()).toBe(false);
+        expect(wrapper.find('.track-row').attributes('draggable')).toBe('true');
+
+        // 1st click on Artist -> asc
+        await wrapper.find('[data-testid="playlist-sort-artist"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="playlist-sort-arrow-artist"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="playlist-sort-banner"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="playlist-sort-save-order"]').exists()).toBe(true);
+        expect(wrapper.find('.track-row').attributes('draggable')).toBe('false');
+        expect(wrapper.find('[data-reorder-control="prev"]').attributes('disabled')).toBeDefined();
+
+        const fetchCallsAfterAsc = invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks');
+        expect(fetchCallsAfterAsc[fetchCallsAfterAsc.length - 1]?.args).toMatchObject({
+            playlistId: 1,
+            sortBy: 'artist',
+            direction: 'asc',
+        });
+
+        // 2nd click on Artist -> desc
+        await wrapper.find('[data-testid="playlist-sort-artist"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="playlist-sort-arrow-artist"]').exists()).toBe(true);
+        const fetchCallsAfterDesc = invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks');
+        expect(fetchCallsAfterDesc[fetchCallsAfterDesc.length - 1]?.args).toMatchObject({
+            playlistId: 1,
+            sortBy: 'artist',
+            direction: 'desc',
+        });
+
+        // Zero persistent sort writes occurred.
+        expect(invokeCalls.filter(c => c.cmd === 'sort_playlist_tracks')).toHaveLength(0);
+
+        // Switching to a different playlist clears activeTrackSort.
+        const secondPl = wrapper.findAll('.group').find((el) => el.text().includes('Road Trip'));
+        await secondPl!.trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="playlist-sort-banner"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="playlist-sort-arrow-artist"]').exists()).toBe(false);
+
+        // Re-select first playlist, sort Title asc -> desc -> null (saved order).
+        await firstPl!.trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="playlist-sort-banner"]').exists()).toBe(false);
+        expect(wrapper.find('.track-row').attributes('draggable')).toBe('true');
+        expect(invokeCalls.filter(c => c.cmd === 'sort_playlist_tracks')).toHaveLength(0);
+    });
+
+    it('Save current order persists sort, clears banner, and Undo toast restores previous order', async () => {
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
+        const singlePlaylist = [
+            { id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 },
+        ];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        const previousOrder = [
+            { trackId: 301, newPosition: 0 },
+            { trackId: 302, newPosition: 1 },
+        ];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_playlists') return singlePlaylist;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'get_playlist_conflict_state') {
+                return { playlist_id: 1, conflict_mode: 'editable', is_remote: false, requires_mode_choice: false, pending_reviews: [] };
+            }
+            if (cmd === 'sort_playlist_tracks') {
+                return { playlistId: 1, trackCount: 2, previousOrder };
+            }
+            if (cmd === 'reorder_playlist_tracks') return null;
+            return null;
+        });
+
+        const { toasts } = useToast();
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const pl = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        await pl!.trigger('click');
+        await flushPromises();
+
+        await wrapper.find('[data-testid="playlist-sort-duration"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="playlist-sort-banner"]').exists()).toBe(true);
+
+        await wrapper.find('[data-testid="playlist-sort-save-order"]').trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="playlist-sort-banner"]').exists()).toBe(false);
+        const sortCall = invokeCalls.find(c => c.cmd === 'sort_playlist_tracks');
+        expect(sortCall?.args).toEqual({
+            playlistId: 1,
+            sortBy: 'duration',
+            direction: 'asc',
+        });
+
+        const undoAction = toasts.value[0]?.actions?.find(a => a.label === 'Undo');
+        expect(undoAction).toBeDefined();
+        await undoAction!.handler();
+        await flushPromises();
+
+        const reorderCall = invokeCalls.find(c => c.cmd === 'reorder_playlist_tracks');
+        expect(reorderCall?.args).toEqual({
+            playlistId: 1,
+            positions: previousOrder,
+        });
+    });
+
+    it('Shuffle requires confirmation before persisting and offers Undo toast after confirmation', async () => {
+        const invokeCalls: { cmd: string; args?: Record<string, unknown> }[] = [];
+        const singlePlaylist = [
+            { id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 },
+        ];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        const previousOrder = [
+            { trackId: 301, newPosition: 0 },
+            { trackId: 302, newPosition: 1 },
+        ];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_playlists') return singlePlaylist;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            if (cmd === 'get_playlist_conflict_state') {
+                return { playlist_id: 1, conflict_mode: 'editable', is_remote: false, requires_mode_choice: false, pending_reviews: [] };
+            }
+            if (cmd === 'sort_playlist_tracks') {
+                return { playlistId: 1, trackCount: 2, previousOrder };
+            }
+            if (cmd === 'reorder_playlist_tracks') return null;
+            return null;
+        });
+
+        const { activeDialog, resolveDialog } = useDialog();
+        const { toasts } = useToast();
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const pl = wrapper.findAll('.group').find((el) => el.text().includes('Chill Vibes'));
+        await pl!.trigger('click');
+        await flushPromises();
+
+        // Click shuffle header button -> cancel dialog -> no mutation.
+        await wrapper.find('[data-testid="playlist-sort-shuffle"]').trigger('click');
+        await flushPromises();
+        expect(activeDialog.value?.kind).toBe('confirm');
+        resolveDialog(null);
+        await flushPromises();
+        expect(invokeCalls.filter(c => c.cmd === 'sort_playlist_tracks')).toHaveLength(0);
+
+        // Click shuffle again -> confirm dialog -> persists shuffle and shows Undo toast.
+        await wrapper.find('[data-testid="playlist-sort-shuffle"]').trigger('click');
+        await flushPromises();
+        expect(activeDialog.value?.kind).toBe('confirm');
+        resolveDialog('confirm');
+        await flushPromises();
+
+        const sortCalls = invokeCalls.filter(c => c.cmd === 'sort_playlist_tracks');
+        expect(sortCalls).toHaveLength(1);
+        expect(sortCalls[0].args).toEqual({
+            playlistId: 1,
+            sortBy: 'shuffle',
+            direction: 'asc',
+        });
+
+        const undoAction = toasts.value[0]?.actions?.find(a => a.label === 'Undo');
+        expect(undoAction).toBeDefined();
+        await undoAction!.handler();
+        await flushPromises();
+
+        const reorderCall = invokeCalls.find(c => c.cmd === 'reorder_playlist_tracks');
+        expect(reorderCall?.args).toEqual({
+            playlistId: 1,
+            positions: previousOrder,
+        });
+    });
+
+    it('Smart playlists allow view-only sorting without showing Save current order', async () => {
+        const smartPlaylists = [
+            { id: 9, name: 'Smart Mix', track_count: 2, is_favorite: false, is_smart: true, account_id: 1 },
+        ];
+        const tracksPage = {
+            tracks: [
+                { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+                { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 500,
+            has_more: false,
+        };
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return smartPlaylists;
+            if (cmd === 'get_local_playlist_tracks') return tracksPage;
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const pl = wrapper.findAll('.group').find((el) => el.text().includes('Smart Mix'));
+        await pl!.trigger('click');
+        await flushPromises();
+
+        await wrapper.find('[data-testid="playlist-sort-title"]').trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="playlist-sort-banner"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="playlist-sort-reset-order"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="playlist-sort-save-order"]').exists()).toBe(false);
     });
 });

@@ -142,8 +142,11 @@
   --view-rise: 6px;        /* how far an entering view rises */
   --press-scale: 0.98;
 
-  /* Focus: dual ring, inner ring in the theme's canvas, outer accent at 72%. */
-  --focus-ring: 0 0 0 2px var(--bg-base), 0 0 0 4px color-mix(in srgb, var(--accent) 72%, transparent);
+  /* Focus: native two-color outline (canvas halo + 2px opaque accent outline, ≥ 3:1 WCAG 1.4.11),
+     aligned with main.css :focus-visible for Forced Colors and render-lite. */
+  --focus-outline: 2px solid var(--accent);
+  --focus-outline-offset: 2px;
+  --focus-ring: 0 0 0 4px var(--bg-base);
 
   /* Elevation shadows. */
   --shadow-elev-1: 0 1px 2px rgba(0, 0, 0, 0.28);
@@ -273,7 +276,8 @@
   min-height: var(--target-min);
 }
 @utility focus-ring {
-  outline: none;
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
   box-shadow: var(--focus-ring);
 }
 @utility icon-xs {

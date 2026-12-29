@@ -57,10 +57,16 @@ pub struct TrackAuditRecord {
 
 #[derive(Debug, Deserialize)]
 struct PlaybackInfoResp {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "deserialized from Tidal playbackinfo response; retained for Debug inspection"
+    )]
     #[serde(rename = "audioQuality")]
     audio_quality: Option<String>,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "deserialized from Tidal playbackinfo response; retained for Debug inspection"
+    )]
     #[serde(rename = "manifestMimeType")]
     manifest_mime_type: Option<String>,
     manifest: Option<String>,
@@ -68,7 +74,10 @@ struct PlaybackInfoResp {
 
 #[derive(Debug, Deserialize)]
 struct BtsManifest {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "deserialized from Tidal BTS manifest response; retained for Debug inspection"
+    )]
     #[serde(rename = "mimeType")]
     mime_type: Option<String>,
     codecs: Option<String>,
@@ -156,7 +165,10 @@ async fn test_s167_live_preflight_50_audit_matrix() {
         artist: Option<String>,
         album: Option<String>,
         track_number: Option<i64>,
-        #[allow(dead_code)]
+        #[expect(
+            dead_code,
+            reason = "populated by sqlx::FromRow query projection in live audit"
+        )]
         release_year: Option<i64>,
         isrc: Option<String>,
         service_track_id: Option<String>,

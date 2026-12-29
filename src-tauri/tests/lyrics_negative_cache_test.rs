@@ -180,6 +180,7 @@ fn create_test_app(pool: Pool<Sqlite>) -> tauri::App<tauri::test::MockRuntime> {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     };
     app.manage(state);
     app

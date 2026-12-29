@@ -51,22 +51,20 @@ const MEMBERSHIPS: i64 = PLAYLISTS * PER_PLAYLIST; // 192.000
 /// busy_timeout) y varias conexiones: el sync escribe y la UI lee a la vez.
 async fn file_pool(dir: &tempfile::TempDir) -> sqlx::SqlitePool {
     let path = dir.path().join("scale.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&path)
+        .await
+        .expect("plantilla de BD migrada");
     let options = SqliteConnectOptions::from_str(&format!("sqlite:{}", path.display()))
         .expect("url")
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(30));
-    let pool = SqlitePoolOptions::new()
+    SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(options)
         .await
-        .expect("pool en fichero");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones");
-    pool
+        .expect("pool en fichero")
 }
 
 async fn seed_account(pool: &sqlx::SqlitePool) -> (i64, i64) {

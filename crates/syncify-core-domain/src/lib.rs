@@ -88,5 +88,8 @@ pub use version_derivation::{
 
 // Declared at the END of the file so the test-support module does not shift the
 // line numbers cited by `docs/auditoria/` and existing tests.
+#[cfg(feature = "reqwest-guard")]
+pub mod reqwest_guard;
+
 #[cfg(test)]
 mod hostile_input;

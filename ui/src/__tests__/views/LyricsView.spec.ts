@@ -10,6 +10,7 @@ import LyricsView from '@/views/LyricsView.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import { useGlobalTasks } from '@/composables/useGlobalTasks';
+import { useDialog } from '@/composables/useToast';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack, Lyrics } from '@/api/types';
 
@@ -310,22 +311,20 @@ describe('LyricsView (fully wired tab)', () => {
     });
 
     // PL-44: el modo vale solo para la corrida; Settings > Lyrics no se toca.
-    it('"Synced only" fetch mode applies to this run only and enforces it after the batch', async () => {
+    it('"Synced only" fetch mode delegates pruning to Rust with zero post-fetch get_lyrics or delete_lyrics calls', async () => {
         const configUpdates: Array<Record<string, unknown>> = [];
-        const batchLevels: unknown[] = [];
-        const deletedTracks: number[] = [];
+        const batchCalls: Array<Record<string, unknown>> = [];
+        const invoked: string[] = [];
         mockInvoke((cmd, args) => {
+            invoked.push(cmd);
             if (cmd === 'get_library') return {
                 tracks: [createTestTrack({ id: 5, title: 'Batch Song', lyrics_type: 'none' })],
                 total: 1, offset: 0, limit: 500, has_more: false,
             };
-            // After the fetch the stored lyric is unsynced → must be dropped.
-            if (cmd === 'get_lyrics') return plainLyrics(5);
             if (cmd === 'batch_fetch_lyrics_with_progress') {
-                batchLevels.push((args as { minSyncLevel: unknown }).minSyncLevel);
-                return { fetched: 1, failed: 0, skipped: 0, cancelled: false };
+                batchCalls.push(args as Record<string, unknown>);
+                return { fetched: 0, failed: 1, skipped: 0, cancelled: false, pruned: 1 };
             }
-            if (cmd === 'delete_lyrics') { deletedTracks.push(Number((args as { trackId: number }).trackId)); return null; }
             if (cmd === 'update_lyrics_config') {
                 configUpdates.push((args as { config: Record<string, unknown> }).config);
                 return { ...CONFIG, ...(args as { config: Record<string, unknown> }).config };
@@ -353,9 +352,15 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
 
         expect(configUpdates.length).toBe(0);
-        expect(batchLevels).toEqual(['word']);
-        // The unsynced payload was deleted per the "synced only" preference
-        expect(deletedTracks).toEqual([5]);
+        expect(batchCalls).toHaveLength(1);
+        expect(batchCalls[0]).toMatchObject({
+            trackIds: [5],
+            minSyncLevel: 'word',
+            syncedOnly: true,
+            upgradeUnsynced: false,
+        });
+        expect(invoked.filter(c => c === 'get_lyrics')).toEqual([]);
+        expect(invoked.filter(c => c === 'delete_lyrics')).toEqual([]);
     });
 
     it('#378 H5: a cancelled "Synced only" batch neither prunes nor deletes lyrics', async () => {
@@ -448,7 +453,7 @@ describe('S200: local lyrics harvest', () => {
     it('probes the local file (embedded/sidecar) when the DB has no lyrics', async () => {
         const embedded = plainLyrics(7);
         embedded.source = 'sidecar';
-        let probeCalls: number[] = [];
+        const probeCalls: number[] = [];
         mockInvoke((cmd, args) => {
             // After a successful probe the refreshed list reports the lyrics.
             if (cmd === 'get_library' && probeCalls.length > 0) return { tracks: [createTestTrack({ id: 7, lyrics_type: 'plain' })], total: 1, offset: 0, limit: 500, has_more: false };
@@ -906,5 +911,219 @@ describe('Lyrics Quality Report (Rust backend)', () => {
         const rowsText = wrapper.find('.lyrics-track-list').text();
         expect(rowsText.includes('Broken TS Track')).toBe(true);
         expect(rowsText.includes('Valid Track')).toBe(false);
+    });
+
+    it('bulk delete invokes batch_delete_lyrics once without per-track delete_lyrics loops', async () => {
+        const invoked: string[] = [];
+        const batchDeleteCalls: Array<Record<string, unknown>> = [];
+        mockInvoke((cmd, args) => {
+            invoked.push(cmd);
+            if (cmd === 'get_library') {
+                return {
+                    tracks: [
+                        createTestTrack({ id: 10, title: 'Song A', lyrics_type: 'synced' }),
+                        createTestTrack({ id: 11, title: 'Song B', lyrics_type: 'unsynced' }),
+                    ],
+                    total: 2,
+                    offset: 0,
+                    limit: 500,
+                    has_more: false,
+                };
+            }
+            if (cmd === 'batch_delete_lyrics') {
+                batchDeleteCalls.push(args as Record<string, unknown>);
+                return { deleted: 2, failed: 0, errors: [] };
+            }
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 2, with_lyrics: 2, synced_lyrics: 1, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView, { attachTo: document.body });
+        await flushPromises();
+
+        const checkboxes = wrapper.findAll('.lyrics-track-list input[type="checkbox"]');
+        expect(checkboxes.length).toBe(2);
+        await checkboxes[0].trigger('click');
+        await checkboxes[1].trigger('click');
+        await flushPromises();
+
+        const deleteBtn = wrapper.findAll('button').find(b => b.text().trim().endsWith('Delete'))!;
+        while (useDialog().activeDialog.value) {
+            useDialog().resolveDialog(null);
+        }
+        await deleteBtn.trigger('click');
+        await flushPromises();
+
+        // Confirm danger dialog via useDialog queue
+        expect(useDialog().activeDialog.value?.title).toBe('Delete Lyrics');
+        useDialog().resolveDialog('confirm');
+        await flushPromises();
+
+        expect(batchDeleteCalls).toHaveLength(1);
+        expect(batchDeleteCalls[0]).toMatchObject({ trackIds: [10, 11], format: null });
+        expect(invoked.filter(c => c === 'delete_lyrics')).toEqual([]);
+
+        wrapper.unmount();
+    });
+
+    it('multi-file export invokes batch_export_lyrics once without per-track get_lyrics or write_text_file loops', async () => {
+        const invoked: string[] = [];
+        const batchExportCalls: Array<Record<string, unknown>> = [];
+        mockInvoke((cmd, args) => {
+            invoked.push(cmd);
+            if (cmd === 'get_library') {
+                return {
+                    tracks: [
+                        createTestTrack({ id: 20, title: 'Track 20', lyrics_type: 'synced' }),
+                        createTestTrack({ id: 21, title: 'Track 21', lyrics_type: 'synced' }),
+                    ],
+                    total: 2,
+                    offset: 0,
+                    limit: 500,
+                    has_more: false,
+                };
+            }
+            if (cmd === 'pick_export_directory_path') {
+                return { path: '/tmp/lyrics-export', grantToken: 'dir-grant-1' };
+            }
+            if (cmd === 'batch_export_lyrics') {
+                batchExportCalls.push(args as Record<string, unknown>);
+                return { written: 2, skipped: 0, failed: 0, errors: [] };
+            }
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 2, with_lyrics: 2, synced_lyrics: 2, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+
+        const checkboxes = wrapper.findAll('.lyrics-track-list input[type="checkbox"]');
+        await checkboxes[0].trigger('click');
+        await checkboxes[1].trigger('click');
+        await flushPromises();
+
+        const exportBtn = wrapper.findAll('button').find(b => b.text().includes('Export'))!;
+        await exportBtn.trigger('click');
+        await flushPromises();
+
+        const lrcOpt = wrapper.findAll('button').find(b => b.text().includes('LRC'));
+        expect(lrcOpt).toBeDefined();
+        await lrcOpt!.trigger('click');
+        await flushPromises();
+
+        expect(invoked.filter(c => c === 'pick_export_directory_path')).toHaveLength(1);
+        expect(batchExportCalls).toHaveLength(1);
+        expect(batchExportCalls[0]).toEqual({
+            trackIds: [20, 21],
+            format: 'lrc',
+            directoryPath: '/tmp/lyrics-export',
+            grantToken: 'dir-grant-1',
+        });
+        expect(invoked.filter(c => c === 'get_lyrics')).toEqual([]);
+        expect(invoked.filter(c => c === 'write_text_file')).toEqual([]);
+    });
+
+    it('bulk upgrade actions invoke batch_fetch_lyrics_with_progress once with upgradeUnsynced=true', async () => {
+        const invoked: string[] = [];
+        const batchFetchCalls: Array<Record<string, unknown>> = [];
+        mockInvoke((cmd, args) => {
+            invoked.push(cmd);
+            if (cmd === 'get_library') {
+                return {
+                    tracks: [
+                        createTestTrack({ id: 30, title: 'Unsynced A', lyrics_type: 'plain' }),
+                        createTestTrack({ id: 31, title: 'Unsynced B', lyrics_type: 'plain' }),
+                        createTestTrack({ id: 32, title: 'Synced C', lyrics_type: 'synced' }),
+                    ],
+                    total: 3,
+                    offset: 0,
+                    limit: 500,
+                    has_more: false,
+                };
+            }
+            if (cmd === 'batch_fetch_lyrics_with_progress') {
+                batchFetchCalls.push(args as Record<string, unknown>);
+                return { fetched: 1, failed: 1, skipped: 1, cancelled: false, pruned: 0 };
+            }
+            if (cmd === 'get_lyrics_quality_report') {
+                return {
+                    invalid_timestamp_track_ids: [],
+                    missing_timestamp_track_ids: [],
+                    not_embedded_track_ids: [],
+                };
+            }
+            if (cmd === 'fetch_missing_lyrics') {
+                return { fetched: 0, failed: 0, skipped: 0, cancelled: false, pruned: 0 };
+            }
+            if (cmd === 'get_lyrics_stats') {
+                return { total_tracks: 3, with_lyrics: 3, synced_lyrics: 1, embedded_lyrics: 0 };
+            }
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView, { attachTo: document.body });
+        await flushPromises();
+
+        // 1. Toolbar Upgrade Selected
+        const checkboxes = wrapper.findAll('.lyrics-track-list input[type="checkbox"]');
+        await checkboxes[0].trigger('click');
+        await checkboxes[1].trigger('click');
+        await checkboxes[2].trigger('click');
+        await flushPromises();
+
+        const upgradeBtn = wrapper.findAll('button').find(b => b.text().includes('Upgrade'))!;
+        await upgradeBtn.trigger('click');
+        await flushPromises();
+
+        expect(batchFetchCalls).toHaveLength(1);
+        expect(batchFetchCalls[0]).toMatchObject({
+            trackIds: [30, 31, 32],
+            minSyncLevel: 'line',
+            syncedOnly: false,
+            upgradeUnsynced: true,
+        });
+
+        // 2. Quality Report: Run Upgrade Unsynced + Auto-Fix All
+        await wrapper.find('button[title="Lyrics Quality Report"]').trigger('click');
+        await flushPromises();
+
+        const upgradeReportBtn = Array.from(document.body.querySelectorAll('button'))
+            .find(b => b.textContent?.trim() === 'Run' && b.parentElement?.textContent?.includes('to synced lyrics'));
+        expect(upgradeReportBtn).toBeTruthy();
+        upgradeReportBtn!.click();
+        await flushPromises();
+
+        expect(batchFetchCalls).toHaveLength(2);
+        expect(batchFetchCalls[1]).toMatchObject({
+            trackIds: [30, 31],
+            minSyncLevel: 'line',
+            syncedOnly: false,
+            upgradeUnsynced: true,
+        });
+
+        const autoFixBtn = Array.from(document.body.querySelectorAll('button'))
+            .find(b => b.textContent?.includes('Auto-Fix All'));
+        expect(autoFixBtn).toBeTruthy();
+        autoFixBtn!.click();
+        await flushPromises();
+
+        expect(batchFetchCalls).toHaveLength(3);
+        expect(batchFetchCalls[2]).toMatchObject({
+            trackIds: [30, 31],
+            minSyncLevel: 'line',
+            syncedOnly: false,
+            upgradeUnsynced: true,
+        });
+
+        expect(invoked.filter(c => c === 'fetch_and_save_lyrics')).toEqual([]);
+        expect(invoked.filter(c => c === 'get_lyrics')).toEqual([]);
+
+        wrapper.unmount();
     });
 });

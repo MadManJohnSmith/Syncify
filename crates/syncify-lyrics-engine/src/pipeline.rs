@@ -18,7 +18,6 @@ use crate::refine::restore_censored_resolution;
 use crate::types::LyricsResponse;
 
 /// Generate sidecar `.lrc` file content (only for valid synced lyrics)
-#[allow(dead_code)] // Cubierta por `tests/lyrics_pipeline_test.rs`.
 pub fn generate_sidecar_lrc(resolution: &LyricsResolution) -> Option<String> {
     resolution.generate_sidecar_lrc()
 }

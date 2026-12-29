@@ -5,9 +5,24 @@
 //! using production commands and services.
 
 use sqlx::sqlite::SqlitePool;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+#[cfg(unix)]
+use syncify_tauri_lib::commands::{
+    dashboard::run_diagnostics_with_probes, queue::run_health_check_with_probes,
+};
 use syncify_tauri_lib::{
-    commands::dashboard::{get_dashboard_stats, get_health_checks, perform_batch_health_check},
+    cmd_utils::{probe_tool_output, probe_tool_status},
+    commands::{
+        dashboard::{
+            get_dashboard_stats, get_health_checks, perform_batch_health_check, run_diagnostics,
+        },
+        get_python_executable,
+        queue::run_health_check,
+    },
     worker::DownloadWorkerState,
     AppState, EnrichmentWorkerState,
 };
@@ -37,6 +52,7 @@ fn create_test_app(pool: SqlitePool) -> tauri::App<tauri::test::MockRuntime> {
         worker_state: DownloadWorkerState::new(2),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     };
     app.manage(state);
     app
@@ -360,4 +376,281 @@ async fn test_batch_health_ignores_hidden_files_in_staging() {
         "only the real leftover file counts as an orphan"
     );
     assert_eq!(report.staging_orphans_bytes, 2048);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_batch_health_check_does_not_block_single_threaded_runtime() {
+    let db = create_test_db().await;
+    let worker_state = DownloadWorkerState::new(2);
+
+    let downloads_dir = tempfile::tempdir().expect("downloads tempdir must be creatable");
+    let staging_dir = tempfile::tempdir().expect("staging tempdir must be creatable");
+
+    // Seed 1,000 real files on disk and register them in `downloads`, plus 5 missing rows.
+    const EXISTING_FILES: usize = 1_000;
+    const MISSING_FILES: usize = 5;
+
+    let mut tx = db.begin().await.expect("transaction must begin");
+    for i in 0..EXISTING_FILES {
+        let file_path = downloads_dir.path().join(format!("track_{i:04}.flac"));
+        std::fs::write(&file_path, b"fLaC").expect("temp track file must be writable");
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Track {i}"))
+                .fetch_one(&mut *tx)
+                .await
+                .expect("track insert must succeed");
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) \
+             VALUES (?, 3, ?, 'FLAC')",
+        )
+        .bind(track_id)
+        .bind(file_path.to_string_lossy().to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("download insert must succeed");
+    }
+    for i in 0..MISSING_FILES {
+        let missing_path = downloads_dir.path().join(format!("missing_{i}.flac"));
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Missing {i}"))
+                .fetch_one(&mut *tx)
+                .await
+                .expect("missing track insert must succeed");
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) \
+             VALUES (?, 3, ?, 'FLAC')",
+        )
+        .bind(track_id)
+        .bind(missing_path.to_string_lossy().to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("missing download insert must succeed");
+    }
+    tx.commit().await.expect("transaction must commit");
+
+    // Seed staging with a hidden `.nomedia` marker (must be ignored) and one orphan file.
+    std::fs::write(staging_dir.path().join(".nomedia"), b"").expect(".nomedia must be writable");
+    std::fs::write(staging_dir.path().join("orphan.part"), &[0u8; 512])
+        .expect("orphan file must be writable");
+
+    // Spawn a 10ms ticker on the same current_thread runtime while the scan executes.
+    let done = Arc::new(AtomicBool::new(false));
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let done_clone = Arc::clone(&done);
+    let ticks_clone = Arc::clone(&ticks);
+
+    let ticker_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(10));
+        // Consume the immediate t=0 tick so every counted tick reflects real elapsed time
+        // while `perform_batch_health_check` is executing on the single-threaded runtime.
+        interval.tick().await;
+        while !done_clone.load(Ordering::Relaxed) {
+            interval.tick().await;
+            ticks_clone.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    // Yield once so the ticker task starts and arms its first 10ms timer before the scan runs.
+    tokio::task::yield_now().await;
+
+    let report = perform_batch_health_check(&db, Some(staging_dir.path()), Some(&worker_state))
+        .await
+        .expect("perform_batch_health_check should succeed");
+
+    done.store(true, Ordering::Relaxed);
+    let _ = ticker_handle.await;
+
+    let observed_ticks = ticks.load(Ordering::Relaxed);
+    assert!(
+        observed_ticks > 0,
+        "10ms interval ticker must advance on a single-threaded runtime while batch health check runs (observed_ticks={observed_ticks})"
+    );
+    assert_eq!(
+        report.downloads_total,
+        (EXISTING_FILES + MISSING_FILES) as i64
+    );
+    assert_eq!(report.downloads_verified_on_disk, EXISTING_FILES as i64);
+    assert_eq!(report.downloads_missing_on_disk, MISSING_FILES as i64);
+    assert_eq!(report.staging_orphans_count, 1);
+    assert_eq!(report.staging_orphans_bytes, 512);
+}
+
+#[tokio::test]
+async fn test_probe_helpers_timeout_cleanly_on_sleeping_process() {
+    let python_cmd = get_python_executable();
+    let timeout = Duration::from_millis(150);
+
+    let status_start = Instant::now();
+    let status_ok =
+        probe_tool_status(&python_cmd, &["-c", "import time; time.sleep(5)"], timeout).await;
+    let status_elapsed = status_start.elapsed();
+
+    assert!(
+        !status_ok,
+        "sleeping process must time out and return false"
+    );
+    assert!(
+        status_elapsed < Duration::from_secs(2),
+        "probe_tool_status must return promptly after timeout, took {:?}",
+        status_elapsed
+    );
+
+    let output_start = Instant::now();
+    let output =
+        probe_tool_output(&python_cmd, &["-c", "import time; time.sleep(5)"], timeout).await;
+    let output_elapsed = output_start.elapsed();
+
+    assert!(
+        output.is_none(),
+        "sleeping process must time out and return None"
+    );
+    assert!(
+        output_elapsed < Duration::from_secs(2),
+        "probe_tool_output must return promptly after timeout, took {:?}",
+        output_elapsed
+    );
+}
+
+#[cfg(unix)]
+fn write_executable_script(dir: &std::path::Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("helper script must be writable");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("helper script must be executable");
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_health_check_and_diagnostics_timeout_on_hung_binary() {
+    let db = create_test_db().await;
+    let dir = tempfile::tempdir().expect("tempdir must be creatable");
+    let sleeper = write_executable_script(dir.path(), "hung_tool", "#!/bin/sh\nexec sleep 5\n");
+    let timeout = Duration::from_millis(150);
+
+    let hc_start = Instant::now();
+    let hc = run_health_check_with_probes(&db, &sleeper, &sleeper, &sleeper, timeout)
+        .await
+        .expect("run_health_check_with_probes must return Ok on timeout");
+    let hc_elapsed = hc_start.elapsed();
+
+    assert!(hc.database_ok);
+    assert!(!hc.python_ok);
+    assert!(!hc.ffmpeg_available);
+    assert!(!hc.chromaprint_available);
+    assert!(
+        hc_elapsed < Duration::from_secs(2),
+        "run_health_check_with_probes must not hang past timeout, took {:?}",
+        hc_elapsed
+    );
+
+    let diag_start = Instant::now();
+    let diag = run_diagnostics_with_probes(&db, &sleeper, &sleeper, timeout)
+        .await
+        .expect("run_diagnostics_with_probes must return Ok on timeout");
+    let diag_elapsed = diag_start.elapsed();
+
+    assert_eq!(diag.len(), 3);
+    assert_eq!(diag[0].check_name, "Database Connection");
+    assert_eq!(diag[0].status, "ok");
+    assert_eq!(diag[1].check_name, "Python Runtime");
+    assert_eq!(diag[1].status, "warning");
+    assert_eq!(diag[1].message, "Python not found");
+    assert_eq!(diag[2].check_name, "FFmpeg");
+    assert_eq!(diag[2].status, "warning");
+    assert_eq!(diag[2].message, "Not found");
+    assert!(
+        diag_elapsed < Duration::from_secs(2),
+        "run_diagnostics_with_probes must not hang past timeout, took {:?}",
+        diag_elapsed
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_health_check_and_diagnostics_run_probes_concurrently() {
+    let db = create_test_db().await;
+    let dir = tempfile::tempdir().expect("tempdir must be creatable");
+    let slow_ok = write_executable_script(
+        dir.path(),
+        "slow_ok_tool",
+        "#!/bin/sh\nsleep 0.25\necho \"MockTool 1.0\"\n",
+    );
+    let timeout = Duration::from_secs(5);
+
+    // 3 probes sleeping 250ms each: sequential >= 750ms, concurrent ~ 250ms.
+    let hc_start = Instant::now();
+    let hc = run_health_check_with_probes(&db, &slow_ok, &slow_ok, &slow_ok, timeout)
+        .await
+        .expect("concurrent health check must succeed");
+    let hc_elapsed = hc_start.elapsed();
+
+    assert!(hc.database_ok);
+    assert!(hc.python_ok);
+    assert!(hc.ffmpeg_available);
+    assert!(hc.chromaprint_available);
+    assert!(
+        hc_elapsed < Duration::from_millis(650),
+        "3 concurrent 250ms probes must complete faster than sequential 750ms, took {:?}",
+        hc_elapsed
+    );
+
+    // 2 probes sleeping 250ms each: sequential >= 500ms, concurrent ~ 250ms.
+    let diag_start = Instant::now();
+    let diag = run_diagnostics_with_probes(&db, &slow_ok, &slow_ok, timeout)
+        .await
+        .expect("concurrent diagnostics must succeed");
+    let diag_elapsed = diag_start.elapsed();
+
+    assert_eq!(diag.len(), 3);
+    assert_eq!(diag[0].check_name, "Database Connection");
+    assert_eq!(diag[0].status, "ok");
+    assert_eq!(diag[1].check_name, "Python Runtime");
+    assert_eq!(diag[1].status, "ok");
+    assert_eq!(diag[1].message, "MockTool 1.0");
+    assert_eq!(diag[2].check_name, "FFmpeg");
+    assert_eq!(diag[2].status, "ok");
+    assert_eq!(diag[2].message, "Available");
+    assert!(
+        diag_elapsed < Duration::from_millis(480),
+        "2 concurrent 250ms probes must complete faster than sequential 500ms, took {:?}",
+        diag_elapsed
+    );
+}
+
+#[tokio::test]
+async fn test_real_run_health_check_and_run_diagnostics_commands() {
+    let db = create_test_db().await;
+    let app = create_test_app(db);
+
+    let hc_start = Instant::now();
+    let hc = run_health_check(app.state::<AppState>())
+        .await
+        .expect("run_health_check should succeed");
+    let hc_elapsed = hc_start.elapsed();
+    assert!(hc.database_ok);
+    assert!(
+        hc_elapsed < Duration::from_secs(6),
+        "run_health_check took unexpectedly long: {:?}",
+        hc_elapsed
+    );
+
+    let diag_start = Instant::now();
+    let diag = run_diagnostics(app.state::<AppState>())
+        .await
+        .expect("run_diagnostics should succeed");
+    let diag_elapsed = diag_start.elapsed();
+    assert_eq!(diag.len(), 3);
+    assert_eq!(diag[0].check_name, "Database Connection");
+    assert_eq!(diag[0].status, "ok");
+    assert_eq!(diag[1].check_name, "Python Runtime");
+    assert_eq!(diag[2].check_name, "FFmpeg");
+    assert!(
+        diag_elapsed < Duration::from_secs(6),
+        "run_diagnostics took unexpectedly long: {:?}",
+        diag_elapsed
+    );
 }

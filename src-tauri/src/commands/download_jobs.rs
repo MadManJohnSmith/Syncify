@@ -1,7 +1,7 @@
+use crate::AppState;
+use serde::Serialize;
 use tauri::AppHandle;
-
-#[allow(unused_imports)]
-use super::*;
+use tauri::State;
 
 // Download job commands (D02, spec #111) - créación, estimación y consulta.
 //

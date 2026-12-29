@@ -1,6 +1,4 @@
 use super::*;
-#[allow(unused_imports)]
-use sqlx::Row;
 
 // Playlist Commands - submodule of crate::commands
 // Manages playlist CRUD, reordering, and multi-service synchronization
@@ -960,6 +958,206 @@ pub async fn reorder_playlist_tracks_core(
     Ok(())
 }
 
+/// Move a single playlist track occurrence from `from_position` to `to_position`
+/// without requiring the frontend to load every playlist page.
+#[tauri::command]
+pub async fn move_playlist_track(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    from_position: i64,
+    to_position: i64,
+) -> Result<(), String> {
+    move_playlist_track_core(&state.db, playlist_id, from_position, to_position).await
+}
+
+/// Testable core for `move_playlist_track`.
+///
+/// Updates only the affected `playlist_tracks.position` range inside a single
+/// `BEGIN IMMEDIATE` transaction while preserving duplicate track occurrences
+/// and contiguous `0..n-1` positions.
+pub async fn move_playlist_track_core(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    from_position: i64,
+    to_position: i64,
+) -> Result<(), String> {
+    if from_position < 0 || to_position < 0 {
+        return Err(format!(
+            "Positions ({}, {}) must be non-negative for playlist {}",
+            from_position, to_position, playlist_id
+        ));
+    }
+
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let (total, min_position, max_position): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(MIN(position), 0), COALESCE(MAX(position), 0) \
+         FROM playlist_tracks WHERE playlist_id = ?",
+    )
+    .bind(playlist_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to count playlist occurrences: {}", e))?;
+
+    // Catalog repair and cascading deletes can leave holes in `position`. The
+    // caller sends stored positions, so map them to ordinals and close the holes
+    // before shifting.
+    let (mut from_position, mut to_position) = (from_position, to_position);
+    if total > 0 && (min_position != 0 || max_position != total - 1) {
+        for position in [&mut from_position, &mut to_position] {
+            let (before, at): (i64, i64) = sqlx::query_as(
+                "SELECT COALESCE(SUM(position < ?1), 0), COALESCE(SUM(position = ?1), 0) \
+                 FROM playlist_tracks WHERE playlist_id = ?2",
+            )
+            .bind(*position)
+            .bind(playlist_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to resolve playlist position: {}", e))?;
+            if at == 0 {
+                return Err(format!(
+                    "No track occurrence at position {} in playlist {}",
+                    position, playlist_id
+                ));
+            }
+            *position = before;
+        }
+
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = -ranked.ordinal \
+             FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS ordinal \
+                   FROM playlist_tracks WHERE playlist_id = ?) AS ranked \
+             WHERE playlist_tracks.id = ranked.id",
+        )
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to stage position compaction: {}", e))?;
+        sqlx::query("UPDATE playlist_tracks SET position = -position - 1 WHERE playlist_id = ?")
+            .bind(playlist_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to apply position compaction: {}", e))?;
+    }
+
+    if total == 0 || from_position >= total || to_position >= total {
+        return Err(format!(
+            "Move ({} -> {}) is out of range 0..{} for playlist {}",
+            from_position,
+            to_position,
+            total - 1,
+            playlist_id
+        ));
+    }
+
+    if from_position == to_position {
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit no-op move: {}", e))?;
+        return Ok(());
+    }
+
+    let moved_row_id: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM playlist_tracks WHERE playlist_id = ? AND position = ? ORDER BY id ASC LIMIT 1",
+    )
+    .bind(playlist_id)
+    .bind(from_position)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to locate playlist occurrence at {}: {}", from_position, e))?;
+
+    let moved_row_id = moved_row_id.map(|r| r.0).ok_or_else(|| {
+        format!(
+            "No track occurrence at position {} in playlist {}",
+            from_position, playlist_id
+        )
+    })?;
+
+    // Park the moved occurrence at -1 so shifted rows can stage at <= -2 without
+    // colliding with any UNIQUE(playlist_id, position) constraint.
+    sqlx::query("UPDATE playlist_tracks SET position = -1 WHERE id = ?")
+        .bind(moved_row_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to park moved playlist occurrence: {}", e))?;
+
+    if to_position < from_position {
+        // Shift [to_position, from_position - 1] up by +1.
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = -(position + 2) \
+             WHERE playlist_id = ? AND position >= ? AND position < ?",
+        )
+        .bind(playlist_id)
+        .bind(to_position)
+        .bind(from_position)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to stage upward shift: {}", e))?;
+
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = (-position) - 1 \
+             WHERE playlist_id = ? AND position <= -2",
+        )
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to apply upward shift: {}", e))?;
+    } else {
+        // Shift [from_position + 1, to_position] down by -1.
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = -(position + 2) \
+             WHERE playlist_id = ? AND position > ? AND position <= ?",
+        )
+        .bind(playlist_id)
+        .bind(from_position)
+        .bind(to_position)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to stage downward shift: {}", e))?;
+
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = (-position) - 3 \
+             WHERE playlist_id = ? AND position <= -2",
+        )
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to apply downward shift: {}", e))?;
+    }
+
+    sqlx::query("UPDATE playlist_tracks SET position = ? WHERE id = ?")
+        .bind(to_position)
+        .bind(moved_row_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to place moved playlist occurrence: {}", e))?;
+
+    sqlx::query("UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to update playlist timestamp: {}", e))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playlist move: {}", e))?;
+
+    if let Err(error) =
+        crate::services::playlist_push::enqueue_after_local_save(db, playlist_id, None).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "no se pudo encolar el push tras mover pista"
+        );
+    }
+
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClonePlaylistResult {
@@ -1029,6 +1227,7 @@ pub enum PlaylistSortDirection {
 pub struct SortPlaylistTracksResult {
     pub playlist_id: i64,
     pub track_count: usize,
+    pub previous_order: Vec<PlaylistTrackPosition>,
 }
 
 struct LivePlaylistRow {
@@ -1551,6 +1750,7 @@ pub async fn sort_playlist_tracks(
 
 struct SortablePlaylistRow {
     pt_id: i64,
+    track_id: i64,
     position: i64,
     added_at: Option<String>,
     title: String,
@@ -1582,6 +1782,7 @@ pub async fn sort_playlist_tracks_core(
     let raw_rows: Vec<(
         i64,
         i64,
+        i64,
         Option<String>,
         String,
         Option<String>,
@@ -1591,6 +1792,7 @@ pub async fn sort_playlist_tracks_core(
         r#"
         SELECT
             pt.id,
+            pt.track_id,
             pt.position,
             pt.added_at,
             t.title,
@@ -1615,9 +1817,10 @@ pub async fn sort_playlist_tracks_core(
     let mut rows: Vec<SortablePlaylistRow> = raw_rows
         .into_iter()
         .map(
-            |(pt_id, position, added_at, title, artist_name, album_name, duration_ms)| {
+            |(pt_id, track_id, position, added_at, title, artist_name, album_name, duration_ms)| {
                 SortablePlaylistRow {
                     pt_id,
+                    track_id,
                     position,
                     added_at,
                     title,
@@ -1636,8 +1839,18 @@ pub async fn sort_playlist_tracks_core(
         return Ok(SortPlaylistTracksResult {
             playlist_id,
             track_count: 0,
+            previous_order: Vec::new(),
         });
     }
+
+    let previous_order: Vec<PlaylistTrackPosition> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| PlaylistTrackPosition {
+            track_id: row.track_id,
+            new_position: index as i64,
+        })
+        .collect();
 
     match sort_by {
         PlaylistSortBy::Shuffle => {
@@ -1725,6 +1938,7 @@ pub async fn sort_playlist_tracks_core(
     Ok(SortPlaylistTracksResult {
         playlist_id,
         track_count: rows.len(),
+        previous_order,
     })
 }
 
@@ -5802,6 +6016,50 @@ mod playlist_manipulation_tests {
         let mut expected = vec![tracks[0], tracks[0], tracks[1], tracks[2]];
         expected.sort();
         assert_eq!(multiset, expected);
+    }
+
+    #[tokio::test]
+    async fn sort_playlist_tracks_returns_previous_order_snapshot_for_undo() {
+        let (pool, tracks) = setup_pool_with_metadata_tracks().await;
+        // Include duplicate occurrences of tracks[0] at positions 0 and 3.
+        let pid = seed_local_playlist(
+            &pool,
+            "Undoable",
+            &[
+                (tracks[0], "2026-01-03 10:00:00"),
+                (tracks[1], "2026-01-01 10:00:00"),
+                (tracks[2], "2026-01-02 10:00:00"),
+                (tracks[0], "2026-01-04 10:00:00"),
+            ],
+            false,
+        )
+        .await;
+
+        let initial_order = ordered_track_ids(&pool, pid).await;
+        let sort_res = sort_playlist_tracks_core(
+            &pool,
+            pid,
+            PlaylistSortBy::Title,
+            PlaylistSortDirection::Asc,
+        )
+        .await
+        .expect("sort by title asc");
+
+        assert_eq!(sort_res.track_count, 4);
+        assert_eq!(
+            sort_res
+                .previous_order
+                .iter()
+                .map(|p| (p.new_position, p.track_id))
+                .collect::<Vec<_>>(),
+            initial_order
+        );
+        assert_ne!(ordered_track_ids(&pool, pid).await, initial_order);
+
+        reorder_playlist_tracks_core(&pool, pid, &sort_res.previous_order)
+            .await
+            .expect("undo via reorder_playlist_tracks_core");
+        assert_eq!(ordered_track_ids(&pool, pid).await, initial_order);
     }
 
     #[tokio::test]

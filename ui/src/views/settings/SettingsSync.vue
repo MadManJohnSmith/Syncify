@@ -95,7 +95,7 @@
           type="button"
           data-testid="scheduler-toggle"
           :disabled="schedulerLoading || schedulerPending || !scheduler"
-          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
           @click="toggleSchedulerPause"
         >
           {{ schedulerUserPaused ? 'Resume automatic sync' : 'Pause automatic sync' }}
@@ -115,72 +115,138 @@
         <span class="animate-spin rounded-full h-4 w-4 border-2 border-accent border-t-transparent"></span>
         Loading scheduler state…
       </div>
-      <ul v-else-if="scheduler && scheduler.accounts.length" class="space-y-2">
-        <li
-          v-for="account in scheduler.accounts"
-          :key="account.account_id"
-          data-testid="scheduler-account"
-          class="flex items-center justify-between gap-4 p-3 rounded-lg border border-line bg-surface"
+      <template v-else-if="scheduler">
+        <p
+          v-if="!scheduler.accounts.length && !scheduler.templates.length"
+          data-testid="scheduler-empty"
+          class="text-xs text-ink-2"
         >
-          <div>
-            <p class="text-sm font-medium text-ink">
-              {{ account.display_name || formatServiceName(account.service) }}
-            </p>
-            <p class="text-xs text-ink-2">
-              {{ formatServiceName(account.service) }}
-              <span v-if="account.consecutive_failures > 0"> · retry {{ account.consecutive_failures }}</span>
-            </p>
-          </div>
-          <div class="text-right">
-            <p class="text-xs text-ink-2">Next turn</p>
-            <time
-              data-testid="scheduler-next-run"
-              :datetime="account.next_run ?? undefined"
-              :title="account.next_run ?? undefined"
-              class="text-sm font-medium text-ink"
-            >
-              {{ formatNextRun(account.next_run) }}
-            </time>
-          </div>
-        </li>
-      </ul>
-      <p v-else class="text-xs text-ink-2">
-        No accounts are scheduled yet.
-      </p>
+          No accounts or playlist syncs are scheduled yet.
+        </p>
 
-      <div v-if="scheduler && scheduler.templates.length" class="space-y-2 pt-2">
-        <p class="text-xs font-medium text-ink-2">Scheduled Playlist Syncs</p>
-        <ul class="space-y-2">
-          <li
-            v-for="template in scheduler.templates"
-            :key="template.template_id"
-            data-testid="scheduler-template"
-            class="flex items-center justify-between gap-4 p-3 rounded-lg border border-line bg-surface"
-          >
-            <div>
-              <p class="text-sm font-medium text-ink">
-                {{ template.name }}
-              </p>
-              <p class="text-xs text-ink-2">
-                {{ formatServiceName(template.source_service) }} → {{ formatServiceName(template.destination_service) }}
-                <span v-if="template.needs_reauth" data-testid="scheduler-template-reauth" class="text-error"> · reconnect required</span>
-                <span v-else-if="template.consecutive_failures > 0"> · retry {{ template.consecutive_failures }}</span>
-              </p>
-            </div>
-            <div class="text-right">
-              <p class="text-xs text-ink-2">Next run</p>
-              <time
-                data-testid="scheduler-template-next-run"
-                :datetime="template.next_run ?? undefined"
-                :title="template.next_run ?? undefined"
-                class="text-sm font-medium text-ink"
-              >
-                {{ formatNextRun(template.next_run) }}
-              </time>
-            </div>
-          </li>
-        </ul>
-      </div>
+        <div v-if="scheduler.accounts.length" class="space-y-2">
+          <p class="text-xs font-medium text-ink-2">Account Sync Schedules</p>
+          <ul class="space-y-2">
+            <li
+              v-for="account in scheduler.accounts"
+              :key="account.account_id"
+              data-testid="scheduler-account"
+              class="flex items-center justify-between gap-4 p-3 rounded-lg border border-line bg-surface"
+            >
+              <div>
+                <p class="text-sm font-medium text-ink">
+                  {{ account.display_name || formatServiceName(account.service) }}
+                </p>
+                <p class="text-xs text-ink-2">
+                  {{ formatServiceName(account.service) }}
+                  <span v-if="account.consecutive_failures > 0"> · retry {{ account.consecutive_failures }}</span>
+                </p>
+              </div>
+              <div class="text-right">
+                <p class="text-xs text-ink-2">Next turn</p>
+                <time
+                  data-testid="scheduler-next-run"
+                  :datetime="account.next_run ?? undefined"
+                  :title="account.next_run ?? undefined"
+                  class="text-sm font-medium text-ink"
+                >
+                  {{ formatNextRun(account.next_run) }}
+                </time>
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <div v-if="scheduler.templates.length" class="space-y-2 pt-2">
+          <p class="text-xs font-medium text-ink-2">Scheduled Playlist Syncs</p>
+          <ul class="space-y-2">
+            <li
+              v-for="template in scheduler.templates"
+              :key="template.template_id"
+              data-testid="scheduler-template"
+              class="p-3 rounded-lg border border-line bg-surface space-y-2.5"
+            >
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-medium text-ink">
+                    {{ template.name }}
+                  </p>
+                  <p class="text-xs text-ink-2">
+                    {{ formatServiceName(template.source_service) }} → {{ formatServiceName(template.destination_service) }}
+                    <span v-if="isTemplatePaused(template)" data-testid="scheduler-template-paused"> · Paused</span>
+                    <span v-if="template.consecutive_failures > 0" data-testid="scheduler-template-retries">
+                      · {{ template.consecutive_failures === 1 ? '1 failed attempt' : `${template.consecutive_failures} failed attempts` }}
+                    </span>
+                  </p>
+                  <p
+                    v-if="template.last_failure"
+                    data-testid="scheduler-template-failure"
+                    :class="['text-xs mt-1', template.needs_reauth ? 'text-error' : 'text-warn']"
+                  >
+                    {{ formatTemplateFailure(template.last_failure) }}
+                  </p>
+                </div>
+                <div class="text-right shrink-0">
+                  <p class="text-xs text-ink-2">Next run</p>
+                  <time
+                    data-testid="scheduler-template-next-run"
+                    :datetime="template.next_run ?? undefined"
+                    :title="template.next_run ?? undefined"
+                    class="text-sm font-medium text-ink"
+                  >
+                    {{ isTemplatePaused(template) ? 'Paused' : formatNextRun(template.next_run) }}
+                  </time>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-line/60">
+                <RouterLink
+                  v-if="template.needs_reauth"
+                  to="/accounts"
+                  data-testid="scheduler-template-reconnect"
+                  class="inline-flex items-center min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-accent text-on-accent"
+                >
+                  Reconnect in Accounts
+                </RouterLink>
+                <button
+                  type="button"
+                  data-testid="scheduler-template-run"
+                  :disabled="isTemplateBusy(template.template_id)"
+                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+                  @click="runTemplateNow(template)"
+                >
+                  {{ templatePendingAction[template.template_id] === 'run' ? 'Running…' : 'Run now' }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="scheduler-template-toggle"
+                  :disabled="isTemplateBusy(template.template_id)"
+                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+                  @click="toggleTemplateSchedule(template)"
+                >
+                  {{ isTemplatePaused(template) ? 'Resume' : 'Pause' }}
+                </button>
+                <RouterLink
+                  :to="{ path: '/migration', query: { editTemplate: String(template.template_id) } }"
+                  data-testid="scheduler-template-edit"
+                  class="inline-flex items-center min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-shell text-ink hover:bg-elevated"
+                >
+                  Edit in Migration
+                </RouterLink>
+                <button
+                  type="button"
+                  data-testid="scheduler-template-delete"
+                  :disabled="isTemplateBusy(template.template_id)"
+                  class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-error hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
+                  @click="deleteScheduledTemplate(template)"
+                >
+                  Delete
+                </button>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </template>
     </section>
     </template>
   </div>
@@ -193,13 +259,16 @@ import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import DownloadConcurrencySection from '@/components/settings/DownloadConcurrencySection.vue'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { STREAMING_SERVICE_IDS, formatServiceName } from '@/utils/serviceMetadata'
 import { syncSchedulerApi } from '@/api/syncScheduler'
+import { migrationApi } from '@/api/migration'
 import { reportSaveError } from '@/api/saveStatus'
 import { formatActionError } from '@/composables/useActionError'
+import { confirm } from '@/composables/useToast'
 import type {
   SyncSchedulerPauseCause,
   SyncSchedulerState,
+  SyncSchedulerTemplate,
 } from '@/api/types/syncScheduler'
 
 const syncSettings = useSyncSettings()
@@ -267,6 +336,98 @@ const PAUSE_CAUSE_LABELS: Record<SyncSchedulerPauseCause, string> = {
   environment_paused: 'Paused by system conditions',
 }
 
+const TEMPLATE_FAILURE_LABELS: Record<string, string> = {
+  auth_expired: 'Session expired. Reconnect the account to resume sync.',
+  provider_unavailable: 'Service temporarily unavailable. Syncify will retry automatically.',
+  network: 'Network connection failed. Syncify will retry when connection returns.',
+  permanent: 'Sync could not be completed. Review the preset configuration or try again.',
+}
+
+const templatePendingAction = ref<Record<number, 'run' | 'toggle' | 'delete' | undefined>>({})
+
+function formatTemplateFailure(code: string | null): string {
+  if (!code) return ''
+  return (
+    TEMPLATE_FAILURE_LABELS[code] ??
+    'Last sync failed. Try running again or check your account settings.'
+  )
+}
+
+function isTemplatePaused(template: SyncSchedulerTemplate): boolean {
+  if (template.schedule_enabled !== undefined) {
+    return !template.schedule_enabled
+  }
+  return template.paused
+}
+
+function isTemplateBusy(templateId: number): boolean {
+  return templatePendingAction.value[templateId] !== undefined
+}
+
+function setTemplatePending(templateId: number, action?: 'run' | 'toggle' | 'delete') {
+  const next = { ...templatePendingAction.value }
+  if (action) {
+    next[templateId] = action
+  } else {
+    delete next[templateId]
+  }
+  templatePendingAction.value = next
+}
+
+async function runTemplateNow(template: SyncSchedulerTemplate) {
+  if (isTemplateBusy(template.template_id)) return
+  setTemplatePending(template.template_id, 'run')
+  schedulerError.value = null
+  try {
+    await migrationApi.runScheduledMigrationTemplateNow(template.template_id)
+    await loadSchedulerState()
+  } catch (err) {
+    const message = `Could not run "${template.name}": ${formatActionError(err)}`
+    await loadSchedulerState().catch(() => {})
+    schedulerError.value = message
+  } finally {
+    setTemplatePending(template.template_id)
+  }
+}
+
+async function toggleTemplateSchedule(template: SyncSchedulerTemplate) {
+  if (isTemplateBusy(template.template_id)) return
+  const nextEnabled = isTemplatePaused(template)
+  setTemplatePending(template.template_id, 'toggle')
+  schedulerError.value = null
+  try {
+    await migrationApi.setMigrationTemplateScheduleEnabled(template.template_id, nextEnabled)
+    await loadSchedulerState()
+  } catch (err) {
+    schedulerError.value = `Could not ${nextEnabled ? 'resume' : 'pause'} "${template.name}": ${formatActionError(err)}`
+  } finally {
+    setTemplatePending(template.template_id)
+  }
+}
+
+async function deleteScheduledTemplate(template: SyncSchedulerTemplate) {
+  if (isTemplateBusy(template.template_id)) return
+  const confirmed = await confirm(
+    `Delete scheduled playlist sync "${template.name}"? This removes the saved preset and stops future automatic runs.`,
+    {
+      title: 'Delete Scheduled Sync',
+      variant: 'danger',
+      confirmLabel: 'Delete',
+    },
+  )
+  if (!confirmed) return
+  setTemplatePending(template.template_id, 'delete')
+  schedulerError.value = null
+  try {
+    await migrationApi.deleteMigrationTemplate(template.template_id)
+    await loadSchedulerState()
+  } catch (err) {
+    schedulerError.value = `Could not delete "${template.name}": ${formatActionError(err)}`
+  } finally {
+    setTemplatePending(template.template_id)
+  }
+}
+
 const schedulerUserPaused = computed(
   () => scheduler.value?.pause_cause === 'user_paused',
 )
@@ -318,14 +479,10 @@ async function toggleSchedulerPause() {
 }
 
 // Service list for sync settings UI
-const syncServicesList = [
-  { key: 'spotify' as const, label: 'Spotify' },
-  { key: 'qobuz' as const, label: 'Qobuz' },
-  { key: 'tidal' as const, label: 'Tidal' },
-  { key: 'deezer' as const, label: 'Deezer' },
-  { key: 'soundcloud' as const, label: 'SoundCloud' },
-  { key: 'apple_music' as const, label: 'Apple Music' },
-]
+const syncServicesList = STREAMING_SERVICE_IDS.map((key) => ({
+  key,
+  label: formatServiceName(key),
+}))
 
 // Pausas, próxima corrida y errores del scheduler avanzan con la vista oculta.
 useRefreshOnReactivate(loadSchedulerState)

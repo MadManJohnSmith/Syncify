@@ -21,11 +21,12 @@ use syncify_tauri_lib::download::jobs::{self, DownloadJobFilter, DownloadJobRequ
 async fn app_pool_on_file() -> (tempfile::TempDir, syncify_tauri_lib::db::DbPool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("syncify.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = connect_pool(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .expect("pool de la app sobre fichero");
-    static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-    MIGRATOR.run(&pool).await.expect("migraciones");
     (dir, pool)
 }
 

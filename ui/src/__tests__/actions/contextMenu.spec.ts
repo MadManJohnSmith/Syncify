@@ -70,15 +70,20 @@ describe('menú contextual central (#49)', () => {
     pl[3].run?.()
     expect(onRemove).toHaveBeenCalledTimes(1)
 
+    const onExport = vi.fn()
     const toolsPl = playlistMenu({
       play: () => {},
       clone: () => {},
       merge: () => {},
       split: () => {},
       canSplit: false,
+      exportList: onExport,
     })
-    expect(ids(toolsPl)).toEqual(['play', 'clone', 'merge', 'split'])
+    expect(ids(toolsPl)).toEqual(['play', 'clone', 'merge', 'split', 'export'])
     expect(toolsPl[3].disabled).toBe(true)
+    expect(toolsPl[4].label).toBe('Export track list…')
+    toolsPl[4].run?.()
+    expect(onExport).toHaveBeenCalledTimes(1)
   })
 
     it('C-39: álbum y artista dicen lo que hará el corazón', () => {
@@ -87,6 +92,32 @@ describe('menú contextual central (#49)', () => {
             expect(label(menu({ toggleFavorite: () => {}, isFavorite: true }))).toBe('Remove from favorites')
             expect(label(menu({ toggleFavorite: () => {}, isFavorite: false }))).toBe('Add to favorites')
         }
+    })
+
+    it('omite los atajos de teclado por defecto y los añade solo con showShortcuts: true', () => {
+        const handlers = {
+            playNow: () => {},
+            playFromHere: () => {},
+            playNext: () => {},
+            addToPlayQueue: () => {},
+            download: () => {},
+            toggleFavorite: () => {},
+        }
+
+        const defaultItems = trackMenu({ id: 1, title: 'Song' }, handlers)
+        expect(defaultItems.filter(i => 'shortcut' in i || i.shortcut !== undefined)).toEqual([])
+
+        const disabledItems = trackMenu({ id: 1, title: 'Song' }, { ...handlers, showShortcuts: false })
+        expect(disabledItems.filter(i => 'shortcut' in i || i.shortcut !== undefined)).toEqual([])
+
+        const shortcutItems = trackMenu({ id: 1, title: 'Song' }, { ...handlers, showShortcuts: true })
+        const byId = Object.fromEntries(shortcutItems.map(i => [i.id, i]))
+        expect(byId['play-now'].shortcut).toBe('Space')
+        expect(byId['play-next'].shortcut).toBe('N')
+        expect(byId['download'].shortcut).toBe('D')
+        expect(byId['favorite'].shortcut).toBe('F')
+        expect(byId['play-from-here'].shortcut).toBeUndefined()
+        expect(byId['add-to-queue'].shortcut).toBeUndefined()
     })
 
 })

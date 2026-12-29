@@ -207,7 +207,7 @@ async fn test_get_playlist_tracks_orders_by_position() {
     .await
     .unwrap();
 
-    let tracks = fetch_local_playlist_tracks_page(&db, 1, 0, 100)
+    let tracks = fetch_local_playlist_tracks_page(&db, 1, 0, 100, None, None)
         .await
         .expect("Fetch playlist tracks must succeed");
 
@@ -269,7 +269,7 @@ async fn test_get_playlist_tracks_pagination() {
     .unwrap();
 
     // Page 1: limit 2, offset 0 -> Tracks 1 and 2
-    let page1 = fetch_local_playlist_tracks_page(&db, 10, 0, 2)
+    let page1 = fetch_local_playlist_tracks_page(&db, 10, 0, 2, None, None)
         .await
         .expect("Page 1 must succeed");
     assert_eq!(page1.len(), 2);
@@ -279,7 +279,7 @@ async fn test_get_playlist_tracks_pagination() {
     assert_eq!(page1[1].position, Some(2));
 
     // Page 2: limit 2, offset 2 -> Tracks 3 and 4
-    let page2 = fetch_local_playlist_tracks_page(&db, 10, 2, 2)
+    let page2 = fetch_local_playlist_tracks_page(&db, 10, 2, 2, None, None)
         .await
         .expect("Page 2 must succeed");
     assert_eq!(page2.len(), 2);
@@ -289,7 +289,7 @@ async fn test_get_playlist_tracks_pagination() {
     assert_eq!(page2[1].position, Some(4));
 
     // Page 3: offset beyond total -> Empty
-    let page3 = fetch_local_playlist_tracks_page(&db, 10, 4, 2)
+    let page3 = fetch_local_playlist_tracks_page(&db, 10, 4, 2, None, None)
         .await
         .expect("Page 3 must succeed");
     assert_eq!(page3.len(), 0);
@@ -317,21 +317,154 @@ async fn test_get_playlist_tracks_playlist_isolation_and_empty() {
     .unwrap();
 
     // Query PL 100 -> returns Track 5
-    let tracks100 = fetch_local_playlist_tracks_page(&db, 100, 0, 50)
+    let tracks100 = fetch_local_playlist_tracks_page(&db, 100, 0, 50, None, None)
         .await
         .unwrap();
     assert_eq!(tracks100.len(), 1);
     assert_eq!(tracks100[0].id, 5);
 
     // Query PL 200 -> empty
-    let tracks200 = fetch_local_playlist_tracks_page(&db, 200, 0, 50)
+    let tracks200 = fetch_local_playlist_tracks_page(&db, 200, 0, 50, None, None)
         .await
         .unwrap();
     assert_eq!(tracks200.len(), 0);
 
     // Query non-existent PL 999 -> empty
-    let tracks999 = fetch_local_playlist_tracks_page(&db, 999, 0, 50)
+    let tracks999 = fetch_local_playlist_tracks_page(&db, 999, 0, 50, None, None)
         .await
         .unwrap();
     assert_eq!(tracks999.len(), 0);
+}
+
+#[tokio::test]
+async fn test_get_playlist_tracks_read_only_sort_across_pages_preserves_db_positions() {
+    use syncify_tauri_lib::commands::{PlaylistSortBy, PlaylistSortDirection};
+
+    let db = setup_test_db().await;
+
+    sqlx::query(
+        r#"
+        INSERT INTO artists (id, name) VALUES
+            (10, 'Beta Artist'),
+            (20, 'Alpha Artist'),
+            (30, 'Gamma Artist');
+        INSERT INTO albums (id, title) VALUES
+            (10, 'Zeta Album'),
+            (20, 'Amber Album'),
+            (30, 'Mid Album');
+        INSERT INTO tracks (id, title, album_id, duration_ms) VALUES
+            (101, 'Charlie', 10, 300000),
+            (102, 'alpha', 20, 120000),
+            (103, 'Bravo', 30, 240000);
+        INSERT INTO track_artists (track_id, artist_id, role) VALUES
+            (101, 10, 'primary'),
+            (102, 30, 'primary'),
+            (103, 20, 'primary');
+        INSERT INTO playlists (id, name) VALUES (50, 'View Sort Playlist');
+        INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES
+            (50, 101, 0, '2026-01-03 10:00:00'),
+            (50, 102, 1, '2026-01-01 10:00:00'),
+            (50, 103, 2, '2026-01-02 10:00:00');
+        "#,
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Paginated sort by title ASC: alpha (102), Bravo (103), Charlie (101)
+    let title_p1 = fetch_local_playlist_tracks_page(
+        &db,
+        50,
+        0,
+        2,
+        Some(PlaylistSortBy::Title),
+        Some(PlaylistSortDirection::Asc),
+    )
+    .await
+    .unwrap();
+    let title_p2 = fetch_local_playlist_tracks_page(
+        &db,
+        50,
+        2,
+        2,
+        Some(PlaylistSortBy::Title),
+        Some(PlaylistSortDirection::Asc),
+    )
+    .await
+    .unwrap();
+    let title_ids: Vec<i64> = title_p1.iter().chain(&title_p2).map(|t| t.id).collect();
+    assert_eq!(title_ids, vec![102, 103, 101]);
+
+    // Sort by artist DESC: Gamma (102), Beta (101), Alpha (103)
+    let artist_desc = fetch_local_playlist_tracks_page(
+        &db,
+        50,
+        0,
+        10,
+        Some(PlaylistSortBy::Artist),
+        Some(PlaylistSortDirection::Desc),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        artist_desc.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![102, 101, 103]
+    );
+
+    // Sort by album ASC: Amber (102), Mid (103), Zeta (101)
+    let album_asc = fetch_local_playlist_tracks_page(
+        &db,
+        50,
+        0,
+        10,
+        Some(PlaylistSortBy::Album),
+        Some(PlaylistSortDirection::Asc),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        album_asc.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![102, 103, 101]
+    );
+
+    // Sort by added_at DESC: 01-03 (101), 01-02 (103), 01-01 (102)
+    let added_desc = fetch_local_playlist_tracks_page(
+        &db,
+        50,
+        0,
+        10,
+        Some(PlaylistSortBy::AddedAt),
+        Some(PlaylistSortDirection::Desc),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        added_desc.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![101, 103, 102]
+    );
+
+    // Sort by duration DESC: 300s (101), 240s (103), 120s (102)
+    let dur_desc = fetch_local_playlist_tracks_page(
+        &db,
+        50,
+        0,
+        10,
+        Some(PlaylistSortBy::Duration),
+        Some(PlaylistSortDirection::Desc),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        dur_desc.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![101, 103, 102]
+    );
+
+    // Verify saved playlist_tracks.position in SQLite was never mutated.
+    let db_positions: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT track_id, position FROM playlist_tracks WHERE playlist_id = 50 ORDER BY position ASC",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(db_positions, vec![(101, 0), (102, 1), (103, 2)]);
 }

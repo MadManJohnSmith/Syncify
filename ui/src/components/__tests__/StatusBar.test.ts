@@ -12,10 +12,22 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { nextTick, ref } from 'vue'
 import axe from 'axe-core'
 
 const routerPush = vi.fn()
+const mockPlayerState = {
+  current: ref<Record<string, unknown> | null>(null),
+  volume: ref(1),
+  muted: ref(false),
+  setVolume: vi.fn((v: number) => {
+    mockPlayerState.volume.value = v
+  }),
+  setMuted: vi.fn((m: boolean) => {
+    mockPlayerState.muted.value = m
+  }),
+  restoreFromPersistence: vi.fn().mockResolvedValue(undefined),
+}
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: routerPush }),
@@ -41,7 +53,7 @@ vi.mock('../../api/settings', () => ({
 }))
 
 vi.mock('../../composables/usePlayer', () => ({
-  usePlayer: () => ({ current: { value: null }, restoreFromPersistence: vi.fn().mockResolvedValue(undefined) }),
+  usePlayer: () => mockPlayerState,
 }))
 
 vi.mock('../../composables/useToast', () => ({
@@ -78,6 +90,11 @@ async function mountStatusBar() {
 beforeEach(() => {
   resetGlobalTasks()
   routerPush.mockReset()
+  mockPlayerState.current.value = null
+  mockPlayerState.volume.value = 1
+  mockPlayerState.muted.value = false
+  mockPlayerState.setVolume.mockClear()
+  mockPlayerState.setMuted.mockClear()
   mockedGetServiceStatuses.mockResolvedValue([])
   mockedSyncService.mockReset()
   mockedSyncService.mockResolvedValue({ service: 'qobuz', success: true, message: 'ok', errors: [] } as never)
@@ -282,6 +299,49 @@ describe('StatusBar (Tinta frame footer)', () => {
     await nextTick()
     expect(storageBtn.attributes('aria-expanded')).toBe('true')
     expect(networkBtn.attributes('aria-expanded')).toBe('false')
+
+    const results = await axe.run(wrapper.element as HTMLElement, {
+      runOnly: ['button-name', 'nested-interactive', 'aria-valid-attr', 'aria-valid-attr-value', 'aria-allowed-attr'],
+    })
+    expect(results.violations).toEqual([])
+    wrapper.unmount()
+    drawer.remove()
+  })
+
+  it('exposes aria-pressed and a stable Mute label on the status bar mute toggle', async () => {
+    const drawer = document.createElement('div')
+    drawer.id = 'app-nav-drawer'
+    document.body.appendChild(drawer)
+
+    mockPlayerState.current.value = {
+      id: 1,
+      title: 'Blue in Green',
+      artist: 'Miles Davis',
+      album: 'Kind of Blue',
+      durationSec: 327,
+    }
+    const wrapper = mount(StatusBar, { attachTo: document.body })
+    await flushPromises()
+
+    const muteBtn = wrapper.get('[data-testid="status-bar-volume"]')
+    expect(muteBtn.attributes('aria-label')).toBe('Mute')
+    expect(muteBtn.attributes('aria-pressed')).toBe('false')
+
+    await muteBtn.trigger('click')
+    await nextTick()
+    expect(muteBtn.attributes('aria-label')).toBe('Mute')
+    expect(muteBtn.attributes('aria-pressed')).toBe('true')
+
+    await muteBtn.trigger('click')
+    await nextTick()
+    expect(muteBtn.attributes('aria-label')).toBe('Mute')
+    expect(muteBtn.attributes('aria-pressed')).toBe('false')
+
+    // Setting volume to 0 also reflects silent state via aria-pressed="true"
+    mockPlayerState.volume.value = 0
+    await nextTick()
+    expect(muteBtn.attributes('aria-pressed')).toBe('true')
+    expect(muteBtn.attributes('aria-label')).toBe('Mute')
 
     const results = await axe.run(wrapper.element as HTMLElement, {
       runOnly: ['button-name', 'nested-interactive', 'aria-valid-attr', 'aria-valid-attr-value', 'aria-allowed-attr'],

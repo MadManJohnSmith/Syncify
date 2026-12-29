@@ -190,7 +190,7 @@ async fn local_playlist_tracks_page_decodes_library_track_with_favorite_at() {
         .await
         .unwrap();
 
-    let page = fetch_local_playlist_tracks_page(&db, 1, 0, 50)
+    let page = fetch_local_playlist_tracks_page(&db, 1, 0, 50, None, None)
         .await
         .expect("playlist page must decode into LibraryTrack");
 
@@ -206,7 +206,7 @@ async fn local_playlist_tracks_page_decodes_library_track_with_favorite_at() {
     );
 
     // Pagination contract of the command: second page is empty.
-    let page2 = fetch_local_playlist_tracks_page(&db, 1, 1, 50)
+    let page2 = fetch_local_playlist_tracks_page(&db, 1, 1, 50, None, None)
         .await
         .expect("offset paging must decode as well");
     assert!(page2.is_empty());
@@ -528,10 +528,10 @@ async fn export_m3u_includes_more_than_500_occurrences_in_position_order() {
     .await
     .unwrap();
 
-    let page_one = fetch_local_playlist_tracks_page(&db, 42, 0, 500)
+    let page_one = fetch_local_playlist_tracks_page(&db, 42, 0, 500, None, None)
         .await
         .expect("first page");
-    let page_two = fetch_local_playlist_tracks_page(&db, 42, 500, 500)
+    let page_two = fetch_local_playlist_tracks_page(&db, 42, 500, 500, None, None)
         .await
         .expect("second page");
     assert_eq!(page_one.len(), 500);
@@ -1328,5 +1328,392 @@ async fn export_playlist_file_rejects_empty_playlist_and_disallowed_extensions()
     assert!(
         !bad_ext.exists(),
         "must not create file for disallowed extension"
+    );
+}
+
+#[tokio::test]
+async fn bulk_id_and_queue_commands_respect_domain_predicates_and_order() {
+    let db = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+
+    let (spotify_id,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'spotify'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active, credentials_json) \
+         VALUES (?, 'Bulk User', 1, '{}') RETURNING id",
+    )
+    .bind(spotify_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Bulk Artist') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, cover_art_url) VALUES ('Bulk Album', 'https://img/a.jpg') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    // Seed 4 tracks:
+    // t1: favorite, downloaded, has lyrics
+    // t2: favorite, missing download (no downloads row), missing lyrics
+    // t3: not favorite, missing download (missing_since set), missing lyrics
+    // t4: merged into t1 (must be excluded from live queries)
+    let t1: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, duration_ms, is_favorite, favorite_at, explicit) \
+         VALUES ('Alpha', ?, 180000, 1, '2026-01-01 00:00:00', 1) RETURNING id",
+    )
+    .bind(album_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let t2: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, duration_ms, is_favorite, favorite_at) \
+         VALUES ('Beta', ?, 200000, 1, '2026-01-02 00:00:00') RETURNING id",
+    )
+    .bind(album_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let t3: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, duration_ms, is_favorite) \
+         VALUES ('Gamma', ?, 210000, 0) RETURNING id",
+    )
+    .bind(album_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let t4: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, duration_ms, is_favorite, favorite_at) \
+         VALUES ('Merged', ?, 150000, 1, '2026-01-03 00:00:00') RETURNING id",
+    )
+    .bind(album_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO track_merges (source_track_id, target_track_id, reason, status, evidence_json) \
+         VALUES (?, ?, 'isrc', 'applied', '{}')",
+    )
+    .bind(t4)
+    .bind(t1)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    for tid in [t1, t2, t3, t4] {
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+        )
+        .bind(tid)
+        .bind(artist_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id, format) \
+             VALUES (?, ?, ?, 'FLAC')",
+        )
+        .bind(tid)
+        .bind(spotify_id)
+        .bind(format!("sp_{tid}"))
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO library_entries (account_id, track_id) VALUES (?, ?)")
+            .bind(account_id)
+            .bind(tid)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
+    // t1 has an active download; t3 has a missing download (missing_since IS NOT NULL).
+    sqlx::query("INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, '/tmp/t1.flac', 'FLAC')")
+        .bind(t1)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, file_format, missing_since) \
+         VALUES (?, '/tmp/t3.flac', 'FLAC', '2026-01-05 00:00:00')",
+    )
+    .bind(t3)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // t1 has active lyrics.
+    sqlx::query(
+        "INSERT INTO lyrics (track_id, format, sync_level, content) VALUES (?, 'lrc', 'line', '[00:01.00]hi')",
+    )
+    .bind(t1)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Playlist with duplicate occurrence: [t2, t1, t3, t2]
+    let playlist_id: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (account_id, service_playlist_id, name) VALUES (?, 'pl_bulk', 'Bulk PL') RETURNING id",
+    )
+    .bind(account_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    for (pos, tid) in [t2, t1, t3, t2].iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(playlist_id)
+        .bind(tid)
+        .bind(pos as i64)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+
+    // 1. Missing lyrics IDs: t2 and t3 (t1 has lyrics, t4 is merged).
+    let missing_lyrics = syncify_tauri_lib::commands::fetch_missing_lyrics_track_ids(&db)
+        .await
+        .expect("fetch_missing_lyrics_track_ids must succeed");
+    assert_eq!(missing_lyrics, vec![t2, t3]);
+
+    // 2. Favorite track IDs: t2 (newer favorite_at) and t1 (t4 is merged, t3 not favorite).
+    let favorite_ids = syncify_tauri_lib::commands::query_favorite_track_ids(&db)
+        .await
+        .expect("query_favorite_track_ids must succeed");
+    assert_eq!(favorite_ids, vec![t2, t1]);
+
+    // 3. Playlist missing download IDs: t2 and t3 deduplicated in playlist order (t1 is downloaded).
+    let missing_dl =
+        syncify_tauri_lib::commands::query_playlist_missing_download_track_ids(&db, playlist_id)
+            .await
+            .expect("query_playlist_missing_download_track_ids must succeed");
+    assert_eq!(missing_dl, vec![t2, t3]);
+
+    // 4. Artist track IDs: matches query_library_artist_tracks_inner live_where + artist_track order.
+    let paginated_artist = syncify_tauri_lib::commands::query_library_artist_tracks_inner(
+        &db,
+        syncify_tauri_lib::commands::ArtistTracksQuery {
+            artist_id,
+            limit: Some(100),
+            offset: 0,
+        },
+    )
+    .await
+    .expect("query_library_artist_tracks_inner must succeed");
+    let expected_artist_ids: Vec<i64> = paginated_artist.tracks.iter().map(|t| t.id).collect();
+    let artist_ids = syncify_tauri_lib::commands::get_artist_track_ids_inner(&db, artist_id)
+        .await
+        .expect("get_artist_track_ids_inner must succeed");
+    assert_eq!(artist_ids, expected_artist_ids);
+
+    // 5. Playlist queue tracks: preserves duplicate occurrences in position order.
+    let pl_queue = syncify_tauri_lib::commands::query_playlist_queue_tracks(&db, playlist_id)
+        .await
+        .expect("query_playlist_queue_tracks must succeed");
+    assert_eq!(
+        pl_queue.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![t2, t1, t3, t2]
+    );
+    assert_eq!(pl_queue[1].artist_name.as_deref(), Some("Bulk Artist"));
+    assert_eq!(pl_queue[1].album_name.as_deref(), Some("Bulk Album"));
+    assert_eq!(pl_queue[1].explicit, Some(true));
+
+    // 6. Favorite queue tracks: matches favorite order and lightweight projection.
+    let fav_queue = syncify_tauri_lib::commands::perform_get_favorite_queue_tracks(
+        &db,
+        None,
+        &syncify_tauri_lib::commands::FavoritesFilter::default(),
+    )
+    .await
+    .expect("perform_get_favorite_queue_tracks must succeed");
+    assert_eq!(
+        fav_queue.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![t2, t1]
+    );
+
+    // 7. Artist queue tracks: matches query_library_artist_tracks_inner in canonical title order.
+    let artist_queue = syncify_tauri_lib::commands::get_artist_queue_tracks_inner(&db, artist_id)
+        .await
+        .expect("get_artist_queue_tracks_inner must succeed");
+    assert_eq!(
+        artist_queue.iter().map(|r| r.id).collect::<Vec<_>>(),
+        expected_artist_ids
+    );
+
+    // 8. Subquery pagination in fetch_local_playlist_tracks_page returns exact middle slice.
+    let page = fetch_local_playlist_tracks_page(&db, playlist_id, 1, 2, None, None)
+        .await
+        .expect("fetch_local_playlist_tracks_page must succeed");
+    assert_eq!(page.iter().map(|r| r.id).collect::<Vec<_>>(), vec![t1, t3]);
+    assert_eq!(
+        page.iter().map(|r| r.position).collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+}
+
+#[tokio::test]
+async fn bulk_id_queries_meet_latency_targets_on_30k_tracks() {
+    let db = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+
+    let (spotify_id,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'spotify'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active, credentials_json) \
+         VALUES (?, 'Bench User', 1, '{}') RETURNING id",
+    )
+    .bind(spotify_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let playlist_10k: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (account_id, service_playlist_id, name) VALUES (?, 'pl_10k', '10k') RETURNING id",
+    )
+    .bind(account_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let playlist_30k: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (account_id, service_playlist_id, name) VALUES (?, 'pl_30k', '30k') RETURNING id",
+    )
+    .bind(account_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    // Seed 30,000 tracks in a single transaction for fast setup.
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query(
+        r#"
+        WITH RECURSIVE seq(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM seq WHERE n < 30000
+        )
+        INSERT INTO tracks (id, title, duration_ms)
+        SELECT n, 'Track ' || n, 180000 FROM seq
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    // Mark half the tracks as having lyrics and half as downloaded.
+    sqlx::query(
+        r#"
+        WITH RECURSIVE seq(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM seq WHERE n < 15000
+        )
+        INSERT INTO lyrics (track_id, format, sync_level, content)
+        SELECT n, 'plain', 'none', 'words' FROM seq
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        WITH RECURSIVE seq(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM seq WHERE n < 15000
+        )
+        INSERT INTO downloads (track_id, file_path, file_format)
+        SELECT n, '/tmp/' || n || '.flac', 'FLAC' FROM seq
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        WITH RECURSIVE seq(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM seq WHERE n < 10000
+        )
+        INSERT INTO playlist_tracks (playlist_id, track_id, position)
+        SELECT ?, n + 10000, n - 1 FROM seq
+        "#,
+    )
+    .bind(playlist_10k)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        WITH RECURSIVE seq(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM seq WHERE n < 30000
+        )
+        INSERT INTO playlist_tracks (playlist_id, track_id, position)
+        SELECT ?, n, n - 1 FROM seq
+        "#,
+    )
+    .bind(playlist_30k)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let t0 = std::time::Instant::now();
+    let missing_lyrics = syncify_tauri_lib::commands::fetch_missing_lyrics_track_ids(&db)
+        .await
+        .expect("missing lyrics benchmark must succeed");
+    let lyrics_ms = t0.elapsed().as_millis();
+    eprintln!(
+        "[bench] fetch_missing_lyrics_track_ids(30k) = {lyrics_ms}ms ({} rows)",
+        missing_lyrics.len()
+    );
+    assert_eq!(missing_lyrics.len(), 15_000);
+    let lyrics_budget_ms: u128 = if cfg!(debug_assertions) { 200 } else { 100 };
+    assert!(
+        lyrics_ms < lyrics_budget_ms,
+        "fetch_missing_lyrics_track_ids took {lyrics_ms}ms on 30,000 tracks (budget < {lyrics_budget_ms}ms)"
+    );
+
+    let t1 = std::time::Instant::now();
+    let missing_10k =
+        syncify_tauri_lib::commands::query_playlist_missing_download_track_ids(&db, playlist_10k)
+            .await
+            .expect("10k playlist missing download benchmark must succeed");
+    let pl10k_ms = t1.elapsed().as_millis();
+    eprintln!(
+        "[bench] query_playlist_missing_download_track_ids(10k) = {pl10k_ms}ms ({} rows)",
+        missing_10k.len()
+    );
+    assert_eq!(missing_10k.len(), 5_000);
+    let pl10k_budget_ms: u128 = if cfg!(debug_assertions) { 150 } else { 50 };
+    assert!(
+        pl10k_ms < pl10k_budget_ms,
+        "query_playlist_missing_download_track_ids took {pl10k_ms}ms on 10,000 tracks (budget < {pl10k_budget_ms}ms)"
+    );
+
+    let t2 = std::time::Instant::now();
+    let missing_30k =
+        syncify_tauri_lib::commands::query_playlist_missing_download_track_ids(&db, playlist_30k)
+            .await
+            .expect("30k playlist missing download benchmark must succeed");
+    let pl30k_ms = t2.elapsed().as_millis();
+    eprintln!(
+        "[bench] query_playlist_missing_download_track_ids(30k) = {pl30k_ms}ms ({} rows)",
+        missing_30k.len()
+    );
+    assert_eq!(missing_30k.len(), 15_000);
+    let pl30k_budget_ms: u128 = if cfg!(debug_assertions) { 250 } else { 50 };
+    assert!(
+        pl30k_ms < pl30k_budget_ms,
+        "query_playlist_missing_download_track_ids took {pl30k_ms}ms on 30,000 tracks (budget < {pl30k_budget_ms}ms)"
     );
 }

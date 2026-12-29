@@ -53,4 +53,5 @@ pub struct AppState {
     pub worker_state: DownloadWorkerState,
     pub enrichment_state: EnrichmentWorkerState,
     pub concurrency_manager: Arc<services::ConcurrencyManager>,
+    pub identity_duplicates_cache: services::identity_duplicates::IdentityDuplicatesCache,
 }

@@ -16,7 +16,6 @@
 //!      records exact bit_depth (16) and sample_rate (44100) in `downloads`, and flags `CompletedWithQualityShortfall`.
 //!    - Hi-Res promotion scenario: Updates `tracks.audio_quality` to 'hires', records 24-bit/96kHz in `downloads`.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
 use syncify_core_domain::quality::AudioTier;
 use syncify_tauri_lib::download::audio_inspector::inspect_physical_audio_file;
@@ -155,16 +154,7 @@ async fn test_worker_mark_complete_database_reconciliation() {
     for case in cases {
         let temp_dir = TempDir::new().unwrap();
         let db_path = temp_dir.path().join(format!("worker_{}.db", case.name));
-        let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&db_url)
-            .await
-            .expect("Failed to connect to test DB");
-
-        let migrator = sqlx::migrate!("./migrations");
-        migrator.run(&pool).await.expect("Migrations must succeed");
+        let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
         sqlx::query("INSERT INTO services (id, name, supports_download, max_quality) VALUES (1, 'qobuz', 1, 'hires') ON CONFLICT(id) DO NOTHING")
             .execute(&pool)

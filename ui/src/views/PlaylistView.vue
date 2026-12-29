@@ -369,7 +369,7 @@
                 v-model="editingName"
                 aria-label="Playlist name"
                 data-testid="playlist-name-input"
-                class="text-xl font-bold bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
+                class="text-xl font-bold bg-transparent text-ink border border-line-control focus-visible:focus-ring rounded px-1 min-w-0 flex-1"
                 @blur="saveName"
                 @keyup.enter="saveName"
                 @keyup.escape="cancelEditName"
@@ -448,7 +448,7 @@
               v-model="editingDescription"
               aria-label="Playlist description"
               rows="2"
-              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
+              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus-visible:focus-ring rounded px-1 resize-none"
               @blur="saveDescription"
               @keyup.escape="cancelEditDescription"
             ></textarea>
@@ -771,104 +771,147 @@
             </button>
           </template>
         </SelectionBar>
+        <!-- View-only sort banner -->
+        <div
+          v-if="activeTrackSort"
+          data-testid="playlist-sort-banner"
+          class="shrink-0 bg-accent-soft/60 border-b border-line px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <AppIcon
+              :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+              size="sm"
+              class="text-accent-ink shrink-0"
+            />
+            <span class="text-ink font-medium">{{ activeTrackSortLabel }}</span>
+            <span class="text-ink-2">View-only sort — saved playlist order is unchanged.</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              v-if="canMutateSelectedPlaylist"
+              type="button"
+              class="btn btn--primary btn--compact text-xs"
+              :disabled="isSortingPlaylist"
+              data-testid="playlist-sort-save-order"
+              @click="saveActiveTrackSort"
+            >
+              Save current order
+            </button>
+            <button
+              type="button"
+              class="btn btn--secondary btn--compact text-xs"
+              :disabled="isSortingPlaylist"
+              data-testid="playlist-sort-reset-order"
+              @click="resetViewTrackSort"
+            >
+              Reset to saved order
+            </button>
+          </div>
+        </div>
         <!-- Track Table Header -->
         <div class="pl-track-header shrink-0 bg-lowest/60 border-b border-line px-4 py-2 flex items-center text-label-sm font-semibold text-ink-3 uppercase tracking-wider">
           <div class="pl-col-index w-10">#</div>
           <div class="pl-col-art w-12"></div>
           <div class="flex-1 min-w-0 overflow-hidden pr-2 flex items-center gap-2">
-            <template v-if="canMutateSelectedPlaylist">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors shrink-0"
-                :class="activeTrackSort?.by === 'title' ? 'text-ink' : ''"
-                :disabled="isSortingPlaylist"
-                data-testid="playlist-sort-title"
-                @click="sortSelectedPlaylistTracks('title')"
-              >
-                Title
-                <AppIcon
-                  v-if="activeTrackSort?.by === 'title'"
-                  :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
-                  size="xs"
-                />
-              </button>
-              <span class="text-ink-3 select-none shrink-0" aria-hidden="true">/</span>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors truncate"
-                :class="activeTrackSort?.by === 'artist' ? 'text-ink' : 'text-ink-3'"
-                :disabled="isSortingPlaylist"
-                data-testid="playlist-sort-artist"
-                @click="sortSelectedPlaylistTracks('artist')"
-              >
-                Artist
-                <AppIcon
-                  v-if="activeTrackSort?.by === 'artist'"
-                  :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
-                  size="xs"
-                />
-              </button>
-            </template>
-            <template v-else>Title</template>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 text-xs uppercase tracking-wider hover:text-ink transition-colors shrink-0"
+              :class="activeTrackSort?.by === 'title' ? 'text-ink' : ''"
+              :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'title'"
+              :aria-label="trackSortAriaLabel('title', 'Title')"
+              data-testid="playlist-sort-title"
+              @click="toggleViewTrackSort('title')"
+            >
+              Title
+              <AppIcon
+                v-if="activeTrackSort?.by === 'title'"
+                :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+                size="xs"
+                data-testid="playlist-sort-arrow-title"
+              />
+            </button>
+            <span class="text-ink-3 select-none shrink-0" aria-hidden="true">/</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 text-xs uppercase tracking-wider hover:text-ink transition-colors truncate"
+              :class="activeTrackSort?.by === 'artist' ? 'text-ink' : 'text-ink-3'"
+              :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'artist'"
+              :aria-label="trackSortAriaLabel('artist', 'Artist')"
+              data-testid="playlist-sort-artist"
+              @click="toggleViewTrackSort('artist')"
+            >
+              Artist
+              <AppIcon
+                v-if="activeTrackSort?.by === 'artist'"
+                :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
+                size="xs"
+                data-testid="playlist-sort-arrow-artist"
+              />
+            </button>
           </div>
           <div class="pl-col-album w-40 shrink-0">
             <button
-              v-if="canMutateSelectedPlaylist"
               type="button"
-              class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
+              class="inline-flex items-center gap-1 text-xs uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'album' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'album'"
+              :aria-label="trackSortAriaLabel('album', 'Album')"
               data-testid="playlist-sort-album"
-              @click="sortSelectedPlaylistTracks('album')"
+              @click="toggleViewTrackSort('album')"
             >
               Album
               <AppIcon
                 v-if="activeTrackSort?.by === 'album'"
                 :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
                 size="xs"
+                data-testid="playlist-sort-arrow-album"
               />
             </button>
-            <template v-else>Album</template>
           </div>
           <div class="pl-col-added w-32">
             <button
-              v-if="canMutateSelectedPlaylist"
               type="button"
-              class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink transition-colors"
+              class="inline-flex items-center gap-1 text-xs uppercase tracking-wider hover:text-ink transition-colors"
               :class="activeTrackSort?.by === 'added_at' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'added_at'"
+              :aria-label="trackSortAriaLabel('added_at', 'Added')"
               data-testid="playlist-sort-added"
-              @click="sortSelectedPlaylistTracks('added_at')"
+              @click="toggleViewTrackSort('added_at')"
             >
               Added
               <AppIcon
                 v-if="activeTrackSort?.by === 'added_at'"
                 :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
                 size="xs"
+                data-testid="playlist-sort-arrow-added_at"
               />
             </button>
-            <template v-else>Added</template>
           </div>
           <div class="pl-col-dl w-10"></div>
           <div class="w-8"></div>
           <div class="pl-col-duration w-20 text-right">
             <button
-              v-if="canMutateSelectedPlaylist"
               type="button"
-              class="inline-flex items-center justify-end gap-1 uppercase tracking-wider hover:text-ink transition-colors ml-auto"
+              class="inline-flex items-center justify-end gap-1 text-xs uppercase tracking-wider hover:text-ink transition-colors ml-auto"
               :class="activeTrackSort?.by === 'duration' ? 'text-ink' : ''"
               :disabled="isSortingPlaylist"
+              :aria-pressed="activeTrackSort?.by === 'duration'"
+              :aria-label="trackSortAriaLabel('duration', 'Duration')"
               data-testid="playlist-sort-duration"
-              @click="sortSelectedPlaylistTracks('duration')"
+              @click="toggleViewTrackSort('duration')"
             >
               <AppIcon
                 v-if="activeTrackSort?.by === 'duration'"
                 :name="activeTrackSort.direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending"
                 size="xs"
+                data-testid="playlist-sort-arrow-duration"
               />
               Duration
             </button>
-            <template v-else>Duration</template>
           </div>
           <div :class="['pl-col-actions flex items-center justify-end', canMutateSelectedPlaylist ? 'w-28' : 'w-10']">
             <button
@@ -879,7 +922,7 @@
               aria-label="Shuffle track order"
               title="Shuffle track order"
               data-testid="playlist-sort-shuffle"
-              @click="sortSelectedPlaylistTracks('shuffle')"
+              @click="shuffleSelectedPlaylistTracks"
             >
               <AppIcon :name="ICONS.media.shuffle" size="xs" />
             </button>
@@ -932,12 +975,13 @@
                   :data-track-id="track.id"
                   :data-row-key="track.rowKey"
                   :style="{ height: playlistRowHeight + 'px' }"
-                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                   :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60', { 'is-now-playing': player.current?.value?.id === track.id }]"
                   :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
-                  :aria-keyshortcuts="canMutateSelectedPlaylist ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
+                  :aria-keyshortcuts="canMutateSelectedPlaylist && !activeTrackSort ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
                   tabindex="0"
-                  draggable="true"
+                  :draggable="canMutateSelectedPlaylist && !activeTrackSort"
+                  :title="canMutateSelectedPlaylist && activeTrackSort ? SORT_REORDER_DISABLED_TOOLTIP : undefined"
                   @keydown="onTrackRowKeydown($event, virtualStartIndex + index)"
                   @click="handleTrackRowClick(track, $event)"
                   @dblclick="playFromTrack(track)"
@@ -1014,7 +1058,8 @@
                       :item-label="track.title"
                       :disable-prev="virtualStartIndex + index === 0"
                       :disable-next="virtualStartIndex + index >= Math.max(playlistTotal, playlistTracks.length) - 1"
-                      :disabled="isReorderingTracks"
+                      :disabled="isReorderingTracks || !!activeTrackSort"
+                      :disabled-reason="activeTrackSort ? SORT_REORDER_DISABLED_TOOLTIP : undefined"
                       @move-prev="moveTrackByDelta(virtualStartIndex + index, -1, 'prev')"
                       @move-next="moveTrackByDelta(virtualStartIndex + index, 1, 'next')"
                     />
@@ -1206,43 +1251,6 @@
             <span class="block text-xs text-ink-2 mt-1">Queues only the tracks you don't have yet in the regular download queue. Requires a connection.</span>
           </span>
         </button>
-        <!-- Portable export (CSV / JSON / TXT, works without local downloads) -->
-        <div class="rounded-xl border border-line bg-elevated p-3 flex gap-3" data-testid="portable-playlist-export">
-          <AppIcon :name="ICONS.sync.export" class="text-accent mt-1 shrink-0" />
-          <div class="min-w-0 flex-1">
-            <span class="block text-sm font-medium text-ink">Export track list (portable)</span>
-            <span class="block text-xs text-ink-2 mt-1">Exports all playlist tracks as CSV, JSON, or TXT without needing local audio files.</span>
-            <div class="mt-2 flex flex-wrap gap-2">
-              <button
-                type="button"
-                data-testid="export-playlist-csv"
-                :disabled="isDownloadBusy"
-                class="btn btn--secondary btn--compact"
-                @click="exportPlaylistAs('csv')"
-              >
-                Export CSV
-              </button>
-              <button
-                type="button"
-                data-testid="export-playlist-json"
-                :disabled="isDownloadBusy"
-                class="btn btn--secondary btn--compact"
-                @click="exportPlaylistAs('json')"
-              >
-                Export JSON
-              </button>
-              <button
-                type="button"
-                data-testid="export-playlist-txt"
-                :disabled="isDownloadBusy"
-                class="btn btn--secondary btn--compact"
-                @click="exportPlaylistAs('txt')"
-              >
-                Export TXT
-              </button>
-            </div>
-          </div>
-        </div>
         <p v-if="isDownloadBusy" class="text-xs text-ink-2 flex items-center gap-2" role="status">
           <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
           Processing…
@@ -1250,6 +1258,65 @@
       </div>
       <template #footer>
         <button type="button" class="btn btn--secondary" :disabled="isDownloadBusy" @click="closeDownloadModal">Close</button>
+      </template>
+    </BaseModal>
+
+    <!-- Portable Track List Export Modal (CSV / JSON / TXT) -->
+    <BaseModal
+      :open="showExportModal"
+      title="Export Track List"
+      :subtitle="exportTargetPlaylist?.name ?? selectedPlaylist?.name"
+      :persistent="isExportingFile"
+      @close="closeExportModal"
+    >
+      <div class="space-y-4">
+        <p class="text-xs text-ink-2">
+          Export <span class="text-ink font-medium">{{ exportTargetPlaylist?.name ?? selectedPlaylist?.name }}</span>
+          as a portable track list without needing local audio files.
+        </p>
+        <div class="rounded-xl border border-line bg-elevated p-3 flex gap-3" data-testid="portable-playlist-export">
+          <AppIcon :name="ICONS.sync.export" class="text-accent-ink mt-1 shrink-0" />
+          <div class="min-w-0 flex-1">
+            <span class="block text-sm font-medium text-ink">Choose export format</span>
+            <span class="block text-xs text-ink-2 mt-1">Exports all playlist tracks in saved order as CSV, JSON, or TXT.</span>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="export-playlist-csv"
+                :disabled="isExportingFile"
+                class="btn btn--secondary btn--compact text-xs"
+                @click="exportPlaylistAs('csv')"
+              >
+                Export CSV
+              </button>
+              <button
+                type="button"
+                data-testid="export-playlist-json"
+                :disabled="isExportingFile"
+                class="btn btn--secondary btn--compact text-xs"
+                @click="exportPlaylistAs('json')"
+              >
+                Export JSON
+              </button>
+              <button
+                type="button"
+                data-testid="export-playlist-txt"
+                :disabled="isExportingFile"
+                class="btn btn--secondary btn--compact text-xs"
+                @click="exportPlaylistAs('txt')"
+              >
+                Export TXT
+              </button>
+            </div>
+          </div>
+        </div>
+        <p v-if="isExportingFile" class="text-xs text-ink-2 flex items-center gap-2" role="status">
+          <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
+          Exporting…
+        </p>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" :disabled="isExportingFile" @click="closeExportModal">Close</button>
       </template>
     </BaseModal>
 
@@ -1290,12 +1357,13 @@
       :persistent="isMergingPlaylists"
     >
       <div class="space-y-4" data-testid="merge-playlists-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Merge mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'append' ? 'btn--primary' : 'btn--secondary'"
             :disabled="!canAppendToMergeAnchor"
+            :aria-pressed="mergeMode === 'append'"
             data-testid="merge-mode-append"
             @click="setMergeMode('append')"
           >
@@ -1305,6 +1373,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="mergeMode === 'join' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="mergeMode === 'join'"
             data-testid="merge-mode-join"
             @click="setMergeMode('join')"
           >
@@ -1324,10 +1393,10 @@
           >
         </div>
 
-        <div>
-          <label class="form-label">
+        <fieldset class="border-0 p-0 m-0 min-w-0">
+          <legend class="form-label p-0">
             {{ mergeMode === 'append' ? 'Select playlists to append' : 'Select playlists to join (at least 2)' }}
-          </label>
+          </legend>
           <div class="max-h-56 overflow-y-auto custom-scrollbar border border-line rounded-lg divide-y divide-line">
             <label
               v-for="pl in mergeCandidatePlaylists"
@@ -1348,7 +1417,7 @@
               No other playlists available.
             </div>
           </div>
-        </div>
+        </fieldset>
 
         <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
           <input
@@ -1383,11 +1452,12 @@
       :persistent="isSplittingPlaylist"
     >
       <div class="space-y-4" data-testid="split-playlist-modal">
-        <div class="flex gap-2">
+        <div class="flex gap-2" role="group" aria-label="Split mode">
           <button
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_part_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_part_count'"
             data-testid="split-mode-parts"
             @click="splitMode = 'by_part_count'"
           >
@@ -1397,6 +1467,7 @@
             type="button"
             class="btn btn--compact flex-1"
             :class="splitMode === 'by_track_count' ? 'btn--primary' : 'btn--secondary'"
+            :aria-pressed="splitMode === 'by_track_count'"
             data-testid="split-mode-tracks"
             @click="splitMode = 'by_track_count'"
           >
@@ -1414,10 +1485,23 @@
             type="number"
             :min="splitMode === 'by_part_count' ? 2 : 1"
             :max="Math.max(2, splitTargetTrackCount)"
-            class="form-field"
+            aria-required="true"
+            :aria-invalid="splitValueField.ariaInvalid.value"
+            :aria-describedby="splitValueField.describedBy.value"
+            :class="['form-field', { 'border-error': splitValueField.isInvalid.value }]"
             data-testid="split-value"
           >
-          <p class="form-hint">{{ splitPreviewText }}</p>
+          <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="split-value-error-live">
+            <p
+              v-if="!canSubmitSplit"
+              :id="splitValueField.errorId.value"
+              class="form-hint text-error"
+              data-testid="split-value-error"
+            >
+              {{ splitPreviewText }}
+            </p>
+          </div>
+          <p v-if="canSubmitSplit" id="split-value-hint" class="form-hint">{{ splitPreviewText }}</p>
         </div>
 
         <div>
@@ -1499,7 +1583,9 @@
 </template>
 
 <script setup lang="ts">
+import { getFavoriteQueueTracks } from '@/api/favorites'
 import { formatActionError } from '@/composables/useActionError'
+import { useFieldError } from '@/composables/useFieldError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -1602,7 +1688,7 @@ import {
 } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
     emptySmartPlaylistRules,
@@ -1633,11 +1719,31 @@ const showCreateModal = ref(false)
 const showSmartModal = ref(false)
 const showImportModal = ref(false)
 
-// Playlist tools: clone, merge, split, track sort
+// Playlist tools: clone, merge, split, track sort, export
+const SORT_REORDER_DISABLED_TOOLTIP = 'Reset or save the current sort before reordering tracks'
+const UNDO_TOAST_DURATION_MS = 8000
+type ViewTrackSortBy = Exclude<PlaylistTrackSortBy, 'shuffle'>
+
 const playlistToolsMenu = ref<{ x: number; y: number } | null>(null)
 const isCloningPlaylist = ref(false)
 const isSortingPlaylist = ref(false)
-const activeTrackSort = ref<{ by: PlaylistTrackSortBy; direction: PlaylistTrackSortDirection } | null>(null)
+const activeTrackSort = ref<{ by: ViewTrackSortBy; direction: PlaylistTrackSortDirection } | null>(null)
+const showExportModal = ref(false)
+const exportTargetPlaylist = ref<Playlist | null>(null)
+
+const activeTrackSortLabel = computed(() => {
+  const sort = activeTrackSort.value
+  if (!sort) return ''
+  const labels: Record<ViewTrackSortBy, string> = {
+    title: 'Title',
+    artist: 'Artist',
+    album: 'Album',
+    added_at: 'Added',
+    duration: 'Duration',
+  }
+  const dirLabel = sort.direction === 'asc' ? 'ascending' : 'descending'
+  return `Sorted by ${labels[sort.by]} (${dirLabel})`
+})
 
 const showMergeModal = ref(false)
 const mergeAnchorPlaylist = ref<Playlist | null>(null)
@@ -1686,7 +1792,7 @@ const showDownloadModal = ref(false)
 const isExportingM3u = ref(false)
 const isExportingFile = ref(false)
 const isQueueingMissing = ref(false)
-const isDownloadBusy = computed(() => isExportingM3u.value || isExportingFile.value || isQueueingMissing.value)
+const isDownloadBusy = computed(() => isExportingM3u.value || isQueueingMissing.value)
 
 type DownloadPlaylistBanner =
   | { mode: 'm3u'; total: number; verified: number; missing: MissingPlaylistFile[]; filePath?: string | null }
@@ -2032,11 +2138,16 @@ onUnmounted(() => {
 })
 
 // Methods
-async function fetchPlaylistPage(playlistId: number, offset: number, limit: number): Promise<LibraryPage> {
+async function fetchPlaylistPage(
+  playlistId: number,
+  offset: number,
+  limit: number,
+  sort = selectedPlaylist.value?.id === playlistId ? activeTrackSort.value : null,
+): Promise<LibraryPage> {
   if (playlistId === FAVORITES_PLAYLIST_ID) {
-    return libraryApi.getFavoriteTracks(offset, limit)
+    return libraryApi.getFavoriteTracks(offset, limit, sort?.by ?? null, sort?.direction ?? null)
   }
-  return libraryApi.getPlaylistTracks(playlistId, offset, limit)
+  return libraryApi.getPlaylistTracks(playlistId, offset, limit, sort?.by ?? null, sort?.direction ?? null)
 }
 
 function leaveSelectedPlaylist() {
@@ -2048,14 +2159,18 @@ function leaveSelectedPlaylist() {
   isEditingDescription.value = false
   cancelPendingPlaylistPlayback()
   selectedPlaylist.value = null
+  activeTrackSort.value = null
 }
 
 async function selectPlaylist(playlist: any) {
   const seq = ++playlistLoadSeq
   refreshAfterLoad = false
   cancelPendingPlaylistPlayback()
+  const previousPlaylistId = selectedPlaylist.value?.id ?? null
   selectedPlaylist.value = playlist
-  activeTrackSort.value = null
+  if (previousPlaylistId !== playlist.id) {
+    activeTrackSort.value = null
+  }
   selectedTracks.value = []
   selectionAnchorId.value = null
   playlistTracks.value = []
@@ -2147,7 +2262,7 @@ async function loadPlaylistTracks() {
 
 async function loadMorePlaylistTracks() {
   const playlist = selectedPlaylist.value
-  if (!playlist || isLoading.value || isLoadingMore.value || tracksError.value || !hasMoreTracks.value) return
+  if (!playlist || isLoading.value || isLoadingMore.value || isReorderingTracks.value || tracksError.value || !hasMoreTracks.value) return
 
   const seq = playlistLoadSeq
   isLoadingMore.value = true
@@ -2452,9 +2567,7 @@ async function queueSelectedTracks() {
   const rows = selectedRowObjects()
   if (rows.length === 0) return
   try {
-    for (const row of rows) {
-      await player.enqueue?.(toPlayerTrack(row))
-    }
+    await player.enqueueMany?.(rows.map(toPlayerTrack))
     toast.success('Added to play queue', `${rows.length} track${rows.length === 1 ? '' : 's'}`)
   } catch (err) {
     toast.error('Could not queue selected tracks', String(err))
@@ -3225,7 +3338,7 @@ const playlistTrackMenu = computed<MenuItem[]>(() => {
   }
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
-    playNow: () => playFromTrack(row),
+    playNow: () => playTrackNow(row),
     playFromHere: () => playFromTrack(row),
     // P-07: la descarga de la fila usa downloadTrack (elige Tidal si es la
     // única fuente), que antes no se llamaba desde ningún sitio.
@@ -3250,8 +3363,10 @@ async function playFromTrack(track: any) {
     const playlistId = selectedPlaylist.value?.id
     if (hasMoreTracks.value && typeof playlistId === 'number' && typeof player.playFrom === 'function') {
       const first = playlistTracks.value.slice(index, index + PLAY_FROM_HERE_FIRST_WINDOW).map(toPlayerTrack)
+      // The queue keeps the order it started with, whatever the view does next.
+      const sort = activeTrackSort.value
       const loadMore = createQueryFeeder({
-        fetchPage: (offset, limit) => fetchPlaylistPage(playlistId, offset, limit),
+        fetchPage: (offset, limit) => fetchPlaylistPage(playlistId, offset, limit, sort),
         startOffset: index + first.length,
         toPlayerTrack: item => toPlayerTrack(mapToTrack(item, 0)),
       })
@@ -3291,8 +3406,24 @@ async function selectedPlaylistRows(): Promise<any[]> {
   if (!hasMoreTracks.value) return playlistTracks.value
   const playlistId = selectedPlaylist.value?.id
   if (typeof playlistId !== 'number') return playlistTracks.value
-  const tracks = await fetchAllPlaylistTracks(playlistId)
-  return tracks.map((track, index) => mapToTrack(track, index))
+  // The queue commands return the saved order; a view sort has to be paged.
+  if (activeTrackSort.value) {
+    const sorted: ReturnType<typeof mapToTrack>[] = []
+    let page: LibraryPage
+    do {
+      page = await fetchPlaylistPage(playlistId, sorted.length, PLAYLIST_COMPARE_SIZE)
+      sorted.push(...page.tracks.map((track, index) => mapToTrack(track, sorted.length + index)))
+    } while (page.has_more && page.tracks.length)
+    return sorted
+  }
+  const tracks = playlistId === FAVORITES_PLAYLIST_ID
+    ? await getFavoriteQueueTracks()
+    : await libraryApi.getPlaylistQueueTracks(playlistId)
+  return tracks.map((track, index) => ({
+    ...track,
+    position: index,
+    rowKey: `${track.id}:p${index}`,
+  }))
 }
 
 async function runWithAllPlaylistTracks(
@@ -3391,8 +3522,20 @@ async function downloadExistingAsM3u() {
   }
 }
 
+function openExportModal(playlist: Playlist | null) {
+  if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0) return
+  exportTargetPlaylist.value = playlist
+  showExportModal.value = true
+}
+
+function closeExportModal() {
+  if (isExportingFile.value) return
+  showExportModal.value = false
+}
+
 async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
-  const playlistId = selectedNumericPlaylistId()
+  const targetPlaylist = exportTargetPlaylist.value ?? selectedPlaylist.value
+  const playlistId = typeof targetPlaylist?.id === 'number' && targetPlaylist.id > 0 ? targetPlaylist.id : null
   if (playlistId === null) return
   const filterLabels: Record<'csv' | 'json' | 'txt', string> = {
     csv: 'CSV Playlist',
@@ -3403,7 +3546,7 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
   try {
     const target = await toolsApi.pickSaveFilePath({
       title: `Export Playlist (.${format})`,
-      defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? 'playlist')}.${format}`,
+      defaultPath: `${sanitizeFileBaseName(targetPlaylist?.name ?? 'playlist')}.${format}`,
       filters: [{ name: filterLabels[format], extensions: [format] }],
     })
     if (!target) return
@@ -3412,7 +3555,7 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
       `${res.format.toUpperCase()} exported`,
       `${res.track_count} tracks saved to ${res.file_path}`,
     )
-    showDownloadModal.value = false
+    showExportModal.value = false
   } catch (error: unknown) {
     toast.error(`Could not export ${format.toUpperCase()}`, formatActionError(error))
   } finally {
@@ -3420,26 +3563,9 @@ async function exportPlaylistAs(format: 'csv' | 'json' | 'txt') {
   }
 }
 
-/** Fetches every page in playlist order, preserving repeated occurrences. */
-async function fetchAllPlaylistTracks(playlistId: number): Promise<LibraryTrack[]> {
-  const all: LibraryTrack[] = []
-  let offset = 0
-  while (true) {
-    const page = await fetchPlaylistPage(playlistId, offset, PLAYLIST_PAGE_SIZE)
-    if (page.tracks.length === 0) {
-      if (page.has_more) throw new Error('Playlist returned an empty page before the end')
-      break
-    }
-    all.push(...page.tracks)
-    if (!page.has_more) break
-    offset += page.tracks.length
-  }
-  return all
-}
-
 /**
- * Mode B "Download missing tracks": locally filters tracks without a current
- * download and queues them through enqueueDownloads,
+ * Mode B "Download missing tracks": resolves missing track IDs in a single
+ * backend query and queues them through enqueueDownloads,
  * with the same priority/quality as manual queueing from Library.
  * The displayed counters come straight from the engine.
  */
@@ -3448,11 +3574,7 @@ async function downloadMissingTracks() {
   if (playlistId === null) return
   isQueueingMissing.value = true
   try {
-    const tracks = await fetchAllPlaylistTracks(playlistId)
-    const missingIds = tracks
-      .filter(t => t.download_status !== 'downloaded')
-      .map(t => t.id)
-      .filter(id => Number.isFinite(id))
+    const missingIds = await libraryApi.getPlaylistMissingDownloadTrackIds(playlistId)
 
     if (missingIds.length === 0) {
       // #874: no job will close for this playlist, so the .m3u8 is written
@@ -3585,6 +3707,8 @@ const playlistOptionsItems = computed<MenuItem[]>(() => {
     canMerge: canDeleteMenuPlaylist.value,
     split: () => menuSplitPlaylist(playlist),
     canSplit: canDeleteMenuPlaylist.value && (playlist.track_count ?? 0) >= 2,
+    exportList: () => menuExportPlaylist(playlist),
+    canExportList: canDeleteMenuPlaylist.value,
     send: () => menuSendPlaylist(playlist),
     canSend: canDeleteMenuPlaylist.value,
     remove: () => menuDeletePlaylist(playlist),
@@ -3625,6 +3749,16 @@ const playlistToolsItems = computed<MenuItem[]>(() => {
         openSplitModal(playlist)
       },
     },
+    {
+      id: 'export',
+      label: 'Export track list…',
+      icon: 'download',
+      separatorBefore: true,
+      run: () => {
+        closePlaylistToolsMenu()
+        openExportModal(playlist)
+      },
+    },
   ]
   if (canMutateSelectedPlaylist.value) {
     items.push({
@@ -3635,7 +3769,7 @@ const playlistToolsItems = computed<MenuItem[]>(() => {
       disabled: isSortingPlaylist.value || playlistTotal.value < 2,
       run: () => {
         closePlaylistToolsMenu()
-        void sortSelectedPlaylistTracks('shuffle')
+        void shuffleSelectedPlaylistTracks()
       },
     })
   }
@@ -3769,14 +3903,24 @@ const canSubmitSplit = computed(() => {
   return val >= 1 && val < total
 })
 
+const splitValueField = useFieldError({
+  fieldId: 'split-value',
+  error: () => !canSubmitSplit.value,
+  describedBy: () => (canSubmitSplit.value ? 'split-value-hint' : undefined),
+})
+
 const splitPreviewText = computed(() => {
   const total = splitTargetTrackCount.value
   const val = Number(splitValue.value)
   if (total < 2) return 'This playlist needs at least 2 tracks to split.'
-  if (!Number.isInteger(val) || val < 1) return 'Enter a valid positive number.'
+  if (!Number.isInteger(val) || val < 1) {
+    return splitMode.value === 'by_part_count'
+      ? `Enter a whole number between 2 and ${total}.`
+      : `Enter a whole number between 1 and ${total - 1}.`
+  }
   if (splitMode.value === 'by_part_count') {
-    if (val < 2) return 'Choose at least 2 parts.'
-    if (val > total) return `Part count cannot exceed ${total} tracks.`
+    if (val < 2) return `Choose at least 2 parts (between 2 and ${total}).`
+    if (val > total) return `Part count cannot exceed ${total} tracks. Enter a number up to ${total}.`
     const perPart = Math.ceil(total / val)
     return `Creates ${val} playlists of up to ${perPart} tracks each.`
   }
@@ -3838,25 +3982,120 @@ async function cloneTargetPlaylist(playlist: Playlist | null) {
   }
 }
 
-async function sortSelectedPlaylistTracks(sortBy: PlaylistTrackSortBy) {
+function trackSortAriaLabel(by: Exclude<PlaylistTrackSortBy, 'shuffle'>, label: string): string {
+  if (activeTrackSort.value?.by !== by) {
+    return `Sort by ${label}`
+  }
+  const direction = activeTrackSort.value.direction === 'asc' ? 'ascending' : 'descending'
+  return `Sort by ${label}, ${direction}`
+}
+
+async function toggleViewTrackSort(sortBy: ViewTrackSortBy) {
   const playlist = selectedPlaylist.value
-  if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
+  if (!playlist || isSortingPlaylist.value) return
+  const current = activeTrackSort.value
+  if (!current || current.by !== sortBy) {
+    activeTrackSort.value = { by: sortBy, direction: 'asc' }
+  } else if (current.direction === 'asc') {
+    activeTrackSort.value = { by: sortBy, direction: 'desc' }
+  } else {
+    activeTrackSort.value = null
+  }
+  await selectPlaylist(playlist)
+}
+
+async function resetViewTrackSort() {
+  const playlist = selectedPlaylist.value
+  if (!playlist || !activeTrackSort.value || isSortingPlaylist.value) return
+  activeTrackSort.value = null
+  await selectPlaylist(playlist)
+}
+
+async function undoPlaylistOrder(
+  playlistId: number,
+  previousOrder: Array<{ trackId: number; newPosition: number }>,
+) {
+  if (!previousOrder.length) return
+  try {
+    await playlistsApi.reorderPlaylistTracks(playlistId, previousOrder)
+    if (selectedPlaylist.value?.id === playlistId) {
+      activeTrackSort.value = null
+      await selectPlaylist(selectedPlaylist.value)
+    }
+    toast.success('Previous track order restored')
+  } catch (error) {
+    toast.error('Failed to restore previous track order', String(error))
+  }
+}
+
+async function saveActiveTrackSort() {
+  const playlist = selectedPlaylist.value
+  const sort = activeTrackSort.value
+  if (!playlist || !sort || !canMutateSelectedPlaylist.value || isSortingPlaylist.value) return
   isSortingPlaylist.value = true
   try {
     if (!(await ensureConflictModeBeforeEdit(playlist))) return
     if (selectedPlaylist.value?.id !== playlist.id) return
-    let direction: PlaylistTrackSortDirection = 'asc'
-    if (sortBy !== 'shuffle') {
-      if (activeTrackSort.value?.by === sortBy && activeTrackSort.value.direction === 'asc') {
-        direction = 'desc'
-      }
-    }
-    await playlistsApi.sortPlaylistTracks(playlist.id, sortBy, direction)
-    activeTrackSort.value = sortBy === 'shuffle' ? null : { by: sortBy, direction }
+    const result = await playlistsApi.sortPlaylistTracks(playlist.id, sort.by, sort.direction)
+    if (selectedPlaylist.value?.id === playlist.id) activeTrackSort.value = null
     await selectPlaylist(playlist)
-    toast.success(sortBy === 'shuffle' ? 'Playlist tracks shuffled' : 'Playlist tracks sorted')
+    const actions = result.previousOrder.length > 0
+      ? [{
+          label: 'Undo',
+          primary: true,
+          kind: 'resolve' as const,
+          handler: () => undoPlaylistOrder(playlist.id, result.previousOrder),
+        }]
+      : undefined
+    toast.success(
+      'Playlist order saved',
+      'The current sort order is now saved.',
+      actions,
+      actions ? UNDO_TOAST_DURATION_MS : undefined,
+    )
   } catch (error) {
-    toast.error('Failed to sort playlist tracks', String(error))
+    toast.error('Failed to save playlist order', String(error))
+  } finally {
+    isSortingPlaylist.value = false
+  }
+}
+
+async function shuffleSelectedPlaylistTracks() {
+  const playlist = selectedPlaylist.value
+  if (!playlist || !canMutateSelectedPlaylist.value || isSortingPlaylist.value || playlistTotal.value < 2) return
+  const confirmed = await toast.confirm(
+    'This will permanently replace the saved track order with a random shuffle. You can undo right after.',
+    {
+      title: 'Shuffle track order?',
+      variant: 'warning',
+      confirmLabel: 'Shuffle order',
+      cancelLabel: 'Cancel',
+    },
+  )
+  if (!confirmed || selectedPlaylist.value?.id !== playlist.id) return
+  isSortingPlaylist.value = true
+  try {
+    if (!(await ensureConflictModeBeforeEdit(playlist))) return
+    if (selectedPlaylist.value?.id !== playlist.id) return
+    const result = await playlistsApi.sortPlaylistTracks(playlist.id, 'shuffle', 'asc')
+    activeTrackSort.value = null
+    await selectPlaylist(playlist)
+    const actions = result.previousOrder.length > 0
+      ? [{
+          label: 'Undo',
+          primary: true,
+          kind: 'resolve' as const,
+          handler: () => undoPlaylistOrder(playlist.id, result.previousOrder),
+        }]
+      : undefined
+    toast.success(
+      'Playlist tracks shuffled',
+      'Saved track order updated.',
+      actions,
+      actions ? UNDO_TOAST_DURATION_MS : undefined,
+    )
+  } catch (error) {
+    toast.error('Failed to shuffle playlist tracks', String(error))
   } finally {
     isSortingPlaylist.value = false
   }
@@ -3935,6 +4174,11 @@ function menuSplitPlaylist(playlist = playlistMenu.value?.playlist) {
   if (playlist) openSplitModal(playlist)
 }
 
+function menuExportPlaylist(playlist = playlistMenu.value?.playlist) {
+  closePlaylistMenu()
+  if (playlist) openExportModal(playlist)
+}
+
 async function menuDeletePlaylist(playlist = playlistMenu.value?.playlist) {
   closePlaylistMenu()
   if (playlist) await deletePlaylistWithConfirm(playlist)
@@ -3988,6 +4232,10 @@ function onDragStart(event: DragEvent, playlist: any) {
 }
 
 function onTrackDragStart(event: DragEvent, track: any, index: number) {
+  if (activeTrackSort.value) {
+    event.preventDefault()
+    return
+  }
   event.dataTransfer?.setData('track', JSON.stringify({ track, index }))
 }
 
@@ -4037,30 +4285,20 @@ async function reorderPlaylistTrack(
   newIndex: number,
   focusMode?: 'row' | ReorderDirection,
 ) {
-  if (!canMutateSelectedPlaylist.value || isReorderingTracks.value) return
+  if (!canMutateSelectedPlaylist.value || isReorderingTracks.value || activeTrackSort.value) return
+  // The last loaded row can move into a page that is not loaded yet.
+  if (newIndex === playlistTracks.value.length && hasMoreTracks.value) await loadMorePlaylistTracks()
+  if (isLoadingMore.value || isReorderingTracks.value) return
   if (oldIndex < 0 || oldIndex >= playlistTracks.value.length) return
-  // #367: el backend exige el orden completo (una entrada por ocurrencia);
-  // con páginas pendientes el payload sería parcial y se rechazaría. Mejor
-  // avisar que mandar un reorden que no representa la playlist entera.
-  // P-12: con páginas pendientes se cargan antes; el reorden las necesita todas.
-  if (hasMoreTracks.value || playlistTracks.value.length < playlistTotal.value) {
-    const seqBefore = playlistLoadSeq
-    while (hasMoreTracks.value && !tracksLoadMoreError.value && seqBefore === playlistLoadSeq) {
-      if (isLoadingMore.value) break
-      await loadMorePlaylistTracks()
-    }
-    if (seqBefore !== playlistLoadSeq) return
-    if (playlistTracks.value.length < playlistTotal.value) {
-      toast.error('Load the full playlist before reordering')
-      return
-    }
-  }
   if (newIndex < 0 || newIndex >= playlistTracks.value.length || oldIndex === newIndex) return
   if (!(await ensureConflictModeBeforeEdit())) return
 
   const previous = [...playlistTracks.value]
   const movedTrack = previous[oldIndex]
   if (!movedTrack) return
+  const fromPosition = typeof movedTrack.position === 'number' ? movedTrack.position : oldIndex
+  const targetTrack = previous[newIndex]
+  const toPosition = typeof targetTrack?.position === 'number' ? targetTrack.position : newIndex
   const tracks = moveItemInList(previous, oldIndex, newIndex)
   playlistTracks.value = tracks
   const seq = playlistLoadSeq
@@ -4069,13 +4307,7 @@ async function reorderPlaylistTrack(
 
   isReorderingTracks.value = true
   try {
-    // PL02 (#155): el payload es el orden completo y cada entrada mueve UNA
-    // ocurrencia; con repeticiones, el trackId se repite y el backend consume
-    // las ocurrencias en el orden del payload.
-    await playlistsApi.reorderPlaylistTracks(
-      playlistId,
-      tracks.map((item, index) => ({ trackId: item.id, newPosition: index })),
-    )
+    await playlistsApi.movePlaylistTrack(playlistId, fromPosition, toPosition)
     // P-11: el backend deja las posiciones en 0..n-1 en este orden; sin esto,
     // el siguiente Remove buscaba la posición vieja y fallaba (o quitaba otra
     // repetición). Si mientras tanto se abrió otra playlist, no se pisan sus filas.
@@ -4086,7 +4318,8 @@ async function reorderPlaylistTrack(
       rowKey: `${item.id}:p${index}`,
     }))
     updateLoadedPlaylistMosaic()
-    announcePlaylistTrackMove(movedTrack.title, newIndex, playlistTracks.value.length)
+    const totalCount = Math.max(playlistTotal.value, playlistTracks.value.length)
+    announcePlaylistTrackMove(movedTrack.title, newIndex, totalCount)
     isReorderingTracks.value = false
     if (focusMode) {
       const movedRowKey = `${movedTrack.id}:p${newIndex}`
@@ -4122,7 +4355,7 @@ async function moveTrackByDelta(
 }
 
 function onTrackRowKeydown(event: KeyboardEvent, index: number) {
-  if (!canMutateSelectedPlaylist.value) return
+  if (!canMutateSelectedPlaylist.value || activeTrackSort.value) return
   if (!event.altKey || event.ctrlKey || event.metaKey) return
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
   event.preventDefault()
@@ -4136,7 +4369,7 @@ function onTrackRowKeydown(event: KeyboardEvent, index: number) {
 
 async function onTrackDrop(event: DragEvent, newIndex: number) {
   const data = event.dataTransfer?.getData('track')
-  if (!data || !canMutateSelectedPlaylist.value) return
+  if (!data || !canMutateSelectedPlaylist.value || activeTrackSort.value) return
   const { index: oldIndex } = JSON.parse(data)
   await reorderPlaylistTrack(oldIndex, newIndex)
 }

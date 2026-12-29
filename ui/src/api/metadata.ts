@@ -183,10 +183,7 @@ export async function getTracksNeedingMetadata(limit: number = 100): Promise<Lib
     return asArray<LibraryTrack>(raw);
 }
 
-/**
- * Update metadata for a specific track
- */
-export async function updateTrackMetadata(trackId: number, metadata: Partial<{
+export type TrackMetadataUpdatePayload = Partial<{
     title: string;
     albumName: string;
     artistName: string;
@@ -204,7 +201,31 @@ export async function updateTrackMetadata(trackId: number, metadata: Partial<{
     coverArtUrl: string;
     /** PL-18: campos que el usuario vació a propósito (se ponen a NULL). */
     clear: string[];
-}>): Promise<LibraryTrack> {
+}>;
+
+export interface BatchTrackMetadataUpdate {
+    trackId: number;
+    metadata: TrackMetadataUpdatePayload;
+}
+
+export interface BatchTrackMetadataError {
+    trackId: number;
+    error: string;
+}
+
+export interface BatchMetadataUpdateResult {
+    updated: number;
+    failed: number;
+    errors: BatchTrackMetadataError[];
+}
+
+/**
+ * Update metadata for a specific track
+ */
+export async function updateTrackMetadata(
+    trackId: number,
+    metadata: TrackMetadataUpdatePayload,
+): Promise<LibraryTrack> {
     const updated = await invokeCommand<LibraryTrack>('update_track_metadata', {
         trackId,
         metadata
@@ -212,6 +233,35 @@ export async function updateTrackMetadata(trackId: number, metadata: Partial<{
     // L13 (#110): una edición de metadatos cambia la fila y los contadores.
     invalidateLibraryPages('metadata');
     return updated;
+}
+
+/**
+ * Update metadata for multiple tracks in a single SQLite transaction.
+ * Invalidates library pages at most once, only when at least one track updated.
+ */
+export async function batchUpdateTrackMetadata(
+    items: BatchTrackMetadataUpdate[],
+): Promise<BatchMetadataUpdateResult> {
+    if (items.length === 0) {
+        return { updated: 0, failed: 0, errors: [] };
+    }
+    const raw = await invokeCommand<unknown>('batch_update_track_metadata', {
+        items,
+    });
+    const rec = asRecord(raw) ?? {};
+    const errors = asArray<unknown>(pick(rec, ['errors'])).map((item) => {
+        const errRec = asRecord(item) ?? {};
+        return {
+            trackId: pickNumber(errRec, ['trackId', 'track_id']),
+            error: asString(pick(errRec, ['error']), ''),
+        };
+    });
+    const updated = pickNumber(rec, ['updated']);
+    const failed = pickNumber(rec, ['failed'], errors.length);
+    if (updated > 0) {
+        invalidateLibraryPages('metadata');
+    }
+    return { updated, failed, errors };
 }
 
 // ==============================================
@@ -483,6 +533,51 @@ function normalizeAcoustIDMatch(raw: unknown): AcoustIDMatch {
 export async function identifyAudio(filePath: string): Promise<AcoustIDMatch[]> {
     const raw = await invokeCommand<unknown>('identify_audio', { filePath });
     return pickArray<unknown>(pick(raw, ['data']), ['matches']).map(normalizeAcoustIDMatch);
+}
+
+export interface BatchIdentifyAudioItem {
+    index: number;
+    filePath: string;
+    success: boolean;
+    matches: AcoustIDMatch[];
+    error: string | null;
+}
+
+export interface BatchIdentifyAudioResult {
+    batchId: string;
+    total: number;
+    identified: number;
+    failed: number;
+    results: BatchIdentifyAudioItem[];
+}
+
+/**
+ * Batch identify multiple audio files via a single streaming AcoustID worker.
+ */
+export async function batchIdentifyAudio(filePaths: string[]): Promise<BatchIdentifyAudioResult> {
+    const raw = await invokeCommand<unknown>('batch_identify_audio', { filePaths });
+    const payload = pick(raw, ['data']) ?? raw;
+    const rawResults = pickArray<unknown>(payload, ['results']);
+    const results: BatchIdentifyAudioItem[] = rawResults.map((item, fallbackIndex) => {
+        const directMatches = pickArray<unknown>(item, ['matches']);
+        const nestedMatches = pickArray<unknown>(pick(item, ['data']), ['matches']);
+        const rawMatches = directMatches.length > 0 ? directMatches : nestedMatches;
+        return {
+            index: optionalNumber(pick(item, ['index'])) ?? fallbackIndex,
+            filePath: asString(pick(item, ['file_path', 'filePath']), filePaths[fallbackIndex] ?? ''),
+            success: Boolean(pick(item, ['success'])),
+            matches: rawMatches.map(normalizeAcoustIDMatch),
+            error: optionalString(pick(item, ['error'])),
+        };
+    });
+
+    return {
+        batchId: asString(pick(payload, ['batch_id', 'batchId'])),
+        total: pickNumber(payload, ['total'], filePaths.length),
+        identified: pickNumber(payload, ['identified'], 0),
+        failed: pickNumber(payload, ['failed'], 0),
+        results,
+    };
 }
 
 /**
@@ -1095,8 +1190,10 @@ export const metadataApi = {
     enrichGenreLastfm,
     checkFingerprintAvailable,
     identifyAudio,
+    batchIdentifyAudio,
     findAudioDuplicates,
     updateTrackMetadata,
+    batchUpdateTrackMetadata,
     writeTrackTags,
     readTrackTags,
     planCountryTagRepair,

@@ -27,7 +27,7 @@
             <button
               type="button"
               data-testid="output-device-refresh"
-              class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated shrink-0"
+              class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated shrink-0"
               :disabled="isLoadingOutputDevices || isSwitchingOutputDevice"
               @click="refreshOutputDevices"
             >{{ isLoadingOutputDevices ? 'Refreshing…' : 'Refresh' }}</button>
@@ -45,9 +45,9 @@
             >
               <option value="">System Default</option>
               <option
-                v-if="disconnectedSavedDeviceId"
-                :value="disconnectedSavedDeviceId"
-              >{{ disconnectedSavedDeviceId }} (Disconnected)</option>
+                v-if="disconnectedSavedDevice"
+                :value="disconnectedSavedDevice.id"
+              >{{ disconnectedSavedDevice.label }}</option>
               <option
                 v-for="device in audioOutput.devices"
                 :key="device.id"
@@ -169,6 +169,7 @@
               aria-describedby="rg-lufs-tip"
               min="-23" max="-9" step="0.5"
               :value="audioProcessing.target_loudness_lufs"
+              :aria-valuetext="formatLufsValuetext(audioProcessing.target_loudness_lufs)"
               @input="setTargetLoudness(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -226,6 +227,7 @@
               step="1"
               :value="playbackGain.target_lufs"
               aria-label="Playback gain target loudness"
+              :aria-valuetext="formatLufsValuetext(playbackGain.target_lufs)"
               @input="setPlaybackGainTarget(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -255,7 +257,7 @@
               <button
                 type="button"
                 data-testid="eq-flatten"
-                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated"
+                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated"
                 :disabled="eqBands.length === 0"
                 @click="flattenEq"
               >Flatten</button>
@@ -297,6 +299,7 @@
                   step="0.5"
                   :value="eqGraphicGains[index]"
                   :aria-label="`${frequency} Hz gain`"
+                  :aria-valuetext="formatDecibelsValuetext(eqGraphicGains[index])"
                   :data-testid="`eq-graphic-${index}`"
                   class="flex-1 h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent"
                   @change="setEqGraphicGain(index, $event)"
@@ -420,6 +423,7 @@
               step="0.5"
               :value="crossfadeSeconds"
               aria-label="Crossfade duration"
+              :aria-valuetext="formatCrossfadeValuetext(crossfadeSeconds)"
               @input="setCrossfade(Number(getEventValue($event)))"
               class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
@@ -435,8 +439,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { useAudioOutputDevices } from '@/composables/useAudioOutputDevices'
+import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import {
   CROSSFADE_MAX_SECONDS,
   EQ_MAX_BANDS,
@@ -464,6 +470,11 @@ import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
 import { nextFormId } from '@/utils/formId'
+import {
+  formatCrossfadeValuetext,
+  formatDecibelsValuetext,
+  formatLufsValuetext,
+} from '@/utils/sliderValuetext'
 
 const formId = nextFormId('settings-processing')
 
@@ -473,26 +484,15 @@ const getEventValue = (e: any) => e.target?.value || ''
 const DEFAULT_CROSSFADE_SECONDS = 6
 
 const downloadSettings = useDownloadSettings()
+const audioOutputDevices = useAudioOutputDevices()
 const audioProcessing = computed(() => downloadSettings.audioProcessingSettings)
-const audioOutput = computed(() => downloadSettings.audioOutputState)
-const isLoadingOutputDevices = computed(() => downloadSettings.isLoadingOutputDevices.value)
-const isSwitchingOutputDevice = computed(() => downloadSettings.isSwitchingOutputDevice.value)
-const outputDeviceError = computed(() => downloadSettings.outputDeviceError.value)
+const audioOutput = computed(() => audioOutputDevices.audioOutputState)
+const isLoadingOutputDevices = computed(() => audioOutputDevices.isLoadingOutputDevices.value)
+const isSwitchingOutputDevice = computed(() => audioOutputDevices.isSwitchingOutputDevice.value)
+const outputDeviceError = computed(() => audioOutputDevices.outputDeviceError.value)
 const selectedOutputDeviceValue = computed(() => audioOutput.value.selected_device_id ?? '')
-const disconnectedSavedDeviceId = computed(() => {
-  const saved = audioOutput.value.selected_device_id
-  if (!saved) return null
-  const exists = audioOutput.value.devices.some((d) => d.id === saved || d.name === saved)
-  return exists ? null : saved
-})
-const activeOutputLabel = computed(() => {
-  if (isSwitchingOutputDevice.value) return 'Switching…'
-  const name = audioOutput.value.active_device_name
-  if (name) {
-    return audioOutput.value.using_default ? `${name} (System Default)` : name
-  }
-  return audioOutput.value.using_default ? 'System Default' : 'Unavailable'
-})
+const disconnectedSavedDevice = audioOutputDevices.disconnectedSavedDevice
+const activeOutputLabel = audioOutputDevices.activeOutputLabel
 const crossfadeSeconds = computed(() => downloadSettings.crossfadeSettings.seconds)
 const playbackGain = computed(() => downloadSettings.playbackGainSettings)
 const eqBands = computed(() => downloadSettings.playerEqSettings.bands)
@@ -512,7 +512,7 @@ const eqStateLabel = computed(() => {
 
 async function refreshOutputDevices() {
   try {
-    await downloadSettings.refreshAudioOutputDevices()
+    await audioOutputDevices.refreshAudioOutputDevices()
   } catch {
     // Error is already surfaced via outputDeviceError.
   }
@@ -520,11 +520,17 @@ async function refreshOutputDevices() {
 
 async function onSelectOutputDevice(value: string) {
   try {
-    await downloadSettings.setAudioOutputDevice(value || null)
+    await audioOutputDevices.setAudioOutputDevice(value || null)
   } catch {
     // Selection rolled back and error surfaced via outputDeviceError.
   }
 }
+
+useRefreshOnReactivate(refreshOutputDevices)
+
+onMounted(() => {
+  void refreshOutputDevices()
+})
 
 async function toggleEmbedLyrics() {
   downloadSettings.audioProcessingSettings.embed_lyrics = !downloadSettings.audioProcessingSettings.embed_lyrics

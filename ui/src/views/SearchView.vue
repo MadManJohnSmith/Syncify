@@ -1030,9 +1030,8 @@ function clampSelection(index: number) {
 
 function scrollSelectedRowIntoView() {
   void nextTick(() => {
-    document
-      .querySelectorAll('[data-testid="search-result-row"]')
-      [selectedIndex.value]?.scrollIntoView?.({ block: 'nearest' })
+    const rows = document.querySelectorAll('[data-testid="search-result-row"]')
+    rows[selectedIndex.value]?.scrollIntoView?.({ block: 'nearest' })
   })
 }
 

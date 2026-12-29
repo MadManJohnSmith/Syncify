@@ -324,4 +324,48 @@ describe('PlaylistView — catálogo y portadas PL05', () => {
     it.each(cases)('al quitar una ocurrencia se invalida el mosaico y el recuento de la selección ($name)', async ({ run }) => {
         await run();
     });
+
+    it('links #split-value to a persistent role="alert" error region when split input is invalid', async () => {
+        const tracks = covers('split', 4);
+        const wrapper = await mountView((cmd) => {
+            if (cmd === 'get_playlists') {
+                return [{ id: 1, name: 'Split Target', description: null, track_count: 4, image_url: null }];
+            }
+            if (cmd === 'get_local_playlist_tracks') {
+                return page(tracks, 4);
+            }
+            return null;
+        });
+
+        await openPlaylist('Split Target', wrapper);
+        await wrapper.get('[data-testid="playlist-tools-button"]').trigger('click');
+        await flushPromises();
+
+        const splitItem = document.body.querySelector('[data-testid="playlist-tools-split"]') as HTMLButtonElement | null;
+        expect(splitItem).not.toBeNull();
+        splitItem!.click();
+        await flushPromises();
+
+        const input = document.body.querySelector('#split-value') as HTMLInputElement | null;
+        const liveRegion = document.body.querySelector('[data-testid="split-value-error-live"]') as HTMLElement | null;
+        expect(input).not.toBeNull();
+        expect(liveRegion).not.toBeNull();
+        expect(liveRegion!.getAttribute('role')).toBe('alert');
+        expect(input!.getAttribute('aria-invalid')).toBeNull();
+        expect(input!.getAttribute('aria-describedby')).toBe('split-value-hint');
+        expect(document.body.querySelector('[data-testid="split-value-error"]')).toBeNull();
+
+        input!.value = '1';
+        input!.dispatchEvent(new Event('input'));
+        await flushPromises();
+
+        const errorEl = document.body.querySelector('[data-testid="split-value-error"]') as HTMLElement | null;
+        expect(errorEl).not.toBeNull();
+        expect(liveRegion!.contains(errorEl)).toBe(true);
+        expect(errorEl!.id).toBe('split-value-error');
+        expect(input!.getAttribute('aria-invalid')).toBe('true');
+        expect(input!.getAttribute('aria-describedby')).toBe('split-value-error');
+
+        wrapper.unmount();
+    });
 });

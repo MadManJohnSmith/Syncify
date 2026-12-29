@@ -10,12 +10,16 @@ Returns JSON:
     {"success": true/false, "data": {...}, "error": "..."}
 """
 
+import argparse
+import concurrent.futures
 import json
 import sys
 import os
 import hashlib
 import shutil
 import subprocess
+import traceback
+from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass, asdict
 
@@ -36,9 +40,12 @@ except ImportError:
 
 
 AUDIO_EXTENSIONS = {'.mp3', '.flac', '.m4a', '.wav', '.ogg', '.aac', '.wma', '.opus'}
+DEFAULT_SCAN_WORKERS = min(8, max(2, os.cpu_count() or 4))
+MAX_SCAN_WORKERS = 32
+PROGRESS_DISCOVERY_INTERVAL = 500
 
 
-from services.bridge_protocol import BridgeFailure, run  # noqa: E402
+from services.bridge_protocol import BridgeFailure, _force_utf8_stdio, run  # noqa: E402
 
 
 @dataclass
@@ -380,8 +387,103 @@ def extract_metadata(
         return None
 
 
-def scan_directory(directory: str, recursive: bool = True, limit: int | None = None,
-                   min_size_bytes: int = 0):
+def _resolve_workers(workers: int | None) -> int:
+    """Clamp worker count to a safe bounded range."""
+    if workers is None:
+        return DEFAULT_SCAN_WORKERS
+    return max(1, min(int(workers), MAX_SCAN_WORKERS))
+
+
+def _write_stream_frame(frame: dict) -> None:
+    """Write a single NDJSON frame to stdout and flush immediately."""
+    sys.stdout.write(json.dumps(frame, ensure_ascii=False, default=str) + "\n")
+    sys.stdout.flush()
+
+
+def _extract_one(
+    item: tuple[Path, int | None],
+) -> tuple[Path, TrackInfo | None, str | None]:
+    """Worker helper to extract metadata for a single audio file."""
+    file_path, file_size = item
+    try:
+        info = extract_metadata(file_path, file_size=file_size)
+        return file_path, info, None
+    except Exception as e:
+        return file_path, None, str(e)
+
+
+def _collect_changed_audio_files(
+    dir_path: Path,
+    changed_paths: list[str],
+    recursive: bool,
+    enforce_min_size: bool,
+    min_size_bytes: int,
+) -> tuple[list[tuple[Path, int | None]], int]:
+    """Filter an explicit list of changed paths instead of walking dir_path."""
+    audio_files: list[tuple[Path, int | None]] = []
+    skipped_small_files = 0
+    seen: set[str] = set()
+
+    for raw in changed_paths:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        candidate = Path(cleaned)
+        if not candidate.is_absolute():
+            candidate = dir_path / candidate
+
+        if candidate.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+
+        if not recursive and resolved.parent != dir_path:
+            continue
+
+        dedup_key = str(resolved)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+
+        try:
+            if not candidate.is_file():
+                continue
+        except OSError:
+            continue
+
+        file_size: int | None
+        try:
+            file_size = candidate.stat().st_size
+        except OSError:
+            file_size = None
+
+        if (
+            enforce_min_size
+            and file_size is not None
+            and file_size < min_size_bytes
+        ):
+            skipped_small_files += 1
+            continue
+
+        audio_files.append((candidate, file_size))
+
+    return audio_files, skipped_small_files
+
+
+def scan_directory(
+    directory: str,
+    recursive: bool = True,
+    limit: int | None = None,
+    min_size_bytes: int = 0,
+    *,
+    workers: int | None = None,
+    summary_only: bool = False,
+    changed_paths: list[str] | None = None,
+    emit_frame: Callable[[dict], None] | None = None,
+):
     """Scan a directory for audio files."""
     dir_path = Path(directory).resolve()
     if not dir_path.exists():
@@ -390,74 +492,164 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
     if not dir_path.is_dir():
         raise BridgeFailure(f"Not a directory: {directory}")
 
-    # Single-pass os.scandir traversal with inline extension and size filtering.
-    # Files whose size cannot be read are kept rather than silently dropped.
-    audio_files: list[tuple[Path, int | None]] = []
-    skipped_small_files = 0
+    errors: list[dict] = []
     enforce_min_size = bool(min_size_bytes and min_size_bytes > 0)
-    pending: list[Path] = [dir_path]
 
-    while pending:
-        current_dir = pending.pop()
-        try:
-            with os.scandir(current_dir) as entries:
-                for entry in entries:
-                    try:
-                        is_dir = entry.is_dir(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if is_dir:
-                        if recursive:
-                            pending.append(Path(entry.path))
-                        continue
+    if changed_paths is not None:
+        audio_files, skipped_small_files = _collect_changed_audio_files(
+            dir_path,
+            changed_paths,
+            recursive,
+            enforce_min_size,
+            min_size_bytes,
+        )
+    else:
+        # Single-pass os.scandir traversal with inline extension and size filtering.
+        # Files whose size cannot be read are kept rather than silently dropped.
+        audio_files = []
+        skipped_small_files = 0
+        pending: list[Path] = [dir_path]
 
-                    _, ext = os.path.splitext(entry.name)
-                    if ext.lower() not in AUDIO_EXTENSIONS:
-                        continue
-
-                    try:
-                        if not entry.is_file():
+        while pending:
+            current_dir = pending.pop()
+            try:
+                with os.scandir(current_dir) as entries:
+                    for entry in entries:
+                        try:
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                        except OSError:
                             continue
-                    except OSError:
-                        continue
+                        if is_dir:
+                            if recursive:
+                                pending.append(Path(entry.path))
+                            continue
 
-                    file_size: int | None
-                    try:
-                        file_size = entry.stat().st_size
-                    except OSError:
-                        file_size = None
+                        _, ext = os.path.splitext(entry.name)
+                        if ext.lower() not in AUDIO_EXTENSIONS:
+                            continue
 
-                    if (
-                        enforce_min_size
-                        and file_size is not None
-                        and file_size < min_size_bytes
-                    ):
-                        skipped_small_files += 1
-                        continue
+                        try:
+                            if not entry.is_file():
+                                continue
+                        except OSError:
+                            continue
 
-                    audio_files.append((Path(entry.path), file_size))
-        except OSError:
-            continue
+                        file_size: int | None
+                        try:
+                            file_size = entry.stat().st_size
+                        except OSError:
+                            file_size = None
+
+                        if (
+                            enforce_min_size
+                            and file_size is not None
+                            and file_size < min_size_bytes
+                        ):
+                            skipped_small_files += 1
+                            continue
+
+                        audio_files.append((Path(entry.path), file_size))
+                        if (
+                            emit_frame is not None
+                            and len(audio_files) % PROGRESS_DISCOVERY_INTERVAL == 0
+                        ):
+                            emit_frame(
+                                {
+                                    "type": "progress",
+                                    "current": len(audio_files),
+                                    "total": 0,
+                                    "message": f"Discovering audio files ({len(audio_files)} found)...",
+                                }
+                            )
+            except OSError as e:
+                # Undecodable bytes in a name would break the UTF-8 envelope.
+                shown = str(current_dir).encode("utf-8", "backslashreplace").decode("utf-8")
+                errors.append({"file": shown, "error": str(e)})
+                continue
 
     # Apply limit
     if limit:
         audio_files = audio_files[:limit]
 
-    # Extract metadata
-    tracks = []
-    errors = []
+    total_files = len(audio_files)
 
-    for file, file_size in audio_files:
-        try:
-            info = extract_metadata(file, file_size=file_size)
-            if info:
-                tracks.append(asdict(info))
-        except Exception as e:
-            errors.append({"file": str(file), "error": str(e)})
+    if summary_only:
+        if emit_frame is not None:
+            emit_frame(
+                {
+                    "type": "progress",
+                    "current": total_files,
+                    "total": total_files,
+                    "message": f"Scanned {total_files} files",
+                }
+            )
+        return {
+            "directory": str(dir_path.absolute()),
+            "total_files": total_files,
+            "skipped_small_files": skipped_small_files,
+            "tracks": [],
+            "errors": errors or None,
+        }
+
+    # Extract metadata (bounded parallel when multiple files and workers > 1)
+    effective_workers = _resolve_workers(workers)
+    tracks: list[dict] = []
+    processed = 0
+    progress_step = max(1, total_files // 50)
+
+    def _record_result(
+        file_path: Path, info: TrackInfo | None, err_msg: str | None
+    ) -> None:
+        nonlocal processed
+        processed += 1
+        if err_msg is not None:
+            errors.append({"file": str(file_path), "error": err_msg})
+        elif info is not None:
+            track_dict = asdict(info)
+            if emit_frame is not None:
+                emit_frame({"type": "track", "track": track_dict})
+            else:
+                tracks.append(track_dict)
+
+        if emit_frame is not None and (
+            processed % progress_step == 0 or processed == total_files
+        ):
+            emit_frame(
+                {
+                    "type": "progress",
+                    "current": processed,
+                    "total": total_files,
+                    "message": f"Scanning {processed}/{total_files} files",
+                }
+            )
+
+    if effective_workers <= 1 or total_files <= 1:
+        for item in audio_files:
+            file_path, info, err_msg = _extract_one(item)
+            _record_result(file_path, info, err_msg)
+    else:
+        batch_size = effective_workers * 16
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=effective_workers
+        ) as executor:
+            for start in range(0, total_files, batch_size):
+                batch = audio_files[start : start + batch_size]
+                for file_path, info, err_msg in executor.map(_extract_one, batch):
+                    _record_result(file_path, info, err_msg)
+
+    if total_files == 0 and emit_frame is not None:
+        emit_frame(
+            {
+                "type": "progress",
+                "current": 0,
+                "total": 0,
+                "message": "Scanned 0 files",
+            }
+        )
 
     return {
         "directory": str(dir_path.absolute()),
-        "total_files": len(audio_files),
+        "total_files": total_files,
         "skipped_small_files": skipped_small_files,
         "tracks": tracks,
         "errors": errors if errors else None,
@@ -480,12 +672,10 @@ def get_file_metadata(audio_path: str):
         raise BridgeFailure("Failed to extract metadata")
 
 
-def main():
-    import argparse
-    
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Scan local music library")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    
+
     # Scan command
     scan_parser = subparsers.add_parser("scan", help="Scan directory for audio files")
     scan_parser.add_argument("directory", help="Directory to scan")
@@ -497,17 +687,107 @@ def main():
     scan_parser.add_argument("--min-size-bytes", type=int, default=0,
                              help="Skip audio files smaller than this many bytes "
                                   "(e.g. 1048576 = 1 MB)")
+    scan_parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help=f"Max worker threads for metadata extraction (default: {DEFAULT_SCAN_WORKERS})",
+    )
+    scan_parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        default=False,
+        help="Return counts and errors only with an empty tracks list",
+    )
+    scan_parser.add_argument(
+        "--paths-stdin",
+        action="store_true",
+        default=False,
+        help="Read newline-delimited changed file paths from stdin instead of walking directory",
+    )
+    scan_parser.add_argument(
+        "--changed-paths",
+        action="append",
+        default=None,
+        help="Explicit changed file path to scan (repeatable)",
+    )
+    scan_parser.add_argument(
+        "--stream",
+        action="store_true",
+        default=False,
+        help="Emit newline-delimited JSON progress, track, and summary frames to stdout",
+    )
 
     # Metadata command
     meta_parser = subparsers.add_parser("metadata", help="Get file metadata")
     meta_parser.add_argument("audio_file", help="Path to audio file")
 
-    return run(_handle, parse=parser.parse_args)
+    return parser
+
+
+def _resolve_changed_paths(args) -> list[str] | None:
+    """Collect incremental changed paths from --paths-stdin and/or --changed-paths."""
+    use_stdin = bool(getattr(args, "paths_stdin", False))
+    cli_paths = getattr(args, "changed_paths", None)
+    if not use_stdin and cli_paths is None:
+        return None
+    paths: list[str] = []
+    if cli_paths:
+        paths.extend(cli_paths)
+    if use_stdin:
+        for line in sys.stdin:
+            stripped = line.strip()
+            if stripped:
+                paths.append(stripped)
+    return paths
+
+
+def _run_stream(args) -> int:
+    """Execute a streaming scan, emitting NDJSON frames directly to stdout."""
+    _force_utf8_stdio()
+    try:
+        changed = _resolve_changed_paths(args)
+        summary = scan_directory(
+            args.directory,
+            args.recursive,
+            args.limit,
+            args.min_size_bytes,
+            workers=args.workers,
+            summary_only=args.summary_only,
+            changed_paths=changed,
+            emit_frame=_write_stream_frame,
+        )
+        _write_stream_frame({"type": "summary", "success": True, "data": summary})
+        return 0
+    except BridgeFailure as exc:
+        _write_stream_frame({"type": "error", "success": False, "error": str(exc)})
+        return 1
+    except Exception:  # noqa: BLE001 - unexpected bridge bug: traceback to stderr, exit 1
+        traceback.print_exc(file=sys.stderr)
+        return 1
+
+
+def main(argv: list[str] | None = None):
+    parser = _build_parser()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw_argv)
+    if args.command == "scan" and args.stream:
+        return _run_stream(args)
+    return run(_handle, parse=lambda _: args, argv=raw_argv)
 
 
 def _handle(args):
     if args.command == "scan":
-        return scan_directory(args.directory, args.recursive, args.limit, args.min_size_bytes)
+        changed = _resolve_changed_paths(args)
+        return scan_directory(
+            args.directory,
+            args.recursive,
+            args.limit,
+            args.min_size_bytes,
+            workers=args.workers,
+            summary_only=args.summary_only,
+            changed_paths=changed,
+        )
     elif args.command == "metadata":
         return get_file_metadata(args.audio_file)
     raise BridgeFailure(f"Unknown command: {args.command}")

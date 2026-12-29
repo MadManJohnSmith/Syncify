@@ -9,7 +9,7 @@
     :aria-controls="ariaControls"
     :disabled="disabled"
   >
-    <AppIcon v-if="icon" :name="icon" :class="iconClass" />
+    <AppIcon v-if="icon" :name="icon" :size="iconSize" :class="iconClass" />
     <slot />
   </button>
 </template>
@@ -24,7 +24,8 @@
  * accessible name (WCAG 2.2 SC 1.1.1).
  */
 import { computed, ref, watch } from 'vue'
-import AppIcon from './AppIcon.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import type { IconName, IconSize } from '@/design/icons'
 
 type AriaHasPopup = boolean | 'true' | 'false' | 'menu' | 'listbox' | 'tree' | 'grid' | 'dialog'
 type IconClassValue = string | Record<string, boolean> | Array<string | Record<string, boolean>>
@@ -32,7 +33,8 @@ type IconClassValue = string | Record<string, boolean> | Array<string | Record<s
 const props = withDefaults(
   defineProps<{
     label: string
-    icon?: string
+    icon?: IconName
+    iconSize?: IconSize
     iconClass?: IconClassValue
     tooltip?: string
     ariaExpanded?: boolean | 'true' | 'false'
@@ -43,6 +45,7 @@ const props = withDefaults(
   }>(),
   {
     icon: undefined,
+    iconSize: undefined,
     iconClass: undefined,
     tooltip: undefined,
     ariaExpanded: undefined,

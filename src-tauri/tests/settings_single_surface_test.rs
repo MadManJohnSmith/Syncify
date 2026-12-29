@@ -38,6 +38,7 @@ async fn setup_app_state(initial_concurrency: usize) -> (AppState, SqlitePool, T
         worker_state: DownloadWorkerState::new(initial_concurrency),
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
     };
     (state, pool, temp_dir)
 }

@@ -16,8 +16,10 @@ use syncify_lyrics_domain::{
 /// LRCLIB API response
 #[derive(Debug, Deserialize)]
 pub struct LRCLibResponse {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
+    #[expect(
+        dead_code,
+        reason = "deserialized from LRCLIB API response payload; kept as part of the wire contract"
+    )]
     id: Option<i64>,
     name: Option<String>,
     #[serde(rename = "trackName")]
@@ -25,8 +27,10 @@ pub struct LRCLibResponse {
     #[serde(rename = "artistName")]
     artist_name: Option<String>,
     #[serde(rename = "albumName")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
+    #[expect(
+        dead_code,
+        reason = "deserialized from LRCLIB API response payload; kept as part of the wire contract"
+    )]
     album_name: Option<String>,
     duration: Option<f64>,
     instrumental: Option<bool>,

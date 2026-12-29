@@ -1765,3 +1765,371 @@ async fn una_fusion_encadenada_con_estado_arrastrado_bloquea_deshacer_la_anterio
     .unwrap();
     assert_eq!(overrides, 1);
 }
+
+async fn read_identity_epoch(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT epoch FROM identity_duplicate_epoch WHERE id = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn identity_duplicates_cache_reuses_epoch_coalesces_and_invalidates_on_write() {
+    use crate::commands::library_query::{
+        query_library_cached, query_library_counts_cached, DuplicatesFilter, LibraryQuery,
+    };
+    use crate::services::identity_duplicates::IdentityDuplicatesCache;
+
+    let pool = migrated_pool().await;
+    let f = seed_identity_pair(&pool).await;
+    let lonely = seed_track(&pool, "Faro", "Los Inventados", None, None).await;
+    add_entry(&pool, f.spotify_account, lonely, 0).await;
+
+    let cache = IdentityDuplicatesCache::default();
+
+    // Concurrent calls for the same epoch coalesce into a single computation.
+    let (r1, r2, r3) = tokio::join!(
+        cache.get_or_compute(&pool),
+        cache.get_or_compute(&pool),
+        cache.get_or_compute(&pool),
+    );
+    assert_eq!(r1.unwrap().len(), 2);
+    assert_eq!(r2.unwrap().len(), 2);
+    assert_eq!(r3.unwrap().len(), 2);
+    assert_eq!(cache.computation_count(), 1);
+
+    // Repeated query_library_counts_cached and query_library_cached calls with
+    // varying search text / filters reuse the cached IDs without recomputing.
+    let c_all = query_library_counts_cached(&pool, &cache, LibraryQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(c_all.duplicates, 2);
+
+    let c_search = query_library_counts_cached(
+        &pool,
+        &cache,
+        LibraryQuery {
+            text: Some("Faro".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(c_search.duplicates, 0);
+
+    let c_fav = query_library_counts_cached(
+        &pool,
+        &cache,
+        LibraryQuery {
+            favorites_only: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(c_fav.duplicates, 1);
+
+    let page_only = query_library_cached(
+        &pool,
+        &cache,
+        LibraryQuery {
+            duplicates: Some(DuplicatesFilter::Only),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page_only.total, 2);
+    assert_eq!(
+        cache.computation_count(),
+        1,
+        "no catalog write occurred so find_merge_groups must run at most once"
+    );
+
+    // Merging invalidates the epoch and recomputes fresh duplicate counts.
+    let epoch_before_merge = read_identity_epoch(&pool).await;
+    merge_identity_groups(&pool, &[group(f.keep, f.fold)])
+        .await
+        .unwrap();
+    assert!(read_identity_epoch(&pool).await > epoch_before_merge);
+
+    let c_after = query_library_counts_cached(&pool, &cache, LibraryQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(c_after.duplicates, 0);
+    assert_eq!(cache.computation_count(), 2);
+}
+
+#[tokio::test]
+async fn identity_duplicate_epoch_triggers_cover_all_catalog_tables() {
+    let pool = migrated_pool().await;
+    let f = seed_identity_pair(&pool).await;
+
+    let mut prev = read_identity_epoch(&pool).await;
+    let mut bump = |label: &str, now: i64| {
+        assert!(
+            now > prev,
+            "expected epoch to increment after {label}: before={prev}, after={now}"
+        );
+        prev = now;
+    };
+
+    // tracks: UPDATE
+    exec(
+        &pool,
+        format!("UPDATE tracks SET title = title WHERE id = {}", f.keep),
+    )
+    .await;
+    bump("tracks UPDATE", read_identity_epoch(&pool).await);
+
+    // albums: INSERT / UPDATE / DELETE
+    exec(
+        &pool,
+        "INSERT INTO albums (id, title) VALUES (9001, 'E1')".to_string(),
+    )
+    .await;
+    bump("albums INSERT", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        "UPDATE albums SET title = 'E2' WHERE id = 9001".to_string(),
+    )
+    .await;
+    bump("albums UPDATE", read_identity_epoch(&pool).await);
+    exec(&pool, "DELETE FROM albums WHERE id = 9001".to_string()).await;
+    bump("albums DELETE", read_identity_epoch(&pool).await);
+
+    // artists: INSERT / UPDATE / DELETE
+    exec(
+        &pool,
+        "INSERT INTO artists (id, name) VALUES (9002, 'EpochArtist')".to_string(),
+    )
+    .await;
+    bump("artists INSERT", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        "UPDATE artists SET name = 'EpochArtist2' WHERE id = 9002".to_string(),
+    )
+    .await;
+    bump("artists UPDATE", read_identity_epoch(&pool).await);
+
+    // track_artists: INSERT / UPDATE / DELETE
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES ({}, 9002, 'featured')",
+            f.keep
+        ),
+    )
+    .await;
+    bump("track_artists INSERT", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        format!(
+            "UPDATE track_artists SET role = 'remixer' WHERE track_id = {} AND artist_id = 9002",
+            f.keep
+        ),
+    )
+    .await;
+    bump("track_artists UPDATE", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        format!(
+            "DELETE FROM track_artists WHERE track_id = {} AND artist_id = 9002",
+            f.keep
+        ),
+    )
+    .await;
+    bump("track_artists DELETE", read_identity_epoch(&pool).await);
+    exec(&pool, "DELETE FROM artists WHERE id = 9002".to_string()).await;
+    bump("artists DELETE", read_identity_epoch(&pool).await);
+
+    // track_duplicate_dismissals: INSERT / UPDATE / DELETE
+    let lo = f.keep.min(f.fold);
+    let hi = f.keep.max(f.fold);
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO track_duplicate_dismissals (track_id, linked_track_id, reason, key_value) \
+             VALUES ({lo}, {hi}, 'isrc', 'epoch-test')"
+        ),
+    )
+    .await;
+    bump(
+        "track_duplicate_dismissals INSERT",
+        read_identity_epoch(&pool).await,
+    );
+    exec(
+        &pool,
+        format!(
+            "UPDATE track_duplicate_dismissals SET undone_at = datetime('now') \
+             WHERE track_id = {lo} AND linked_track_id = {hi}"
+        ),
+    )
+    .await;
+    bump(
+        "track_duplicate_dismissals UPDATE",
+        read_identity_epoch(&pool).await,
+    );
+    exec(
+        &pool,
+        format!(
+            "DELETE FROM track_duplicate_dismissals WHERE track_id = {lo} AND linked_track_id = {hi}"
+        ),
+    )
+    .await;
+    bump(
+        "track_duplicate_dismissals DELETE",
+        read_identity_epoch(&pool).await,
+    );
+
+    // downloads: INSERT / UPDATE / DELETE
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO downloads (track_id, file_path, file_format) \
+             VALUES ({}, '/tmp/epoch-test.flac', 'FLAC')",
+            f.keep
+        ),
+    )
+    .await;
+    bump("downloads INSERT", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        format!(
+            "UPDATE downloads SET file_format = 'WAV' WHERE track_id = {}",
+            f.keep
+        ),
+    )
+    .await;
+    bump("downloads UPDATE", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        format!("DELETE FROM downloads WHERE track_id = {}", f.keep),
+    )
+    .await;
+    bump("downloads DELETE", read_identity_epoch(&pool).await);
+
+    // track_sources: INSERT / UPDATE / DELETE
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id) \
+             VALUES ({}, 2, 'epoch-src-1')",
+            f.keep
+        ),
+    )
+    .await;
+    bump("track_sources INSERT", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        format!(
+            "UPDATE track_sources SET available = 0 WHERE track_id = {} AND service_track_id = 'epoch-src-1'",
+            f.keep
+        ),
+    )
+    .await;
+    bump("track_sources UPDATE", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        format!(
+            "DELETE FROM track_sources WHERE track_id = {} AND service_track_id = 'epoch-src-1'",
+            f.keep
+        ),
+    )
+    .await;
+    bump("track_sources DELETE", read_identity_epoch(&pool).await);
+
+    // library_memberships: INSERT / UPDATE / DELETE
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO library_memberships (account_id, track_id, collection_type, collection_id) \
+             VALUES ({}, {}, 'album', 'ep-alb-1')",
+            f.spotify_account, f.keep
+        ),
+    )
+    .await;
+    bump(
+        "library_memberships INSERT",
+        read_identity_epoch(&pool).await,
+    );
+    exec(
+        &pool,
+        format!(
+            "UPDATE library_memberships SET collection_id = 'ep-alb-2' \
+             WHERE account_id = {} AND track_id = {} AND collection_type = 'album'",
+            f.spotify_account, f.keep
+        ),
+    )
+    .await;
+    bump(
+        "library_memberships UPDATE",
+        read_identity_epoch(&pool).await,
+    );
+    exec(
+        &pool,
+        format!(
+            "DELETE FROM library_memberships WHERE account_id = {} AND track_id = {} AND collection_type = 'album'",
+            f.spotify_account, f.keep
+        ),
+    )
+    .await;
+    bump(
+        "library_memberships DELETE",
+        read_identity_epoch(&pool).await,
+    );
+
+    // track_merges: INSERT (via identity merge), UPDATE (via undo), and DELETE
+    let applied = merge_identity_groups(&pool, &[group(f.keep, f.fold)])
+        .await
+        .unwrap();
+    assert_eq!(applied, 1);
+    bump("track_merges INSERT", read_identity_epoch(&pool).await);
+    let merge_id = list_merges(&pool).await.unwrap()[0].id;
+    undo_merge(&pool, merge_id).await.unwrap();
+    bump("track_merges UPDATE", read_identity_epoch(&pool).await);
+    exec(
+        &pool,
+        format!("DELETE FROM track_merges WHERE id = {merge_id}"),
+    )
+    .await;
+    bump("track_merges DELETE", read_identity_epoch(&pool).await);
+}
+
+#[tokio::test]
+async fn query_library_counts_include_duplicates_false_skips_find_merge_groups() {
+    use crate::commands::library_query::{query_library_counts_cached, LibraryQuery};
+    use crate::services::identity_duplicates::IdentityDuplicatesCache;
+
+    // Default deserialization keeps include_duplicates = true for backward compatibility.
+    let parsed_default: LibraryQuery = serde_json::from_str("{}").unwrap();
+    assert!(parsed_default.include_duplicates);
+    let parsed_false: LibraryQuery =
+        serde_json::from_str(r#"{"includeDuplicates": false}"#).unwrap();
+    assert!(!parsed_false.include_duplicates);
+
+    let pool = migrated_pool().await;
+    let f = seed_identity_pair(&pool).await;
+    let lonely = seed_track(&pool, "Faro", "Los Inventados", None, None).await;
+    add_entry(&pool, f.spotify_account, lonely, 0).await;
+
+    let cache = IdentityDuplicatesCache::default();
+    let counts = query_library_counts_cached(
+        &pool,
+        &cache,
+        LibraryQuery {
+            include_duplicates: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(counts.total, 3);
+    assert_eq!(counts.duplicates, 0);
+    assert_eq!(
+        cache.computation_count(),
+        0,
+        "include_duplicates=false with duplicates=None must skip find_merge_groups"
+    );
+}

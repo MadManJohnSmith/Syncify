@@ -542,6 +542,21 @@ export async function deleteMigrationTemplate(templateId: number): Promise<strin
     return invoke('delete_migration_template', { templateId });
 }
 
+export async function runScheduledMigrationTemplateNow(templateId: number): Promise<string> {
+    return invoke('run_scheduled_migration_template_now', { templateId });
+}
+
+export async function setMigrationTemplateScheduleEnabled(
+    templateId: number,
+    enabled: boolean
+): Promise<boolean> {
+    const raw = await invoke<unknown>('set_migration_template_schedule_enabled', {
+        templateId,
+        enabled,
+    });
+    return raw === true;
+}
+
 export async function useMigrationTemplate(templateId: number): Promise<MigrationTemplate> {
     return invoke('use_migration_template', { templateId });
 }
@@ -714,6 +729,8 @@ export const migrationApi = {
     getMigrationTemplates,
     saveMigrationTemplate,
     deleteMigrationTemplate,
+    runScheduledMigrationTemplateNow,
+    setMigrationTemplateScheduleEnabled,
     useMigrationTemplate,
     searchDestinationTrack,
     manualMatchItem,

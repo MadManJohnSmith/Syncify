@@ -1,6 +1,10 @@
-#[allow(unused_imports)]
-use super::*;
-
+use super::{
+    default_download_path, get_metadata_stats, resolve_effective_download_paths,
+    EffectiveDownloadPaths, LibraryStats, LyricsStats, MetadataStats,
+};
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use tauri::State;
 // Dashboard Commands - submodule of crate::commands
 //
 // Dashboard views, library snapshots, album/artist details, diagnostics
@@ -333,16 +337,18 @@ pub async fn vacuum_database(state: State<'_, AppState>) -> Result<String, Strin
     Ok("Database vacuumed successfully".to_string())
 }
 
-/// Run system diagnostics
-#[tauri::command]
-pub async fn run_diagnostics(state: State<'_, AppState>) -> Result<Vec<DiagnosticResult>, String> {
-    tracing::info!("run_diagnostics");
-
-    let mut results = Vec::new();
+/// Run system diagnostics with explicit probe binaries and timeout (testable entry point).
+pub async fn run_diagnostics_with_probes(
+    db: &crate::db::DbPool,
+    python_cmd: &str,
+    ffmpeg_cmd: &str,
+    probe_timeout: std::time::Duration,
+) -> Result<Vec<DiagnosticResult>, String> {
+    let mut results = Vec::with_capacity(3);
 
     // Check database connection
     let db_start = std::time::Instant::now();
-    let db_check = sqlx::query("SELECT 1").execute(&state.db).await;
+    let db_check = sqlx::query("SELECT 1").execute(db).await;
     results.push(DiagnosticResult {
         check_name: "Database Connection".to_string(),
         status: if db_check.is_ok() {
@@ -358,51 +364,69 @@ pub async fn run_diagnostics(state: State<'_, AppState>) -> Result<Vec<Diagnosti
         duration_ms: db_start.elapsed().as_millis() as i64,
     });
 
-    // Check Python bridge
-    let py_start = std::time::Instant::now();
-    let python_cmd = crate::commands::get_python_executable();
-    let py_check = crate::cmd_utils::create_std_command(&python_cmd)
-        .args(["--version"])
-        .output();
-    // A4: no unwrap — success is derived from the Result directly.
-    let py_ok = matches!(&py_check, Ok(output) if output.status.success());
-    results.push(DiagnosticResult {
-        check_name: "Python Runtime".to_string(),
-        status: if py_ok {
-            "ok".to_string()
-        } else {
-            "warning".to_string()
-        },
-        message: match py_check {
-            Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
-            Err(_) => "Python not found".to_string(),
-        },
-        duration_ms: py_start.elapsed().as_millis() as i64,
-    });
+    // Run Python and FFmpeg version probes concurrently without blocking Tokio workers.
+    let py_probe = async {
+        let py_start = std::time::Instant::now();
+        let py_check =
+            crate::cmd_utils::probe_tool_output(python_cmd, &["--version"], probe_timeout).await;
+        // A4: no unwrap — success is derived from the Option directly.
+        let py_ok = matches!(&py_check, Some(output) if output.status.success());
+        DiagnosticResult {
+            check_name: "Python Runtime".to_string(),
+            status: if py_ok {
+                "ok".to_string()
+            } else {
+                "warning".to_string()
+            },
+            message: match py_check {
+                Some(output) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+                None => "Python not found".to_string(),
+            },
+            duration_ms: py_start.elapsed().as_millis() as i64,
+        }
+    };
 
-    // Check FFmpeg
-    let ff_start = std::time::Instant::now();
-    let ff_check = crate::cmd_utils::create_std_command("ffmpeg")
-        .args(["-version"])
-        .output();
-    // A4: no unwrap — single match drives both status and message.
-    let ff_ok = matches!(&ff_check, Ok(output) if output.status.success());
-    results.push(DiagnosticResult {
-        check_name: "FFmpeg".to_string(),
-        status: if ff_ok {
-            "ok".to_string()
-        } else {
-            "warning".to_string()
-        },
-        message: if ff_ok {
-            "Available".to_string()
-        } else {
-            "Not found".to_string()
-        },
-        duration_ms: ff_start.elapsed().as_millis() as i64,
-    });
+    let ff_probe = async {
+        let ff_start = std::time::Instant::now();
+        let ff_check =
+            crate::cmd_utils::probe_tool_output(ffmpeg_cmd, &["-version"], probe_timeout).await;
+        // A4: no unwrap — single match drives both status and message.
+        let ff_ok = matches!(&ff_check, Some(output) if output.status.success());
+        DiagnosticResult {
+            check_name: "FFmpeg".to_string(),
+            status: if ff_ok {
+                "ok".to_string()
+            } else {
+                "warning".to_string()
+            },
+            message: if ff_ok {
+                "Available".to_string()
+            } else {
+                "Not found".to_string()
+            },
+            duration_ms: ff_start.elapsed().as_millis() as i64,
+        }
+    };
+
+    let (py_result, ff_result) = tokio::join!(py_probe, ff_probe);
+    results.push(py_result);
+    results.push(ff_result);
 
     Ok(results)
+}
+
+/// Run system diagnostics
+#[tauri::command]
+pub async fn run_diagnostics(state: State<'_, AppState>) -> Result<Vec<DiagnosticResult>, String> {
+    tracing::info!("run_diagnostics");
+    let python_cmd = crate::commands::get_python_executable();
+    run_diagnostics_with_probes(
+        &state.db,
+        &python_cmd,
+        "ffmpeg",
+        crate::cmd_utils::DEFAULT_TOOL_PROBE_TIMEOUT,
+    )
+    .await
 }
 
 /// Reset settings to defaults. SB00 (#196): el reset completo vive en
@@ -647,11 +671,12 @@ pub async fn get_dashboard_stats(state: State<'_, AppState>) -> Result<Dashboard
 #[tauri::command]
 pub async fn get_health_checks(state: State<'_, AppState>) -> Result<SystemHealthChecks, String> {
     let db_ok = sqlx::query("SELECT 1").execute(&state.db).await.is_ok();
-    let ffmpeg_ok = crate::cmd_utils::create_std_command("ffmpeg")
-        .args(["-version"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let ffmpeg_ok = crate::cmd_utils::probe_tool_status(
+        "ffmpeg",
+        &["-version"],
+        crate::cmd_utils::DEFAULT_TOOL_PROBE_TIMEOUT,
+    )
+    .await;
 
     let accounts: Vec<(String, Option<String>, i64, bool, Option<String>)> = sqlx::query_as(
         r#"
@@ -817,16 +842,21 @@ pub async fn perform_batch_health_check(
             .unwrap_or_default();
 
     let downloads_total = download_paths.len() as i64;
-    let mut downloads_verified_on_disk = 0i64;
-    let mut downloads_missing_on_disk = 0i64;
-
-    for (path_str,) in &download_paths {
-        if std::path::Path::new(path_str).exists() {
-            downloads_verified_on_disk += 1;
-        } else {
-            downloads_missing_on_disk += 1;
-        }
-    }
+    let (downloads_verified_on_disk, downloads_missing_on_disk) =
+        tokio::task::spawn_blocking(move || {
+            let mut verified = 0i64;
+            let mut missing = 0i64;
+            for (path_str,) in download_paths {
+                if std::path::Path::new(&path_str).exists() {
+                    verified += 1;
+                } else {
+                    missing += 1;
+                }
+            }
+            (verified, missing)
+        })
+        .await
+        .map_err(|e| format!("Failed to verify downloaded files on disk: {}", e))?;
 
     if downloads_missing_on_disk > 0 {
         issues.push(format!(
@@ -899,35 +929,41 @@ pub async fn perform_batch_health_check(
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| effective.staging_root.clone());
 
-    let mut staging_orphans_count = 0usize;
-    let mut staging_orphans_bytes = 0u64;
-
-    if let Some(ref staging_dir) = staging_path {
-        if staging_dir.exists() && staging_dir.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(staging_dir) {
-                for entry in entries.flatten() {
-                    // Los ficheros ocultos no son huérfanos: la propia app escribe
-                    // `.nomedia` en staging (ver qobuz.rs y tidal_pipeline.rs), así
-                    // que contarlos hacía que el panel diese "no sano" para siempre
-                    // en cuanto el usuario descargaba su primera pista.
-                    if entry
-                        .file_name()
-                        .to_str()
-                        .map(|n| n.starts_with('.'))
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    if let Ok(meta) = entry.metadata() {
-                        if meta.is_file() {
-                            staging_orphans_count += 1;
-                            staging_orphans_bytes += meta.len();
+    let (staging_orphans_count, staging_orphans_bytes) = if let Some(staging_dir) = staging_path {
+        tokio::task::spawn_blocking(move || {
+            let mut count = 0usize;
+            let mut bytes = 0u64;
+            if staging_dir.exists() && staging_dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&staging_dir) {
+                    for entry in entries.flatten() {
+                        // Los ficheros ocultos no son huérfanos: la propia app escribe
+                        // `.nomedia` en staging (ver qobuz.rs y tidal_pipeline.rs), así
+                        // que contarlos hacía que el panel diese "no sano" para siempre
+                        // en cuanto el usuario descargaba su primera pista.
+                        if entry
+                            .file_name()
+                            .to_str()
+                            .map(|n| n.starts_with('.'))
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        if let Ok(meta) = entry.metadata() {
+                            if meta.is_file() {
+                                count += 1;
+                                bytes += meta.len();
+                            }
                         }
                     }
                 }
             }
-        }
-    }
+            (count, bytes)
+        })
+        .await
+        .map_err(|e| format!("Failed to scan staging directory: {}", e))?
+    } else {
+        (0usize, 0u64)
+    };
 
     if staging_orphans_count > 0 {
         issues.push(format!(

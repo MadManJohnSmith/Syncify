@@ -1,6 +1,10 @@
-#[allow(unused_imports)]
-use super::*;
-
+use super::{
+    get_or_refresh_spotify_token, load_service_credentials, load_service_credentials_for_account,
+    set_favorite, QueueTrackRow,
+};
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use tauri::{Emitter, State};
 // Favorites Commands - submodule of crate::commands
 // Supports Tidal, Qobuz, and Spotify with SQLite persistence and caching
 
@@ -315,6 +319,18 @@ impl FavoriteRow for FavoriteTrackItem {
     }
 }
 
+impl FavoriteRow for QueueTrackRow {
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn artist(&self) -> &str {
+        self.artist_name.as_deref().unwrap_or_default()
+    }
+    fn album(&self) -> &str {
+        self.album_name.as_deref().unwrap_or_default()
+    }
+}
+
 impl FavoriteRow for FavoriteAlbumItem {
     fn title(&self) -> &str {
         &self.title
@@ -464,6 +480,93 @@ pub async fn get_favorites_tracks(
 ) -> Result<Vec<FavoriteTrackItem>, String> {
     let filter = FavoritesFilter { search, sort };
     perform_search_favorites_tracks(&state.db, service, offset, limit, &filter).await
+}
+
+/// Lightweight full-collection favorite tracks query for Play All / Shuffle.
+/// Preserves `favorite_track_live_sql`, service filtering, search, and sort
+/// without pagination caps or per-page `favorite_origins` follow-ups.
+pub async fn perform_get_favorite_queue_tracks(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    service: Option<String>,
+    filter: &FavoritesFilter,
+) -> Result<Vec<QueueTrackRow>, String> {
+    let live = favorite_track_live_sql("t");
+    let service_filter = match service.as_deref() {
+        None | Some("all") => String::new(),
+        Some(svc) if svc.eq_ignore_ascii_case("local") => {
+            "AND NOT EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+             WHERE ts.track_id = t.id AND LOWER(s.name) <> 'local')"
+                .to_string()
+        }
+        Some(_) => {
+            "AND EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+             WHERE ts.track_id = t.id AND LOWER(s.name) = LOWER(?1))"
+                .to_string()
+        }
+    };
+
+    let sql = format!(
+        r#"
+        SELECT
+            t.id,
+            t.title,
+            t.display_title,
+            COALESCE(
+                (SELECT a.name FROM track_artists ta
+                 JOIN artists a ON a.id = ta.artist_id
+                 WHERE ta.track_id = t.id AND ta.role = 'primary'
+                 LIMIT 1),
+                'Unknown Artist'
+            ) as artist_name,
+            (SELECT a.id FROM track_artists ta
+             JOIN artists a ON a.id = ta.artist_id
+             WHERE ta.track_id = t.id AND ta.role = 'primary'
+             LIMIT 1) as artist_id,
+            al.title as album_name,
+            al.id as album_id,
+            al.cover_art_url as cover_art_url,
+            t.duration_ms,
+            COALESCE(
+                (SELECT d.file_format FROM downloads d
+                 WHERE d.track_id = t.id AND d.missing_since IS NULL
+                 LIMIT 1),
+                (SELECT ts.format FROM track_sources ts
+                 WHERE ts.track_id = t.id
+                 LIMIT 1)
+            ) as quality,
+            t.explicit
+        FROM tracks t
+        LEFT JOIN albums al ON al.id = t.album_id
+        WHERE t.is_favorite = 1
+          AND {live}
+          {service_filter}
+        ORDER BY t.favorite_at DESC NULLS LAST, t.id DESC
+        "#
+    );
+
+    let rows = sqlx::query_as::<_, QueueTrackRow>(&sql)
+        .bind(service.unwrap_or_default())
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))?;
+
+    if filter.is_plain() {
+        Ok(rows)
+    } else {
+        Ok(narrow(rows, filter))
+    }
+}
+
+/// Fetch all matching favorite tracks as lightweight queue rows in one call.
+#[tauri::command]
+pub async fn get_favorite_queue_tracks(
+    state: State<'_, AppState>,
+    service: Option<String>,
+    search: Option<String>,
+    sort: Option<String>,
+) -> Result<Vec<QueueTrackRow>, String> {
+    let filter = FavoritesFilter { search, sort };
+    perform_get_favorite_queue_tracks(&state.db, service, &filter).await
 }
 
 #[cfg(any(test, feature = "test-helpers"))]

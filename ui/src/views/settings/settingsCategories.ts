@@ -60,7 +60,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     name: 'Metadata & Tags',
     icon: ICONS.settings.metadata,
     desc: 'Tagging sources and rules',
-    keywords: ['tags', 'templates', 'musicbrainz', 'cover art', 'artwork', 'tagging'],
+    keywords: ['tags', 'templates', 'musicbrainz', 'mbdump', 'offline catalog', 'cover art', 'artwork', 'tagging'],
   },
   {
     id: 'lyrics',
@@ -95,6 +95,14 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     icon: ICONS.settings.sync,
     desc: 'Auto-sync and intervals',
     keywords: ['auto-sync', 'schedule', 'interval', 'background'],
+  },
+  {
+    id: 'scrobbling',
+    group: 'sync',
+    name: 'Scrobbling',
+    icon: ICONS.settings.scrobbling,
+    desc: 'Last.fm and ListenBrainz playback tracking',
+    keywords: ['scrobble', 'scrobbling', 'last.fm', 'lastfm', 'listenbrainz', 'listening history', 'now playing', 'queue'],
   },
   {
     id: 'backup',
