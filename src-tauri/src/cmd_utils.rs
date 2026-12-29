@@ -358,6 +358,47 @@ pub fn create_python_std_command<S: AsRef<OsStr>>(
 /// Default timeout for asynchronous bridge operations (45 seconds)
 pub const DEFAULT_BRIDGE_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Default timeout for quick external tool availability/version probes (5 seconds)
+pub const DEFAULT_TOOL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs an asynchronous tool availability probe using `create_tokio_command` with
+/// `Stdio::null()`, `kill_on_drop(true)`, and a bounded timeout.
+///
+/// Returns `true` only if the process exits with a success status before
+/// `timeout_duration` elapses. Spawn errors, non-zero exits, and timeouts map to `false`.
+pub async fn probe_tool_status<S: AsRef<OsStr>>(
+    program: S,
+    args: &[&str],
+    timeout_duration: Duration,
+) -> bool {
+    let mut cmd = create_tokio_command(program);
+    cmd.args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    matches!(
+        tokio::time::timeout(timeout_duration, cmd.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+/// Runs an asynchronous tool probe using `create_tokio_command` with `kill_on_drop(true)`
+/// and a bounded timeout, returning the captured `Output` when the command finishes in time.
+///
+/// Spawn errors and timeouts map to `None`.
+pub async fn probe_tool_output<S: AsRef<OsStr>>(
+    program: S,
+    args: &[&str],
+    timeout_duration: Duration,
+) -> Option<std::process::Output> {
+    let mut cmd = create_tokio_command(program);
+    cmd.args(args).kill_on_drop(true);
+    tokio::time::timeout(timeout_duration, cmd.output())
+        .await
+        .ok()
+        .and_then(Result::ok)
+}
+
 /// Runs an asynchronous tokio process command with a timeout guard
 #[cfg(any(test, feature = "test-helpers"))]
 pub async fn run_command_with_timeout(
