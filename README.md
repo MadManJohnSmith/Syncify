@@ -164,7 +164,7 @@ npm run build   # production bundle for your OS
 ### Verification and limitations
 
 <!-- BETA-TAG:START -->
-Latest tagged build: [v0.6.7](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.7) (2026-12-29); notes in [`docs/historico/RELEASE_NOTES_v0.6.7.md`](docs/historico/RELEASE_NOTES_v0.6.7.md).
+Latest tagged build: [v0.6.6](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.6) (2026-12-21); notes in [`docs/historico/RELEASE_NOTES_v0.6.6.md`](docs/historico/RELEASE_NOTES_v0.6.6.md).
 <!-- BETA-TAG:END -->
 
 The release gate only tags commits with green CI. What neither a release nor green CI proves:
