@@ -581,7 +581,7 @@ describe('WP-14 metadata fixes', () => {
         expect(titleInput(wrapper).element.value).toBe('Alpha');
     });
 
-    it('PL-07: batch AcoustID only fills a missing MBID, from a confident match, and never the title', async () => {
+    it('PL-07: batch AcoustID invokes batch_identify_audio once and only fills missing MBIDs with score >= 0.9', async () => {
         const calls = mockLibrary(
             () => [
                 createTestTrack({ id: 1, musicbrainz_id: null, file_path: '/music/sure.flac' }),
@@ -589,9 +589,37 @@ describe('WP-14 metadata fixes', () => {
                 createTestTrack({ id: 3, musicbrainz_id: 'mbid-3' }),
             ],
             (cmd, args) => {
-                if (cmd === 'identify_audio') {
-                    const score = args.filePath === '/music/sure.flac' ? 0.97 : 0.4;
-                    return { success: true, data: { matches: [{ recording_id: 'rec', title: 'Other title', score }] } };
+                if (cmd === 'batch_identify_audio') {
+                    const paths = (args.filePaths as string[]) ?? [];
+                    emitMockEvent('syncify:progress', {
+                        operation: 'acoustid',
+                        id: 'batch-1',
+                        status: 'progress',
+                        current: 1,
+                        total: paths.length,
+                        percentage: 50,
+                        message: 'Identifying 1/2',
+                    });
+                    return {
+                        success: true,
+                        data: {
+                            batch_id: 'batch-1',
+                            total: paths.length,
+                            identified: 2,
+                            failed: 0,
+                            results: paths.map((filePath, index) => ({
+                                index,
+                                file_path: filePath,
+                                success: true,
+                                matches: [{
+                                    recording_id: 'rec',
+                                    title: 'Other title',
+                                    score: filePath === '/music/sure.flac' ? 0.97 : 0.4,
+                                }],
+                                error: null,
+                            })),
+                        },
+                    };
                 }
                 if (cmd === 'apply_musicbrainz_match') return true;
                 return undefined;
@@ -603,7 +631,12 @@ describe('WP-14 metadata fixes', () => {
         await buttonByText(wrapper, 'Analyze Selected').trigger('click');
         await flushPromises();
 
-        expect(calls.filter(c => c.cmd === 'identify_audio')).toHaveLength(2);
+        expect(calls.filter(c => c.cmd === 'identify_audio')).toHaveLength(0);
+        const batchCalls = calls.filter(c => c.cmd === 'batch_identify_audio');
+        expect(batchCalls).toHaveLength(1);
+        expect(batchCalls[0].args).toEqual({
+            filePaths: ['/music/sure.flac', '/music/guess.flac'],
+        });
         expect(calls.filter(c => c.cmd === 'apply_musicbrainz_match').map(c => c.args)).toEqual([
             { trackId: 1, recordingId: 'rec', onlyIfMissing: true },
         ]);

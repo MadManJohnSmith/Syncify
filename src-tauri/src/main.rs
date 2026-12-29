@@ -1533,6 +1533,7 @@ fn main() {
             // Fingerprinting
             commands::check_fingerprint_available,
             commands::identify_audio,
+            commands::batch_identify_audio,
             commands::find_audio_duplicates,
             // Conversion (FFmpeg)
             commands::check_ffmpeg_available,

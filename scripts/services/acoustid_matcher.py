@@ -54,11 +54,14 @@ class AcoustIDResult:
 class AcoustIDMatcher:
     """Identify tracks using audio fingerprinting."""
     
+    DEFAULT_API_URL = "https://api.acoustid.org/v2/lookup"
+
     def __init__(
         self,
         api_key: str | None = None,
         fpcalc_path: str | None = None,
-        verbose: bool = False
+        verbose: bool = False,
+        api_url: str | None = None,
     ):
         """Initialize the matcher.
         
@@ -66,13 +69,42 @@ class AcoustIDMatcher:
             api_key: AcoustID API key. If None, reads from ACOUSTID_API_KEY env var.
             fpcalc_path: Path to fpcalc binary. If None, searches PATH.
             verbose: Print progress information.
+            api_url: Optional override for the AcoustID lookup endpoint URL.
         """
-        self.api_key = api_key if api_key is not None else self._get_api_key()
+        raw_key = api_key if api_key is not None else self._get_api_key()
+        self.api_key = raw_key.strip() if isinstance(raw_key, str) and raw_key.strip() else None
         self.fpcalc_path = fpcalc_path or self._find_fpcalc()
         self.verbose = verbose
+        self.api_url = (
+            api_url
+            or (os.getenv("ACOUSTID_API_URL") or "").strip()
+            or self.DEFAULT_API_URL
+        )
+        self._session = None
         
         if not ACOUSTID_AVAILABLE:
             self._log("Warning: acoustid not installed. Run: pip install pyacoustid")
+
+    def _get_session(self):
+        """Return a lazily initialized shared requests.Session for connection pooling."""
+        if self._session is None:
+            import requests
+
+            self._session = requests.Session()
+        return self._session
+
+    def close(self) -> None:
+        """Close the shared HTTP session if open."""
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+
+    def __enter__(self) -> "AcoustIDMatcher":
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        self.close()
+        return False
     
     def _log(self, message: str):
         if self.verbose:
@@ -214,9 +246,7 @@ class AcoustIDMatcher:
             raise AcoustIDNotConfiguredError(ACOUSTID_API_KEY_MISSING_MESSAGE)
 
         try:
-            import urllib.request
             import urllib.parse
-            import json
 
             # Chromaprint fingerprints are base64 (they contain '+', '/' and '='),
             # so they must be percent-encoded: raw '+' in a query string reaches the
@@ -227,10 +257,12 @@ class AcoustIDMatcher:
                 "fingerprint": fingerprint,
                 "meta": "recordings",
             })
-            url = f"https://api.acoustid.org/v2/lookup?{query}"
-            
-            with urllib.request.urlopen(url, timeout=30) as response:
-                data = json.loads(response.read().decode())
+            url = f"{self.api_url}?{query}"
+
+            session = self._get_session()
+            response = session.get(url, timeout=30)
+            response.raise_for_status()
+            data = response.json()
             
             if data.get("status") != "ok":
                 self._log(f"API error: {data.get('error', {}).get('message')}")

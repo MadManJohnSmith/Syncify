@@ -485,6 +485,51 @@ export async function identifyAudio(filePath: string): Promise<AcoustIDMatch[]> 
     return pickArray<unknown>(pick(raw, ['data']), ['matches']).map(normalizeAcoustIDMatch);
 }
 
+export interface BatchIdentifyAudioItem {
+    index: number;
+    filePath: string;
+    success: boolean;
+    matches: AcoustIDMatch[];
+    error: string | null;
+}
+
+export interface BatchIdentifyAudioResult {
+    batchId: string;
+    total: number;
+    identified: number;
+    failed: number;
+    results: BatchIdentifyAudioItem[];
+}
+
+/**
+ * Batch identify multiple audio files via a single streaming AcoustID worker.
+ */
+export async function batchIdentifyAudio(filePaths: string[]): Promise<BatchIdentifyAudioResult> {
+    const raw = await invokeCommand<unknown>('batch_identify_audio', { filePaths });
+    const payload = pick(raw, ['data']) ?? raw;
+    const rawResults = pickArray<unknown>(payload, ['results']);
+    const results: BatchIdentifyAudioItem[] = rawResults.map((item, fallbackIndex) => {
+        const directMatches = pickArray<unknown>(item, ['matches']);
+        const nestedMatches = pickArray<unknown>(pick(item, ['data']), ['matches']);
+        const rawMatches = directMatches.length > 0 ? directMatches : nestedMatches;
+        return {
+            index: optionalNumber(pick(item, ['index'])) ?? fallbackIndex,
+            filePath: asString(pick(item, ['file_path', 'filePath']), filePaths[fallbackIndex] ?? ''),
+            success: Boolean(pick(item, ['success'])),
+            matches: rawMatches.map(normalizeAcoustIDMatch),
+            error: optionalString(pick(item, ['error'])),
+        };
+    });
+
+    return {
+        batchId: asString(pick(payload, ['batch_id', 'batchId'])),
+        total: pickNumber(payload, ['total'], filePaths.length),
+        identified: pickNumber(payload, ['identified'], 0),
+        failed: pickNumber(payload, ['failed'], 0),
+        results,
+    };
+}
+
 /**
  * Find duplicate audio files
  */
@@ -1095,6 +1140,7 @@ export const metadataApi = {
     enrichGenreLastfm,
     checkFingerprintAvailable,
     identifyAudio,
+    batchIdentifyAudio,
     findAudioDuplicates,
     updateTrackMetadata,
     writeTrackTags,

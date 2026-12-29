@@ -36,6 +36,339 @@ pub async fn identify_audio(
     run_bridge::<serde_json::Value>("fingerprint_bridge.py", &["identify", "--", &file_path]).await
 }
 
+#[derive(Debug, Deserialize)]
+struct BatchIdentifyWorkerResponse {
+    index: Option<usize>,
+    success: bool,
+    #[serde(default)]
+    data: Option<serde_json::Value>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+async fn batch_identify_audio_inner<F>(
+    file_paths: &[String],
+    python_cmd: &str,
+    scripts_dir: &std::path::Path,
+    project_root: &std::path::Path,
+    script_path: &std::path::Path,
+    per_track_timeout: std::time::Duration,
+    mut on_progress: F,
+) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String>
+where
+    F: FnMut(ProgressEvent),
+{
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let batch_id = uuid::Uuid::new_v4().to_string();
+    let total = file_paths.len() as u64;
+
+    on_progress(ProgressEvent::new("acoustid", &batch_id));
+
+    let mut results: Vec<serde_json::Value> = file_paths
+        .iter()
+        .enumerate()
+        .map(|(index, file_path)| {
+            serde_json::json!({
+                "index": index,
+                "file_path": file_path,
+                "success": false,
+                "matches": [],
+                "error": serde_json::Value::Null
+            })
+        })
+        .collect();
+
+    let non_blank_tracks: Vec<(usize, String)> = file_paths
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| !path.trim().is_empty())
+        .map(|(index, path)| (index, path.clone()))
+        .collect();
+
+    let mut identified = 0u64;
+
+    if !non_blank_tracks.is_empty() {
+        let mut cmd = crate::cmd_utils::create_python_tokio_command(python_cmd, Some(scripts_dir));
+        cmd.arg(script_path);
+        cmd.arg("identify-batch");
+        cmd.current_dir(project_root);
+        cmd.kill_on_drop(true);
+        cmd.stdin(Stdio::piped());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let child_stdin = child.stdin.take();
+                let child_stdout = child.stdout.take();
+                let child_stderr = child.stderr.take();
+
+                let stderr_task = child_stderr.map(|mut stderr| {
+                    tokio::spawn(async move {
+                        let mut buf = String::new();
+                        let _ = stderr.read_to_string(&mut buf).await;
+                        buf
+                    })
+                });
+
+                if let (Some(mut stdin), Some(stdout)) = (child_stdin, child_stdout) {
+                    let expected_count = non_blank_tracks.len();
+                    let writer_tracks = non_blank_tracks;
+
+                    // Stream all track records concurrently so the Python worker can
+                    // fingerprint across its bounded ThreadPoolExecutor while streaming
+                    // completed NDJSON responses back to stdout.
+                    let stdin_writer = tokio::spawn(async move {
+                        for (index, file_path) in writer_tracks {
+                            let payload = serde_json::json!({
+                                "index": index,
+                                "file_path": file_path,
+                            });
+                            let mut line = match serde_json::to_string(&payload) {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "Failed to serialize batch identify payload for index {}: {}",
+                                        index,
+                                        e
+                                    );
+                                    continue;
+                                }
+                            };
+                            line.push('\n');
+
+                            let write_res = tokio::time::timeout(
+                                crate::bridges::client::STDIN_WRITE_TIMEOUT,
+                                async {
+                                    stdin.write_all(line.as_bytes()).await?;
+                                    stdin.flush().await
+                                },
+                            )
+                            .await;
+
+                            match write_res {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    tracing::warn!(
+                                        "fingerprint_bridge identify-batch stdin write failed at index {}: {}",
+                                        index,
+                                        e
+                                    );
+                                    break;
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        "fingerprint_bridge identify-batch stdin write timed out at index {}",
+                                        index
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                        // Dropping stdin signals EOF to the Python worker.
+                        drop(stdin);
+                    });
+
+                    let mut stdout_lines = BufReader::new(stdout).lines();
+                    let mut worker_aborted = false;
+                    let mut completed_tracks = 0u64;
+                    let mut seen_indices = std::collections::HashSet::with_capacity(expected_count);
+
+                    for _ in 0..expected_count {
+                        match tokio::time::timeout(per_track_timeout, stdout_lines.next_line())
+                            .await
+                        {
+                            Ok(Ok(Some(response_line))) => {
+                                match serde_json::from_str::<BatchIdentifyWorkerResponse>(
+                                    response_line.trim(),
+                                ) {
+                                    Ok(resp) => {
+                                        if let Some(resp_idx) = resp.index {
+                                            if resp_idx < results.len()
+                                                && seen_indices.insert(resp_idx)
+                                            {
+                                                if resp.success {
+                                                    identified += 1;
+                                                    let matches = resp
+                                                        .data
+                                                        .as_ref()
+                                                        .and_then(|d| d.get("matches"))
+                                                        .cloned()
+                                                        .unwrap_or_else(|| serde_json::json!([]));
+                                                    results[resp_idx] = serde_json::json!({
+                                                        "index": resp_idx,
+                                                        "file_path": file_paths[resp_idx],
+                                                        "success": true,
+                                                        "matches": matches,
+                                                        "data": resp.data,
+                                                        "error": serde_json::Value::Null
+                                                    });
+                                                } else {
+                                                    if let Some(err_msg) = resp.error.as_deref() {
+                                                        tracing::debug!(
+                                                            "fingerprint_bridge identify-batch failed for track {}: {}",
+                                                            resp_idx,
+                                                            err_msg
+                                                        );
+                                                    }
+                                                    results[resp_idx] = serde_json::json!({
+                                                        "index": resp_idx,
+                                                        "file_path": file_paths[resp_idx],
+                                                        "success": false,
+                                                        "matches": [],
+                                                        "error": resp.error
+                                                    });
+                                                }
+                                            } else {
+                                                tracing::warn!(
+                                                    "fingerprint_bridge identify-batch invalid or duplicate index: {}",
+                                                    resp_idx
+                                                );
+                                            }
+                                        } else {
+                                            tracing::warn!(
+                                                "fingerprint_bridge identify-batch response missing index"
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "Failed to parse fingerprint_bridge identify-batch response: {}",
+                                            e
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(Ok(None)) => {
+                                tracing::warn!(
+                                    "fingerprint_bridge identify-batch exited unexpectedly after {} of {} tracks",
+                                    completed_tracks,
+                                    expected_count
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                            Ok(Err(e)) => {
+                                tracing::warn!(
+                                    "fingerprint_bridge identify-batch stdout read error: {}",
+                                    e
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                            Err(_) => {
+                                tracing::warn!(
+                                    "fingerprint_bridge identify-batch timed out after {:?} waiting for track {}",
+                                    per_track_timeout,
+                                    completed_tracks
+                                );
+                                worker_aborted = true;
+                                break;
+                            }
+                        }
+
+                        completed_tracks += 1;
+                        on_progress(ProgressEvent::new("acoustid", &batch_id).progress(
+                            completed_tracks,
+                            total,
+                            &format!("Identifying {}/{}", completed_tracks, total),
+                        ));
+                    }
+
+                    if worker_aborted {
+                        stdin_writer.abort();
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    } else {
+                        let _ = stdin_writer.await;
+                        if tokio::time::timeout(METADATA_BATCH_SHUTDOWN_TIMEOUT, child.wait())
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                "fingerprint_bridge identify-batch did not exit cleanly after EOF; terminating"
+                            );
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                        }
+                    }
+                } else {
+                    tracing::error!(
+                        "fingerprint_bridge identify-batch missing piped stdin/stdout handles"
+                    );
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+
+                if let Some(task) = stderr_task {
+                    if let Ok(Ok(stderr_output)) =
+                        tokio::time::timeout(METADATA_BATCH_SHUTDOWN_TIMEOUT, task).await
+                    {
+                        let trimmed = stderr_output.trim();
+                        if !trimmed.is_empty() {
+                            tracing::warn!(
+                                "Bridge fingerprint_bridge.py identify-batch stderr: {}",
+                                trimmed
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    "Failed to spawn fingerprint_bridge.py identify-batch worker: {}",
+                    e
+                );
+            }
+        }
+    }
+
+    on_progress(
+        ProgressEvent::new("acoustid", &batch_id)
+            .completed(&format!("Identified {} of {} tracks", identified, total)),
+    );
+
+    let failed = total.saturating_sub(identified);
+
+    Ok(crate::bridges::BridgeEnvelope::<serde_json::Value> {
+        success: true,
+        data: Some(serde_json::json!({
+            "batch_id": batch_id,
+            "total": total,
+            "identified": identified,
+            "failed": failed,
+            "results": results
+        })),
+        error: None,
+    })
+}
+
+/// Batch identify audio files via a single streaming `fingerprint_bridge.py identify-batch` worker.
+#[tauri::command]
+pub async fn batch_identify_audio(
+    app_handle: tauri::AppHandle,
+    file_paths: Vec<String>,
+) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
+    tracing::info!("batch_identify_audio: {} files", file_paths.len());
+    let project_root = crate::commands::get_project_root();
+    let python_cmd = crate::commands::get_python_executable();
+    let scripts_dir = crate::cmd_utils::find_scripts_dir(&project_root);
+    let script_path = scripts_dir.join("fingerprint_bridge.py");
+
+    batch_identify_audio_inner(
+        &file_paths,
+        &python_cmd,
+        &scripts_dir,
+        &project_root,
+        &script_path,
+        crate::cmd_utils::DEFAULT_BRIDGE_TIMEOUT,
+        |event| emit_progress(&app_handle, event),
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn find_audio_duplicates(
     paths: Vec<String>,
@@ -2379,6 +2712,225 @@ for raw in sys.stdin:
         assert_eq!(hang_results[0]["enriched"], true);
         assert_eq!(hang_results[1]["enriched"], false);
         assert_eq!(hang_results[2]["enriched"], false);
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_identify_audio_spawns_single_worker_and_emits_acoustid_progress() {
+        let test_dir = unique_test_dir("batch_identify_worker");
+        let spawn_counter = test_dir.join("spawns.txt");
+        let mock_script = test_dir.join("mock_fingerprint_bridge.py");
+        std::fs::write(
+            &mock_script,
+            format!(
+                r#"import json, sys
+with open({counter:?}, "a", encoding="utf-8") as fh:
+    fh.write("spawn\n")
+assert sys.argv[1] == "identify-batch"
+items = [json.loads(line) for line in sys.stdin if line.strip()]
+# Emit out of order to verify index-based placement.
+for item in reversed(items):
+    if "bad.flac" in item["file_path"]:
+        out = {{"index": item["index"], "success": False, "data": None, "error": "Failed to generate fingerprint"}}
+    else:
+        out = {{
+            "index": item["index"],
+            "success": True,
+            "data": {{
+                "matches": [{{
+                    "acoustid": f"aid-{{item['index']}}",
+                    "acoustid_id": f"aid-{{item['index']}}",
+                    "score": 0.96,
+                    "recording_id": f"rec-{{item['index']}}",
+                    "title": "Track",
+                    "artist": "Artist",
+                    "album": None,
+                    "duration": 180,
+                    "musicbrainz_artistid": "artist-mbid-1",
+                }}],
+                "file": item["file_path"],
+                "duration": 180,
+            }},
+            "error": None,
+        }}
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+                counter = spawn_counter.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let file_paths = vec![
+            "/music/track0.flac".to_string(),
+            "   ".to_string(),
+            "/music/bad.flac".to_string(),
+            "/music/track3.flac".to_string(),
+        ];
+
+        let mut events = Vec::new();
+        let python_cmd = crate::commands::get_python_executable();
+        let envelope = batch_identify_audio_inner(
+            &file_paths,
+            &python_cmd,
+            &test_dir,
+            &test_dir,
+            &mock_script,
+            std::time::Duration::from_secs(10),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert!(envelope.success);
+        let data = envelope.data.unwrap();
+        assert_eq!(data["total"], 4);
+        assert_eq!(data["identified"], 2);
+        assert_eq!(data["failed"], 2);
+
+        let results = data["results"].as_array().unwrap();
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[0]["success"], true);
+        assert_eq!(results[0]["matches"][0]["recording_id"], "rec-0");
+        assert_eq!(results[1]["success"], false);
+        assert_eq!(results[2]["success"], false);
+        assert_eq!(results[2]["error"], "Failed to generate fingerprint");
+        assert_eq!(results[3]["success"], true);
+        assert_eq!(results[3]["matches"][0]["recording_id"], "rec-3");
+
+        // Verify Python was spawned exactly once for the whole batch.
+        let spawns = std::fs::read_to_string(&spawn_counter).unwrap();
+        assert_eq!(spawns.lines().count(), 1);
+
+        // Verify syncify:progress events use operation "acoustid".
+        assert!(events.iter().all(|e| e.operation == "acoustid"));
+        assert_eq!(events.first().unwrap().status, "started");
+        assert_eq!(events.last().unwrap().status, "completed");
+        assert_eq!(events.iter().filter(|e| e.status == "progress").count(), 3);
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_identify_audio_skips_spawn_for_empty_and_blank_batches() {
+        let test_dir = unique_test_dir("batch_identify_no_spawn");
+        let marker = test_dir.join("should_not_exist.txt");
+        let mock_script = test_dir.join("fail_if_spawned.py");
+        std::fs::write(
+            &mock_script,
+            format!(
+                "open({marker:?}, 'w').write('spawned')\n",
+                marker = marker.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let python_cmd = crate::commands::get_python_executable();
+        for batch in [vec![], vec!["  ".to_string(), "".to_string()]] {
+            let env = batch_identify_audio_inner(
+                &batch,
+                &python_cmd,
+                &test_dir,
+                &test_dir,
+                &mock_script,
+                std::time::Duration::from_secs(5),
+                |_| {},
+            )
+            .await
+            .unwrap();
+            let data = env.data.unwrap();
+            assert_eq!(data["total"], batch.len() as u64);
+            assert_eq!(data["identified"], 0);
+            assert_eq!(data["failed"], batch.len() as u64);
+            assert!(
+                !marker.exists(),
+                "Python worker must not spawn for empty/blank batches"
+            );
+        }
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_identify_audio_handles_mid_batch_crash_and_timeout_cleanly() {
+        let test_dir = unique_test_dir("batch_identify_crash_timeout");
+
+        // 1. Mid-batch crash after first track
+        let crash_script = test_dir.join("crash_worker.py");
+        std::fs::write(
+            &crash_script,
+            r#"import json, sys
+raw = sys.stdin.readline()
+item = json.loads(raw)
+sys.stdout.write(json.dumps({"index": item["index"], "success": True, "data": {"matches": [{"recording_id": "rec-0", "score": 0.95}]}, "error": None}) + "\n")
+sys.stdout.flush()
+sys.exit(2)
+"#,
+        )
+        .unwrap();
+
+        let file_paths = vec![
+            "/music/first.flac".to_string(),
+            "/music/second.flac".to_string(),
+            "/music/third.flac".to_string(),
+        ];
+
+        let python_cmd = crate::commands::get_python_executable();
+        let crash_env = batch_identify_audio_inner(
+            &file_paths,
+            &python_cmd,
+            &test_dir,
+            &test_dir,
+            &crash_script,
+            std::time::Duration::from_secs(5),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        let crash_data = crash_env.data.unwrap();
+        assert_eq!(crash_data["identified"], 1);
+        assert_eq!(crash_data["failed"], 2);
+        let crash_results = crash_data["results"].as_array().unwrap();
+        assert_eq!(crash_results[0]["success"], true);
+        assert_eq!(crash_results[1]["success"], false);
+        assert_eq!(crash_results[2]["success"], false);
+
+        // 2. Mid-batch timeout on second track
+        let hang_script = test_dir.join("hang_worker.py");
+        std::fs::write(
+            &hang_script,
+            r#"import json, sys, time
+for raw in sys.stdin:
+    item = json.loads(raw)
+    if item["index"] == 1:
+        time.sleep(30)
+    sys.stdout.write(json.dumps({"index": item["index"], "success": True, "data": {"matches": [{"recording_id": "rec-0", "score": 0.95}]}, "error": None}) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+
+        let hang_env = batch_identify_audio_inner(
+            &file_paths,
+            &python_cmd,
+            &test_dir,
+            &test_dir,
+            &hang_script,
+            std::time::Duration::from_millis(300),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        let hang_data = hang_env.data.unwrap();
+        assert_eq!(hang_data["identified"], 1);
+        assert_eq!(hang_data["failed"], 2);
+        let hang_results = hang_data["results"].as_array().unwrap();
+        assert_eq!(hang_results[0]["success"], true);
+        assert_eq!(hang_results[1]["success"], false);
+        assert_eq!(hang_results[2]["success"], false);
 
         std::fs::remove_dir_all(&test_dir).unwrap();
     }

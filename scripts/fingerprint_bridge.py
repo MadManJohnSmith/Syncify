@@ -16,10 +16,14 @@ Requirements:
     - pyacoustid package
 """
 
-import sys
-import os
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
 from pathlib import Path
+import sys
+import time
+from typing import Any, TextIO
 
 # Add local services to path (S43: relocated from adjacent_tools/Syncify-test)
 SCRIPTS_DIR = Path(__file__).parent
@@ -96,6 +100,44 @@ def get_fingerprint(audio_path: str):
         raise BridgeFailure(str(e))
 
 
+BATCH_MIN_WORKERS = 2
+BATCH_MAX_WORKERS = 4
+# AcoustID web service enforces a 3 requests/second rate limit per API key.
+ACOUSTID_MAX_REQUESTS_PER_SECOND = 3.0
+ACOUSTID_DEFAULT_MIN_REQUEST_INTERVAL = 1.0 / ACOUSTID_MAX_REQUESTS_PER_SECOND
+
+
+def _format_matches(results: list[Any], path: Path, duration: int) -> dict[str, Any]:
+    """Serialize top-5 AcoustID matches using the canonical bridge contract."""
+    matches = []
+    for r in results[:5]:  # Top 5 matches
+        matches.append({
+            "acoustid": r.acoustid,
+            "score": r.score,
+            "recording_id": r.recording_id,
+            "title": r.title,
+            "artist": r.artist,
+            # TASK-75 contract keys: AcoustID identifier and the matched
+            # artist's MusicBrainz MBID (feeds MUSICBRAINZ_ARTISTID tagging).
+            "acoustid_id": r.acoustid or None,
+            "musicbrainz_artistid": r.artist_mbid,
+            "album": r.album,
+            "duration": r.duration,
+        })
+
+    return {
+        "matches": matches,
+        "file": str(path.absolute()),
+        "duration": duration,
+    }
+
+
+def _write_ndjson_line(output_stream: TextIO, payload: dict[str, Any]) -> None:
+    """Write a single flushed UTF-8 NDJSON line to output_stream."""
+    output_stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+    output_stream.flush()
+
+
 def identify_track(audio_path: str):
     """Identify a track using audio fingerprint."""
     from services.acoustid_matcher import AcoustIDMatcher
@@ -122,32 +164,232 @@ def identify_track(audio_path: str):
         results = matcher.identify_with_fingerprint(duration, fingerprint_data)
 
         if results:
-            matches = []
-            for r in results[:5]:  # Top 5 matches
-                matches.append({
-                    "acoustid": r.acoustid,
-                    "score": r.score,
-                    "recording_id": r.recording_id,
-                    "title": r.title,
-                    "artist": r.artist,
-                    # TASK-75 contract keys: AcoustID identifier and the matched
-                    # artist's MusicBrainz MBID (feeds MUSICBRAINZ_ARTISTID tagging).
-                    "acoustid_id": r.acoustid or None,
-                    "musicbrainz_artistid": r.artist_mbid,
-                    "album": r.album,
-                    "duration": r.duration,
-                })
-
-            return {
-                "matches": matches,
-                "file": str(path.absolute()),
-                "duration": duration,
-            }
+            return _format_matches(results, path, duration)
         else:
             raise BridgeFailure("No matches found")
             
     except Exception as e:
         raise BridgeFailure(str(e))
+    finally:
+        if hasattr(matcher, "close"):
+            matcher.close()
+
+
+def _fingerprint_file(matcher: Any, audio_path: str) -> tuple[Path, tuple[int, str] | None, str | None]:
+    """Compute a local Chromaprint fingerprint for a single file path."""
+    path = Path(audio_path).resolve()
+    if not path.exists():
+        return path, None, f"File not found: {audio_path}"
+    try:
+        fingerprint = matcher.get_fingerprint(path)
+    except Exception as exc:
+        return path, None, str(exc)
+    if fingerprint is None:
+        return path, None, "Failed to generate fingerprint"
+    return path, fingerprint, None
+
+
+def identify_batch_stream(
+    input_stream: TextIO,
+    output_stream: TextIO,
+    *,
+    api_key: str | None = None,
+    max_workers: int = BATCH_MAX_WORKERS,
+    min_request_interval: float | None = None,
+) -> None:
+    """Read NDJSON track records from input_stream and stream flushed NDJSON results.
+
+    Initializes AcoustIDMatcher once, validates ACOUSTID_API_KEY and fpcalc once,
+    runs local fpcalc fingerprinting across a bounded ThreadPoolExecutor (2-4 workers),
+    and paces AcoustID web API lookups to at most 3 requests/second on a single
+    pooled requests.Session.
+    """
+    from services.acoustid_matcher import (
+        ACOUSTID_API_KEY_MISSING_MESSAGE,
+        AcoustIDMatcher,
+    )
+
+    resolved_api_key = api_key if api_key is not None else os.getenv("ACOUSTID_API_KEY")
+    if isinstance(resolved_api_key, str):
+        resolved_api_key = resolved_api_key.strip() or None
+
+    if min_request_interval is None:
+        env_interval = os.getenv("ACOUSTID_MIN_REQUEST_INTERVAL")
+        if env_interval is not None:
+            try:
+                min_request_interval = max(0.0, float(env_interval))
+            except ValueError:
+                min_request_interval = ACOUSTID_DEFAULT_MIN_REQUEST_INTERVAL
+        else:
+            min_request_interval = ACOUSTID_DEFAULT_MIN_REQUEST_INTERVAL
+
+    bounded_workers = max(BATCH_MIN_WORKERS, min(BATCH_MAX_WORKERS, int(max_workers)))
+
+    matcher = AcoustIDMatcher(api_key=resolved_api_key, verbose=True)
+    try:
+        startup_error: str | None = None
+        if not resolved_api_key:
+            startup_error = ACOUSTID_API_KEY_MISSING_MESSAGE
+        elif not matcher.is_available():
+            startup_error = "fpcalc not found. Install Chromaprint."
+
+        pending_items: list[tuple[Any, str]] = []
+
+        while True:
+            raw_line = input_stream.readline()
+            if not raw_line:
+                break
+            line = raw_line.strip()
+            if not line:
+                continue
+
+            try:
+                item = json.loads(line)
+                if not isinstance(item, dict):
+                    raise ValueError("Batch item must be a JSON object")
+            except Exception as exc:
+                _write_ndjson_line(
+                    output_stream,
+                    {
+                        "index": None,
+                        "success": False,
+                        "data": None,
+                        "error": f"Invalid JSON input: {exc}",
+                    },
+                )
+                continue
+
+            index = item.get("index")
+
+            if startup_error is not None:
+                _write_ndjson_line(
+                    output_stream,
+                    {
+                        "index": index,
+                        "success": False,
+                        "data": None,
+                        "error": startup_error,
+                    },
+                )
+                continue
+
+            file_path_raw = item.get("file_path")
+            file_path = str(file_path_raw).strip() if file_path_raw is not None else ""
+            if not file_path:
+                _write_ndjson_line(
+                    output_stream,
+                    {
+                        "index": index,
+                        "success": False,
+                        "data": None,
+                        "error": "Missing file_path",
+                    },
+                )
+                continue
+
+            pending_items.append((index, file_path))
+
+        if startup_error is not None or not pending_items:
+            return
+
+        last_request_ts: float | None = None
+
+        with ThreadPoolExecutor(max_workers=bounded_workers) as executor:
+            future_to_index = {
+                executor.submit(_fingerprint_file, matcher, file_path): index
+                for index, file_path in pending_items
+            }
+
+            for future in as_completed(future_to_index):
+                index = future_to_index[future]
+                try:
+                    path, fingerprint, fp_error = future.result()
+                except Exception as exc:
+                    _write_ndjson_line(
+                        output_stream,
+                        {
+                            "index": index,
+                            "success": False,
+                            "data": None,
+                            "error": str(exc),
+                        },
+                    )
+                    continue
+
+                if fp_error is not None or fingerprint is None:
+                    _write_ndjson_line(
+                        output_stream,
+                        {
+                            "index": index,
+                            "success": False,
+                            "data": None,
+                            "error": fp_error or "Failed to generate fingerprint",
+                        },
+                    )
+                    continue
+
+                duration, fingerprint_data = fingerprint
+
+                if min_request_interval > 0 and last_request_ts is not None:
+                    elapsed = time.monotonic() - last_request_ts
+                    remaining = min_request_interval - elapsed
+                    if remaining > 0:
+                        time.sleep(remaining)
+                last_request_ts = time.monotonic()
+
+                try:
+                    results = matcher.identify_with_fingerprint(duration, fingerprint_data)
+                    if results:
+                        _write_ndjson_line(
+                            output_stream,
+                            {
+                                "index": index,
+                                "success": True,
+                                "data": _format_matches(results, path, duration),
+                                "error": None,
+                            },
+                        )
+                    else:
+                        _write_ndjson_line(
+                            output_stream,
+                            {
+                                "index": index,
+                                "success": False,
+                                "data": None,
+                                "error": "No matches found",
+                            },
+                        )
+                except Exception as exc:
+                    _write_ndjson_line(
+                        output_stream,
+                        {
+                            "index": index,
+                            "success": False,
+                            "data": None,
+                            "error": str(exc),
+                        },
+                    )
+    finally:
+        if hasattr(matcher, "close"):
+            matcher.close()
+
+
+def run_identify_batch(
+    input_stream: TextIO | None = None,
+    output_stream: TextIO | None = None,
+) -> int:
+    """Run the streaming identify-batch subcommand."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
+
+    identify_batch_stream(
+        input_stream if input_stream is not None else sys.stdin,
+        output_stream if output_stream is not None else sys.stdout,
+    )
+    return 0
 
 
 def find_duplicates(paths: list[str]):
@@ -208,7 +450,7 @@ def _handle(args):
     raise BridgeFailure(f"Unknown command: {args.command}")
 
 
-def main():
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Audio fingerprinting via AcoustID")
     subparsers = parser.add_subparsers(dest="command", required=True)
     
@@ -222,12 +464,27 @@ def main():
     # Identify command
     id_parser = subparsers.add_parser("identify", help="Identify track via AcoustID")
     id_parser.add_argument("audio_file", help="Path to audio file")
+
+    # Batch identify command (NDJSON over stdin/stdout)
+    subparsers.add_parser(
+        "identify-batch",
+        help="Batch identify tracks from NDJSON stdin and stream NDJSON results to stdout",
+    )
     
     # Duplicates command
     dup_parser = subparsers.add_parser("duplicates", help="Find duplicate audio files")
     dup_parser.add_argument("paths", nargs="+", help="Files or directories to scan")
-    
-    return run(_handle, parse=parser.parse_args)
+
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    parser = _build_parser()
+    raw = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw)
+    if args.command == "identify-batch":
+        return run_identify_batch()
+    return run(_handle, parse=lambda _raw: args, argv=raw)
 
 
 if __name__ == "__main__":
