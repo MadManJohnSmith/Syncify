@@ -30,16 +30,6 @@ async fn open_sqlite_file(path: &std::path::Path) -> sqlx::SqlitePool {
 /// Copia de una BD ya migrada: reutiliza la plantilla compartida entre
 /// procesos y cada test trabaja sobre su propio fichero.
 async fn setup_migrated_db_copy() -> (sqlx::SqlitePool, tempfile::TempDir) {
-    let template_dir = MIGRATED_TEMPLATE
-        .get_or_init(|| async {
-            let dir = tempfile::TempDir::new().expect("template dir");
-            let pool = open_sqlite_file(&dir.path().join("template.sqlite")).await;
-            syncify_tauri_lib::db::run_test_migrations_through(&pool, None).await;
-            pool.close().await;
-            dir
-        })
-        .await;
-
     let copy_dir = tempfile::TempDir::new().expect("copy dir");
     let copy_path = copy_dir.path().join(format!(
         "copy_{}.sqlite",
