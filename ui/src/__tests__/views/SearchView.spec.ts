@@ -168,21 +168,283 @@ describe('SearchView', () => {
     });
 
     it('does not scroll the list on a background refresh, only on keyboard moves', async () => {
-        const scrollIntoView = vi.fn();
-        const original = Element.prototype.scrollIntoView;
-        Element.prototype.scrollIntoView = scrollIntoView;
-        mockInvoke((cmd) => (cmd === 'search_tracks' ? twoResults : null));
+        const thirtyResults = {
+            tracks: Array.from({ length: 30 }, (_, i) => ({
+                id: 600 + i,
+                title: `Hit Track ${i + 1}`,
+                artist_name: 'Hit Artist',
+                album_name: 'Hit Album',
+                duration_ms: 180000,
+                cover_art_url: null,
+            })),
+            total: 30,
+            offset: 0,
+            limit: 50,
+            has_more: false,
+        };
+        mockInvoke((cmd) => (cmd === 'search_tracks' ? thirtyResults : null));
         const wrapper = await openWithQuery('Hit');
+        const body = modal().querySelector('.page-body') as HTMLElement;
+        Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true });
+        body.scrollTop = 0;
 
         invalidateLibraryPages('download');
         await flushPromises();
-        expect(scrollIntoView).not.toHaveBeenCalled();
+        expect(body.scrollTop).toBe(0);
 
+        for (let i = 0; i < 6; i++) {
+            press('ArrowDown');
+        }
+        await flushPromises();
+        expect(body.scrollTop).toBeGreaterThan(0);
+
+        wrapper.unmount();
+    });
+
+    it('virtualizes 10 pages (500 tracks) so mounted DOM rows stay bounded', async () => {
+        const total = 500;
+        mockInvoke((cmd, args) => {
+            if (cmd === 'search_tracks') {
+                const offset = Number((args as Record<string, unknown>)?.offset ?? 0);
+                const limit = Number((args as Record<string, unknown>)?.limit ?? 50);
+                const count = Math.max(0, Math.min(limit, total - offset));
+                return {
+                    tracks: Array.from({ length: count }, (_, idx) => ({
+                        id: offset + idx + 1,
+                        title: `Track ${offset + idx + 1}`,
+                        artist_name: 'Artist',
+                        album_name: 'Album',
+                        duration_ms: 180000,
+                        cover_art_url: null,
+                    })),
+                    total,
+                    offset,
+                    limit,
+                    has_more: offset + count < total,
+                };
+            }
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Track');
+        const body = modal().querySelector('.page-body') as HTMLElement;
+        Object.defineProperty(body, 'clientHeight', { value: 520, configurable: true });
+
+        // Load 9 additional 50-track pages (10 pages = 500 tracks total) via bottom scroll threshold
+        for (let page = 1; page < 10; page++) {
+            const loaded = page * 50;
+            const totalHeight = loaded * 56;
+            Object.defineProperty(body, 'scrollHeight', { value: totalHeight, configurable: true });
+            body.scrollTop = totalHeight - 520 - 100;
+            body.dispatchEvent(new Event('scroll'));
+            await flushPromises();
+        }
+
+        const countHeader = modal().querySelector('[data-testid="search-tracks-count"]')?.textContent ?? '';
+        expect(countHeader.includes('500')).toBe(true);
+        const mountedRows = modal().querySelectorAll('[data-testid="search-result-row"]').length;
+        expect(mountedRows).toBeGreaterThan(0);
+        expect(mountedRows).toBeLessThan(40);
+        wrapper.unmount();
+    });
+
+    it('navigates virtualized rows with ArrowDown/ArrowUp via offset math without document.querySelectorAll', async () => {
+        const total = 80;
+        mockInvoke((cmd, args) => {
+            if (cmd === 'search_tracks') {
+                const offset = Number((args as Record<string, unknown>)?.offset ?? 0);
+                const limit = Number((args as Record<string, unknown>)?.limit ?? 50);
+                const count = Math.max(0, Math.min(limit, total - offset));
+                return {
+                    tracks: Array.from({ length: count }, (_, idx) => ({
+                        id: offset + idx + 1,
+                        title: `Row ${offset + idx + 1}`,
+                        artist_name: 'Artist',
+                        album_name: 'Album',
+                        duration_ms: 200000,
+                        cover_art_url: null,
+                    })),
+                    total,
+                    offset,
+                    limit,
+                    has_more: offset + count < total,
+                };
+            }
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Row');
+        const body = modal().querySelector('.page-body') as HTMLElement;
+        Object.defineProperty(body, 'clientHeight', { value: 224, configurable: true }); // 4 cozy rows (56px each)
+        body.scrollTop = 0;
+
+        const input = modal().querySelector('[data-testid="search-modal-input"]') as HTMLInputElement;
+        const qsaSpy = vi.spyOn(document, 'querySelectorAll');
+
+        // Move down 10 rows (past viewport height)
+        for (let i = 0; i < 10; i++) {
+            press('ArrowDown');
+        }
+        await flushPromises();
+
+        expect(qsaSpy).not.toHaveBeenCalled();
+        // Row 10 bottom = 11 * 56 = 616; viewport = 224 => scrollTop = 392
+        expect(body.scrollTop).toBe(11 * 56 - 224);
+
+        const activeDownId = input.getAttribute('aria-activedescendant')!;
+        const activeDownEl = document.getElementById(activeDownId);
+        expect(activeDownEl?.getAttribute('role')).toBe('option');
+        expect(activeDownEl?.getAttribute('aria-selected')).toBe('true');
+
+        // Move back up 8 rows (to index 2, above current scrollTop 392)
+        for (let i = 0; i < 8; i++) {
+            press('ArrowUp');
+        }
+        await flushPromises();
+
+        expect(qsaSpy).not.toHaveBeenCalled();
+        // Row 2 top = 2 * 56 = 112
+        expect(body.scrollTop).toBe(2 * 56);
+
+        const activeUpId = input.getAttribute('aria-activedescendant')!;
+        const activeUpEl = document.getElementById(activeUpId);
+        expect(activeUpEl?.getAttribute('role')).toBe('option');
+        expect(activeUpEl?.getAttribute('aria-selected')).toBe('true');
+
+        qsaSpy.mockRestore();
+        wrapper.unmount();
+    });
+
+    it('measures the track window from below the artist and album sections', async () => {
+        mockInvoke((cmd) => (cmd === 'search_tracks'
+            ? {
+                tracks: Array.from({ length: 50 }, (_, i) => ({ id: i + 1, title: `Track ${i + 1}`, duration_ms: 1000 })),
+                total: 50,
+                offset: 0,
+                limit: 50,
+                has_more: false,
+            }
+            : null));
+        const wrapper = await openWithQuery('Track');
+        const body = modal().querySelector('.page-body') as HTMLElement;
+        const list = modal().querySelector('[data-testid="search-section-tracks"] .rounded-lg') as HTMLElement;
+        Object.defineProperty(body, 'clientHeight', { value: 224, configurable: true });
+        Object.defineProperty(body, 'scrollHeight', { value: 600 + 50 * 56, configurable: true });
+        Object.defineProperty(list, 'offsetTop', { value: 600, configurable: true });
+
+        // Row 20 is the first one on screen: it and its overscan are mounted.
+        body.scrollTop = 600 + 20 * 56;
+        body.dispatchEvent(new Event('scroll'));
+        await flushPromises();
+        const titles = Array.from(modal().querySelectorAll('[data-testid="search-result-row"]')).map(r => r.textContent ?? '');
+        expect(titles[0]).toMatch(/Track 15(?!\d)/);
+        expect(titles).toHaveLength(6 + 4 + 6);
+
+        // The keyboard brings the selected row fully into view, header included.
         press('ArrowDown');
         await flushPromises();
-        expect(scrollIntoView).toHaveBeenCalledTimes(1);
+        expect(body.scrollTop).toBe(600 + 56);
+        wrapper.unmount();
+    });
 
-        Element.prototype.scrollIntoView = original;
+    it('re-reads the rows a capped refresh skipped once they show', async () => {
+        const total = 250;
+        let removed = 0;
+        const offsets: number[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd !== 'search_tracks') return null;
+            const { offset = 0, limit = 50 } = (args ?? {}) as { offset?: number; limit?: number };
+            offsets.push(offset);
+            const all = Array.from({ length: total }, (_, i) => i + 1).filter(id => id !== removed);
+            const page = all.slice(offset, offset + limit);
+            return {
+                tracks: page.map(id => ({ id, title: `Track ${id}`, duration_ms: 1000 })),
+                total: all.length,
+                offset,
+                limit,
+                has_more: offset + page.length < all.length,
+            };
+        });
+        const wrapper = await openWithQuery('Track');
+        const body = modal().querySelector('.page-body') as HTMLElement;
+        Object.defineProperty(body, 'clientHeight', { value: 520, configurable: true });
+        const scrollTo = async (top: number, loaded: number) => {
+            Object.defineProperty(body, 'scrollHeight', { value: loaded * 56, configurable: true });
+            body.scrollTop = top;
+            body.dispatchEvent(new Event('scroll'));
+            await flushPromises();
+        };
+        for (let loaded = 50; loaded < total; loaded += 50) await scrollTo(loaded * 56 - 620, loaded);
+        await scrollTo(150 * 56, total);
+
+        // Track 5 goes away while the list shows rows around 150.
+        removed = 5;
+        invalidateLibraryPages('sync');
+        await flushPromises();
+        offsets.length = 0;
+        await scrollTo(0, total);
+
+        const rows = Array.from(modal().querySelectorAll('[data-testid="search-result-row"]')).map(r => r.textContent ?? '');
+        expect(offsets).toEqual([0]);
+        expect(rows.some(text => /Track 4(?!\d)/.test(text))).toBe(true);
+        expect(rows.some(text => /Track 5(?!\d)/.test(text))).toBe(false);
+        wrapper.unmount();
+    });
+
+    it('bounds refreshResults to a capped window around the active scroll position', async () => {
+        const total = 500;
+        const searchCalls: Array<{ offset: number; limit: number }> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'search_tracks') {
+                const rec = (args as Record<string, unknown>) ?? {};
+                const offset = Number(rec.offset ?? 0);
+                const limit = Number(rec.limit ?? 50);
+                searchCalls.push({ offset, limit });
+                const count = Math.max(0, Math.min(limit, total - offset));
+                return {
+                    tracks: Array.from({ length: count }, (_, idx) => ({
+                        id: offset + idx + 1,
+                        title: `Track ${offset + idx + 1}`,
+                        artist_name: 'Artist',
+                        album_name: 'Album',
+                        duration_ms: 180000,
+                        cover_art_url: null,
+                    })),
+                    total,
+                    offset,
+                    limit,
+                    has_more: offset + count < total,
+                };
+            }
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Track');
+        const body = modal().querySelector('.page-body') as HTMLElement;
+        Object.defineProperty(body, 'clientHeight', { value: 520, configurable: true });
+
+        // Load 5 pages (250 tracks)
+        for (let page = 1; page < 5; page++) {
+            const totalHeight = page * 50 * 56;
+            Object.defineProperty(body, 'scrollHeight', { value: totalHeight, configurable: true });
+            body.scrollTop = totalHeight - 520 - 100;
+            body.dispatchEvent(new Event('scroll'));
+            await flushPromises();
+        }
+
+        // Scroll to around track index 150
+        Object.defineProperty(body, 'scrollHeight', { value: 250 * 56, configurable: true });
+        body.scrollTop = 150 * 56;
+        body.dispatchEvent(new Event('scroll'));
+        await flushPromises();
+
+        searchCalls.length = 0;
+        invalidateLibraryPages('sync');
+        await flushPromises();
+
+        expect(searchCalls).toHaveLength(1);
+        expect(searchCalls[0].limit).toBeLessThanOrEqual(100);
+        expect(searchCalls[0].offset).toBeGreaterThan(0);
         wrapper.unmount();
     });
 

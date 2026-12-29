@@ -58,7 +58,7 @@
         </div>
 
         <!-- Body -->
-        <div class="page-body flex-1 min-h-0 overflow-y-auto" @scroll="onResultsScroll">
+        <div ref="resultsContainerRef" class="page-body relative flex-1 min-h-0 overflow-y-auto" @scroll="onResultsScroll">
           <div
             v-if="activeTab === 'library'"
             :id="segmentedPanelId('search-scope', 'library')"
@@ -220,77 +220,82 @@
                   Could not search tracks: {{ tracksError }}
                 </ShellBanner>
 
-                <div v-if="tracks.length > 0" class="rounded-lg border border-line bg-surface overflow-hidden">
-                  <div
-                    v-for="(track, index) in tracks"
-                    :key="track.id"
-                    :class="[
-                      'row-height relative flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
-                      density === 'compact' ? 'py-0.5' : 'py-2',
-                      { 'bg-accent-tint': trackOptionIndex(index) === selectedIndex },
-                    ]"
-                    data-testid="search-result-row"
-                    @click="playTrack(track)"
-                    @contextmenu.prevent="openSearchTrackMenu($event, track)"
-                  >
-                    <div
-                      v-bind="combobox.optionAttrs(trackOptionIndex(index))"
-                      class="flex items-center gap-4 flex-1 min-w-0"
-                    >
-                      <!-- Index / Play icon -->
-                      <div class="w-8 flex justify-center shrink-0">
-                        <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ index + 1 }}</span>
-                        <AppIcon :name="ICONS.media.play" size="lg" class="text-accent hidden group-hover:block" />
-                      </div>
+                <div v-if="tracks.length > 0" ref="trackListRef" class="rounded-lg border border-line bg-surface overflow-hidden">
+                  <div :style="{ height: `${virtualTotalHeight}px`, position: 'relative', width: '100%' }">
+                    <div :style="{ transform: `translateY(${virtualOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
+                      <div
+                        v-for="(track, localIndex) in visibleTracks"
+                        :key="track.id"
+                        :style="{ height: `${rowHeight}px` }"
+                        :class="[
+                          'row-height box-border overflow-hidden relative flex items-center gap-4 px-4 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group',
+                          density === 'compact' ? 'py-0.5' : 'py-2',
+                          { 'bg-accent-tint': trackOptionIndex(virtualStartIndex + localIndex) === selectedIndex },
+                        ]"
+                        data-testid="search-result-row"
+                        @click="playTrack(track)"
+                        @contextmenu.prevent="openSearchTrackMenu($event, track)"
+                      >
+                        <div
+                          v-bind="combobox.optionAttrs(trackOptionIndex(virtualStartIndex + localIndex))"
+                          class="flex items-center gap-4 flex-1 min-w-0"
+                        >
+                          <!-- Index / Play icon -->
+                          <div class="w-8 flex justify-center shrink-0">
+                            <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ virtualStartIndex + localIndex + 1 }}</span>
+                            <AppIcon :name="ICONS.media.play" size="lg" class="text-accent hidden group-hover:block" />
+                          </div>
 
-                      <!-- Art -->
-                      <TrackCover
-                        :src="track.cover_art_url"
-                        :item-id="track.id"
-                        :alt="track.album_name || track.title"
-                        :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
-                      />
+                          <!-- Art -->
+                          <TrackCover
+                            :src="track.cover_art_url"
+                            :item-id="track.id"
+                            :alt="track.album_name || track.title"
+                            :size-class="density === 'compact' ? 'w-7 h-7' : 'w-10 h-10'"
+                          />
 
-                      <!-- Info -->
-                      <div class="flex-1 min-w-0">
-                        <div class="flex items-center gap-1 min-w-0">
-                          <p class="font-medium text-ink truncate">{{ track.title }}</p>
-                          <ExplicitBadge :explicit="track.explicit" />
+                          <!-- Info -->
+                          <div class="flex-1 min-w-0">
+                            <div class="flex items-center gap-1 min-w-0">
+                              <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                              <ExplicitBadge :explicit="track.explicit" />
+                            </div>
+                            <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
+                              <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
+                              <span>•</span>
+                              <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
+                            </div>
+                          </div>
                         </div>
-                        <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
-                          <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
-                          <span>•</span>
-                          <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
-                        </div>
+
+                        <FavoriteButton :id="track.id" :name="track.title" size="sm" class="relative z-10" />
+
+                        <!-- Duration -->
+                        <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
+
+                        <button
+                          type="button"
+                          class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                          title="Show in Library"
+                          aria-label="Show in Library"
+                          data-testid="search-show-in-library"
+                          @click.stop="showInLibrary(track)"
+                        >
+                          <AppIcon :name="ICONS.nav.library" size="md" />
+                        </button>
+
+                        <!-- Download button -->
+                        <button
+                          type="button"
+                          class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                          title="Download Track"
+                          aria-label="Download Track"
+                          @click.stop="downloadTrack(track)"
+                        >
+                          <AppIcon :name="ICONS.nav.downloads" size="md" />
+                        </button>
                       </div>
                     </div>
-
-                    <FavoriteButton :id="track.id" :name="track.title" size="sm" class="relative z-10" />
-
-                    <!-- Duration -->
-                    <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatTrackDuration(track.duration_ms, { empty: '0:00', showHours: false }) }}</span>
-
-                    <button
-                      type="button"
-                      class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                      title="Show in Library"
-                      aria-label="Show in Library"
-                      data-testid="search-show-in-library"
-                      @click.stop="showInLibrary(track)"
-                    >
-                      <AppIcon :name="ICONS.nav.library" size="md" />
-                    </button>
-
-                    <!-- Download button -->
-                    <button
-                      type="button"
-                      class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                      title="Download Track"
-                      aria-label="Download Track"
-                      @click.stop="downloadTrack(track)"
-                    >
-                      <AppIcon :name="ICONS.nav.downloads" size="md" />
-                    </button>
                   </div>
                 </div>
                 <div v-if="tracks.length < tracksTotal" class="flex justify-center pt-2">
@@ -436,6 +441,8 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { useDensity } from '@/composables/useDensity'
+import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { formatTrackDuration, toPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
@@ -1019,6 +1026,8 @@ function queueDetailTrack(track: CatalogTrack) {
 }
 
 function resetLocalResults() {
+  staleTrackIds = new Set()
+  resetVirtualScroll()
   artists.value = []
   artistsTotal.value = 0
   artistsError.value = null
@@ -1082,11 +1091,53 @@ function handleInput() {
 // nueva. Los resultados recuerdan su consulta y traen el total para «Load
 // more» en vez de cortar en 50 sin decirlo.
 const SEARCH_PAGE = 50
+const SEARCH_REFRESH_CAP = SEARCH_PAGE * 2
+const SEARCH_VIRTUAL_OVERSCAN = 6
 const LOCAL_ENTITY_LIMIT = 6
 let libraryRequestId = 0
 const resultsQuery = ref('')
 const tracksTotal = ref(0)
 const isLoadingMore = ref(false)
+/** Loaded rows a capped refresh did not re-read; they refresh when they show. */
+let staleTrackIds = new Set<number>()
+
+// Artists and albums sit above the tracks in the same scroller, so the window
+// is measured from where the track list starts.
+const trackListRef = ref<HTMLElement | null>(null)
+const trackListOffset = () => trackListRef.value?.offsetTop ?? 0
+const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.track[density.value])
+const {
+  containerRef: resultsContainerRef,
+  viewportHeight: virtualViewportHeight,
+  totalHeight: virtualTotalHeight,
+  startIndex: virtualStartIndex,
+  offsetY: virtualOffsetY,
+  visibleItems: visibleTracks,
+  handleScroll: handleVirtualScroll,
+  reset: resetVirtualScroll,
+  scrollToOffset: scrollVirtualToOffset,
+} = useVirtualWindow(tracks, {
+  rowHeight,
+  overscan: SEARCH_VIRTUAL_OVERSCAN,
+  initialViewportHeight: 520,
+  listOffset: trackListOffset,
+  onScrollMeasured: (scrollBottom) => {
+    if (activeTab.value !== 'library') return
+    if (scrollBottom < 200) void loadMoreTracks()
+    if (!isLoadingMore.value) void refreshStaleTracks()
+  },
+})
+let isRefreshingStale = false
+
+async function refreshStaleTracks() {
+  if (isRefreshingStale || !visibleTracks.value.some(track => staleTrackIds.has(track.id))) return
+  isRefreshingStale = true
+  try {
+    await refreshResults()
+  } finally {
+    isRefreshingStale = false
+  }
+}
 
 function localArtistQuery(query: string) {
   return {
@@ -1160,8 +1211,10 @@ async function performSearch(rawQuery: string) {
       tracksError.value = String(tracksRes.reason)
     }
 
+    staleTrackIds = new Set()
     resultsQuery.value = query
     selectedIndex.value = localOptions.value.length > 0 ? 0 : -1
+    resetVirtualScroll()
   } finally {
     if (requestId === libraryRequestId) isLoading.value = false
   }
@@ -1259,6 +1312,18 @@ function clampSelection(index: number) {
 }
 
 function scrollSelectedOptionIntoView() {
+  const trackIndex = selectedIndex.value - trackOptionIndex(0)
+  const body = resultsContainerRef.value
+  if (trackIndex >= 0 && body) {
+    // The row may not be mounted: place it by arithmetic, not by element.
+    const viewport = body.clientHeight || virtualViewportHeight.value
+    const rowTop = trackIndex * rowHeight.value
+    const rowBottom = rowTop + rowHeight.value
+    const visibleTop = body.scrollTop - trackListOffset()
+    if (rowTop < visibleTop) scrollVirtualToOffset(rowTop)
+    else if (rowBottom > visibleTop + viewport) scrollVirtualToOffset(rowBottom - viewport)
+    return
+  }
   void nextTick(() => {
     const optionId = combobox.activeDescendant.value
     const el = optionId ? document.getElementById(optionId) : null
@@ -1310,10 +1375,7 @@ function onResultsKeydown(event: KeyboardEvent) {
 }
 
 function onResultsScroll(event: Event) {
-  const body = event.target as HTMLElement
-  if (activeTab.value === 'library' && body.scrollHeight - body.scrollTop - body.clientHeight < 200) {
-    void loadMoreTracks()
-  }
+  if (activeTab.value === 'library') handleVirtualScroll(event)
 }
 
 /** X-62: a sync or a removal while the modal is open re-reads what is shown. */
@@ -1322,8 +1384,15 @@ async function refreshResults() {
   if (!query || query !== searchQuery.value.trim() || isLoading.value) return
   const requestId = ++libraryRequestId
   const selectedKey = localOptions.value[selectedIndex.value]?.key
+  // Long lists re-read only a window around what is on screen.
+  const loadedCount = tracks.value.length
+  const capped = loadedCount > SEARCH_REFRESH_CAP
+  const windowLimit = capped ? SEARCH_REFRESH_CAP : Math.max(SEARCH_PAGE, loadedCount)
+  const windowOffset = capped
+    ? Math.max(0, Math.min(virtualStartIndex.value - Math.floor(SEARCH_REFRESH_CAP / 4), loadedCount - SEARCH_REFRESH_CAP))
+    : 0
   const [tracksRes, albumsRes, artistsRes] = await Promise.allSettled([
-    searchTracks(query, 0, Math.max(SEARCH_PAGE, tracks.value.length)),
+    searchTracks(query, windowOffset, windowLimit),
     queryLibraryAlbums(localAlbumQuery(query)),
     queryLibraryArtists(localArtistQuery(query)),
   ])
@@ -1342,8 +1411,19 @@ async function refreshResults() {
     console.error('Album search refresh failed:', albumsRes.reason)
   }
   if (tracksRes.status === 'fulfilled') {
-    tracks.value = tracksRes.value?.tracks ?? []
-    tracksTotal.value = Math.max(tracksRes.value?.total ?? 0, tracks.value.length)
+    const refreshed = tracksRes.value?.tracks ?? []
+    const total = tracksRes.value?.total ?? 0
+    if (capped && total > 0) {
+      const fresh = new Set(refreshed.map(track => track.id))
+      const before = tracks.value.slice(0, windowOffset).filter(track => !fresh.has(track.id))
+      const after = tracks.value.slice(windowOffset + windowLimit).filter(track => !fresh.has(track.id))
+      tracks.value = [...before, ...refreshed, ...after].slice(0, total)
+      staleTrackIds = new Set([...before, ...after].map(track => track.id))
+    } else {
+      tracks.value = refreshed
+      staleTrackIds = new Set()
+    }
+    tracksTotal.value = Math.max(total, tracks.value.length)
   } else {
     // The list on screen is still usable; the next search reports a failure.
     console.error('Search refresh failed:', tracksRes.reason)
