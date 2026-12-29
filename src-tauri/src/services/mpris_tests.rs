@@ -318,6 +318,26 @@ fn media_command_set_position_requiere_pista_cargada() {
     );
 }
 
+/// Carpeta de álbum absoluta en la plataforma del test, con espacio y tilde.
+#[cfg(windows)]
+const ALBUM_DIR: &str = r"C:\Mi música\Album";
+#[cfg(not(windows))]
+const ALBUM_DIR: &str = "/Mi música/Album";
+
+#[test]
+fn smtc_receives_the_native_path_of_a_local_cover() {
+    let cover = std::path::Path::new(ALBUM_DIR).join("cover.jpg");
+    let url = reqwest::Url::from_file_path(&cover).unwrap().to_string();
+    assert!(url.contains("%20"), "{url}");
+
+    assert_eq!(
+        super::smtc_cover_url(&url),
+        format!("file://{}", cover.display())
+    );
+    let remote = "https://cdn.example/a%20b.jpg";
+    assert_eq!(super::smtc_cover_url(remote), remote);
+}
+
 #[test]
 fn resolve_static_art_url_prefers_static_cover_and_never_emits_animated_webp() {
     let mut meta = crate::commands::library::TrackMetadata {
@@ -359,8 +379,8 @@ fn resolve_static_art_url_prefers_static_cover_and_never_emits_animated_webp() {
         bit_depth: None,
         sample_rate: None,
         downloaded_at: None,
-        animated_cover_path: Some("/music/Album/cover.webp".to_string()),
-        hd_cover_path: Some("/music/Album/cover.jpg".to_string()),
+        animated_cover_path: Some(format!("{ALBUM_DIR}/cover.webp")),
+        hd_cover_path: Some(format!("{ALBUM_DIR}/cover.jpg")),
         booklet_path: None,
         is_favorite: false,
         sources: None,
@@ -369,12 +389,12 @@ fn resolve_static_art_url_prefers_static_cover_and_never_emits_animated_webp() {
     // Offline track without remote cover_art_url falls back to static file:// cover.jpg.
     let local_url = super::resolve_static_art_url(&meta).expect("must resolve static local file");
     assert!(local_url.starts_with("file://"));
-    assert!(local_url.ends_with("/music/Album/cover.jpg"));
+    assert!(local_url.ends_with("/Mi%20m%C3%BAsica/Album/cover.jpg"));
 
     // Animated .webp URLs are ignored in favour of static local cover.
     meta.cover_art_url = Some("https://cdn.example/cover.webp".to_string());
     let fallback_url = super::resolve_static_art_url(&meta).unwrap();
-    assert!(fallback_url.ends_with("/music/Album/cover.jpg"));
+    assert!(fallback_url.ends_with("/Mi%20m%C3%BAsica/Album/cover.jpg"));
 
     // Static HTTPS cover URL is preferred when present.
     meta.cover_art_url = Some("https://cdn.example/cover.jpg".to_string());
