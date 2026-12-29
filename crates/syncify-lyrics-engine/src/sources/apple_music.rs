@@ -8,7 +8,7 @@ use tracing::info;
 use super::super::client::LyricsClient;
 use crate::types::LyricsResponse;
 use syncify_lyrics_domain::{
-    parse_lrc_line, parse_ttml_to_elrc, simplify_track_name, MatchedTrack,
+    parse_lrc_line, parse_ttml_to_elrc, simplify_track_name, MatchedTrack, VocalLyrics,
 };
 
 impl LyricsClient {
@@ -117,6 +117,8 @@ impl LyricsClient {
                                                                     .map(str::to_string),
                                                                 duration_sec: Some(s_dur),
                                                             }),
+                                                            vocals: VocalLyrics::parse_ttml(ttml)
+                                                                .ok(),
                                                         });
                                                     }
                                                 }

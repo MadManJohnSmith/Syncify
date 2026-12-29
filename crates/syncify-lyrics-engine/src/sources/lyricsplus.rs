@@ -15,9 +15,10 @@ use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
 pub(crate) use crate::quality::tokens_split_words;
-use crate::types::{LyricsLine, LyricsResponse};
+use crate::types::{LyricsLine, LyricsResponse, ReleaseHints};
 use syncify_lyrics_domain::{
-    ms_to_lrc_timestamp, simplify_track_name, MatchedTrack, KARAOKE_SYLLABLE_SYNC_FORMAT,
+    ms_to_lrc_timestamp, simplify_track_name, MatchedTrack, VocalAgent, VocalLine, VocalLyrics,
+    VocalWord, KARAOKE_SYLLABLE_SYNC_FORMAT,
 };
 
 /// Servidores del backend en orden de preferencia. Solo se pasa al siguiente
@@ -51,17 +52,17 @@ impl LyricsClient {
     }
 
     /// Fetch lyrics from the LyricsPlus V2 API, retrying once with a simplified
-    /// title (and without album) when the exact lookup returns a clean miss.
-    pub async fn fetch_lyricsplus_with_album(
+    /// title (and without album or ISRC) when the exact lookup returns a clean miss.
+    pub async fn fetch_lyricsplus_with_album<'a>(
         &self,
         artist: &str,
         track: &str,
-        album: Option<&str>,
+        release: impl Into<ReleaseHints<'a>>,
         duration_sec: f64,
     ) -> Result<LyricsResponse> {
-        let clean_album = album.map(str::trim).filter(|a| !a.is_empty());
+        let release = release.into();
         match self
-            .fetch_lyricsplus_once(artist, track, clean_album, duration_sec)
+            .fetch_lyricsplus_once(artist, track, release, duration_sec)
             .await
         {
             Ok(lyrics) => Ok(lyrics),
@@ -80,15 +81,23 @@ impl LyricsClient {
                 } else {
                     track
                 };
-                if retry_title == track && clean_album.is_none() {
+                if retry_title == track
+                    && release.clean_album().is_none()
+                    && release.clean_isrc().is_none()
+                {
                     return Err(first_err);
                 }
                 debug!(
-                    "[LyricsPlus] Retrying '{}' - '{}' with simplified title '{}' (no album)",
+                    "[LyricsPlus] Retrying '{}' - '{}' with simplified title '{}' (no album, no ISRC)",
                     artist, track, retry_title
                 );
-                self.fetch_lyricsplus_once(artist, retry_title, None, duration_sec)
-                    .await
+                self.fetch_lyricsplus_once(
+                    artist,
+                    retry_title,
+                    ReleaseHints::default(),
+                    duration_sec,
+                )
+                .await
             }
         }
     }
@@ -97,14 +106,14 @@ impl LyricsClient {
         &self,
         artist: &str,
         track: &str,
-        album: Option<&str>,
+        release: ReleaseHints<'_>,
         duration_sec: f64,
     ) -> Result<LyricsResponse> {
         let mut last_failure = String::from("no server answered");
 
         for base in LYRICSPLUS_SERVERS {
             self.hooks.wait_rate_limit("lyricsplus").await;
-            let url = lyricsplus_request_url(base, artist, track, album, duration_sec);
+            let url = lyricsplus_request_url(base, artist, track, release, duration_sec);
             let response = tokio::time::timeout(
                 SERVER_TIMEOUT,
                 self.client
@@ -184,24 +193,28 @@ impl LyricsClient {
     }
 }
 
-pub(crate) fn lyricsplus_request_url(
+pub(crate) fn lyricsplus_request_url<'a>(
     base: &str,
     artist: &str,
     track: &str,
-    album: Option<&str>,
+    release: impl Into<ReleaseHints<'a>>,
     duration_sec: f64,
 ) -> String {
+    let release = release.into();
     let mut url = format!(
         "{}/v2/lyrics/get?title={}&artist={}",
         base,
         urlencoding::encode(track),
         urlencoding::encode(artist)
     );
-    if let Some(album_name) = album.map(str::trim).filter(|a| !a.is_empty()) {
+    if let Some(album_name) = release.clean_album() {
         url.push_str(&format!("&album={}", urlencoding::encode(album_name)));
     }
     if duration_sec > 0.0 {
         url.push_str(&format!("&duration={:.3}", duration_sec));
+    }
+    if let Some(isrc) = release.clean_isrc() {
+        url.push_str(&format!("&isrc={isrc}"));
     }
     url
 }
@@ -302,6 +315,27 @@ pub(crate) fn parse_lyricsplus_v2(
         return Err(anyhow!("LyricsPlus: insufficient lines ({})", rows.len()));
     }
 
+    // El backend solo dice la duración de la pista que eligió.
+    let matched = found_sec.map(|sec| MatchedTrack {
+        duration_sec: Some(sec),
+        ..MatchedTrack::default()
+    });
+    // Con voces o coros, las copias sin roles salen del mismo modelo que el TTML.
+    let vocals = vocal_lyrics(json, items, word_synced);
+    if vocals.has_roles() {
+        let source = server_host.to_string();
+        return Ok(LyricsResponse {
+            provider: if vocals.word_timed {
+                "LyricsPlus Karaoke".to_string()
+            } else {
+                "LyricsPlus".to_string()
+            },
+            source,
+            matched,
+            ..response_from_vocals(vocals)
+        });
+    }
+
     let karaoke = rows.iter().any(|(_, elrc)| elrc.is_some());
     let elrc_content = karaoke.then(|| {
         let mut buf = String::new();
@@ -339,11 +373,8 @@ pub(crate) fn parse_lyricsplus_v2(
         },
         source: server_host.to_string(),
         elrc_content,
-        // El backend solo dice la duración de la pista que eligió.
-        matched: found_sec.map(|sec| MatchedTrack {
-            duration_sec: Some(sec),
-            ..MatchedTrack::default()
-        }),
+        matched,
+        vocals: None,
     })
 }
 
@@ -376,4 +407,106 @@ fn elrc_line(start_ms: i64, syllabus: Option<&[Value]>) -> Option<(String, bool)
         line.push_str(piece);
     }
     Some((line.trim_end().to_string(), splits_words))
+}
+
+/// Voces y coros del payload V2: `metadata.agents`, `element.singer` y las dos
+/// formas de `isBackground` (línea entera o sílaba suelta).
+fn vocal_lyrics(json: &Value, items: &[Value], word_synced: bool) -> VocalLyrics {
+    let agents = json["metadata"]["agents"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, agent)| VocalAgent::new(id, agent["type"].as_str()))
+        .collect();
+    let lines = items
+        .iter()
+        .filter_map(|item| {
+            let begin_ms = millis(&item["time"])?;
+            let text = item["text"].as_str().unwrap_or("").trim();
+            if text.is_empty() {
+                return None;
+            }
+            let element = &item["element"];
+            let all_backing = element["isBackground"].as_bool().unwrap_or(false);
+            let mut line = VocalLine {
+                begin_ms,
+                end_ms: millis(&item["duration"]).map(|duration| begin_ms + duration),
+                agent: element["singer"]
+                    .as_str()
+                    .filter(|singer| !singer.is_empty())
+                    .map(str::to_string),
+                ..VocalLine::default()
+            };
+            let syllables = item["syllabus"].as_array().filter(|_| word_synced);
+            for syllable in syllables.into_iter().flatten() {
+                let begin_ms = millis(&syllable["time"]).unwrap_or(begin_ms);
+                let backing = all_backing || syllable["isBackground"].as_bool().unwrap_or(false);
+                let words = if backing {
+                    &mut line.backing
+                } else {
+                    &mut line.words
+                };
+                let piece = syllable["text"].as_str().unwrap_or("");
+                match words.last_mut() {
+                    Some(previous) if piece.trim().is_empty() => {
+                        if !piece.is_empty() && !previous.text.ends_with(char::is_whitespace) {
+                            previous.text.push(' ');
+                        }
+                    }
+                    _ if piece.trim().is_empty() => {}
+                    _ => words.push(VocalWord {
+                        begin_ms,
+                        end_ms: millis(&syllable["duration"]).map(|d| begin_ms + d),
+                        text: piece.to_string(),
+                    }),
+                }
+            }
+            if line.words.is_empty() && line.backing.is_empty() {
+                let words = if all_backing {
+                    &mut line.backing
+                } else {
+                    &mut line.words
+                };
+                words.push(VocalWord {
+                    begin_ms,
+                    end_ms: line.end_ms,
+                    text: text.to_string(),
+                });
+            }
+            Some(line)
+        })
+        .collect();
+    VocalLyrics {
+        agents,
+        lines,
+        word_timed: word_synced
+            && items
+                .iter()
+                .any(|item| item["syllabus"].as_array().is_some_and(|s| !s.is_empty())),
+        credit: None,
+    }
+    .normalized()
+}
+
+/// Respuesta cuyas copias sin roles (líneas y LRC mejorado) salen de `vocals`.
+/// Quien llama pone la Fuente y la pista encontrada.
+pub(crate) fn response_from_vocals(vocals: VocalLyrics) -> LyricsResponse {
+    let elrc_content = vocals.to_elrc();
+    let splits_words = vocals.word_texts().any(tokens_split_words);
+    LyricsResponse {
+        lines: vocals.plain_lines().into_iter().map(Into::into).collect(),
+        sync_type: match (&elrc_content, splits_words) {
+            (Some(_), true) => KARAOKE_SYLLABLE_SYNC_FORMAT,
+            (Some(_), false) => "KARAOKE_WORD_SYNCED",
+            (None, _) => "LINE_SYNCED",
+        }
+        .to_string(),
+        instrumental: false,
+        plain_lyrics: None,
+        provider: String::new(),
+        source: String::new(),
+        elrc_content,
+        matched: None,
+        vocals: Some(vocals),
+    }
 }

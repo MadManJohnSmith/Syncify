@@ -1,7 +1,7 @@
 //! Sprint S140A/B: Batch Optimization, Session Caching, and CLI vs GUI Parity Matrix Tests
 
 use std::time::Instant;
-use syncify_tauri_lib::download::lyrics::clear_lyrics_cache;
+use syncify_tauri_lib::download::lyrics::{clear_lyrics_cache, LyricsDelivery};
 use syncify_tauri_lib::download::progress::DownloadPhaseTimings;
 use syncify_tauri_lib::services::animated_cover::{
     clear_animated_cover_cache, clear_apple_music_token_cache, extract_apple_music_token,
@@ -146,7 +146,10 @@ async fn test_physical_batch_benchmark_20_tracks_comparison() {
 
         // 2. Lyrics resolution & sidecar writing
         let lyrics_start = Instant::now();
-        let (_lyrics_res, sidecar_lrc) = lyrics_service
+        let LyricsDelivery {
+            sidecar: sidecar_lrc,
+            ..
+        } = lyrics_service
             .resolve_lyrics_and_sidecar(artist_a, &title, Some(album_a), 200.0)
             .await
             .unwrap();
@@ -284,8 +287,11 @@ async fn test_physical_batch_benchmark_20_tracks_comparison() {
 
         // 2. Lyrics
         let lyrics_start = Instant::now();
-        let (_lyrics_res, sidecar_lrc) = lyrics_service
-            .resolve_lyrics_and_sidecar(&artist_b, &title, Some(&album_b), 200.0)
+        let LyricsDelivery {
+            sidecar: sidecar_lrc,
+            ..
+        } = lyrics_service
+            .resolve_lyrics_and_sidecar(&artist_b, &title, Some(album_b.as_str()), 200.0)
             .await
             .unwrap();
         let lyrics_dur = lyrics_start.elapsed();

@@ -89,7 +89,14 @@ fn new_track_source() -> String {
     )
 }
 
-/// `FROM … WHERE` de las pistas sin letra con todos sus fallos caducados.
+/// Cada cuánto se insiste con una Fuente que no llegó a contestar. No espera a
+/// la cadencia elegida, que es para las que dijeron que no hay letra; tampoco
+/// tan seguido que castigue a un servicio caído durante días.
+const TEMPORARY_RETRY: &str = "-6 hours";
+
+/// `FROM … WHERE` de las pistas sin letra con todos sus fallos caducados, o con
+/// alguno temporal de hace un rato. En este caso las Fuentes con un «no hay»
+/// vigente se saltan: solo se pregunta a las que faltaron.
 fn retry_source() -> String {
     format!(
         r#"
@@ -97,11 +104,14 @@ fn retry_source() -> String {
         JOIN (
             SELECT track_id,
                    MAX(recorded_at) AS last_attempt,
-                   MAX(expires_at) AS last_expiry
+                   MAX(expires_at) AS last_expiry,
+                   MAX(CASE WHEN reason IN ('rate_limited', 'source_unavailable')
+                            THEN recorded_at END) AS last_temporary
             FROM lyrics_resolution_failures
             GROUP BY track_id
         ) f ON f.track_id = t.id
-        WHERE f.last_expiry <= datetime('now')
+        WHERE (f.last_expiry <= datetime('now')
+               OR f.last_temporary <= datetime('now', '{TEMPORARY_RETRY}'))
           AND NOT {exists}
           AND {marks}
         "#,
@@ -398,6 +408,44 @@ mod tests {
         assert!(
             plan_sweep(&pool, 50).await.unwrap().is_empty(),
             "`never` apaga el barrido de reintentos"
+        );
+    }
+
+    /// Una Fuente que contestó «no hay» y otra caída: la segunda no espera a la
+    /// cadencia semanal de la primera.
+    #[tokio::test]
+    async fn a_temporary_failure_is_retried_before_the_chosen_cadence() {
+        let pool = pool().await;
+        let recent = at(&pool, "-1 hours").await;
+        let earlier = at(&pool, "-7 hours").await;
+        let future = at(&pool, "+6 days").await;
+        for (id, attempt, reason) in [
+            (1, &earlier, "source_unavailable"),
+            (2, &recent, "rate_limited"),
+            (3, &earlier, "policy_rejected"),
+        ] {
+            track(&pool, id, &earlier).await;
+            failure(&pool, id, attempt, &future).await;
+            sqlx::query(
+                "INSERT INTO lyrics_resolution_failures (track_id, provider_id, reason, detail, recorded_at, expires_at) \
+                 VALUES (?, 'kugou', ?, 'x', ?, ?)",
+            )
+            .bind(id)
+            .bind(reason)
+            .bind(attempt)
+            .bind(&future)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        set_config(&pool, false, true, "weekly").await;
+        assert_eq!(plan_sweep(&pool, 50).await.unwrap().retry, vec![1]);
+        let skipped = crate::services::lyrics_negative_cache::active_failed_sources(&pool, 1)
+            .await
+            .unwrap();
+        assert!(
+            skipped.contains("lrclib_synced") && !skipped.contains("kugou"),
+            "solo se vuelve a preguntar a la que no contestó: {skipped:?}"
         );
     }
 

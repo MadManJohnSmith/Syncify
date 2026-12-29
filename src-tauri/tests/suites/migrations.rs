@@ -34,6 +34,8 @@ mod library_membership_migration_test;
 mod lyrics_tidal_native_migration_test;
 #[path = "../lyrics_versions_migration_test.rs"]
 mod lyrics_versions_migration_test;
+#[path = "../lyrics_vocal_migration_test.rs"]
+mod lyrics_vocal_migration_test;
 #[path = "../migration_albums_fake_gateway_test.rs"]
 mod migration_albums_fake_gateway_test;
 #[path = "../migration_artists_fake_gateway_test.rs"]

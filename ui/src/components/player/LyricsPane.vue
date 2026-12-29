@@ -43,15 +43,24 @@
             class="lyrics-line"
             :data-testid="`lyric-line-${item.index}`"
             :data-state="itemState(i, activeIndex, firstActiveIndex)"
+            :data-voice="item.line.voice"
             :aria-current="isActive(i) ? 'true' : undefined"
-            :dir="textDirection(item.line.text)"
+            :dir="textDirection(item.line.text || (item.line.backing?.text ?? ''))"
             :style="{ '--lyric-opacity': lyricOpacity(distanceToActive(i)) }"
             @click="emit('seek', item.line.timeSec)"
             @keydown.enter.prevent="emit('seek', item.line.timeSec)"
             @keydown.space.prevent="emit('seek', item.line.timeSec)"
           >
             <!-- Per-word/syllable fill (LY10, #181); no inline timings → line-level highlight -->
-            <span class="lyrics-line__text block">{{ item.line.text }}</span>
+            <span v-if="singerLabels[i]" class="sr-only">{{ singerLabels[i] }}: </span>
+            <span v-if="item.line.text" class="lyrics-line__text block">{{ item.line.text }}</span>
+            <LyricsBacking
+              v-if="item.line.backing"
+              :backing="item.line.backing"
+              :position-sec="displayPos"
+              :sounding="soundingItems.has(i)"
+              :reduced-motion="reducedMotion"
+            />
           </button>
 
           <div
@@ -60,10 +69,12 @@
             class="lyrics-line lyrics-line--words"
             :data-testid="`lyric-line-${item.index}`"
             :data-state="itemState(i, activeIndex, firstActiveIndex)"
+            :data-voice="item.line.voice"
             :aria-current="isActive(i) ? 'true' : undefined"
             :dir="textDirection(item.line.text)"
             :style="{ '--lyric-opacity': lyricOpacity(distanceToActive(i)) }"
           >
+            <span v-if="singerLabels[i]" class="sr-only">{{ singerLabels[i] }}: </span>
             <p class="lyrics-line__text">
               <button
                 v-for="(word, wIdx) in item.line.words"
@@ -76,6 +87,15 @@
                 @click.stop="emit('seek', word.startSec)"
                 >{{ word.text }}</button>
             </p>
+            <LyricsBacking
+              v-if="item.line.backing"
+              :backing="item.line.backing"
+              :position-sec="displayPos"
+              :sounding="soundingItems.has(i)"
+              :reduced-motion="reducedMotion"
+              interactive
+              @click="emit('seek', item.line.backing.startSec)"
+            />
           </div>
         </template>
       </template>
@@ -86,6 +106,7 @@
           <span v-for="(text, lIdx) in stanza" :key="lIdx" class="lyrics-plain__line" :dir="textDirection(text)">{{ text }}</span>
         </p>
       </article>
+      <LyricsCredit v-if="lyricsDocument.credit" :credit="lyricsDocument.credit" />
     </ScrollRegion>
 
     <Transition name="lyrics-resume">
@@ -108,10 +129,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ScrollRegion from '../ui/ScrollRegion.vue'
+import LyricsBacking from './LyricsBacking.vue'
+import LyricsCredit from './LyricsCredit.vue'
 import { useLyricsAutoScroll } from '../../composables/useLyricsAutoScroll'
 import { useReducedMotion } from '../../composables/useReducedMotion'
 import { findActiveWordIndex } from '../../utils/lrcParser'
 import {
+  backingSpans,
   buildLyricsItems,
   findActiveItemIndex,
   firstActiveItemIndex,
@@ -122,7 +146,9 @@ import {
   itemDistance,
   itemState,
   lyricOpacity,
+  soundingBacking,
   splitPlainStanzas,
+  voiceLabels,
   wordFill,
   wordState,
   type LyricsDocument,
@@ -167,6 +193,9 @@ const isActive = (index: number) => index >= firstActiveIndex.value && index <= 
 const distanceToActive = (index: number) =>
   isActive(index) ? 0 : itemDistance(index, index < firstActiveIndex.value ? firstActiveIndex.value : activeIndex.value)
 const breakProgress = computed(() => findInstrumentalBreak(items.value, displayPos.value)?.progress ?? 0)
+const singerLabels = computed(() => voiceLabels(items.value))
+const backings = computed(() => backingSpans(items.value))
+const soundingItems = computed(() => new Set(soundingBacking(backings.value, displayPos.value).map(span => span.itemIndex)))
 const stanzas = computed(() => splitPlainStanzas(props.lyricsDocument.plainText))
 
 function setItemRef(el: unknown, index: number) {
@@ -221,6 +250,21 @@ function wordIndexAt(itemIndex: number, positionSec: number): number {
   return item?.kind === 'line' ? findActiveWordIndex(item.line.words, positionSec) : -1
 }
 
+/** Coros que suenan y su palabra: si cambia, hay que volver a pintar. */
+function backingKey(positionSec: number): string {
+  return soundingBacking(backings.value, positionSec)
+    .map(span => `${span.itemIndex}:${findActiveWordIndex(span.backing.words, positionSec)}`)
+    .join()
+}
+
+function paintBacking(positionSec: number) {
+  for (const { itemIndex, backing, endSec } of soundingBacking(backings.value, positionSec)) {
+    const word = findActiveWordIndex(backing.words, positionSec)
+    const el = itemElements[itemIndex]?.querySelector<HTMLElement>('.backing-word--active')
+    if (word >= 0 && el) el.style.setProperty('--word-fill', `${wordFill(backing.words, word, positionSec, endSec, false, 2)}%`)
+  }
+}
+
 let frameHandle: number | null = null
 
 function stopFrames() {
@@ -235,7 +279,8 @@ function frame() {
   const line = findActiveItemIndex(items.value, pos)
   const group: number[] = []
   for (let i = firstActiveItemIndex(items.value, line); i >= 0 && i <= line; i++) group.push(i)
-  if (line !== activeIndex.value || group.some(i => wordIndexAt(i, pos) !== wordIndexAt(i, displayPos.value))) {
+  if (line !== activeIndex.value || group.some(i => wordIndexAt(i, pos) !== wordIndexAt(i, displayPos.value))
+    || backingKey(pos) !== backingKey(displayPos.value)) {
     // Cambió la línea o la palabra: un único re-render pinta los nuevos estados.
     displayPos.value = pos
   } else {
@@ -248,6 +293,7 @@ function frame() {
         el.style.setProperty('--word-fill', `${wordFill(item.line.words, word, pos, nextStart, false, 2)}%`)
       }
     }
+    paintBacking(pos)
   }
   frameHandle = requestAnimationFrame(frame)
 }
@@ -362,7 +408,6 @@ button.lyrics-line {
   appearance: none;
   background: transparent;
   border: 0;
-  font: inherit;
   text-align: inherit;
   width: 100%;
 }
@@ -432,6 +477,21 @@ button.lyrics-line {
     var(--accent) 0 max(0%, calc(var(--word-fill, 0%) - 3%)),
     color-mix(in srgb, var(--text-1) 45%, transparent) min(100%, calc(var(--word-fill, 0%) + 3%)) 100%
   );
+}
+
+/* ADR-0031: quién canta se ve por el lado. Las líneas sin `data-voice` (el
+   primer cantante y toda letra sin voces) no cambian. */
+.lyrics-line[data-voice='other'] {
+  padding-inline-start: 18%;
+  text-align: end;
+  transform-origin: right center;
+}
+.lyrics-line[data-voice='other'][dir='rtl'] {
+  transform-origin: left center;
+}
+.lyrics-line[data-voice='group'] {
+  text-align: center;
+  transform-origin: center;
 }
 
 /* Instrumental break: three dots that light up with the break's progress. */

@@ -40,6 +40,7 @@ interface SurfaceOptions {
     lastError?: string | null;
     linked?: boolean;
     orphaned?: boolean;
+    lastSyncedAt?: string | null;
 }
 
 function surface(options: SurfaceOptions = {}) {
@@ -53,6 +54,7 @@ function surface(options: SurfaceOptions = {}) {
         lastError = null,
         linked = true,
         orphaned = false,
+        lastSyncedAt = status === 'synced' ? '2026-11-27 10:00:00' : null,
     } = options;
     return {
         playlist_id: 1,
@@ -67,7 +69,7 @@ function surface(options: SurfaceOptions = {}) {
                 account_label: 'Main account',
                 push_mode: sourceMode,
                 status,
-                last_synced_at: status === 'synced' ? '2026-11-27 10:00:00' : null,
+                last_synced_at: lastSyncedAt,
                 last_error: lastError,
                 linked,
                 orphaned,
@@ -199,6 +201,59 @@ describe('PlaylistView: copias en las cuentas (#422, #888)', () => {
         expect(wrapper.find('[data-testid="playlist-push-source-toggle-1"]').exists()).toBe(false);
         expect(wrapper.find('[data-testid="playlist-push-review-1"]').exists()).toBe(false);
         wrapper.unmount();
+    });
+
+    it('el aviso ocupa una línea y el detalle, con el motivo de solo lectura, se abre a demanda', async () => {
+        const { wrapper } = mountWith(surface({ conflictMode: 'gana_proveedor', readOnly: true }));
+        await selectImportedPlaylist(wrapper);
+
+        const summary = wrapper.get('[data-testid="playlist-push-summary"]');
+        const details = wrapper.get('[data-testid="playlist-push-details"]');
+        expect(summary.element.tagName).toBe('BUTTON');
+        const status = wrapper.get('[data-testid="playlist-push-source-status-1"]').text();
+        expect(summary.get('[data-testid="playlist-push-summary-status"]').text()).toBe(`Spotify · Main account · ${status}`);
+        expect(summary.find('[data-testid="playlist-push-readonly-badge"]').exists()).toBe(true);
+        expect(summary.attributes('aria-expanded')).toBe('false');
+        expect(summary.attributes('aria-controls')).toBe(details.attributes('id'));
+        expect(details.isVisible()).toBe(false);
+
+        await summary.trigger('click');
+        expect(summary.attributes('aria-expanded')).toBe('true');
+        expect(details.isVisible()).toBe(true);
+        expect(wrapper.get('[data-testid="playlist-push-readonly"]').isVisible()).toBe(true);
+        wrapper.unmount();
+    });
+
+    it('cambiar un interruptor no pliega el detalle abierto', async () => {
+        const { wrapper } = mountWith(surface(), { set_playlist_push_mode: surface({ playlistMode: 'push' }) });
+        await selectImportedPlaylist(wrapper);
+        await wrapper.get('[data-testid="playlist-push-summary"]').trigger('click');
+        await wrapper.get('[data-testid="playlist-push-toggle"]').setValue(true);
+        await flushPromises();
+        expect(wrapper.get('[data-testid="playlist-push-mode"]').text()).toBe('On');
+        expect(wrapper.get('[data-testid="playlist-push-details"]').isVisible()).toBe(true);
+        wrapper.unmount();
+    });
+
+    it('un envío fallido abre el detalle con su error', async () => {
+        const { wrapper } = mountWith(surface({ status: 'error', lastError: 'Spotify API error (500)' }));
+        await selectImportedPlaylist(wrapper);
+        expect(wrapper.get('[data-testid="playlist-push-source-error-1"]').isVisible()).toBe(true);
+        wrapper.unmount();
+    });
+
+    it('nunca dice a la vez que no se envió nada y cuándo se envió', async () => {
+        const statusOf = async (lastSyncedAt: string | null) => {
+            const { wrapper } = mountWith(surface({ status: 'idle', lastSyncedAt }));
+            await selectImportedPlaylist(wrapper);
+            const text = wrapper.get('[data-testid="playlist-push-source-status-1"]').element.parentElement!.textContent!;
+            wrapper.unmount();
+            return text.trim();
+        };
+        const neverSent = await statusOf(null);
+        const sent = await statusOf('2026-11-27 10:00:00');
+        expect(sent).toContain(new Date('2026-11-27T10:00:00Z').toLocaleString());
+        expect(sent).not.toContain(neverSent);
     });
 
     it('una copia enviada a otra cuenta se lista sin interruptor, con su error completo', async () => {
