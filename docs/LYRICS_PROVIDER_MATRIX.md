@@ -1,7 +1,8 @@
-# Matriz de resolución de letras: 12 fuentes configurables sobre 10 redes
+# Matriz de resolución de letras: 13 fuentes configurables sobre 11 redes
 
 **Estado:** vigente — reescrito contra el árbol.
-**Última revisión:** 2026-12-11 (#792: la cascada automática persigue la calidad en lugar de parar
+**Última revisión:** 2026-12-29 (ADR-0031: se añade `unison` y LyricsPlus se busca por ISRC). La
+anterior es del 2026-12-11 (#792: la cascada automática persigue la calidad en lugar de parar
 en `min_sync_level`, idioma por defecto `original`, LyricsPlus reparada contra su API V2 y
 fuentes sin camino público declaradas no disponibles; §2.1–2.2, §3 y §4.4). La revisión
 anterior (2026-11-26, LY14/#192) fue la de la competición del candidato nativo de Tidal y el
@@ -15,7 +16,7 @@ capa de ajustes (`src-tauri/src/commands/lyrics.rs`, `src-tauri/src/commands/set
 (`ui/src/composables/useLyricsSettings.ts`). El comportamiento del flujo
 —resolución, almacenamiento, rutas de adquisición y reproductor— vive en
 `docs/features/lyrics.md`. Resumen: el motor ya no es una cascada fija de 16
-estrategias sino un catálogo de **12 fuentes configurables por el usuario**; la prioridad y el
+estrategias sino un catálogo de **13 fuentes configurables por el usuario**; la prioridad y el
 habilitado/deshabilitado por fuente se documentan como capa propia (§2.3); se corrige la cita de un
 test que no existía (§5); los endpoints citados se contrastan con el código vigente y las
 discrepancias quedan anotadas (§4); la evidencia de red fue **re-verificada con sondeos en vivo el 2026-11-14**
@@ -35,9 +36,9 @@ tempranos (§6).
 La unidad del motor ya no es la «estrategia numerada» de la versión anterior sino la **fuente**:
 una variante identificable por `provider_id`, con un fetcher concreto, que el usuario puede
 activar/desactivar y reordenar. La fuente de verdad del catálogo es la constante
-`LYRICS_SOURCE_IDS` (12 entradas) y `fetch_source` despacha exactamente 12 brazos: no hay fetchers
-huérfanos ni ids sin brazo. Las 12 fuentes cubren 10 redes: Apple Music, Spotify, Musixmatch,
-UltraStar USDB, Kugou, QQ Music, NetEase, LyricsPlus, LRCLIB y Tekstowo.pl.
+`LYRICS_SOURCE_IDS` (13 entradas) y `fetch_source` despacha exactamente 13 brazos: no hay fetchers
+huérfanos ni ids sin brazo. Las 13 fuentes cubren 11 redes: Apple Music, Spotify, Musixmatch,
+UltraStar USDB, Kugou, QQ Music, NetEase, LyricsPlus, Unison, LRCLIB y Tekstowo.pl.
 
 ## 2. Arquitectura vigente
 
@@ -45,7 +46,7 @@ UltraStar USDB, Kugou, QQ Music, NetEase, LyricsPlus, LRCLIB y Tekstowo.pl.
 
 - `LYRICS_SOURCE_IDS`, en este orden: `apple_music_ttml`, `spotify_color`,
   `musixmatch_richsync`, `ultrastar`, `kugou`, `qqmusic`, `netease_synced`, `lyricsplus`,
-  `lrclib_synced`, `musixmatch_plain`, `lrclib_plain`, `tekstowo_plain`.
+  `unison`, `lrclib_synced`, `musixmatch_plain`, `lrclib_plain`, `tekstowo_plain`.
 - `LyricsSourceSetting` (`provider_id`, `enabled`, `priority`): estado por fuente que llega de la
   configuración (§2.3).
 - `ordered_sources`: retiene solo las fuentes habilitadas **y** presentes en el catálogo (un id
@@ -53,7 +54,7 @@ UltraStar USDB, Kugou, QQ Music, NetEase, LyricsPlus, LRCLIB y Tekstowo.pl.
   `UNAVAILABLE_SOURCES` (`crates/syncify-lyrics-engine/src/config.rs`, §4.4: sin camino público
   hoy, así que no cuestan tiempo por pista aunque sigan habilitadas en ajustes); ordena por
   (`priority`, `provider_id`).
-- `fetch_source(id, artist, track, duration)`: match de los 12 `provider_id` contra su fetcher;
+- `fetch_source(id, artist, track, release, duration)`: match de los 13 `provider_id` contra su fetcher;
   un id desconocido devuelve error.
 - `fetch_all_sources`: descarga automática — **cascada por calidad** (#792,
   `crates/syncify-lyrics-engine/src/quality.rs`). La calidad que persigue es siempre
@@ -61,15 +62,17 @@ UltraStar USDB, Kugou, QQ Music, NetEase, LyricsPlus, LRCLIB y Tekstowo.pl.
   defecto `line` la cascada paraba en LRCLIB, prioridad 2, y las fuentes de palabra y sílaba
   nunca se sondeaban). El orden de sondeo es el **techo de calidad** de cada fuente
   (`source_best_quality`: sílaba para `apple_music_ttml`, `ultrastar`, `spotify_color`,
-  `lyricsplus`, `kugou` y `netease_synced`; palabra para `musixmatch_richsync` y `qqmusic`;
+  `lyricsplus`, `unison`, `kugou` y `netease_synced`; palabra para `musixmatch_richsync` y `qqmusic`;
   línea para `lrclib_synced`; plano el resto) y, dentro de un mismo techo, la prioridad del usuario.
   En `lyricsplus`, `spotify_color`, `kugou` y `netease_synced` (`yrc`), el payload decide si es
   sílaba (`KARAOKE_SYLLABLE_SYNCED`) o palabra (`KARAOKE_WORD_SYNCED`) para que un payload de
   palabra no detenga la cascada mientras quede otra fuente de sílaba. Una
   fuente solo se salta si, en el mejor de los casos, empataría y perdería por prioridad
   (`QualitySelection::can_improve`); la mejor candidata gana por calidad entregada
-  (`delivered_quality`) y, a igual calidad, por **prioridad del usuario**, no por orden de
-  sondeo. La cascada solo se detiene antes de agotar la lista al obtener **sílaba**. Tope de
+  (`delivered_quality`) y, a igual calidad, la que distingue voces (ADR-0031) y después por
+  **prioridad del usuario**, no por orden de sondeo. La cascada solo se detiene antes de agotar la
+  lista al obtener **sílaba**; si esa letra no distingue voces, aún pregunta a `unison` y
+  `lyricsplus`. Tope de
   tiempo: 45 s de presupuesto total y 20 s por fuente (`CASCADE_LIMITS`); una fuente colgada
   cuenta como fallo de esa fuente (`… request timed out after Ns`) y no bloquea al resto, y al
   agotar el presupuesto se conserva la mejor candidata ya obtenida. Un error, rate-limit o
@@ -80,7 +83,7 @@ UltraStar USDB, Kugou, QQ Music, NetEase, LyricsPlus, LRCLIB y Tekstowo.pl.
   ordenadas por `start_time_ms`). Ambas entradas se invocan desde comandos de
   `src-tauri/src/commands/lyrics.rs`.
 - `orchestrate_resolution` envuelve `fetch_all_sources` y mide tiempos. Su doc-comment dice
-  «(16 tiers)»: es un comentario residual erróneo; el despacho real tiene 12 brazos.
+  «(16 tiers)»: es un comentario residual erróneo; el despacho real tiene 13 brazos.
 
 ### 2.2 Política de contenido (`content_matches_policy`) y objetivo de sincronía
 
@@ -110,7 +113,7 @@ La prioridad y el habilitado/deshabilitado son **ajustes de usuario**, no consta
 - `load_lyrics_engine_config` (`src-tauri/src/commands/lyrics.rs`) monta el `LyricsEngineConfig`
   desde ambas tablas: el formato se normaliza a `lrc` (CFGL-03) y el idioma vacío u «original» se
   trata como original (CFGL-02). Si no hay fila, rige `Default for LyricsEngineConfig`, que usa el
-  catálogo completo habilitado con prioridades 1..12 en el orden de `LYRICS_SOURCE_IDS`.
+  catálogo completo habilitado con prioridades 1..13 en el orden de `LYRICS_SOURCE_IDS`.
 - Persistencia por fuente: comandos en `src-tauri/src/commands/settings.rs` (listado ordenado por
   prioridad, actualización de `enabled`/`priority`, reordenación).
 - UI: `ui/src/composables/useLyricsSettings.ts` (cargar ajustes, activar/desactivar fuente,
@@ -125,7 +128,7 @@ La prioridad y el habilitado/deshabilitado son **ajustes de usuario**, no consta
 | `apple_music_ttml` | 1 | syllable | 0013 (como `apple_music`), renombrado en 0100 |
 | `lyricsplus` | 2 | syllable | 0100, promovida en 0153 |
 | `netease_synced` | 3 | syllable | 0013 (como `netease`), renombrado en 0100, `yrc` en 0153 |
-| — | 4 | — | hueco: era `genius`, retirado en 0100 |
+| `unison` | 4 | syllable | 0174; ocupa el hueco de `genius`, retirado en 0100 |
 | `spotify_color` | 5 | syllable | 0100, actualizado en 0153 |
 | `musixmatch_richsync` | 6 | word | 0100 |
 | `ultrastar` | 7 | syllable | 0100 |
@@ -141,12 +144,15 @@ La migración 0100 preserva las decisiones del usuario en las filas existentes (
 migración 0153 intercambia `lyricsplus` (2) y `lrclib_synced` (10) solo cuando siguen en sus
 valores de fábrica anteriores, para no pisar reordenaciones manuales del usuario.
 
+La 0174 añade `unison` en el hueco 4; si el usuario lo ocupa, va al final, y si apagó todas las
+fuentes entra apagada.
+
 La columna `sync_level` es solo informativa (la muestra la UI): el motor no la lee. El techo de
 calidad con el que ordena el sondeo vive en `source_best_quality`
 (`crates/syncify-lyrics-engine/src/quality.rs`, §2.1). `qqmusic` figura en la tabla como `line`
 y el motor la trata como palabra porque entrega marcaje por palabra cuando el proveedor lo tiene.
 
-## 3. Las 12 fuentes
+## 3. Las 13 fuentes
 
 Mecanismos verificados en el código vigente (2026-10-25; contrastados de nuevo
 contra el árbol el 2026-11-14 y con la forma de respuesta documentada):
@@ -160,7 +166,8 @@ contra el árbol el 2026-11-14 y con la forma de respuesta documentada):
 | `kugou` | `fetch_kugou_karaoke` | Kugou | `http://lyrics.kugou.com/search` + `http://lyrics.kugou.com/download` (`fmt=krc`); valida título/duración (±8 s) con reintento simplificado; KRC descifrado con clave embebida + zlib | ninguna | `KARAOKE_SYLLABLE_SYNCED` si parte palabras, si no `KARAOKE_WORD_SYNCED` + elrc |
 | `qqmusic` | `fetch_qqmusic_lyrics` | QQ Music | búsqueda en `https://c.y.qq.com/soso/fcgi-bin/client_search_cp` (valida título/duración ±8 s, con reintento simplificado) + letra en `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg` (por `songmid`) | ninguna | `KARAOKE_WORD_SYNCED` si karaoke; si no `LINE_SYNCED`; elrc si karaoke |
 | `netease_synced` | `fetch_netease_lyrics` | NetEase | búsqueda en `https://music.163.com/api/search/get` (con reintento simplificado) + **una sola** llamada a `https://music.163.com/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1&yv=-1`; prefiere `yrc` (sílaba/palabra), luego `klyric` y si no `lrc` | ninguna (Referer `music.163.com`) | `KARAOKE_SYLLABLE_SYNCED` si `yrc` parte palabras; `KARAOKE_WORD_SYNCED` si karaoke; si no `LINE_SYNCED` |
-| `lyricsplus` | `fetch_lyricsplus` | LyricsPlus (backend de YouLy+) | **API V2 (#792):** `GET {servidor}/v2/lyrics/get?title=&artist=&album=&duration=` (duración en segundos, `album` opcional y reintento simplificado sin álbum tras fallo limpio; rate limiter `lyricsplus` a 18 req/10 s) contra `https://lyricsplus.binimum.org` y, si no responde (error de red, timeout, 5xx o 404 sin cuerpo JSON), los espejos `lyricsplus.prjktla.my.id` y `lyricsplus.prjktla.workers.dev`; 8 s por servidor. Un 404 **con** `{"error": …}` es un fallo definitivo de la pista y no prueba más servidores; 429 penaliza el limitador global y se informa como rate-limit. La respuesta (`type` `Word`/`Line`/`None`, `lyrics[].syllabus[]` con tiempos absolutos en ms) pasa a elrc en `parse_lyricsplus_v2`; se rechaza si la duración que reporta el servidor difiere más de 8 s de la pedida y exige ≥ 4 líneas. Agrega Apple, Spotify, Deezer, QQ y Musixmatch, de modo que cubre en la práctica el hueco de `apple_music_ttml` | ninguna | `KARAOKE_SYLLABLE_SYNCED` + elrc si `type` es `Word` y alguna línea tiene dos tokens pegados sin espacio (`es`+`press`+`o`, letras de Apple por sílaba, #818); `KARAOKE_WORD_SYNCED` + elrc si son palabras completas; si no `LINE_SYNCED`. Su techo en la cascada es sílaba, pero solo la marca de sílaba detiene la cascada |
+| `lyricsplus` | `fetch_lyricsplus` | LyricsPlus (backend de YouLy+) | **API V2 (#792):** `GET {servidor}/v2/lyrics/get?title=&artist=&album=&isrc=&duration=` (duración en segundos, `album` e `isrc` opcionales y reintento sin ellos tras fallo limpio; rate limiter `lyricsplus` a 18 req/10 s) contra `https://lyricsplus.binimum.org` y, si no responde (error de red, timeout, 5xx o 404 sin cuerpo JSON), los espejos `lyricsplus.prjktla.my.id` y `lyricsplus.prjktla.workers.dev`; 8 s por servidor. Un 404 **con** `{"error": …}` es un fallo definitivo de la pista y no prueba más servidores; 429 penaliza el limitador global y se informa como rate-limit. La respuesta (`type` `Word`/`Line`/`None`, `lyrics[].syllabus[]` con tiempos absolutos en ms) pasa a elrc en `parse_lyricsplus_v2`; se rechaza si la duración que reporta el servidor difiere más de 8 s de la pedida y exige ≥ 4 líneas. Agrega Apple, Spotify, Deezer, QQ y Musixmatch, de modo que cubre en la práctica el hueco de `apple_music_ttml` | ninguna | `KARAOKE_SYLLABLE_SYNCED` + elrc si `type` es `Word` y alguna línea tiene dos tokens pegados sin espacio (`es`+`press`+`o`, letras de Apple por sílaba, #818); `KARAOKE_WORD_SYNCED` + elrc si son palabras completas; si no `LINE_SYNCED`. Su techo en la cascada es sílaba, pero solo la marca de sílaba detiene la cascada |
+| `unison` | `fetch_unison` | Unison (Better Lyrics) | `GET https://unison.betterlyrics.org/lyrics` por `isrc` y, si no hay resultado, por título, artista, álbum y duración; solo acepta `format: ttml`, con la misma validación de título, artista y duración (±8 s; ±2 s si la letra cuelga de un vídeo); timeout de 6 s y límite de 2 req/s | ninguna; exige atribución visible (ADR-0031) | sílaba, palabra o línea, con cantantes y coros |
 | `lrclib_synced` | `search_lyrics` | LRCLIB | **una sola búsqueda puntuada** en `https://lrclib.net/api/search?q=` (rate-limit `LRCLIB_LIMITER`, definido en `src-tauri/src/download/http_client.rs`): +100 sincronizada, +30 título exacto, duración (±3 s fuerte, ±8 s débil, fuera de tolerancia descartada), +60 idioma preferido; elrc si la letra sincronizada trae marcaje por palabra | ninguna | `KARAOKE_WORD_SYNCED` / `LINE_SYNCED` (o `UNSYNCED` si solo hay texto) |
 | `musixmatch_plain` | `fetch_musixmatch_plain` | Musixmatch | `track.search` (artista/título) + `track.lyrics.get` en `apic-desktop.musixmatch.com`; dos llamadas | usertoken auto | `UNSYNCED` |
 | `lrclib_plain` | `fetch_lrclib_plain` | LRCLIB | `https://lrclib.net/api/get?artist_name={}&track_name={}`; una llamada | ninguna | `UNSYNCED` |
@@ -379,12 +386,12 @@ al resto del contrato de dominio.
 
 ## 6. Lo que ya no existe
 
-- **La cascada fija de 16 estrategias.** No hay lista de 16: hay un catálogo de 12 fuentes
-  (`LYRICS_SOURCE_IDS`) y un despacho de 12 brazos. Las 16 filas antiguas se contraen así: las
+- **La cascada fija de 16 estrategias.** No hay lista de 16: hay un catálogo de 13 fuentes
+  (`LYRICS_SOURCE_IDS`) y un despacho de 13 brazos. Las 16 filas antiguas se contraen así: las
   variantes palabra/línea de NetEase (7 y 11), LyricsPlus (8 y 8b) y LRCLIB synced (9 y 10), y las
   variantes «exact/simplified» de Musixmatch plain (12 y 14) y LRCLIB plain (13 y 15) son hoy una
   fuente cada una; las filas 1-6 y 16 se corresponden una a una. El comentario «(16 tiers)» del
-  doc-comment de `orchestrate_resolution` es residual y erróneo frente a los 12 brazos.
+  doc-comment de `orchestrate_resolution` es residual y erróneo frente a los 13 brazos.
 - **Genius.** Retirado explícitamente en `src-tauri/migrations/0100_lyrics_provider_catalog.sql`
   («retire Genius (no fetcher)»): sin brazo en `fetch_source`, sin id en `LYRICS_SOURCE_IDS`,
   `DELETE` de su fila y hueco en la prioridad 4 del catálogo por defecto.

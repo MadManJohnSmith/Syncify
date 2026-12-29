@@ -35,6 +35,8 @@ mod disk_layout_normalization_test;
 mod dlx01_local_baseline_test;
 #[path = "../dlx05_cover_dedupe_test.rs"]
 mod dlx05_cover_dedupe_test;
+#[path = "../download_fallback_paths_test.rs"]
+mod download_fallback_paths_test;
 #[path = "../download_format_normalization_test.rs"]
 mod download_format_normalization_test;
 #[path = "../download_path_collision_test.rs"]
@@ -55,6 +57,8 @@ mod downloads_flow_e2e_test;
 mod downloads_missing_file_startup_test;
 #[path = "../downloads_storage_reconciliation_test.rs"]
 mod downloads_storage_reconciliation_test;
+#[path = "../downloads_trimmed_edges_test.rs"]
+mod downloads_trimmed_edges_test;
 #[path = "../downloads_worker_e2e_test.rs"]
 mod downloads_worker_e2e_test;
 #[path = "../edition_gate_664_test.rs"]

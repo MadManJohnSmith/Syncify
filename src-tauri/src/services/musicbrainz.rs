@@ -269,11 +269,16 @@ pub(crate) struct MbGate {
     next_slot: std::time::Instant,
     cooldown_until: Option<std::time::Instant>,
     consecutive_busy: u32,
+    cooldown_epoch: u64,
+    warned_cooldown_epoch: u64,
 }
 
 pub(crate) const MB_MIN_INTERVAL: Duration = Duration::from_millis(1100);
 pub(crate) const MB_BASE_COOLDOWN: Duration = Duration::from_secs(5);
 pub(crate) const MB_MAX_COOLDOWN: Duration = Duration::from_secs(60);
+/// Maximum cooldown a foreground download caller waits inline before deferring
+/// to `EnrichmentWorker` (which sleeps out full cooldowns and backfills the FLAC).
+const MB_FOREGROUND_MAX_COOLDOWN_WAIT: Duration = Duration::from_secs(15);
 
 impl MbGate {
     pub(crate) fn new(now: std::time::Instant) -> Self {
@@ -281,17 +286,38 @@ impl MbGate {
             next_slot: now,
             cooldown_until: None,
             consecutive_busy: 0,
+            cooldown_epoch: 0,
+            warned_cooldown_epoch: 0,
         }
+    }
+
+    /// Remaining cooldown duration if active, without reserving a request slot.
+    pub(crate) fn cooldown_remaining(&mut self, now: std::time::Instant) -> Option<Duration> {
+        let until = self.cooldown_until?;
+        if now < until {
+            Some(until - now)
+        } else {
+            self.cooldown_until = None;
+            None
+        }
+    }
+
+    /// Returns the remaining cooldown duration at most once per cooldown window
+    /// so callers log a single warning instead of spamming per track.
+    pub(crate) fn take_cooldown_warning(&mut self, now: std::time::Instant) -> Option<Duration> {
+        let remaining = self.cooldown_remaining(now)?;
+        if self.warned_cooldown_epoch == self.cooldown_epoch {
+            return None;
+        }
+        self.warned_cooldown_epoch = self.cooldown_epoch;
+        Some(remaining)
     }
 
     /// Reserva el siguiente turno: `Ok(espera)` hasta poder enviar, o
     /// `Err(restante)` si hay enfriamiento activo (no se reserva turno).
     pub(crate) fn reserve(&mut self, now: std::time::Instant) -> Result<Duration, Duration> {
-        if let Some(until) = self.cooldown_until {
-            if now < until {
-                return Err(until - now);
-            }
-            self.cooldown_until = None;
+        if let Some(remaining) = self.cooldown_remaining(now) {
+            return Err(remaining);
         }
         let slot = self.next_slot.max(now);
         self.next_slot = slot + MB_MIN_INTERVAL;
@@ -300,16 +326,50 @@ impl MbGate {
 
     /// Anota la respuesta: 503/429 abren o alargan el enfriamiento; cualquier
     /// otra lo cierra.
+    #[cfg(test)]
     pub(crate) fn observe(&mut self, busy: bool, now: std::time::Instant) {
+        self.observe_with_retry_after(busy, None, now);
+    }
+
+    /// Anota la respuesta respetando `Retry-After` cuando el servidor lo envía,
+    /// acotado entre `MB_BASE_COOLDOWN` y `MB_MAX_COOLDOWN`.
+    pub(crate) fn observe_with_retry_after(
+        &mut self,
+        busy: bool,
+        retry_after: Option<Duration>,
+        now: std::time::Instant,
+    ) {
         if !busy {
             self.consecutive_busy = 0;
             return;
         }
+        let starting_new_window = self.cooldown_until.is_none_or(|until| now >= until);
         let factor = 1u32 << self.consecutive_busy.min(4);
-        let cooldown = (MB_BASE_COOLDOWN * factor).min(MB_MAX_COOLDOWN);
+        let exp_cooldown = (MB_BASE_COOLDOWN * factor).min(MB_MAX_COOLDOWN);
+        let cooldown = match retry_after {
+            Some(ra) if !ra.is_zero() => ra.clamp(Duration::from_secs(1), MB_MAX_COOLDOWN),
+            _ => exp_cooldown,
+        };
         self.consecutive_busy = self.consecutive_busy.saturating_add(1);
         self.cooldown_until = Some(now + cooldown);
         self.next_slot = self.next_slot.max(now + cooldown);
+        if starting_new_window {
+            self.cooldown_epoch = self.cooldown_epoch.wrapping_add(1);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_cooldown(&mut self, duration: Duration, now: std::time::Instant) {
+        self.cooldown_until = Some(now + duration);
+        self.next_slot = self.next_slot.max(now + duration);
+        self.cooldown_epoch = self.cooldown_epoch.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_cooldown(&mut self, now: std::time::Instant) {
+        self.cooldown_until = None;
+        self.consecutive_busy = 0;
+        self.next_slot = now;
     }
 }
 
@@ -333,19 +393,78 @@ async fn adopt_merged_favorite(
         .await
 }
 
+/// Remaining MusicBrainz cooldown duration if the shared gate is cooling down.
+pub(crate) fn musicbrainz_cooldown_remaining() -> Option<Duration> {
+    mb_gate().cooldown_remaining(std::time::Instant::now())
+}
+
+/// Returns the remaining MusicBrainz cooldown at most once per cooldown window.
+pub(crate) fn take_musicbrainz_cooldown_warning() -> Option<Duration> {
+    mb_gate().take_cooldown_warning(std::time::Instant::now())
+}
+
+/// True when a MusicBrainz client error reflects rate limiting / busy cooldown.
+pub(crate) fn is_musicbrainz_busy_error(err: &str) -> bool {
+    err.contains("MusicBrainz busy; lookups paused")
+        || err.contains("MusicBrainz returned 503")
+        || err.contains("MusicBrainz returned 429")
+}
+
+static MB_PRIORITY_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct PriorityDemandGuard;
+
+impl PriorityDemandGuard {
+    fn acquire() -> Self {
+        MB_PRIORITY_WAITERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for PriorityDemandGuard {
+    fn drop(&mut self) {
+        MB_PRIORITY_WAITERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// True while a foreground download/sync lookup is waiting on or executing a
+/// MusicBrainz request so the background `EnrichmentWorker` yields the 1 req/s slot.
+pub(crate) fn musicbrainz_has_priority_demand() -> bool {
+    MB_PRIORITY_WAITERS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
 #[cfg(test)]
 pub(crate) fn force_busy_cooldown_for_tests() {
-    mb_gate().observe(true, std::time::Instant::now());
+    mb_gate().force_cooldown(MB_MAX_COOLDOWN, std::time::Instant::now());
+}
+
+#[cfg(test)]
+pub(crate) fn force_busy_cooldown_duration_for_tests(duration: Duration) {
+    mb_gate().force_cooldown(duration, std::time::Instant::now());
+}
+
+#[cfg(test)]
+pub(crate) fn clear_busy_cooldown_for_tests() {
+    mb_gate().clear_cooldown(std::time::Instant::now());
 }
 
 /// Pasa cada respuesta HTTP de MusicBrainz por la puerta.
 fn observe_mb_response(response: reqwest::Response) -> reqwest::Response {
     let status = response.status().as_u16();
     let busy = status == 503 || status == 429;
+    let retry_after = busy
+        .then(|| {
+            crate::services::rate_limiter::retry_after_delay(response.headers(), Duration::ZERO)
+        })
+        .filter(|d| !d.is_zero());
     if busy {
-        tracing::debug!(status, "MusicBrainz busy: cooling down all lookups");
+        tracing::debug!(
+            status,
+            ?retry_after,
+            "MusicBrainz busy: cooling down all lookups"
+        );
     }
-    mb_gate().observe(busy, std::time::Instant::now());
+    mb_gate().observe_with_retry_after(busy, retry_after, std::time::Instant::now());
     response
 }
 
@@ -363,6 +482,8 @@ pub struct MusicBrainzClient {
     last_request: std::sync::Mutex<std::time::Instant>,
     db: Option<crate::db::DbPool>,
     api_base: String,
+    is_background: bool,
+    max_cooldown_wait: Duration,
 }
 
 impl MusicBrainzClient {
@@ -372,6 +493,8 @@ impl MusicBrainzClient {
             last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
             db: None,
             api_base: MUSICBRAINZ_API_BASE.to_string(),
+            is_background: false,
+            max_cooldown_wait: MB_FOREGROUND_MAX_COOLDOWN_WAIT,
         }
     }
 
@@ -382,6 +505,21 @@ impl MusicBrainzClient {
             last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
             db: Some(db),
             api_base: MUSICBRAINZ_API_BASE.to_string(),
+            is_background: false,
+            max_cooldown_wait: MB_FOREGROUND_MAX_COOLDOWN_WAIT,
+        }
+    }
+
+    /// Create a client for the background `EnrichmentWorker`: yields priority
+    /// to foreground downloads and lets the worker manage interruptible cooldown sleeps.
+    pub(crate) fn for_background_worker(db: crate::db::DbPool) -> Self {
+        Self {
+            client: crate::download::http_client::create_http_client(),
+            last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
+            db: Some(db),
+            api_base: MUSICBRAINZ_API_BASE.to_string(),
+            is_background: true,
+            max_cooldown_wait: Duration::ZERO,
         }
     }
 
@@ -392,6 +530,8 @@ impl MusicBrainzClient {
             last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
             db: Some(db),
             api_base: api_base.into().trim_end_matches('/').to_string(),
+            is_background: false,
+            max_cooldown_wait: MB_FOREGROUND_MAX_COOLDOWN_WAIT,
         }
     }
 
@@ -428,22 +568,90 @@ impl MusicBrainzClient {
         )
     }
 
-    /// Turno compartido de 1 petición/s (ver [`MbGate`]). Durante un
-    /// enfriamiento falla al momento en vez de esperar.
+    /// Turno compartido de 1 petición/s (ver [`MbGate`]). Si el enfriamiento
+    /// cabe en `max_cooldown_wait`, espera a que termine y toma el siguiente
+    /// turno en vez de fallar al instante; si excede el presupuesto, devuelve
+    /// error para que la descarga siga y `EnrichmentWorker` complete después.
     async fn rate_limit(&self) -> Result<(), String> {
-        let wait = mb_gate()
-            .reserve(std::time::Instant::now())
-            .map_err(|remaining| {
-                format!(
-                    "MusicBrainz busy; lookups paused for {}s",
-                    remaining.as_secs().max(1)
-                )
-            })?;
-        if !wait.is_zero() {
-            sleep(wait).await;
+        self.rate_limit_with_wait(!self.max_cooldown_wait.is_zero())
+            .await
+    }
+
+    async fn rate_limit_with_wait(&self, allow_cooldown_wait: bool) -> Result<(), String> {
+        loop {
+            let reservation = mb_gate().reserve(std::time::Instant::now());
+            match reservation {
+                Ok(wait) => {
+                    if !wait.is_zero() {
+                        sleep(wait).await;
+                    }
+                    *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) =
+                        std::time::Instant::now();
+                    return Ok(());
+                }
+                Err(remaining) => {
+                    if allow_cooldown_wait
+                        && !self.max_cooldown_wait.is_zero()
+                        && remaining <= self.max_cooldown_wait
+                    {
+                        if take_musicbrainz_cooldown_warning().is_some() {
+                            tracing::warn!(
+                                cooldown_secs = remaining.as_secs().max(1),
+                                "[MusicBrainz] Rate limited (503/429); waiting for cooldown before retrying"
+                            );
+                        }
+                        sleep(remaining).await;
+                        continue;
+                    }
+                    return Err(format!(
+                        "MusicBrainz busy; lookups paused for {}s",
+                        remaining.as_secs().max(1)
+                    ));
+                }
+            }
         }
-        *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
-        Ok(())
+    }
+
+    /// Sends a single batch MusicBrainz GET request without sleeping through
+    /// cooldowns or retrying inline on 503, so batch callers observe cooldown
+    /// immediately and defer cleanly.
+    async fn send_get_batch_once(&self, url: &str) -> Result<reqwest::Response, String> {
+        self.rate_limit_with_wait(false).await?;
+        self.client
+            .get(url)
+            .header("User-Agent", USER_AGENT)
+            .send()
+            .await
+            .map(observe_mb_response)
+            .map_err(|e| format!("MusicBrainz request failed: {}", e))
+    }
+
+    /// Sends a MusicBrainz GET request honoring the global 1 req/s gate and
+    /// retrying once after waiting out a short 503/429 cooldown.
+    async fn send_get_with_retry(&self, url: &str) -> Result<reqwest::Response, String> {
+        let _priority = (!self.is_background).then(PriorityDemandGuard::acquire);
+        for attempt in 0..2 {
+            self.rate_limit().await?;
+            let response = self
+                .client
+                .get(url)
+                .header("User-Agent", USER_AGENT)
+                .send()
+                .await
+                .map(observe_mb_response)
+                .map_err(|e| format!("MusicBrainz request failed: {}", e))?;
+
+            let status = response.status().as_u16();
+            if (status == 503 || status == 429)
+                && attempt == 0
+                && !self.max_cooldown_wait.is_zero()
+                && musicbrainz_cooldown_remaining().is_some_and(|rem| rem <= self.max_cooldown_wait)
+            {
+                continue;
+            }
+            return Ok(response);
+        }
+        Err("MusicBrainz request exhausted retries".to_string())
     }
 
     /// Read L2 only after an L1 miss. A NULL payload is a genuine negative.
@@ -707,8 +915,6 @@ impl MusicBrainzClient {
             return Ok(Some(indexed));
         }
 
-        self.rate_limit().await?;
-
         // Use recording query with ISRC instead of /isrc/ endpoint
         let url = format!(
             "{}/recording?query=isrc:{}&fmt=json",
@@ -717,14 +923,7 @@ impl MusicBrainzClient {
 
         tracing::debug!("MusicBrainz lookup: {}", url);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await
-            .map(observe_mb_response)
-            .map_err(|e| format!("MusicBrainz request failed: {}", e))?;
+        let response = self.send_get_with_retry(&url).await?;
 
         if response.status() == 404 {
             tracing::debug!("ISRC {} not found in MusicBrainz", trimmed_isrc);
@@ -867,8 +1066,6 @@ impl MusicBrainzClient {
             });
         }
 
-        self.rate_limit().await?;
-
         // Build OR query: isrc:(ISRC1 OR ISRC2 OR ISRC3 ...)
         let isrc_query = uncached.join(" OR ");
 
@@ -884,14 +1081,7 @@ impl MusicBrainzClient {
             isrcs.len()
         );
 
-        let response = self
-            .client
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await
-            .map(observe_mb_response)
-            .map_err(|e| format!("MusicBrainz request failed: {}", e))?;
+        let response = self.send_get_batch_once(&url).await?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -986,8 +1176,6 @@ impl MusicBrainzClient {
             return Ok(vec![rec]);
         }
 
-        self.rate_limit().await?;
-
         let mut query = format!(
             "recording:{} AND artist:{}",
             escape_lucene(title),
@@ -1002,21 +1190,14 @@ impl MusicBrainzClient {
 
         let url = format!(
             "{}/recording?query={}&fmt=json&limit={}",
-            MUSICBRAINZ_API_BASE,
+            self.api_base,
             urlencoding::encode(&query),
             limit
         );
 
         tracing::debug!("MusicBrainz search: {}", query);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await
-            .map(observe_mb_response)
-            .map_err(|e| format!("MusicBrainz request failed: {}", e))?;
+        let response = self.send_get_with_retry(&url).await?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -2615,6 +2796,94 @@ mod mb_gate_tests {
         gate.observe(false, now);
         gate.observe(true, now);
         assert_eq!(gate.reserve(now), Err(MB_BASE_COOLDOWN));
+    }
+
+    #[test]
+    fn cooldown_warning_fires_once_per_window_and_resets_for_next_window() {
+        let t0 = Instant::now();
+        let mut gate = MbGate::new(t0);
+
+        assert_eq!(gate.take_cooldown_warning(t0), None);
+
+        gate.observe(true, t0);
+        assert_eq!(gate.take_cooldown_warning(t0), Some(MB_BASE_COOLDOWN));
+        // Repeated checks during the same cooldown window must not re-warn.
+        assert_eq!(
+            gate.take_cooldown_warning(t0 + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            gate.take_cooldown_warning(t0 + Duration::from_secs(2)),
+            None
+        );
+
+        // Once the first cooldown expires and a new 503 opens a fresh window,
+        // warning fires once again for the new window.
+        let t1 = t0 + MB_BASE_COOLDOWN + Duration::from_secs(1);
+        assert_eq!(gate.cooldown_remaining(t1), None);
+        gate.observe(true, t1);
+        assert_eq!(gate.take_cooldown_warning(t1), Some(MB_BASE_COOLDOWN * 2));
+        assert_eq!(gate.take_cooldown_warning(t1), None);
+    }
+
+    #[test]
+    fn observe_respects_retry_after_header_within_cap() {
+        let t0 = Instant::now();
+        let mut gate = MbGate::new(t0);
+        gate.observe_with_retry_after(true, Some(Duration::from_secs(12)), t0);
+        assert_eq!(gate.reserve(t0), Err(Duration::from_secs(12)));
+
+        // Excessive Retry-After is clamped to MB_MAX_COOLDOWN.
+        let t1 = t0 + Duration::from_secs(13);
+        gate.observe_with_retry_after(true, Some(Duration::from_secs(999)), t1);
+        assert_eq!(gate.reserve(t1), Err(MB_MAX_COOLDOWN));
+    }
+
+    #[tokio::test]
+    async fn lookup_by_isrc_waits_out_short_503_cooldown_and_retries_successfully() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        super::clear_busy_cooldown_for_tests();
+        super::clear_musicbrainz_cache();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        tokio::spawn(async move {
+            for attempt in 0..2 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let resp = if attempt == 0 {
+                    // Retry-After: 1 keeps the test fast (~1s) while exercising the real wait+retry path.
+                    "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 4\r\n\r\nbusy"
+                        .to_string()
+                } else {
+                    let body = r#"{"recordings":[{"id":"11111111-2222-3333-4444-555555555555","title":"Recovered Song"}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let client = super::MusicBrainzClient::with_db_and_base_url(pool, format!("http://{addr}"));
+        let rec = client
+            .lookup_by_isrc("ZZ503RETRY01")
+            .await
+            .expect("transient 503 must wait out cooldown and succeed on retry")
+            .expect("recording must be returned after retry");
+        assert_eq!(rec.id, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        super::clear_busy_cooldown_for_tests();
     }
 }
 

@@ -25,7 +25,7 @@
             v-if="backdropArtUrl"
             :src="backdropArtUrl"
             alt=""
-            :class="['fullscreen-backdrop__img', animatedBackdrop ? 'fullscreen-backdrop__img--animated' : '']"
+            :class="['fullscreen-backdrop__img', coverViewMode === 'animated' ? 'fullscreen-backdrop__img--animated' : '']"
           />
           <div class="fullscreen-backdrop__veil"></div>
         </div>
@@ -143,15 +143,15 @@
           <div class="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              data-testid="toggle-ambient-backdrop"
+              data-testid="toggle-cover-mode"
               class="btn btn--secondary btn--compact target-min"
-              :aria-pressed="animatedBackdrop"
-              :aria-label="animatedBackdrop ? 'Disable ambient backdrop motion' : 'Enable ambient backdrop motion'"
-              :title="animatedBackdrop ? 'Disable ambient backdrop motion' : 'Enable ambient backdrop motion'"
-              @click="animatedBackdrop = !animatedBackdrop"
+              :aria-pressed="coverViewMode === 'animated'"
+              :aria-label="coverToggle.name"
+              :title="coverToggle.title"
+              @click="toggleCoverMode"
             >
               <AppIcon :name="ICONS.library.animatedCover" size="xs" class="text-accent-ink" />
-              <span class="now-playing-header__backdrop-label">{{ animatedBackdrop ? 'Animated' : 'Static HD' }}</span>
+              <span class="now-playing-header__backdrop-label">{{ coverToggle.label }}</span>
             </button>
             <button
               type="button"
@@ -213,14 +213,14 @@
               class="now-playing-hero__cover relative aspect-square rounded-xl overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
             >
               <img
-                v-if="hasAnimatedCover && coverViewMode === 'animated' && !animatedCoverIsVideo"
+                v-if="showsAnimatedCover && !animatedCoverIsVideo"
                 :src="animatedCoverUrl!"
                 alt="Animated cover"
                 data-testid="animated-cover-img"
                 class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                 @error="onAnimatedCoverError()"
               />
-              <template v-else-if="hasAnimatedCover && coverViewMode === 'animated'">
+              <template v-else-if="showsAnimatedCover">
                 <video
                   ref="animatedCoverVideoRef"
                   :src="animatedCoverUrl!"
@@ -301,35 +301,12 @@
               </div>
             </div>
 
-            <!-- Quality & Animated/Static HD toggle, always below the artwork (#864) -->
+            <!-- Quality, always below the artwork (#864); the cover mode is chosen in the header -->
             <div
               v-if="current"
               data-testid="fullscreen-cover-meta-row"
               class="now-playing-hero__quality flex flex-wrap items-center gap-2"
             >
-              <div v-if="hasAnimatedCover" data-glide class="filter-tray" role="group" aria-label="Cover display mode">
-                <button
-                  type="button"
-                  data-testid="toggle-cover-animated"
-                  :aria-pressed="coverViewMode === 'animated'"
-                  class="filter-pill"
-                  @click="coverViewMode = 'animated'"
-                >
-                  <AppIcon :name="ICONS.library.animatedCover" size="xs" />
-                  <span>Animated</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="toggle-cover-hd"
-                  :aria-pressed="coverViewMode === 'hd'"
-                  class="filter-pill"
-                  @click="coverViewMode = 'hd'"
-                >
-                  <AppIcon :name="ICONS.media.image" size="xs" />
-                  <span>Static HD</span>
-                </button>
-              </div>
-
               <AppBadge
                 v-if="qualityBadge"
                 :tone="isHiResQuality ? 'gold' : 'ok'"
@@ -909,7 +886,28 @@
                 data-shared-element="now-playing-cover"
                 class="w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-line bg-surface"
               >
+                <img
+                  v-if="showsAnimatedCover && !animatedCoverIsVideo"
+                  :src="animatedCoverUrl!"
+                  alt="Animated cover"
+                  data-testid="animated-cover-img"
+                  class="w-full h-full object-cover"
+                  @error="onAnimatedCoverError"
+                />
+                <video
+                  v-else-if="showsAnimatedCover"
+                  :src="animatedCoverUrl!"
+                  data-testid="animated-cover-video"
+                  class="w-full h-full object-cover"
+                  :autoplay="!reducedMotion"
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  @error="onAnimatedCoverError"
+                ></video>
                 <TrackCover
+                  v-else
                   :src="hdCoverUrl || current?.coverUrl"
                   :item-id="current?.id"
                   :alt="current?.album ?? current?.title"
@@ -1390,11 +1388,45 @@ watch(heroDocked, () => {
   void glideElements(Array.from(overlay.querySelectorAll<HTMLElement>('[data-glide]')), nextTick())
 }, { flush: 'pre' })
 
-// Cover modes: animated vs hd (respects OS prefers-reduced-motion)
+// Un solo modo para la portada y el movimiento del fondo. Se recuerda lo que
+// elige el usuario; con «reducir movimiento» se empieza siempre en estático.
+type CoverViewMode = 'animated' | 'hd'
+const COVER_MODE_KEY = 'syncify.player.coverMode'
+function storedCoverMode(): CoverViewMode {
+  try {
+    return localStorage.getItem(COVER_MODE_KEY) === 'hd' ? 'hd' : 'animated'
+  } catch {
+    return 'animated' // localStorage unavailable
+  }
+}
 const reducedMotion = useReducedMotion()
-const animatedBackdrop = ref(!reducedMotion.value)
-const coverViewMode = ref<'animated' | 'hd'>(reducedMotion.value ? 'hd' : 'animated')
+const coverViewMode = ref<CoverViewMode>(reducedMotion.value ? 'hd' : storedCoverMode())
 const hasAnimatedCover = ref(false)
+const showsAnimatedCover = computed(() => hasAnimatedCover.value && coverViewMode.value === 'animated')
+
+function toggleCoverMode() {
+  coverViewMode.value = coverViewMode.value === 'animated' ? 'hd' : 'animated'
+  try {
+    localStorage.setItem(COVER_MODE_KEY, coverViewMode.value)
+  } catch {
+    /* localStorage unavailable: the choice lasts for this session */
+  }
+}
+
+/** Sin portada animada el botón solo mueve o para el fondo, y lo dice. */
+const coverToggle = computed(() => {
+  const animated = coverViewMode.value === 'animated'
+  if (hasAnimatedCover.value) {
+    const label = animated ? 'Animated' : 'Static HD'
+    return { label, name: `Cover: ${label}`, title: animated ? 'Show the static cover' : 'Show the animated cover' }
+  }
+  const label = animated ? 'Motion on' : 'Motion off'
+  return {
+    label,
+    name: `${label}: backdrop only, this track has no animated cover`,
+    title: `This track has no animated cover. ${animated ? 'Stop' : 'Start'} the backdrop motion`,
+  }
+})
 const animatedCoverUrl = ref<string | null>(null)
 const animatedCoverIsVideo = ref(false)
 const animatedCoverVideoRef = ref<HTMLVideoElement | null>(null)
@@ -1405,7 +1437,6 @@ const backdropArtUrl = computed(() => hdCoverUrl.value || current.value?.coverUr
 watch(reducedMotion, (reduced) => {
   if (reduced) {
     coverViewMode.value = 'hd'
-    animatedBackdrop.value = false
     animatedCoverPaused.value = true
   }
 })
@@ -1580,7 +1611,6 @@ function onVolumeChange(event: Event) {
 
 function onAnimatedCoverError() {
   hasAnimatedCover.value = false
-  coverViewMode.value = 'hd'
 }
 
 function getAlbumDirectory(filePath: string): string {
@@ -1713,7 +1743,6 @@ async function showAnimatedCover(source: string | Promise<string | null>, isStal
   animatedCoverUrl.value = url
   animatedCoverIsVideo.value = isVideoPath(path)
   hasAnimatedCover.value = true
-  coverViewMode.value = reducedMotion.value ? 'hd' : 'animated'
   animatedCoverPaused.value = reducedMotion.value
 }
 
@@ -2177,7 +2206,7 @@ onUnmounted(() => {
 
   .now-playing-header__tabs [role="tab"],
   .now-playing-header [data-testid="close-fullscreen-player"],
-  .now-playing-header [data-testid="toggle-ambient-backdrop"] {
+  .now-playing-header [data-testid="toggle-cover-mode"] {
     padding-inline: var(--space-2);
   }
 }

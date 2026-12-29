@@ -6,6 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
+import { displayPlaylistName } from '@/utils/playlistCatalog';
 import { asArray, asNumber, asRecord, asString } from './normalize';
 import type {
     Playlist,
@@ -44,8 +45,15 @@ function normalizeImportResult(raw: unknown): ImportResult {
     };
 }
 
+function normalizePlaylist(playlist: Playlist): Playlist {
+    return {
+        ...playlist,
+        name: displayPlaylistName(playlist.name),
+    };
+}
+
 function normalizePlaylistList(raw: unknown): Playlist[] {
-    return asArray<Playlist>(raw);
+    return asArray<Playlist>(raw).map(normalizePlaylist);
 }
 
 // ==============================================
@@ -78,7 +86,7 @@ function normalizeConflictReview(raw: unknown): PlaylistConflictReview {
     return {
         id: asNumber(rec?.id),
         playlist_id: asNumber(rec?.playlist_id),
-        playlist_name: asString(rec?.playlist_name),
+        playlist_name: displayPlaylistName(typeof rec?.playlist_name === 'string' ? rec.playlist_name : null),
         service_name: typeof rec?.service_name === 'string' ? rec.service_name : null,
         conflict_kind: asString(rec?.conflict_kind) === 'membership' ? 'membership' : 'name',
         local_value: typeof rec?.local_value === 'string' ? rec.local_value : null,
@@ -303,7 +311,9 @@ function normalizeDuplicateCandidate(raw: unknown): PlaylistDuplicateCandidate {
         review_id: asNumber(rec?.review_id),
         playlist_id: asNumber(rec?.playlist_id),
         other_playlist_id: asNumber(rec?.other_playlist_id),
-        other_playlist_name: asString(rec?.other_playlist_name),
+        other_playlist_name: displayPlaylistName(
+            typeof rec?.other_playlist_name === 'string' ? rec.other_playlist_name : null,
+        ),
         other_service_name: typeof rec?.other_service_name === 'string' ? rec.other_service_name : null,
         other_account_name: typeof rec?.other_account_name === 'string' ? rec.other_account_name : null,
         status: asString(rec?.status) === 'merged' ? 'merged' : 'possible_duplicate',
@@ -340,8 +350,12 @@ export async function getPendingPlaylistDuplicates(): Promise<PendingPlaylistDup
         return {
             review_id: asNumber(rec?.review_id),
             playlist_id: asNumber(rec?.playlist_id),
-            playlist_name: asString(rec?.playlist_name),
-            other_playlist_name: asString(rec?.other_playlist_name),
+            playlist_name: displayPlaylistName(
+                typeof rec?.playlist_name === 'string' ? rec.playlist_name : null,
+            ),
+            other_playlist_name: displayPlaylistName(
+                typeof rec?.other_playlist_name === 'string' ? rec.other_playlist_name : null,
+            ),
             shared_tracks: asNumber(rec?.shared_tracks),
             union_tracks: asNumber(rec?.union_tracks),
         };
@@ -380,7 +394,8 @@ export async function getPlaylists(): Promise<Playlist[]> {
  * Get a single playlist by ID
  */
 export async function getPlaylist(id: number): Promise<Playlist> {
-    return invokeCommand<Playlist>('get_playlist', { id });
+    const raw = await invokeCommand<Playlist>('get_playlist', { id });
+    return raw ? normalizePlaylist(raw) : raw;
 }
 
 /**

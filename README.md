@@ -53,7 +53,7 @@ Setup notes (FUSE 2, audio, SmartScreen) are in [Install](#install).
 | Metric | Live in repo |
 |---|---|
 | Services | 6 streaming services + local folders |
-| Lyrics cascade | 12 user-ordered sources across 10 networks |
+| Lyrics cascade | 13 user-ordered sources across 11 networks |
 | Runtime themes | 11 palettes (WCAG-checked contrast, incl. warm-paper `riso`) |
 | Schema | 145 SQLite migrations (local WAL database) |
 | Automated checks | 3118 Rust tests, 230 UI test files, 333 Python tests, 30 offline E2E scenario modules |
@@ -78,7 +78,7 @@ Setup notes (FUSE 2, audio, SmartScreen) are in [Install](#install).
     </td>
     <td width="33%" align="center" valign="top">
       <img src="docs/media/syncify-karaoke-stage.gif" alt="Syncify syllable-synced karaoke lyrics animation" width="100%">
-      <br><sub><b>Syllable-synced karaoke lyrics.</b> <code>syllable &gt; word &gt; line &gt; plain</code> cascade across 12 sources, saved as Enhanced LRC <code>.lrc</code> files.</sub>
+      <br><sub><b>Syllable-synced karaoke lyrics.</b> <code>syllable &gt; word &gt; line &gt; plain</code> cascade across 13 sources, saved as Enhanced LRC <code>.lrc</code> files.</sub>
     </td>
     <td width="33%" align="center" valign="top">
       <img src="docs/media/syncify-themes-live.gif" alt="Syncify runtime theme switcher animation" width="100%">

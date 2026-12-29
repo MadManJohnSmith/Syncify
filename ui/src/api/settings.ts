@@ -928,6 +928,31 @@ export async function testLyricsProvider(providerId: string): Promise<boolean> {
 
 
 // Export as namespace
+/**
+ * ADR-0032: how animated and static covers coexist when animated FLAC embedding is enabled.
+ */
+export const ANIMATED_COVER_COEXISTENCE_KEY = 'dl_animated_cover_coexistence';
+export const ANIMATED_COVER_COEXISTENCE_MODES = [
+    'animated_in_static_out',
+    'both_embedded',
+] as const;
+export type AnimatedCoverCoexistenceMode = (typeof ANIMATED_COVER_COEXISTENCE_MODES)[number];
+
+export function normalizeAnimatedCoverCoexistence(raw: unknown): AnimatedCoverCoexistenceMode {
+    const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (value === 'both_embedded') return 'both_embedded';
+    return 'animated_in_static_out';
+}
+
+export async function getAnimatedCoverCoexistence(): Promise<AnimatedCoverCoexistenceMode> {
+    const kv = await getSettingsByKeys([ANIMATED_COVER_COEXISTENCE_KEY]);
+    return normalizeAnimatedCoverCoexistence(kv?.[ANIMATED_COVER_COEXISTENCE_KEY]);
+}
+
+export async function saveAnimatedCoverCoexistence(mode: AnimatedCoverCoexistenceMode): Promise<void> {
+    await saveSetting(ANIMATED_COVER_COEXISTENCE_KEY, normalizeAnimatedCoverCoexistence(mode));
+}
+
 export const settingsApi = {
     getSettings,
     getDefaultDownloadPath,
@@ -997,6 +1022,11 @@ export const settingsApi = {
     getGlobalMaxQuality,
     setGlobalMaxQuality,
     getAvailableQualitiesForService,
+    // ADR-0032: Animated & static cover coexistence
+    ANIMATED_COVER_COEXISTENCE_KEY,
+    normalizeAnimatedCoverCoexistence,
+    getAnimatedCoverCoexistence,
+    saveAnimatedCoverCoexistence,
 };
 
 // ==============================================

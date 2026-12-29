@@ -1,207 +1,352 @@
-//! TASK-76: Lossless FLAC dead-silence trim container-surgery regression tests.
+//! ADR-0030: el recorte solo quita silencio digital (muestras cero) de los
+//! bordes y deja un FLAC en el que buscar lleva al punto pedido.
 //!
-//! Validates, with real ffmpeg/flac tooling:
-//! 1. `trim_flac_stream_copy` retains a bit-identical PCM slice (stream copy, no re-encode).
-//! 2. `restore_flac_metadata_blocks` preserves VorbisComments and CoverFront pictures.
-//! 3. `finalize_flac_streaminfo_after_remux` repairs the stale STREAMINFO
-//!    (total_samples + MD5) that the remux carries over from the source.
+//! El audio se genera aquí con ffmpeg; nada sale de una biblioteca real.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use syncify_flac_writer::{
-    finalize_flac_streaminfo_after_remux, inspect_and_verify_flac_stream,
-    restore_flac_metadata_blocks, trim_flac_stream_copy,
+
+use syncify_flac_writer::inspect_and_verify_flac_stream;
+use syncify_flac_writer::silence_trim::{
+    read_flac_cut_trace, trim_digital_silence, DigitalSilenceLimits,
+};
+
+const RATE: usize = 44_100;
+const BYTES_PER_SAMPLE: usize = 4; // estéreo de 16 bits
+const LIMITS: DigitalSilenceLimits = DigitalSilenceLimits {
+    min_secs: 2.0,
+    keep_secs: 0.15,
 };
 
 fn has_ffmpeg() -> bool {
     Command::new("ffmpeg")
         .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
-/// Generates `[3.5 s silence][5 s sine][3.5 s silence]` at 44.1 kHz stereo.
-fn generate_fixture(dir: &Path, name: &str) -> PathBuf {
-    let path = dir.join(name);
+fn ffmpeg(args: &[&str], path: &Path) {
     let status = Command::new("ffmpeg")
         .args(["-v", "error", "-y"])
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=5:sample_rate=44100",
-        ])
-        .args(["-af", "adelay=3500:all=1,apad=pad_dur=3.5"])
-        .args(["-ac", "2"])
-        .arg(&path)
+        .args(args)
+        .arg(path)
         .status()
-        .expect("spawn ffmpeg fixture generator");
-    assert!(status.success(), "ffmpeg fixture generation failed");
-    path
+        .expect("spawn ffmpeg");
+    assert!(status.success(), "ffmpeg {args:?} failed");
 }
 
-fn decoded_pcm(path: &Path) -> Vec<u8> {
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+/// Muestras estéreo en FLAC, con el mismo códec que usa cualquier descarga.
+fn encode(dir: &Path, name: &str, samples: &[i16]) -> PathBuf {
+    let raw = dir.join(format!("{name}.raw"));
+    let pcm: Vec<u8> = samples
+        .iter()
+        .flat_map(|sample| [sample.to_le_bytes(), sample.to_le_bytes()].concat())
+        .collect();
+    std::fs::write(&raw, pcm).unwrap();
+    let flac = dir.join(format!("{name}.flac"));
+    ffmpeg(
+        &[
+            "-f",
+            "s16le",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-i",
+            raw.to_str().unwrap(),
+        ],
+        &flac,
+    );
+    flac
+}
+
+fn silence(secs: f64) -> Vec<i16> {
+    vec![0; (secs * RATE as f64) as usize]
+}
+
+/// Señal que no se repite, para reconocer cada punto del audio.
+fn sweep(secs: f64, amplitude: f64) -> Vec<i16> {
+    (0..(secs * RATE as f64) as usize)
+        .map(|n| {
+            let t = n as f64 / RATE as f64;
+            let value = amplitude * (std::f64::consts::TAU * (200.0 + 40.0 * t) * t).sin();
+            // Nunca cero exacto: el borde del audio queda donde dice la prueba.
+            if value >= 0.0 {
+                value.ceil().max(1.0) as i16
+            } else {
+                value.floor() as i16
+            }
+        })
+        .collect()
+}
+
+fn decode(path: &Path, seek_secs: Option<&str>) -> Vec<u8> {
+    let mut command = Command::new("ffmpeg");
+    command.args(["-v", "error"]);
+    if let Some(secs) = seek_secs {
+        command.args(["-ss", secs]);
+    }
+    let out = command
+        .arg("-i")
         .arg(path)
         .args(["-f", "s16le", "-"])
         .output()
-        .expect("decode pcm");
+        .expect("decode");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     out.stdout
 }
 
-fn decoded_pcm_len(path: &Path) -> u64 {
-    decoded_pcm(path).len() as u64
-}
-
-/// True si `needle` aparece como slice contiguo de `haystack`.
-///
-/// La sonda corta evita comparar el needle entero en cada ventana: el
-/// stream copy tiene que producir un slice bit a bit del PCM original.
-fn contains_contiguous_slice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return false;
-    }
-    let probe = &needle[..needle.len().min(64)];
-    let mut search_from = 0;
-    while let Some(offset) = haystack[search_from..]
-        .windows(probe.len())
-        .position(|window| window == probe)
-    {
-        let start = search_from + offset;
-        if haystack[start..].starts_with(needle) {
-            return true;
-        }
-        search_from = start + 1;
-    }
-    false
+fn samples_of_ms(ms: i64) -> usize {
+    ms as usize * RATE / 1000
 }
 
 #[test]
-fn test_trim_restore_finalize_pipeline_repairs_streaminfo() {
+fn only_digital_silence_goes_and_seeking_lands_where_asked() {
     if !has_ffmpeg() {
         eprintln!("ffmpeg not available; skipping");
         return;
     }
     let dir = tempfile::TempDir::new().unwrap();
-    let fixture = generate_fixture(dir.path(), "fixture.flac");
+    let samples = [silence(3.5), sweep(25.0, 9_000.0), silence(4.0)].concat();
+    let path = encode(dir.path(), "song", &samples);
+    let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+    tag.set_vorbis("TITLE", vec!["Invented song"]);
+    tag.set_vorbis(
+        "LYRICS",
+        vec!["[00:05.00]First <00:05.50>line\n[00:20.25]Last"],
+    );
+    tag.set_vorbis("UNSYNCEDLYRICS", vec!["First line\nLast"]);
+    tag.add_picture(
+        "image/png",
+        metaflac::block::PictureType::CoverFront,
+        vec![7; 300],
+    );
+    tag.write_to_path(&path).unwrap();
+    let original = decode(&path, None);
 
-    // Tag the fixture before trimming (VorbisComment + CoverFront PNG).
-    let mut tag = metaflac::Tag::read_from_path(&fixture).unwrap();
-    {
-        let comments = tag.vorbis_comments_mut();
-        comments.set("TITLE", vec!["Trim Fixture"]);
-        comments.set("ARTIST", vec!["TASK-76"]);
+    let edges = trim_digital_silence(&path, LIMITS)
+        .unwrap()
+        .expect("a trim");
+
+    // Queda el margen pedido y menos de dos tramas (hasta 105 ms cada una según
+    // la versión de ffmpeg): se quitan enteras y la última lleva ya música.
+    assert!((3_140..=3_350).contains(&edges.start_ms), "{edges:?}");
+    assert!((3_640..=3_850).contains(&edges.end_ms), "{edges:?}");
+
+    let trimmed = decode(&path, None);
+    // `start_ms` está redondeado: se busca el corte exacto a su alrededor.
+    let from = (0..RATE / 500)
+        .map(|n| samples_of_ms(edges.start_ms) + n)
+        .find(|at| original[at * BYTES_PER_SAMPLE..].starts_with(&trimmed))
+        .expect("the trimmed audio is a slice of the original");
+    let rest = original.len() - from * BYTES_PER_SAMPLE - trimmed.len();
+    assert!(original[..from * BYTES_PER_SAMPLE].iter().all(|b| *b == 0));
+    assert!(original[original.len() - rest..].iter().all(|b| *b == 0));
+
+    let report = inspect_and_verify_flac_stream(&path).unwrap();
+    assert!(report.streaminfo_md5_valid && report.verified, "{report:?}");
+
+    let tag = metaflac::Tag::read_from_path(&path).unwrap();
+    let info = tag.get_streaminfo().unwrap();
+    assert_eq!(
+        info.total_samples as usize * BYTES_PER_SAMPLE,
+        trimmed.len()
+    );
+    let comment = |key: &str| tag.get_vorbis(key).and_then(|mut v| v.next()).unwrap();
+    assert_eq!(comment("TITLE"), "Invented song");
+    assert_eq!(comment("UNSYNCEDLYRICS"), "First line\nLast");
+    assert_eq!(
+        comment("LYRICS"),
+        syncify_lyrics_domain::shift_lrc_timestamps(
+            "[00:05.00]First <00:05.50>line\n[00:20.25]Last",
+            -edges.start_ms
+        )
+    );
+    assert_eq!(tag.pictures().count(), 1);
+
+    // Las tramas cuentan desde cero y la tabla de búsqueda apunta a cada una.
+    assert_eq!(read_flac_cut_trace(&path).unwrap().start_ms, 0);
+    let bytes = std::fs::read(&path).unwrap();
+    let (audio_start, points) = seek_points(&bytes);
+    assert_eq!(points.len(), 3, "one every 10 s: {points:?}");
+    for (index, (sample, offset)) in points.iter().enumerate() {
+        assert!(*sample as usize >= index * 10 * RATE, "{points:?}");
+        let frame = &bytes[audio_start + *offset as usize..];
+        assert_eq!(&frame[..2], [0xFF, 0xF8], "{points:?}");
     }
-    let png_status = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-y",
+    for seconds in ["2", "11.5", "21"] {
+        let at = (seconds.parse::<f64>().unwrap() * RATE as f64) as usize * BYTES_PER_SAMPLE;
+        assert!(
+            decode(&path, Some(seconds)) == trimmed[at..],
+            "seeking to {seconds} s plays another point"
+        );
+    }
+
+    // Una segunda pasada no encuentra nada.
+    assert_eq!(trim_digital_silence(&path, LIMITS).unwrap(), None);
+    assert_eq!(leftovers(dir.path()), 0);
+}
+
+/// Dónde empieza el audio y los puntos `(muestra, desplazamiento)` del SEEKTABLE.
+fn seek_points(bytes: &[u8]) -> (usize, Vec<(u64, u64)>) {
+    let number = |at: usize| u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap());
+    let mut points = Vec::new();
+    let mut at = 4;
+    loop {
+        let len = u32::from_be_bytes([0, bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+        let (kind, last) = (bytes[at] & 0x7F, bytes[at] & 0x80 != 0);
+        at += 4;
+        if kind == 3 {
+            points = (at..at + len)
+                .step_by(18)
+                .map(|point| (number(point), number(point + 8)))
+                .collect();
+        }
+        at += len;
+        if last {
+            return (at, points);
+        }
+    }
+}
+
+fn leftovers(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().contains("silencetrim")
+        })
+        .count()
+}
+
+/// Lo que el recorte anterior se comía: por debajo de -50 dB, pero no es cero.
+#[test]
+fn quiet_music_noise_and_short_silence_are_left_alone() {
+    if !has_ffmpeg() {
+        eprintln!("ffmpeg not available; skipping");
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let music = sweep(4.0, 9_000.0);
+    let fade: Vec<i16> = (0..8 * RATE)
+        .map(|n| {
+            if n % 2 == 0 {
+                60 - (n / 6_000) as i16
+            } else {
+                (n / 6_000) as i16 - 60
+            }
+        })
+        .collect();
+    let hiss: Vec<i16> = (0..5 * RATE).map(|n| (n % 3 == 0) as i16).collect();
+    for (name, samples) in [
+        ("fade", [music.clone(), fade].concat()),
+        ("hiss", [hiss.clone(), music.clone(), hiss].concat()),
+        (
+            "short",
+            [silence(1.5), music.clone(), silence(1.5)].concat(),
+        ),
+        ("only-silence", silence(6.0)),
+        ("pause", [music.clone(), silence(6.0), music].concat()),
+    ] {
+        let path = encode(dir.path(), name, &samples);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(trim_digital_silence(&path, LIMITS).unwrap(), None, "{name}");
+        assert!(
+            std::fs::read(&path).unwrap() == before,
+            "{name} was rewritten"
+        );
+    }
+}
+
+/// Solo el final: no hay nada que adelantar y las tramas no cambian de número.
+#[test]
+fn a_trimmed_end_does_not_move_the_start() {
+    if !has_ffmpeg() {
+        eprintln!("ffmpeg not available; skipping");
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = encode(
+        dir.path(),
+        "tail",
+        &[sweep(6.0, 9_000.0), silence(5.0)].concat(),
+    );
+    let original = decode(&path, None);
+
+    let edges = trim_digital_silence(&path, LIMITS)
+        .unwrap()
+        .expect("a trim");
+
+    assert_eq!(edges.start_ms, 0);
+    assert!(edges.end_ms > 4_500, "{edges:?}");
+    let trimmed = decode(&path, None);
+    assert!(original.starts_with(&trimmed));
+    assert!(original[trimmed.len()..].iter().all(|b| *b == 0));
+    // Recortado con el ajuste nuevo no se confunde con el recorte anterior.
+    assert!(!read_flac_cut_trace(&path).unwrap().ends_on_whole_block);
+}
+
+#[test]
+fn a_file_that_cannot_be_followed_frame_by_frame_is_not_touched() {
+    if !has_ffmpeg() {
+        eprintln!("ffmpeg not available; skipping");
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = encode(
+        dir.path(),
+        "damaged",
+        &[sweep(3.0, 9_000.0), silence(4.0)].concat(),
+    );
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = seek_points(&bytes).0 + 5_000;
+    bytes[middle] ^= 0x55;
+    std::fs::write(&path, &bytes).unwrap();
+
+    assert!(trim_digital_silence(&path, LIMITS).is_err());
+    assert!(std::fs::read(&path).unwrap() == bytes);
+    assert_eq!(leftovers(dir.path()), 0);
+}
+
+/// Los ficheros que dejó el recorte anterior, con sus mismos comandos de ffmpeg.
+#[test]
+fn files_cut_by_the_previous_trim_are_recognised() {
+    if !has_ffmpeg() {
+        eprintln!("ffmpeg not available; skipping");
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = encode(dir.path(), "source", &sweep(20.0, 9_000.0));
+    let untouched = read_flac_cut_trace(&path).unwrap();
+    assert_eq!((untouched.start_ms, untouched.duration_ms), (0, 20_000));
+    assert!(!untouched.ends_on_whole_block);
+
+    let cut = |name: &str, window: &[&str]| {
+        let out = dir.path().join(name);
+        let mut args = vec!["-i", path.to_str().unwrap()];
+        args.extend(window);
+        args.extend([
+            "-map",
+            "0:a:0",
+            "-c",
+            "copy",
+            "-map_metadata",
+            "-1",
             "-f",
-            "lavfi",
-            "-i",
-            "color=c=blue:s=8x8:d=1",
-        ])
-        .args(["-frames:v", "1", "-f", "image2"])
-        .arg(dir.path().join("cover.png"))
-        .status()
-        .unwrap();
-    assert!(png_status.success());
-    let png = std::fs::read(dir.path().join("cover.png")).unwrap();
-    tag.add_picture("image/png", metaflac::block::PictureType::CoverFront, png);
-    tag.write_to_path(&fixture).unwrap();
-
-    let original_pcm = decoded_pcm(&fixture); // 12 s * 44100 * 4
-    assert!((original_pcm.len() as f64 / (44100.0 * 4.0) - 12.0).abs() < 0.05);
-
-    // 1. Lossless stream-copy trim to [3.35, 8.65].
-    let trimmed = trim_flac_stream_copy(&fixture, Some(3.35), Some(8.65)).expect("trim");
-    let trimmed_pcm = decoded_pcm(&trimmed);
-    let expected = (8.65 - 3.35) * 44100.0 * 4.0;
-    // El stream copy corta en frontera de frame FLAC: no puede partir una
-    // muestra por dentro, así que el peor caso pierde un frame en cada extremo.
-    // El tamaño máximo lo declara el STREAMINFO del propio fichero (4608
-    // muestras es el tope del subset FLAC); los ffmpeg de CI y local eligen
-    // frames distintos y un margen de 50 ms era menor que un frame.
-    let max_block = metaflac::Tag::read_from_path(&trimmed)
-        .unwrap()
-        .get_streaminfo()
-        .unwrap()
-        .max_block_size as f64;
-    let tolerance_bytes = 2.0 * max_block * 4.0; // 2 canales, 16 bits
-    assert!(
-        (trimmed_pcm.len() as f64 - expected).abs() <= tolerance_bytes,
-        "trimmed PCM {} not within 2 FLAC frames of {} bytes (block={} muestras)",
-        trimmed_pcm.len(),
-        expected,
-        max_block
-    );
-    // Y lo que sí es exacto en un stream copy: el PCM trimado es un slice
-    // contiguo bit a bit del original, sin recodificación.
-    assert!(
-        contains_contiguous_slice(&original_pcm, &trimmed_pcm),
-        "trimmed PCM is not a contiguous, bit-identical slice of the source"
-    );
-
-    // The remuxed file carries the stale source STREAMINFO (12 s total samples).
-    let stale = metaflac::Tag::read_from_path(&trimmed)
-        .unwrap()
-        .get_streaminfo()
-        .unwrap()
-        .total_samples;
-    assert!(
-        (stale as f64 / 44100.0 - 12.0).abs() < 0.05,
-        "expected stale remuxed STREAMINFO total_samples ~= 529200, got {}",
-        stale
-    );
-
-    // 2. Restore tags/pictures.
-    let restored = restore_flac_metadata_blocks(&trimmed, &fixture).expect("restore");
-    assert!(
-        restored >= 2,
-        "expected VorbisComment + Picture restored, got {}",
-        restored
-    );
-    let tag_after = metaflac::Tag::read_from_path(&trimmed).unwrap();
-    assert_eq!(
-        tag_after
-            .vorbis_comments()
-            .and_then(|c| c.get("TITLE"))
-            .and_then(|v| v.first())
-            .map(|s| s.to_string()),
-        Some("Trim Fixture".to_string())
-    );
-    assert!(
-        tag_after.pictures().next().is_some(),
-        "CoverFront picture lost"
-    );
-
-    // 3. Finalize STREAMINFO: total_samples + MD5 recomputed from a decode pass.
-    let fin = finalize_flac_streaminfo_after_remux(&trimmed).expect("finalize");
-    let tolerance_seconds = 2.0 * max_block / 44100.0;
-    assert!(
-        (fin.total_samples as f64 / 44100.0 - 5.3).abs() <= tolerance_seconds,
-        "finalized total_samples {} not within 2 FLAC frames of 5.3 s",
-        fin.total_samples
-    );
-
-    let integrity = inspect_and_verify_flac_stream(&trimmed).expect("integrity");
-    assert!(integrity.streaminfo_md5_valid, "MD5 missing after finalize");
-    assert!(
-        integrity.verified,
-        "MD5 mismatch after finalize: {:?}",
-        integrity
-    );
-    assert_eq!(integrity.computed_md5, fin.md5_hex);
-
-    let final_pcm = decoded_pcm_len(&trimmed);
-    assert_eq!(
-        final_pcm,
-        trimmed_pcm.len() as u64,
-        "finalize must not alter decoded audio"
-    );
+            "flac",
+        ]);
+        ffmpeg(&args, &out);
+        syncify_flac_writer::finalize_flac_streaminfo_after_remux(&out).unwrap();
+        read_flac_cut_trace(&out).unwrap()
+    };
+    let start = cut("start.flac", &["-ss", "3.35"]);
+    assert!((3_200..=3_450).contains(&start.start_ms), "{start:?}");
+    let end = cut("end.flac", &["-to", "15.2"]);
+    assert_eq!(end.start_ms, 0);
+    assert!(end.ends_on_whole_block, "{end:?}");
+    assert!((15_100..=15_400).contains(&end.duration_ms), "{end:?}");
 }

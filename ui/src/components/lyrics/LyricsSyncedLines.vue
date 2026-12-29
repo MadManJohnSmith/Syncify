@@ -21,6 +21,7 @@
           isActiveLine(index) ? 'text-accent font-medium' : 'text-ink-2'
         ]">{{ line.text || '…' }}</p>
       </button>
+      <slot />
     </div>
   </div>
 </template>
