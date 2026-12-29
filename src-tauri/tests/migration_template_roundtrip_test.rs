@@ -343,7 +343,7 @@ async fn run_now_accepts_a_paused_template_and_waits_for_the_service_gate() {
         .await
         .unwrap();
     sqlx::migrate!("./migrations").run(&db).await.unwrap();
-    perform_save_migration_template(&db, "paused", None, "spotify", "qobuz", json!({}))
+    perform_save_migration_template(&db, "paused", None, "spotify", "qobuz", options())
         .await
         .expect("save");
     let id: i64 = sqlx::query_scalar("SELECT id FROM migration_templates WHERE name = 'paused'")
@@ -368,4 +368,11 @@ async fn run_now_accepts_a_paused_template_and_waits_for_the_service_gate() {
     if let Err(error) = run().await {
         assert!(!error.contains("scheduling disabled"), "{error}");
     }
+}
+
+fn options() -> serde_json::Value {
+    json!({
+        "match_threshold": 0.8, "skip_unmatched": false, "create_playlists": true,
+        "merge_existing": false, "download_matched": false
+    })
 }
