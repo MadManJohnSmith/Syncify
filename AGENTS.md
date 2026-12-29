@@ -43,7 +43,7 @@ cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 328 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): Vue + @eslint/js + typescript-eslint, tope 763 avisos
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 444 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 476 tests (2 skipped)
 
 ```
 
@@ -96,12 +96,15 @@ fmt + clippy con las mismas banderas de arriba (~2 min en caliente);
 `--with-tests` añade la suite completa. Si el diff contra el upstream solo
 toca docs, salta cargo y corre las tres puertas de docs; `--force` anula el
 salto. Las exportaciones específicas de la máquina (p. ej. `PKG_CONFIG_PATH`
-para OpenSSL) van en el entorno o en el hook, no en el script. La receta del
-hook local opcional está en la cabecera del script: no versiones el hook, que
-no es reproducible entre clones.
-`tools/doctor.sh` comprueba antes los prerrequisitos locales (webkit, OpenSSL,
-cargo, `.venv`, `node_modules`), avisa si el target cae en tmpfs o lo comparte
-otro worktree, y dice qué puertas quedarán solo para CI.
+para OpenSSL) van en el entorno, no en el script. Los hooks versionados del
+repo (`.githooks/pre-commit` y `.githooks/pre-push`) se activan por clon con
+`git config core.hooksPath .githooks`.
+`tools/doctor.sh` resuelve la raíz del repo y comprueba los prerrequisitos
+locales de paridad con CI (`cargo`, `rustc` fijado en `rust-toolchain.toml` con
+`clippy` y `rustfmt`, `cargo-nextest`, webkit, OpenSSL, `flac`, `ffmpeg`,
+`.venv`, `ruff==0.17.7`, `node` 20 y `npm`, `node_modules`, `ui/node_modules`,
+`ui/dist` y `git config core.hooksPath`), avisa si el target cae en tmpfs o lo
+comparte otro worktree, y dice qué puertas quedarán solo para CI.
 
 `tools/lane-setup.sh <worktree>` enlaza `ui/node_modules`, `.venv` y
 `node_modules` desde el checkout principal y construye `ui/dist` si falta;

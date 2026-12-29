@@ -1,0 +1,55 @@
+name: Cache Prune
+# Poda aislada de generaciones antiguas de caché Rust (`v0-rust-*`) en `main`.
+#
+# Swatinem/rust-cache crea claves nuevas cuando cambia `Cargo.lock` o el
+# toolchain, acumulando entradas de ~0,7 GiB hasta acercarse al límite de
+# 10 GiB del repositorio y expulsar por LRU las cachés de release.
+#
+# Aislamiento de permisos:
+#   - Este workflow NO se dispara en `pull_request` para que PRs no confiables
+#     nunca puedan ejecutar un job con `actions: write`.
+#   - `actions: write` se concede únicamente al job `prune`, manteniendo el
+#     resto de workflows del repositorio con `contents: read`.
+#   - La lógica de agrupación por prefijo y retención vive en
+#     `scripts/ci/prune_rust_caches.py` (con tests en
+#     `scripts/tests/test_prune_rust_caches.py`).
+'on':
+  push:
+    branches:
+    - main
+  schedule:
+  - cron: '19 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Listar qué cachés se borrarían sin eliminarlas
+        required: false
+        type: boolean
+        default: false
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  prune:
+    name: Podar generaciones antiguas de caché Rust (main)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+    - name: Checkout del repositorio
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Podar cachés v0-rust-* obsoletas en refs/heads/main
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
+      run: |
+        set -euo pipefail
+        args=(--ref refs/heads/main --keep 1)
+        if [ "$DRY_RUN" = "1" ]; then
+          args+=(--dry-run)
+        fi
+        python3 scripts/ci/prune_rust_caches.py "${args[@]}"

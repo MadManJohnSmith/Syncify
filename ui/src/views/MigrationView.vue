@@ -394,7 +394,7 @@
                       <button
                         v-for="filter in matchFilterOptions"
                         :key="filter.id"
-                        @click="matchFilter = filter.id"
+                        @click="selectReviewFilter(filter.id)"
                         :class="[
                           'px-4 py-2 rounded-full text-sm font-medium transition-all',
                           matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
@@ -450,11 +450,11 @@
                       </div>
                     </div>
                     <button
-                      v-if="filteredReviewItems.length > visibleReviewCount"
-                      @click="visibleReviewCount += 25"
+                      v-if="reviewTotal > visibleReviewCount"
+                      @click="showMoreReviewItems"
                       class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
                     >
-                      Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
+                      Show more ({{ reviewTotal - visibleReviewCount }} remaining)
                     </button>
                   </div>
 
@@ -779,7 +779,7 @@
                       <button
                         v-for="filter in matchFilterOptions"
                         :key="filter.id"
-                        @click="matchFilter = filter.id"
+                        @click="selectReviewFilter(filter.id)"
                         :class="[
                           'px-4 py-2 rounded-full text-sm font-medium transition-all',
                           matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
@@ -841,11 +841,11 @@
                       </div>
                     </div>
                     <button
-                      v-if="filteredReviewItems.length > visibleReviewCount"
-                      @click="visibleReviewCount += 25"
+                      v-if="reviewTotal > visibleReviewCount"
+                      @click="showMoreReviewItems"
                       class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
                     >
-                      Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
+                      Show more ({{ reviewTotal - visibleReviewCount }} remaining)
                     </button>
                     </div>
                   </template>
@@ -1177,9 +1177,9 @@
         </div>
 
         <!-- Failed Tracks (real items of the job) -->
-        <div v-if="(selectedMigration?.failedCount ?? 0) > 0 || failedTracks.length > 0" class="mb-4">
-          <button @click="showFailedTracks = !showFailedTracks" class="flex w-full items-center justify-between rounded-lg border border-error/20 bg-error/5 px-4 py-3 transition-colors hover:bg-error/10">
-            <span class="font-medium text-error">Failed Tracks ({{ failedTracks.length }})</span>
+        <div v-if="(selectedMigration?.failedCount ?? 0) > 0 || failedTracksCount > 0" class="mb-4">
+          <button @click="toggleFailedTracks" class="flex w-full items-center justify-between rounded-lg border border-error/20 bg-error/5 px-4 py-3 transition-colors hover:bg-error/10">
+            <span class="font-medium text-error">Failed Tracks ({{ failedTracksCount }})</span>
             <span :class="['material-symbols-outlined text-error transition-transform', showFailedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
           <div v-if="showFailedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
@@ -1200,9 +1200,9 @@
         </div>
 
         <!-- Skipped Tracks (real items of the job) -->
-        <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracks.length > 0">
-          <button @click="showSkippedTracks = !showSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line-control bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
-            <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracks.length }})</span>
+        <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracksCount > 0">
+          <button @click="toggleSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line-control bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
+            <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracksCount }})</span>
             <span :class="['material-symbols-outlined text-ink-3 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
           <div v-if="showSkippedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
@@ -1224,10 +1224,10 @@
 
         <!-- M-21: manual matches are saved, not written; list them so the
              counts and the lists agree. -->
-        <div v-if="pendingMatches.length > 0" class="mt-4 rounded-lg border border-warn/40 bg-warn/5 px-4 py-3" data-testid="pending-manual-matches">
+        <div v-if="pendingMatchesCount > 0" class="mt-4 rounded-lg border border-warn/40 bg-warn/5 px-4 py-3" data-testid="pending-manual-matches">
           <div class="flex items-start justify-between gap-3">
             <div>
-              <p class="font-medium text-ink">Matched, not written yet ({{ pendingMatches.length }})</p>
+              <p class="font-medium text-ink">Matched, not written yet ({{ pendingMatchesCount }})</p>
               <p class="text-xs text-ink-2 mt-1">The next migration on this route writes them.</p>
             </div>
             <button
@@ -1249,7 +1249,7 @@
           type="button"
           data-testid="details-show-more"
           class="mt-3 btn btn--ghost btn--compact"
-          @click="detailsLimit += DETAILS_PAGE"
+          @click="showMoreDetails"
         >Show more ({{ detailsHidden }} remaining)</button>
 
         <!-- Journal and best-effort undo (M07b #426) -->
@@ -1293,7 +1293,7 @@
       </div>
       <template #footer>
         <button
-          v-if="failedTracks.length + skippedTracks.length > 0"
+          v-if="failedTracksCount + skippedTracksCount > 0"
           type="button"
           data-testid="export-unmatched-csv-btn"
           :disabled="isExportingUnmatched"
@@ -1505,13 +1505,13 @@ import { useToast, confirm } from '../composables/useToast'
 import { formatActionError, reportActionError } from '../composables/useActionError'
 import { accountsApi } from '../api/accounts'
 import { toolsApi } from '../api/tools'
-import { exportMigrationUnmatchedCsv, getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
+import { exportMigrationUnmatchedCsv, getMigrationItemsPage, getMigrationItemSummary, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
 import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
 import MigrationMultiSourcePanel from '../components/MigrationMultiSourcePanel.vue'
-import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
+import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
 // an opaque provider id or a session placeholder).
@@ -2016,21 +2016,23 @@ function openCurrentJobDetails(expandFailed: boolean): void {
   detailsLimit.value = DETAILS_PAGE
   migrationJournal.value = []
   undoReport.value = null
-  migration.loadJobDetails(String(jobId))
+  migration.loadJobDetails(String(jobId), { expandFailed })
   void loadMigrationJournal(String(jobId))
 }
 
-// Real failed/skipped items of the job shown in the details modal
-const failedTracks = computed<MigrationItem[]>(() =>
-  migration.selectedJobItems.value.filter(i => i.status === 'failed')
-)
+// Real failed/skipped/manual-matched items and exact SQL counts of the job shown in the details modal
+const failedTracks = computed<MigrationItem[]>(() => migration.selectedJobFailedItems.value)
+const skippedTracks = computed<MigrationItem[]>(() => migration.selectedJobSkippedItems.value)
+const pendingMatches = computed<MigrationItem[]>(() => migration.selectedJobManualMatchedItems.value)
 
-const skippedTracks = computed<MigrationItem[]>(() =>
-  migration.selectedJobItems.value.filter(i => i.status === 'skipped')
+const failedTracksCount = computed<number>(() =>
+  migration.selectedJobSummary.value?.failed ?? selectedMigration.value?.failedCount ?? 0
 )
-
-const pendingMatches = computed<MigrationItem[]>(() =>
-  migration.selectedJobItems.value.filter(i => i.status === 'matched' && i.match_method === 'manual')
+const skippedTracksCount = computed<number>(() =>
+  migration.selectedJobSummary.value?.skipped ?? selectedMigration.value?.skippedCount ?? 0
+)
+const pendingMatchesCount = computed<number>(() =>
+  migration.selectedJobSummary.value?.manual_matched ?? 0
 )
 
 // M-28: a 30k-item job must not render every row at once.
@@ -2038,13 +2040,48 @@ const DETAILS_PAGE = 100
 const detailsLimit = ref(DETAILS_PAGE)
 // Collapsed sections render no rows, so they have nothing to "show more" of.
 const detailsHidden = computed(() => [
-  showFailedTracks.value ? failedTracks.value : [],
-  showSkippedTracks.value ? skippedTracks.value : [],
-  pendingMatches.value,
-  migrationJournal.value,
+  showFailedTracks.value ? failedTracksCount.value : 0,
+  showSkippedTracks.value ? skippedTracksCount.value : 0,
+  pendingMatchesCount.value,
+  migrationJournal.value.length,
 ]
-  .reduce((hidden, list) => hidden + Math.max(0, list.length - detailsLimit.value), 0)
+  .reduce((hidden, total) => hidden + Math.max(0, total - detailsLimit.value), 0)
 )
+
+function toggleFailedTracks(): void {
+  showFailedTracks.value = !showFailedTracks.value
+  const jobId = selectedMigration.value?.id
+  if (showFailedTracks.value && jobId && !migration.selectedJobFailedLoaded.value) {
+    void migration.loadJobDetailsSection(String(jobId), 'failed', DETAILS_PAGE, 0, false)
+  }
+}
+
+function toggleSkippedTracks(): void {
+  showSkippedTracks.value = !showSkippedTracks.value
+  const jobId = selectedMigration.value?.id
+  if (showSkippedTracks.value && jobId && !migration.selectedJobSkippedLoaded.value) {
+    void migration.loadJobDetailsSection(String(jobId), 'skipped', DETAILS_PAGE, 0, false)
+  }
+}
+
+async function showMoreDetails(): Promise<void> {
+  detailsLimit.value += DETAILS_PAGE
+  const jobId = selectedMigration.value?.id
+  if (!jobId) return
+  const fetches: Promise<void>[] = []
+  if (showFailedTracks.value && failedTracks.value.length < Math.min(failedTracksCount.value, detailsLimit.value) && migration.selectedJobFailedHasMore.value) {
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'failed', DETAILS_PAGE, failedTracks.value.length, true))
+  }
+  if (showSkippedTracks.value && skippedTracks.value.length < Math.min(skippedTracksCount.value, detailsLimit.value) && migration.selectedJobSkippedHasMore.value) {
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'skipped', DETAILS_PAGE, skippedTracks.value.length, true))
+  }
+  if (pendingMatches.value.length < Math.min(pendingMatchesCount.value, detailsLimit.value) && migration.selectedJobManualMatchedHasMore.value) {
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'manual_matched', DETAILS_PAGE, pendingMatches.value.length, true))
+  }
+  if (fetches.length > 0) {
+    await Promise.all(fetches)
+  }
+}
 
 /** History row of a finished job, which is what Retry needs. */
 function retryCardFor(jobId: string | number | undefined) {
@@ -2089,7 +2126,11 @@ async function handleRetryMigration(mig: { id: string | number; dest: string; de
   } finally {
     retryingJobId.value = null
     if (showDetailsModal.value && String(selectedMigration.value?.id) === String(mig.id)) {
-      await migration.loadJobDetails(String(mig.id))
+      await migration.refreshJobDetails(String(mig.id), {
+        failedExpanded: showFailedTracks.value,
+        skippedExpanded: showSkippedTracks.value,
+        limit: detailsLimit.value,
+      })
     }
   }
 }
@@ -2160,7 +2201,10 @@ function setAssistantMode(mode: AssistantMode): void {
     migration.previewResult.value = null
     reviewItemsLoadSeq++
     reviewJob.value = null
+    reviewSummary.value = null
     reviewItems.value = []
+    reviewTotal.value = 0
+    reviewHasMore.value = false
     reviewItemsError.value = null
     lastReviewTarget.value = null
     transferBreakdownLoadSeq++
@@ -2622,7 +2666,8 @@ function applyReviewDecision(matchedDelta: number): void {
   migration.previewResult.value = { ...current, matched_tracks: matched, unmatched_tracks: current.total_tracks - matched }
 }
 
-const visibleReviewCount = ref(25)
+const REVIEW_PAGE_SIZE = 25
+const visibleReviewCount = ref(REVIEW_PAGE_SIZE)
 
 const previewSummary = computed(() => {
   const r = migration.previewResult.value
@@ -2729,18 +2774,37 @@ async function loadServicePreview(): Promise<void> {
  * of inventing pre-start rows. Shared by both assistant modes.
  */
 const reviewJob = ref<{ id: string; source_service: string; destination_service: string; source_account_id: number | null; destination_account_id: number | null } | null>(null)
+const reviewSummary = ref<MigrationItemSummary | null>(null)
 const reviewItems = ref<MigrationItem[]>([])
+const reviewTotal = ref(0)
+const reviewHasMore = ref(false)
 const reviewItemsError = ref<string | null>(null)
 const lastReviewTarget = ref<{ source: string; destination: string } | null>(null)
 let reviewItemsLoadSeq = 0
 
+function mapReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfound'): MigrationItemFilter {
+  switch (filter) {
+    case 'matched':
+      return 'matched'
+    case 'review':
+      return 'failed'
+    case 'notfound':
+      return 'skipped'
+    default:
+      return 'all'
+  }
+}
+
 async function loadReviewItems(source: string, destination: string): Promise<void> {
   const seq = ++reviewItemsLoadSeq
   reviewJob.value = null
+  reviewSummary.value = null
   reviewItems.value = []
+  reviewTotal.value = 0
+  reviewHasMore.value = false
   reviewItemsError.value = null
   lastReviewTarget.value = { source, destination }
-  visibleReviewCount.value = 25
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
   const sourceId = assistantMode.value === 'service' ? svcSourceAccount.value : sourceAccount.value
   const destinationId = assistantMode.value === 'service' ? svcDestinationAccount.value : (destinationAccounts.value[destination] ?? null)
   const job = migration.history.value.find(
@@ -2749,11 +2813,17 @@ async function loadReviewItems(source: string, destination: string): Promise<voi
   )
   if (!job) return
   try {
-    const items = await getMigrationItemsByStatus(job.id)
+    const [summary, page] = await Promise.all([
+      getMigrationItemSummary(job.id),
+      getMigrationItemsPage(job.id, mapReviewFilter(matchFilter.value), REVIEW_PAGE_SIZE, 0),
+    ])
     if (seq !== reviewItemsLoadSeq) return
     reviewJob.value = { id: job.id, source_service: job.source_service, destination_service: job.destination_service,
       source_account_id: job.source_account_id, destination_account_id: job.destination_account_id }
-    reviewItems.value = items
+    reviewSummary.value = summary
+    reviewItems.value = page.items
+    reviewTotal.value = page.total
+    reviewHasMore.value = page.has_more
   } catch (e) {
     if (seq !== reviewItemsLoadSeq) return
     reviewItemsError.value = reportActionError({
@@ -2765,6 +2835,59 @@ async function loadReviewItems(source: string, destination: string): Promise<voi
   }
 }
 
+async function selectReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfound'): Promise<void> {
+  matchFilter.value = filter
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
+  const job = reviewJob.value
+  if (!job) return
+  const seq = ++reviewItemsLoadSeq
+  try {
+    const page = await getMigrationItemsPage(job.id, mapReviewFilter(filter), REVIEW_PAGE_SIZE, 0)
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItems.value = page.items
+    reviewTotal.value = page.total
+    reviewHasMore.value = page.has_more
+  } catch (e) {
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = reportActionError({
+      title: 'Could not load migration review items',
+      error: e,
+      context: 'Failed to load review items:',
+      retry: () => selectReviewFilter(filter),
+    }).message
+  }
+}
+
+async function showMoreReviewItems(): Promise<void> {
+  visibleReviewCount.value += REVIEW_PAGE_SIZE
+  const job = reviewJob.value
+  if (!job || !reviewHasMore.value || reviewItems.value.length >= Math.min(reviewTotal.value, visibleReviewCount.value)) {
+    return
+  }
+  const seq = reviewItemsLoadSeq
+  try {
+    const page = await getMigrationItemsPage(
+      job.id,
+      mapReviewFilter(matchFilter.value),
+      REVIEW_PAGE_SIZE,
+      reviewItems.value.length,
+    )
+    if (seq !== reviewItemsLoadSeq) return
+    const seen = new Set(reviewItems.value.map(item => item.id))
+    reviewItems.value = [...reviewItems.value, ...page.items.filter(item => !seen.has(item.id))]
+    reviewTotal.value = page.total
+    reviewHasMore.value = page.has_more
+  } catch (e) {
+    if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = reportActionError({
+      title: 'Could not load migration review items',
+      error: e,
+      context: 'Failed to load review items:',
+      retry: () => showMoreReviewItems(),
+    }).message
+  }
+}
+
 function retryLoadReviewItems(): void {
   const target = lastReviewTarget.value
   if (target) {
@@ -2772,29 +2895,15 @@ function retryLoadReviewItems(): void {
   }
 }
 
-const filteredReviewItems = computed<MigrationItem[]>(() => {
-  switch (matchFilter.value) {
-    case 'matched':
-      return reviewItems.value.filter(i => !!i.destination_track_id || i.status === 'transferred' || i.status === 'matched')
-    case 'review':
-      return reviewItems.value.filter(i => i.status === 'failed')
-    case 'notfound':
-      return reviewItems.value.filter(i => i.status === 'skipped')
-    default:
-      return reviewItems.value
-  }
-})
-
-const visibleReviewItems = computed(() => filteredReviewItems.value.slice(0, visibleReviewCount.value))
+const visibleReviewItems = computed(() => reviewItems.value.slice(0, visibleReviewCount.value))
 
 const matchFilterOptions = computed(() => {
-  const items = reviewItems.value
-  const count = (fn: (i: MigrationItem) => boolean) => items.filter(fn).length
+  const summary = reviewSummary.value
   return [
-    { id: 'all' as const, label: 'All', count: items.length },
-    { id: 'matched' as const, label: 'Matched', count: count(i => !!i.destination_track_id || i.status === 'transferred' || i.status === 'matched') },
-    { id: 'review' as const, label: 'Needs Review', count: count(i => i.status === 'failed') },
-    { id: 'notfound' as const, label: 'Not Found', count: count(i => i.status === 'skipped') },
+    { id: 'all' as const, label: 'All', count: summary?.total ?? 0 },
+    { id: 'matched' as const, label: 'Matched', count: summary?.matched ?? 0 },
+    { id: 'review' as const, label: 'Needs Review', count: summary?.failed ?? 0 },
+    { id: 'notfound' as const, label: 'Not Found', count: summary?.skipped ?? 0 },
   ]
 })
 
@@ -2812,13 +2921,9 @@ async function loadTransferBreakdown(jobId: string): Promise<void> {
   transferBreakdownError.value = null
   transferBreakdownJobId.value = jobId
   try {
-    const added = await getMigrationItemsByStatus(jobId, 'transferred')
+    const summary = await getMigrationItemSummary(jobId)
     if (seq !== transferBreakdownLoadSeq) return
-    transferBreakdown.value = added.reduce<Record<string, number>>((totals, item) => {
-      const kind = item.kind ?? 'track'
-      totals[kind] = (totals[kind] ?? 0) + 1
-      return totals
-    }, {})
+    transferBreakdown.value = { ...summary.transferred_by_kind }
   } catch (e) {
     if (seq !== transferBreakdownLoadSeq) return
     transferBreakdown.value = {}
@@ -3037,10 +3142,13 @@ function resetServiceMode(): void {
   matchFilter.value = 'all'
   reviewItemsLoadSeq++
   reviewJob.value = null
+  reviewSummary.value = null
   reviewItems.value = []
+  reviewTotal.value = 0
+  reviewHasMore.value = false
   reviewItemsError.value = null
   lastReviewTarget.value = null
-  visibleReviewCount.value = 25
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
   resetActivityLog()
 }
 
@@ -3061,10 +3169,13 @@ function resetWizard() {
   matchFilter.value = 'all'
   reviewItemsLoadSeq++
   reviewJob.value = null
+  reviewSummary.value = null
   reviewItems.value = []
+  reviewTotal.value = 0
+  reviewHasMore.value = false
   reviewItemsError.value = null
   lastReviewTarget.value = null
-  visibleReviewCount.value = 25
+  visibleReviewCount.value = REVIEW_PAGE_SIZE
   previewError.value = null
   skipNotFound.value = migration.defaultOptions.skip_unmatched
   resetActivityLog()
@@ -3141,12 +3252,36 @@ async function applyManualMatch(result: DestinationTrackMatch): Promise<void> {
       description: `"${result.title}" for "${manualMatchTarget.value.source_track_title}". Nothing was written to ${getServiceName(manualMatchService.value)} yet; the next migration on this route writes it.`,
       actions: card ? [{ label: 'Retry now', primary: true, handler: () => handleRetryMigration(card) }] : undefined,
     })
-    // Refresh the real item lists so the new match shows up
+    // Refresh only the lightweight summary counts and currently visible pages
+    const refreshes: Promise<void>[] = []
     if (reviewJob.value) {
-      reviewItems.value = await getMigrationItemsByStatus(reviewJob.value.id)
+      const activeReviewJobId = reviewJob.value.id
+      const seq = ++reviewItemsLoadSeq
+      const reviewLimit = Math.min(Math.max(visibleReviewCount.value, REVIEW_PAGE_SIZE), 500)
+      refreshes.push(
+        Promise.all([
+          getMigrationItemSummary(activeReviewJobId),
+          getMigrationItemsPage(activeReviewJobId, mapReviewFilter(matchFilter.value), reviewLimit, 0),
+        ]).then(([summary, page]) => {
+          if (seq !== reviewItemsLoadSeq) return
+          reviewSummary.value = summary
+          reviewItems.value = page.items
+          reviewTotal.value = page.total
+          reviewHasMore.value = page.has_more
+        })
+      )
     }
     if (showDetailsModal.value && selectedMigration.value?.id) {
-      await migration.loadJobDetails(String(selectedMigration.value.id))
+      refreshes.push(
+        migration.refreshJobDetails(String(selectedMigration.value.id), {
+          failedExpanded: showFailedTracks.value,
+          skippedExpanded: showSkippedTracks.value,
+          limit: detailsLimit.value,
+        })
+      )
+    }
+    if (refreshes.length > 0) {
+      await Promise.all(refreshes)
     }
     closeManualMatch()
   } else {
