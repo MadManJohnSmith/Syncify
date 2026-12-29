@@ -13,7 +13,7 @@ import SpotifyApiConfigCard from '../../components/SpotifyApiConfigCard.vue';
 import { mockInvoke, resetMocks } from '../setup';
 
 function kvHandler(overrides: Record<string, string> = {}) {
-    return (cmd: string, args?: Record<string, unknown>) => {
+    return (cmd: string, _args?: Record<string, unknown>) => {
         if (cmd === 'get_kv_settings') {
             return {
                 spotify_client_id: '',

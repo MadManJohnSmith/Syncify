@@ -52,16 +52,6 @@ export interface NavPairSummary {
 
 /** Vistas de la secuencia de medición: los cuatro hubs del sidebar. */
 const SEQUENCE = ['Dashboard', 'Library', 'Downloads', 'Settings'] as const
-/**
- * Mapa nombre de ruta -> nombre de componente (el `include` de KeepAlive y el
- * mixin de conteo usan el nombre del COMPONENTE, no el de la ruta).
- */
-const ROUTE_TO_COMPONENT: Record<string, string> = {
-  Dashboard: 'DashboardView',
-  Library: 'LibraryView',
-  Downloads: 'DownloadsView',
-  Settings: 'SettingsView',
-}
 const WARMUP_ROUNDS = 2
 const MEASURED_ROUNDS = 10
 /**
@@ -183,14 +173,12 @@ function installProbe(app: App, router: Router): void {
     if (typeof cmd === 'string') state.invokeCounts[cmd] = (state.invokeCounts[cmd] ?? 0) + 1
     return originalInvoke(cmd, ...rest)
   }
-  let ipcCounterActive = false
   try {
     Object.defineProperty(internals, 'invoke', {
       value: countingInvoke,
       writable: false,
       configurable: true,
     })
-    ipcCounterActive = true
   } catch {
     trace('ipc-counter-skipped', { reason: 'invoke no redefinible en este webview' })
   }

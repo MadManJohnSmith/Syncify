@@ -2,7 +2,7 @@
  * Unit tests for ServiceConnectionModal.vue
  * Tests component rendering, service connection flow, and user interactions
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ServiceConnectionModal from '../../components/ServiceConnectionModal.vue';
 import { mockInvoke, resetMocks } from '../setup';

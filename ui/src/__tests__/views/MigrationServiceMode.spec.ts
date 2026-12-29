@@ -10,12 +10,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import MigrationView from '@/views/MigrationView.vue'
-import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
-import type { MigrationJob } from '@/api/types'
+import { mockInvoke, resetMocks } from '../setup'
 
 const stubs = { transition: true, teleport: true }
-
-type Handler = (cmd: string, args?: Record<string, unknown>) => unknown
 
 /** Backend statuses: spotify/qobuz/tidal connected, deezer not connected. */
 const connectedStatuses = [
@@ -28,44 +25,6 @@ const connectedStatuses = [
 /** The engine supports one destination the user has NOT connected (soundcloud),
  *  and one connected service is NOT a supported destination (deezer). */
 const engineDestinations = ['qobuz', 'tidal', 'soundcloud', 'spotify']
-
-const reviewJob: MigrationJob = {
-  id: 'svc-job-1',
-  source_service: 'spotify',
-  destination_service: 'qobuz',
-    source_account_id: 11,
-    destination_account_id: 20,
-  source_playlist_ids: null,
-    collections: null,
-  options: '{}',
-  status: 'completed',
-  total_items: 1,
-  completed_items: 0,
-  failed_items: 0,
-  skipped_items: 1,
-  started_at: '2026-03-30T10:00:00Z',
-  completed_at: '2026-03-30T10:05:00Z',
-  error_message: null,
-  created_at: '2026-03-30T10:00:00Z',
-}
-
-const reviewItem = {
-  id: 7,
-  job_id: 'svc-job-1',
-  source_track_id: 'src-1',
-  source_track_title: 'Unknown Track',
-  source_track_artist: 'Unknown Artist',
-  source_track_album: null,
-  source_playlist_id: null,
-  source_playlist_name: null,
-  destination_track_id: null,
-  match_confidence: null,
-  match_method: null,
-  status: 'skipped',
-  error_message: null,
-  processed_at: null,
-  created_at: '2026-03-30T10:00:00Z',
-}
 
 function backend(
   overrides: Record<string, unknown>,
@@ -83,13 +42,6 @@ function backend(
   })
 }
 
-async function clickButtonByText(wrapper: VueWrapper, text: string): Promise<void> {
-  const button = wrapper.findAll('button').find(b => b.text().trim() === text)
-  expect(button, `button "${text}" should exist`).toBeTruthy()
-  await button!.trigger('click')
-  await flushPromises()
-}
-
 async function clickNext(wrapper: VueWrapper): Promise<void> {
   const button = wrapper.findAll('button').find(b => b.text().includes('Next'))
   expect(button, 'button "Next" should exist').toBeTruthy()
@@ -100,15 +52,6 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
 async function enterServiceMode(wrapper: VueWrapper): Promise<void> {
   await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
   await flushPromises()
-}
-
-/** Source = spotify card, then Next. */
-async function selectServiceSource(wrapper: VueWrapper, serviceId: string): Promise<void> {
-  const card = wrapper.findAll('.service-card').find(c => c.attributes('data-service-id') === serviceId)
-  expect(card, `source card "${serviceId}" should exist`).toBeTruthy()
-  await card!.trigger('click')
-  await flushPromises()
-  await clickNext(wrapper)
 }
 
 describe('MigrationView service → service mode (post-audit 4.2)', () => {

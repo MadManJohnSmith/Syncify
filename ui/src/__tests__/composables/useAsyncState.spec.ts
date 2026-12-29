@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { nextTick } from 'vue';
-import { useAsyncState, usePersistedState, debounce } from '@/composables/useAsyncState';
+import { usePersistedState } from '@/composables/useAsyncState';
 
 describe('useAsyncState Composable (TASK-58)', () => {
     beforeEach(() => {

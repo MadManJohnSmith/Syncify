@@ -3,7 +3,6 @@ import { mount, flushPromises } from '@vue/test-utils'
 import SettingsGeneral from '../../views/settings/SettingsGeneral.vue'
 import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
-import { open } from '@tauri-apps/plugin-dialog'
 
 describe('SettingsGeneral.vue & PathSelector Integration', () => {
   beforeEach(() => {

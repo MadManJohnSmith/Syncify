@@ -6,7 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
-import { asArray, asNumber, asString, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
+import { asArray, asString, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
 import type {
     LibraryTrack,
     MetadataMatch,

@@ -265,7 +265,7 @@ describe('DownloadsView — historial paginado (#609)', () => {
     it('A3: una respuesta de «Show More» que llega tras Clear All no se añade', async () => {
         let cleared = false
         let releasePage2: ((rows: unknown[]) => void) | null = null
-        const calls = installBackend({
+        installBackend({
             completePage: (call) => {
                 if (call.beforeId === undefined) {
                     return cleared ? [] : newestRows(600, 250)

@@ -5,10 +5,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue';
-import LibraryView from '@/views/LibraryView.vue';
 import { preflightDownloadBatch } from '@/api/queue';
 import { mockInvoke, resetMocks } from '../setup';
-import type { LibraryTrack } from '@/api/types';
 
 describe('Download Preflight & Safe Batch Enqueuing (S138A)', () => {
     beforeEach(() => {

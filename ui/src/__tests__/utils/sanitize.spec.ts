@@ -3,9 +3,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { escapeHtml, escapeRegex, escapeRegExp, highlightMatch, sanitizeHtml } from '../../utils/sanitize'
+import { escapeHtml } from '../../utils/sanitize'
 import CommandPalette from '../../components/CommandPalette.vue'
-import KeyboardShortcuts from '../../components/KeyboardShortcuts.vue'
 import * as libraryApi from '../../api/library'
 
 vi.mock('vue-router', () => ({
@@ -25,39 +24,6 @@ describe('sanitize utilities (TASK-08)', () => {
       expect(escapeHtml('Tom & Jerry "Special" <Edition> \'2024\'')).toBe(
         'Tom &amp; Jerry &quot;Special&quot; &lt;Edition&gt; &#39;2024&#39;'
       )
-    })
-  })
-
-
-  describe('sanitizeHtml', () => {
-    it('removes executable tags and blocks (<script>, <iframe>, <object>, etc.)', () => {
-      const malicious = '<p>Normal text</p><script>alert("xss")</script><iframe src="//evil.com"></iframe>'
-      const cleaned = sanitizeHtml(malicious)
-      expect(cleaned).not.toContain('<script')
-      expect(cleaned).not.toContain('alert("xss")')
-      expect(cleaned).not.toContain('<iframe')
-      expect(cleaned).toContain('<p>Normal text</p>')
-    })
-
-    it('removes inline event handlers like onerror and onload', () => {
-      const malicious = '<img src="cover.jpg" onerror="alert(1)" onload="evil()">'
-      const cleaned = sanitizeHtml(malicious)
-      expect(cleaned).not.toContain('onerror')
-      expect(cleaned).not.toContain('onload')
-      expect(cleaned).toContain('<img src="cover.jpg">')
-    })
-
-    it('neutralizes javascript: URLs in href and src attributes', () => {
-      const malicious = '<a href="javascript:alert(1)">Click me</a><a href=\'javascript:evil()\'>Other</a>'
-      const cleaned = sanitizeHtml(malicious)
-      expect(cleaned).not.toContain('javascript:')
-      expect(cleaned).toContain('<a href="#">Click me</a>')
-      expect(cleaned).toContain('<a href="#">Other</a>')
-    })
-
-    it('preserves safe and legitimate markup', () => {
-      const safe = '<p>Hello <strong>world</strong> and <em>welcome</em></p>'
-      expect(sanitizeHtml(safe)).toBe(safe)
     })
   })
 

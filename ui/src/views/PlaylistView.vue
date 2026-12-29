@@ -3394,10 +3394,6 @@ async function playTrackNow(track: any) {
   }
 }
 
-async function playTrack(track: any) {
-  await playFromTrack(track)
-}
-
 function toPlayerTrack(track: any) {
   return buildPlayerTrack(track)
 }

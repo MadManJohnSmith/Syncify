@@ -231,23 +231,6 @@ export function parseLrc(content: string): ParsedLyricLine[] {
 }
 
 /**
- * Finds the index of the active lyric line for a given playback second.
- * Returns -1 if no line has started yet.
- */
-export function findActiveLyricIndex(lines: ParsedLyricLine[], positionSec: number): number {
-  if (!lines || lines.length === 0) return -1;
-  let active = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].timeSec <= positionSec) {
-      active = i;
-    } else {
-      break;
-    }
-  }
-  return active;
-}
-
-/**
  * Index of the word/syllable currently being sung inside a line.
  * Returns -1 before the first word starts (or when the line has no word timings,
  * which is the explicit line-level fallback).

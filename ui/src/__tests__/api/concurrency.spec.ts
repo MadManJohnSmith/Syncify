@@ -1,15 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    getConcurrencyStatsSummary,
-    getActiveConcurrencyLocks,
-    normalizeConcurrencyStatsSummary,
-} from '../../api/metadata';
-import {
     createConcurrencyGuard,
     createLatestAsyncCaller,
     createAsyncQueue,
 } from '../../api/concurrency';
-import * as tauri from '../../api/tauri';
 
 describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () => {
     beforeEach(() => {

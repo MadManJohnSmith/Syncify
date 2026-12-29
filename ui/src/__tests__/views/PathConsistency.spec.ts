@@ -8,9 +8,7 @@ import SettingsDownloads from '../../views/settings/SettingsDownloads.vue'
 import PathSelector from '../../components/settings/PathSelector.vue'
 import { useDownloadSettings } from '../../composables/useDownloadSettings'
 import { useGeneralSettings } from '../../composables/useGeneralSettings'
-import { settingsApi } from '../../api/settings'
 import { mockInvoke, resetMocks } from '../setup'
-import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
 describe('S121 P0 Path Consistency & Validation Suite', () => {

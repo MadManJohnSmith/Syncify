@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { ref, defineComponent, h } from 'vue'
+import { ref, defineComponent } from 'vue'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import CommandPalette from '@/components/CommandPalette.vue'
 

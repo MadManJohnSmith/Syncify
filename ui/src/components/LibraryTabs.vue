@@ -5,7 +5,6 @@
  * vistas (L07, L08 y 107b/#447). El cambio de pestaña conserva los filtros
  * compatibles (`libraryTabQuery`) y descarta los que no aplican.
  */
-import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { LIBRARY_TABS, libraryTabQuery, type LibraryTabId } from '@/composables/libraryUrlState'
 

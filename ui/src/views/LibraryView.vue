@@ -1625,7 +1625,6 @@ import {
   useListReorder,
   type ReorderDirection,
 } from '@/composables/useListReorder'
-import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
@@ -1635,7 +1634,7 @@ import { favoriteState } from '@/composables/favoriteState'
 import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
-import { libraryApi, queryLibrary, reconcileQueue, type TrackDetail, type TrackDetailError }  from '@/api/library'
+import { libraryApi, type TrackDetail, type TrackDetailError }  from '@/api/library'
 import type {
   LibraryQuery,
   LibraryQueryCounts,
@@ -1669,7 +1668,7 @@ import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
 import { createQueryFeeder, PLAY_FROM_HERE_FIRST_WINDOW } from '@/composables/libraryPlayFromHere'
 import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
-import { invalidateLibraryPages, onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
+import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { useLibraryCacheInvalidation, isTerminalDownloadEvent } from '@/composables/useLibraryCacheInvalidation'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
 import {
@@ -1753,10 +1752,6 @@ function handleFavoritesEnqueued(res: { message: string }) {
 // Navigation to detail views (Sprint 4)
 function handleAlbumClick(albumId: number | null | undefined) {
   if (albumId) router.push({ name: 'AlbumDetail', params: { id: albumId.toString() } })
-}
-
-function handleArtistClick(artistId: number | null | undefined) {
-  if (artistId) router.push({ name: 'ArtistDetail', params: { id: artistId.toString() } })
 }
 
 // FE-9: the grid tile's play affordance was decorative — the click only bubbled
@@ -1915,7 +1910,6 @@ function closeMenusOnOutsideClick(event: MouseEvent) {
 const showShortcutsModal = ref(false)
 
 // Context menu state
-const contextMenuRef = ref<HTMLElement | null>(null)
 const contextMenu = ref<{
   visible: boolean
   x: number
@@ -2272,7 +2266,7 @@ interface Track {
 const provenanceTrack = ref<Track | null>(null)
 
 // Convert LibraryTrack to UI Track
-function mapToTrack(item: LibraryTrack, index: number): Track {
+function mapToTrack(item: LibraryTrack, _index: number): Track {
   const durationSec = (item.duration_ms ?? 0) / 1000;
   const mins = Math.floor(durationSec / 60);
   const secs = Math.floor(durationSec % 60);
@@ -2342,7 +2336,6 @@ function trackRowKey(track: Track): string {
 // el resto del script y el template no cambien.
 // ==============================================
 const PAGE_SIZE = 100;
-const SEARCH_PAGE_SIZE = 100;
 
 // L01 (#98): fuente ÚNICA. query_library resuelve en servidor filtros, orden
 // y búsqueda; desde #619 los contadores llegan en una llamada aparte. El
@@ -2736,7 +2729,6 @@ const browser = useTrackBrowser<LibraryTrack, Track>({
 const selection = browser.selection;
 const tracks = browser.rows;
 const totalTracks = browser.total;
-const currentOffset = browser.currentOffset;
 const hasMore = browser.hasMore;
 const isLoadingMore = browser.isLoadingMore;
 
@@ -4180,7 +4172,6 @@ const {
   offsetY: groupOffsetY,
   visibleItems: visibleGroupRows,
   handleScroll: handleGroupScroll,
-  reset: resetGroupScroll,
 } = useVirtualWindow(groupDisplayRows, {
   rowHeight: groupTrackHeight,
   rowHeightFor: (index) => groupDisplayRows.value[index]?.height ?? groupTrackHeight.value,

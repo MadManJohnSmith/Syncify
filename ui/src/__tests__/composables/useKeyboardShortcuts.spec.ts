@@ -10,13 +10,10 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
-    PLAYBACK_SEEK_STEP_SEC,
     PLAYBACK_SHORTCUT_KEYS,
     PLAYBACK_SHORTCUTS_BLOCK_SELECTOR,
-    PLAYBACK_VOLUME_STEP,
     getRegisteredShortcuts,
     registerPlaybackShortcuts,
-    registerShortcut,
     type PlaybackShortcutActions,
 } from '@/composables/useKeyboardShortcuts'
 

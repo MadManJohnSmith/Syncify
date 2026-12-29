@@ -5,7 +5,7 @@ import { ESLint } from 'eslint'
 // Bidirectional ESLint warning floor for `ui/`.
 // Lower this constant in the same PR whenever warning debt is reduced so no
 // unratcheted headroom is left behind.
-const WARNING_FLOOR = 672
+const WARNING_FLOOR = 375
 
 const UI_ROOT = fileURLToPath(new URL('..', import.meta.url))
 

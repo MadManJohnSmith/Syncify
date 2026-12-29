@@ -43,10 +43,6 @@ function docQuery(selector: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(selector)
 }
 
-function docQueryAll(selector: string): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>(selector))
-}
-
 /** Espera a que Vue pinte el siguiente tick (Teleport incluido). */
 async function paint() {
   await flushPromises()
@@ -59,7 +55,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
   beforeEach(() => {
     player.stop()
     player.closeFullscreen()
-    mockInvoke((cmd: string, args: any) => {
+    mockInvoke((cmd: string, _args: any) => {
       if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
       if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
       if (cmd === 'get_storage_stats') return { used_bytes: 0, total_bytes: 0, free_bytes: 0, breakdown: [] }

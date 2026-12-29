@@ -388,9 +388,9 @@ jobs:
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     # ESLint (#259): `@eslint/js` recommended + `typescript-eslint` recommended +
     # `eslint-plugin-vue` `flat/recommended` + reglas locales de `ui/eslint-local`.
-    # `ui/scripts/eslint-ratchet.mjs` exige `WARNING_FLOOR = 672` (ratchet
+    # `ui/scripts/eslint-ratchet.mjs` exige `WARNING_FLOOR = 375` (ratchet
     # bidireccional: falla si sube o si baja sin rebajar el suelo en el mismo PR;
-    # 672 avisos JS/TS previos y `syncify/no-sleep-in-tests` en error).
+    # 375 avisos JS/TS previos de `@typescript-eslint/no-explicit-any`; `@typescript-eslint/no-unused-vars` y `syncify/no-sleep-in-tests` en error).
     - name: Lint (eslint, tope de avisos)
       run: npm run lint
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')

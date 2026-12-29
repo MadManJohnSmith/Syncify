@@ -3,7 +3,7 @@
  * Regression tests: get_download_settings tolerates every legacy payload shape.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getEffectiveDownloadPreferences, saveEffectiveDownloadPreferences, getSettingsByKeys, saveSetting, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS, downloadQualityLabelForCaps } from '@/api/settings';
+import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getEffectiveDownloadPreferences, saveEffectiveDownloadPreferences, getSettingsByKeys, saveSetting, clampCrossfadeSeconds, downloadQualityLabelForCaps } from '@/api/settings';
 import type { EffectiveDownloadPreferences } from '@/api/types';
 import { invoke } from '@tauri-apps/api/core';
 import { mockInvoke, resetMocks } from '../setup';

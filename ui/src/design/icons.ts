@@ -213,10 +213,3 @@ type Leaves<T> = T extends string ? T : { [K in keyof T]: Leaves<T[K]> }[keyof T
 
 /** Cualquier símbolo del registro: lo que acepta `AppIcon`. */
 export type IconName = Leaves<typeof ICONS>
-
-/** Lista plana y sin repetidos (la galería y los tests la usan). */
-export const ICON_NAMES: readonly IconName[] = Array.from(
-  new Set(
-    Object.values(ICONS).flatMap((group) => Object.values(group) as IconName[]),
-  ),
-)

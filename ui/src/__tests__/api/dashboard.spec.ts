@@ -4,11 +4,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    getDashboardStats,
-    getHealthChecks,
-    getServiceHealth,
-    getLibrarySnapshots,
-    getDuplicateStats,
     autoResolveDuplicates,
     getListeningOverview,
 } from '@/api/dashboard';

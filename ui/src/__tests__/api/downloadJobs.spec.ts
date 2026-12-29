@@ -3,17 +3,11 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    estimateDownloadJob,
-    getDownloadJobs,
-    getDownloadJob,
-    cancelDownloadJob,
-    retryDownloadJobFailed,
-    clearDownloadJobs,
     onDownloadJobProgress,
     type DownloadJobProgress,
 } from '@/api/downloadJobs';
 import { TauriEvents } from '@/api/tauri';
-import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
+import { resetMocks, emitMockEvent } from '../setup';
 
 
 describe('Download Jobs lifecycle and event contract (D07, spec #111 / issue #119)', () => {

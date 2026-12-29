@@ -1619,7 +1619,6 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useTablist } from '@/composables/useTablist'
-import { useRouter } from 'vue-router'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useWebviewLoginSession, safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
@@ -1639,7 +1638,7 @@ import type { EnrichmentJobSummary } from '@/api/types'
 import { playlistsApi } from '@/api/playlists'
 import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
-import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
+import type { AccountLifecycleState, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { formatServiceName, getServiceMaterialIcon } from '@/utils/serviceMetadata'
@@ -2074,10 +2073,8 @@ const {
   findAccountForService,
   // Identity helpers are owned by useAccountsStatus (single source of truth) so
   // AccountsView and SettingsServices always label an account the same way.
-  resolveAccountIdentity,
   formatAccountLabel,
   pickPrimaryAccount,
-  isOpaqueIdentityString,
   NO_IDENTITY_LABEL,
   orderedAccounts,
   accountRowEmail,
@@ -2966,29 +2963,6 @@ async function handleImportUrl() {
     }
   } finally {
     importUrlLoading.value = false
-  }
-}
-
-// Sync favorites only for a service
-async function syncFavoritesOnly(serviceName: string) {
-  const serviceKey = serviceName.toLowerCase()
-  if (syncingServices[serviceKey]) {
-    showToast(`${serviceName} sync already in progress`, 'info')
-    return
-  }
-  
-  syncingServices[serviceKey] = true
-  showToast(`Syncing ${serviceName} favorites...`, 'info')
-  try {
-    const res = await libraryApi.syncFavorites(serviceKey, 'all', findAccountForService(serviceKey)?.id)
-    const count = (res as any)?.imported ?? (res as any)?.imported_count ?? 'all'
-    showToast(`Favorites synced from ${serviceName} (${count} items)`, 'success')
-    await fetchData()
-  } catch (e: any) {
-    console.error('Failed to sync favorites:', e)
-    showToast(`Failed to sync favorites: ${e?.message || e}`, 'error')
-  } finally {
-    syncingServices[serviceKey] = false
   }
 }
 

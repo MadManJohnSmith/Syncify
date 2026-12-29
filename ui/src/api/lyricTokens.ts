@@ -20,7 +20,7 @@ const KRC_MARKER = /<\d+,\d+,\d+>/g;
 const LRC_LINE = /^(?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+[\t ]*/;
 const KRC_LINE = /^\[\d+,\d+\][\t ]*/;
 
-export function parseTokenDocument(content: string, level: 'word' | 'syllable'): TokenDocument {
+export function parseTokenDocument(content: string, _level: 'word' | 'syllable'): TokenDocument {
     const lines = content.match(/[^\r\n]*(?:\r\n|\n|\r|$)/g)?.filter(Boolean) ?? [];
     return { original: content, lines: lines.map(raw => {
         const ending = raw.match(/\r\n|\n|\r$/)?.[0] ?? '';

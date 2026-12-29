@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   parseLrc,
-  findActiveLyricIndex,
   findActiveWordIndex,
   resolveWordEndSec,
   wordFillPercent,
@@ -124,24 +123,6 @@ describe('lrcParser · karaoke palabra a palabra (LY10)', () => {
   ].join('\n')
 
   it.each([
-    {
-      name: 'línea activa',
-      run: () => {
-        const lines = [
-          { timeSec: 5, label: '00:05.00', text: 'Verse 1', words: [] },
-          { timeSec: 12, label: '00:12.00', text: 'Verse 2', words: [] },
-          { timeSec: 25, label: '00:25.00', text: 'Chorus', words: [] },
-        ]
-
-        expect(findActiveLyricIndex(lines, 2)).toBe(-1)
-        expect(findActiveLyricIndex(lines, 5)).toBe(0)
-        expect(findActiveLyricIndex(lines, 8)).toBe(0)
-        expect(findActiveLyricIndex(lines, 12)).toBe(1)
-        expect(findActiveLyricIndex(lines, 20)).toBe(1)
-        expect(findActiveLyricIndex(lines, 25)).toBe(2)
-        expect(findActiveLyricIndex(lines, 99)).toBe(2)
-      },
-    },
     {
       name: 'palabra activa con bordes',
       run: () => {

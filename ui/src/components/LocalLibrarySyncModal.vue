@@ -122,7 +122,7 @@ import { nextFormId } from '@/utils/formId';
 
 const directoryInputId = nextFormId('local-library-path');
 
-const props = defineProps<{
+defineProps<{
   modelValue: boolean;
 }>();
 

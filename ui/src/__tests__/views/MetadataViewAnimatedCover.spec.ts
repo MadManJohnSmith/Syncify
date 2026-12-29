@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import MetadataView from '@/views/MetadataView.vue';
-import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
+import { mockInvoke, resetMocks } from '../setup';
 
 vi.mock('vue-router', () => ({
     useRoute: () => ({ query: {}, params: {} }),

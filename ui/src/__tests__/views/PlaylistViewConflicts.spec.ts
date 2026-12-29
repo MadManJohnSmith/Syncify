@@ -88,7 +88,7 @@ describe('PlaylistView conflict mode (#410)', () => {
             name: 'No se guarda',
             choice: 'conflict-mode-cancel',
         },
-    ])('la primera edición pide elección ($label)', async ({ label, name, choice }) => {
+    ])('la primera edición pide elección ($label)', async ({ name, choice }) => {
         let mode = 'gana_proveedor';
         const calls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {

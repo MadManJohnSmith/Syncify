@@ -7,7 +7,7 @@
  */
 
 import { formatActionError } from './useActionError'
-import { ref, computed, readonly, toRaw, triggerRef } from 'vue'
+import { ref, readonly, toRaw, triggerRef } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getSystemLogs, clearSystemLogs as apiClearSystemLogs, exportSystemLogs as apiExportSystemLogs, type SystemLogEntry } from '@/api/logs'
 import { toolsApi, type DialogPathSelection } from '@/api/tools'

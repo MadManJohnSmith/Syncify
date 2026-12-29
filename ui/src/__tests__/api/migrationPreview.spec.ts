@@ -7,10 +7,8 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
-    cancelMigrationPreview,
     migrationPreflightReason,
     preflightMigration,
-    previewMigrationPage,
 } from '@/api/migration';
 import { mockInvoke, resetMocks } from '../setup';
 

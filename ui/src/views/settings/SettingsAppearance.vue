@@ -258,7 +258,6 @@ const PALETTE_TOKENS = [
 ]
 
 const {
-  themes,
   standardThemes,
   serviceThemes,
   current,
