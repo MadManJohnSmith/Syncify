@@ -122,6 +122,7 @@ import {
   WORKER_QUALITY_TIERS,
   type GlobalMaxQuality,
 } from '@/api/settings'
+import { trackSave } from '@/api/saveStatus'
 
 const downloadSettings = useDownloadSettings()
 
@@ -205,7 +206,7 @@ onMounted(async () => {
 let savedGlobalCeiling: GlobalMaxQuality = 'any'
 async function handleGlobalCeilingChange() {
   try {
-    await setGlobalMaxQuality(globalCeiling.value)
+    await trackSave(setGlobalMaxQuality(globalCeiling.value))
     savedGlobalCeiling = globalCeiling.value
   } catch (err) {
     console.error('Failed to save global max quality:', err)
@@ -238,13 +239,13 @@ async function updateQuality(
 ) {
   const existing = downloadSettings.getQualityForService(serviceName)
   // CRITICAL: Ensure we pass all 5 parameters required by updateQualityForService
-  await downloadSettings.updateQualityForService(
+  await trackSave(downloadSettings.updateQualityForService(
     serviceName,
     maxQuality,
     preferredFormat,
     existing?.fallback_quality || 'high',
     existing?.fallback_format || 'mp3'
-  )
+  ))
 }
 
 // Handle quality change from UI

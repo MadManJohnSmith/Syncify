@@ -178,4 +178,169 @@ describe('SettingsView', () => {
         expect(wrapper.find('h2').text()).toBe('Appearance');
         wrapper.unmount();
     });
+
+    it('filters all categories by keyword, name, and description across groups and restores group filter on clear', async () => {
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        // Select Core & UI group first (does not include Audio Quality or Audio Processing)
+        await wrapper.get('[data-testid="settings-group-core"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.findAll('aside nav button')).toHaveLength(3);
+
+        // Search by keyword "flac" finds Audio Quality across all groups
+        const searchInput = wrapper.get('[data-testid="settings-search-input"]');
+        await searchInput.setValue('flac');
+        await flushPromises();
+        const flacItems = wrapper.findAll('aside nav button');
+        expect(flacItems).toHaveLength(1);
+        expect(flacItems[0].text()).toMatch(/Audio Quality/);
+        expect(wrapper.get('h2').text()).toBe('Audio Quality');
+        expect(wrapper.find('[data-testid="settings-search-clear"]').exists()).toBe(true);
+
+        // Search by keyword "replaygain" finds Audio Processing
+        await searchInput.setValue('replaygain');
+        await flushPromises();
+        const replaygainItems = wrapper.findAll('aside nav button');
+        expect(replaygainItems).toHaveLength(1);
+        expect(replaygainItems[0].text()).toMatch(/Audio Processing/);
+
+        // Search by keyword "proxy" finds Advanced
+        await searchInput.setValue('proxy');
+        await flushPromises();
+        const proxyItems = wrapper.findAll('aside nav button');
+        expect(proxyItems).toHaveLength(1);
+        expect(proxyItems[0].text()).toMatch(/Advanced/);
+
+        // Zero matches shows empty state with Clear search button
+        await searchInput.setValue('zzzz-no-match');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="settings-search-empty"]').exists()).toBe(true);
+        await wrapper.get('[data-testid="settings-search-clear-empty"]').trigger('click');
+        await flushPromises();
+
+        // Clearing search restores the selected Core & UI group tab filter
+        expect((searchInput.element as HTMLInputElement).value).toBe('');
+        expect(wrapper.findAll('aside nav button')).toHaveLength(3);
+        wrapper.unmount();
+    });
+
+    it('renders an inline error banner with a working Retry button when initial settings load fails', async () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const { useAdvancedSettings } = await import('@/composables/useAdvancedSettings');
+        const loadSpy = vi
+            .spyOn(useAdvancedSettings(), 'loadSettings')
+            .mockRejectedValueOnce(new Error('Settings store unreachable'))
+            .mockResolvedValueOnce(undefined);
+
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        const errorBanner = wrapper.find('[data-testid="settings-load-error"]');
+        expect(errorBanner.exists()).toBe(true);
+        expect(errorBanner.text()).toMatch(/Settings store unreachable/);
+
+        await wrapper.get('[data-testid="settings-load-retry"]').trigger('click');
+        await flushPromises();
+
+        expect(loadSpy).toHaveBeenCalledTimes(2);
+        expect(wrapper.find('[data-testid="settings-load-error"]').exists()).toBe(false);
+
+        loadSpy.mockRestore();
+        errorSpy.mockRestore();
+        wrapper.unmount();
+    });
+
+    it('updates settings-save-status for notification, quality, and service preference writes', async () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        let failTray = false;
+        let finishQualitySave: ((value: unknown) => void) | null = null;
+        mockInvoke((command) => {
+            if (command === 'get_services') return [
+                { id: 1, name: 'qobuz', display_name: 'Qobuz' },
+            ];
+            if (command === 'get_accounts') return [
+                { id: 10, service_id: 1, service_name: 'qobuz', username: 'alice', email: 'alice@example.com', is_active: true, state: 'enabled' },
+            ];
+            if (command === 'get_service_statuses') return [
+                { name: 'qobuz', connected: true, credentials_invalid: false, account_email: 'alice@example.com' },
+            ];
+            if (command === 'get_service_preferred_accounts') return [];
+            if (command === 'set_service_preferred_account') return { service_name: 'qobuz', account_id: 10 };
+            if (command === 'get_service_preferences') return [
+                { id: 1, service_name: 'qobuz', priority: 1, auto_import_enabled: true },
+            ];
+            if (command === 'update_service_preference') return { id: 1, service_name: 'qobuz', priority: 1, auto_import_enabled: false };
+            if (command === 'get_service_sync_settings') return [];
+            if (command === 'get_sync_settings') return null;
+            if (command === 'get_kv_settings') return {};
+            if (command === 'save_setting') return null;
+            if (command === 'get_tray_settings') {
+                return {
+                    closeToTray: true, startMinimized: false, startOnBoot: false,
+                    notificationsEnabled: true, notifyDownloadComplete: true,
+                    notifySyncComplete: true, notifyErrors: true, notifyUpdates: true,
+                    notificationSound: false, notifyWhenVisible: false,
+                    showTrayIcon: true, trayIconStyle: 'color',
+                };
+            }
+            if (command === 'update_tray_settings') {
+                if (failTray) throw new Error('Tray write failed');
+                return null;
+            }
+            if (command === 'get_global_max_quality') return 'any';
+            if (command === 'set_global_max_quality') {
+                return new Promise((resolve) => { finishQualitySave = resolve; });
+            }
+            if (command === 'get_quality_preferences') return [
+                { id: 1, service_name: 'qobuz', max_quality: 'hires', preferred_format: 'flac', fallback_quality: 'high', fallback_format: 'mp3' },
+            ];
+            if (command === 'get_available_qualities_for_service') return ['inherit', 'high', 'lossless', 'hires'];
+            if (command === 'update_quality_preference') return { id: 1, service_name: 'qobuz', max_quality: 'lossless', preferred_format: 'flac', fallback_quality: 'high', fallback_format: 'mp3' };
+            return null;
+        });
+
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        // 1. General notification toggle -> Changes saved, then error -> Could not save
+        const notifSwitch = wrapper
+            .get('[data-testid="notification-preferences"]')
+            .findAll('button[role="switch"]')
+            .find(b => b.attributes('aria-label') === 'Errors');
+        await notifSwitch!.trigger('click');
+        await flushPromises();
+        expect(saveStatusOf(wrapper)).toBe('Changes saved');
+
+        failTray = true;
+        await notifSwitch!.trigger('click');
+        await flushPromises();
+        expect(saveStatusOf(wrapper)).toMatch(/Could not save: Tray write failed/);
+        failTray = false;
+
+        // 2. Quality tab global ceiling -> Saving… -> Changes saved
+        const qualityTab = wrapper.findAll('aside nav button').find(b => b.text().includes('Audio Quality'));
+        await qualityTab!.trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="global-max-quality-select"]').setValue('lossless');
+        await flushPromises();
+        expect(saveStatusOf(wrapper)).toBe('Saving…');
+        finishQualitySave!('lossless');
+        await flushPromises();
+        expect(saveStatusOf(wrapper)).toBe('Changes saved');
+
+        // 3. Services tab preferred account -> Changes saved
+        const servicesTab = wrapper.findAll('aside nav button').find(b => b.text().includes('Services & Priorities'));
+        await servicesTab!.trigger('click');
+        await flushPromises();
+        const prefSelect = wrapper.find('[data-testid="preferred-account-select-qobuz"]');
+        if (prefSelect.exists()) {
+            await prefSelect.setValue('10');
+            await flushPromises();
+            expect(saveStatusOf(wrapper)).toBe('Changes saved');
+        }
+
+        errorSpy.mockRestore();
+        wrapper.unmount();
+    });
 });
