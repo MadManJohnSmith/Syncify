@@ -19,9 +19,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # --- Ratchet 1: `#[allow(` en codigo Rust de produccion -----------------------
 
 # Suelo medido sobre `src-tauri/src` y `crates/*/src`, sin ficheros de test ni
-# items `#[cfg(test)]`. Cuenta `#[allow(` y `#![allow(`.
-ALLOW_BASELINE = 33
-ALLOW_PATTERN = re.compile(r"#\s*!?\s*\[\s*allow\s*\(")
+# items `#[cfg(test)]`. Cuenta cada lint individual dentro de `#[allow(...)]` y
+# `#![allow(...)]` (43 lints en 33 bloques antes de quemar 3 lints de crate en
+# `src-tauri/src/lib.rs`, bajado a 40). `INNER_ALLOW_BASELINE` fija ademas un
+# techo independiente para `#![allow(...)]` a nivel de crate/modulo (11 -> 8)
+# para que los allows de crate no puedan crecer al podar allows de item.
+ALLOW_BASELINE = 40
+INNER_ALLOW_BASELINE = 8
+ALLOW_ATTR_PATTERN = re.compile(r"#\s*(!?)\s*\[\s*allow\s*\(([^)]*)\)\s*\]")
 CFG_TEST_PATTERN = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b")
 CFG_TEST_OUT_OF_LINE_MOD = re.compile(
     r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"
@@ -137,11 +142,35 @@ def strip_cfg_test_items(masked: str) -> str:
     return "".join(chars)
 
 
+def iter_allow_attributes(masked: str) -> list[tuple[bool, list[str]]]:
+    """Devuelve `(es_inner, [lints...])` para cada `#[allow(...)]` / `#![allow(...)]`."""
+    attributes: list[tuple[bool, list[str]]] = []
+    for match in ALLOW_ATTR_PATTERN.finditer(masked):
+        is_inner = bool(match.group(1))
+        lints: list[str] = []
+        for raw_token in match.group(2).split(","):
+            token = raw_token.strip()
+            if not token or "=" in token:
+                continue
+            lints.append(re.sub(r"\s+", "", token))
+        attributes.append((is_inner, lints))
+    return attributes
+
+
 def count_production_allows(text: str) -> int:
     masked = mask_rust(text)
     if INNER_CFG_TEST.search(masked):
         return 0
-    return len(ALLOW_PATTERN.findall(strip_cfg_test_items(masked)))
+    cleaned = strip_cfg_test_items(masked)
+    return sum(len(lints) for _, lints in iter_allow_attributes(cleaned))
+
+
+def count_inner_production_allows(text: str) -> int:
+    masked = mask_rust(text)
+    if INNER_CFG_TEST.search(masked):
+        return 0
+    cleaned = strip_cfg_test_items(masked)
+    return sum(len(lints) for is_inner, lints in iter_allow_attributes(cleaned) if is_inner)
 
 
 def _rust_production_files() -> list[Path]:
@@ -170,6 +199,15 @@ def _production_allow_sites() -> list[tuple[str, int]]:
     sites = []
     for path in _rust_production_files():
         count = count_production_allows(path.read_text(encoding="utf-8"))
+        if count:
+            sites.append((path.relative_to(REPO_ROOT).as_posix(), count))
+    return sites
+
+
+def _inner_production_allow_sites() -> list[tuple[str, int]]:
+    sites = []
+    for path in _rust_production_files():
+        count = count_inner_production_allows(path.read_text(encoding="utf-8"))
         if count:
             sites.append((path.relative_to(REPO_ROOT).as_posix(), count))
     return sites
@@ -228,6 +266,29 @@ class ProductionAllowRatchetTests(unittest.TestCase):
             "volver a llenar sin que nadie lo vea.",
         )
 
+    def test_inner_production_allows_do_not_grow(self) -> None:
+        sites = _inner_production_allow_sites()
+        total = sum(count for _, count in sites)
+        detail = ", ".join(f"{p} ({c})" for p, c in sorted(sites, key=lambda s: -s[1])) or "ninguno"
+        self.assertLessEqual(
+            total,
+            INNER_ALLOW_BASELINE,
+            f"hay {total} lints en `#![allow(...)]` de crate/modulo en produccion "
+            f"({detail}) y el techo es {INNER_ALLOW_BASELINE}. No anadas nuevos "
+            "lints a `#![allow(...)]` (ni siquiera si bajan los `#[allow(...)]` "
+            "de item); arregla el lint o baja INNER_ALLOW_BASELINE si quemas uno.",
+        )
+
+    def test_inner_allow_floor_is_not_stale(self) -> None:
+        """Guardia inversa para el techo de `#![allow(...)]` de crate/modulo."""
+        total = sum(count for _, count in _inner_production_allow_sites())
+        self.assertGreaterEqual(
+            total,
+            INNER_ALLOW_BASELINE,
+            f"el recuento de `#![allow(...)]` ({total}) bajo del suelo "
+            f"({INNER_ALLOW_BASELINE}): baja INNER_ALLOW_BASELINE para no dejar holgura.",
+        )
+
 
 class MaskerTests(unittest.TestCase):
     """El contador depende del enmascarado: sus bordes se fijan aqui."""
@@ -258,6 +319,39 @@ fn after() {}
 
     def test_file_level_cfg_test_is_all_test_code(self) -> None:
         self.assertEqual(count_production_allows("#![cfg(test)]\n#[allow(dead_code)]\nfn a() {}"), 0)
+        self.assertEqual(
+            count_inner_production_allows("#![cfg(test)]\n#![allow(dead_code)]\nfn a() {}"),
+            0,
+        )
+
+    def test_counts_each_lint_in_multi_lint_and_inner_blocks(self) -> None:
+        sample = "#![allow(clippy::too_many_arguments, dead_code, clippy::unwrap_used)]\n"
+        self.assertEqual(count_production_allows(sample), 3)
+        self.assertEqual(count_inner_production_allows(sample), 3)
+
+        mixed = (
+            sample
+            + "#[allow(dead_code, unused_variables)]\n"
+            + "fn prod() {}\n"
+        )
+        self.assertEqual(count_production_allows(mixed), 5)
+        self.assertEqual(count_inner_production_allows(mixed), 3)
+
+    def test_handles_multiline_trailing_commas_comments_and_reason(self) -> None:
+        source = '''
+#![allow(
+    clippy::too_many_arguments, // comment with , and )
+    /* block comment with ) and , */
+    clippy::type_complexity,
+)]
+#[allow(
+    dead_code,
+    reason = "legacy, keep)",
+)]
+fn prod() {}
+'''
+        self.assertEqual(count_production_allows(source), 3)
+        self.assertEqual(count_inner_production_allows(source), 2)
 
 
 class CopyAssertRatchetTests(unittest.TestCase):
