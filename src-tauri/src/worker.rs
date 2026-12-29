@@ -1402,7 +1402,23 @@ impl DownloadWorker {
     /// fila; las dos escribirían el mismo fichero a la vez.
     pub async fn claim_next_item(&self) -> Option<(i64, i64, String, String)> {
         let mut open = self.breaker.open_services(std::time::Instant::now());
+        // Ni lo que se está comprobando ni lo que está en pausa se reclama.
         open.extend(crate::services::session_verdict::held_services());
+        open.extend(crate::services::session_verdict::paused_services());
+        // Una fila en espera sale cuando vuelve cualquiera de sus servicios.
+        let stopped = crate::services::session_verdict::stopped_services(&self.db).await;
+        let released = ["qobuz", "tidal"]
+            .into_iter()
+            .filter(|service| !stopped.iter().any(|s| s == service))
+            .map(|service| {
+                format!("instr(',' || substr(dq.failure_class, 19) || ',', ',{service},') > 0")
+            })
+            .collect::<Vec<_>>();
+        let released = if released.is_empty() {
+            "0".to_string()
+        } else {
+            released.join(" OR ")
+        };
         let exclusion = if open.is_empty() {
             String::new()
         } else {
@@ -1424,26 +1440,6 @@ impl DownloadWorker {
                 WHERE LOWER(bs.name) = LOWER(dq.service_name)
                   AND ba.state = 'enabled'
                   AND ba.invalid_reason = 'account_blocked'
-            )
-            AND NOT (
-                COALESCE(dq.failure_class, '') LIKE 'waiting_reconnect:%'
-                AND NOT EXISTS (
-                    SELECT 1 FROM services ws
-                    WHERE instr(',' || substr(dq.failure_class, 19) || ',',
-                                ',' || LOWER(ws.name) || ',') > 0
-                      AND (
-                          -- Sin cuentas habilitadas ya no hay nada que esperar:
-                          -- la fila se resuelve con lo que quede.
-                          NOT EXISTS (SELECT 1 FROM accounts na
-                              WHERE na.service_id = ws.id AND na.state = 'enabled')
-                          OR (EXISTS (SELECT 1 FROM accounts wa
-                                  WHERE wa.service_id = ws.id AND wa.state = 'enabled'
-                                    AND IFNULL(wa.credentials_invalid, 0) = 0)
-                              AND NOT EXISTS (SELECT 1 FROM accounts wb
-                                  WHERE wb.service_id = ws.id AND wb.state = 'enabled'
-                                    AND wb.invalid_reason = 'account_blocked'))
-                      )
-                )
             )
             AND NOT (
                 IFNULL(dq.allow_fallback, 0) = 0
@@ -1481,6 +1477,7 @@ impl DownloadWorker {
                 WHERE live.track_id = dq.track_id AND live.status = 'downloading'
             )
             {exclusion}{auth_paused}
+            AND (COALESCE(dq.failure_class, '') NOT LIKE 'waiting_reconnect:%' OR {released})
             ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC
             LIMIT 1
             "#
@@ -3009,6 +3006,22 @@ impl DownloadWorker {
     /// gastar un intento ni quedar como fallo, y el claim la suelta sola en
     /// cuanto alguno de `services` vuelva a tener una sesión válida.
     async fn wait_for_reconnect(&self, queue_id: i64, track_id: i64, services: &[String]) {
+        // Si la fila admite otro servicio, también espera a los demás parados.
+        let allow_fallback: Option<i64> =
+            sqlx::query_scalar("SELECT allow_fallback FROM download_queue WHERE id = ?")
+                .bind(queue_id)
+                .fetch_optional(&self.db)
+                .await
+                .unwrap_or_default();
+        let mut services = services.to_vec();
+        if allow_fallback == Some(1) {
+            for stopped in crate::services::session_verdict::stopped_services(&self.db).await {
+                if !services.contains(&stopped) {
+                    services.push(stopped);
+                }
+            }
+        }
+        let services = &services[..];
         let names: Vec<&str> = services
             .iter()
             .map(|service| {
@@ -3024,7 +3037,15 @@ impl DownloadWorker {
             blocked |=
                 crate::services::session_verdict::is_provider_blocked(&self.db, service).await;
         }
-        let message = if blocked {
+        let paused = services
+            .iter()
+            .all(|service| crate::services::session_verdict::is_paused(service));
+        let message = if paused {
+            format!(
+                "Waiting: {} is not answering. Retries on its own",
+                names.join(" or ")
+            )
+        } else if blocked {
             format!(
                 "Stopped: {} blocked your account. Contact their support",
                 names.join(" or ")

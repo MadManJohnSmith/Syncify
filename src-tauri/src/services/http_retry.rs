@@ -327,13 +327,14 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
 /// statuses (`is_transient_status`) and transport failures up to
 /// `network_settings::max_attempts(3)` with `500 * (1 << attempt)` ms backoff
 /// scaled by `network_settings::delay`, and fails fast on permanent client errors.
-pub async fn send_with_retry<F, Fut>(
+pub async fn send_with_retry<F, Fut, E>(
     options: &ClientRetryOptions<'_>,
     mut build_and_send: F,
 ) -> Result<reqwest::Response, String>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    Fut: std::future::Future<Output = Result<reqwest::Response, E>>,
+    E: syncify_core_domain::account_http::SendFailure,
 {
     let max_attempts = crate::services::network_settings::max_attempts(3);
     let mut last_error = String::new();
@@ -386,6 +387,9 @@ where
                 }
             }
             Err(e) => {
+                if let Some(reason) = e.refusal() {
+                    return Err(reason.to_string());
+                }
                 last_error = format!("Request failed: {}", e);
                 tracing::warn!(
                     "{} attempt {} failed: {}, retrying...",

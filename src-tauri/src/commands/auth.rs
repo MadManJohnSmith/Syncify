@@ -1014,13 +1014,13 @@ pub async fn save_auth_result_for(
     db: &sqlx::SqlitePool,
     target_account_id: Option<i64>,
 ) -> Result<AuthResult, String> {
-    save_auth_result_inner(
+    session_verdict::user_check(save_auth_result_inner(
         service,
         data,
         db,
         &crate::commands::account_subscription_refresh::ProductionSubscriptionReader,
         target_account_id,
-    )
+    ))
     .await
 }
 
@@ -1031,7 +1031,14 @@ pub async fn save_auth_result_with(
     db: &sqlx::SqlitePool,
     subscription_reader: &dyn crate::commands::account_subscription_refresh::SubscriptionReader,
 ) -> Result<AuthResult, String> {
-    save_auth_result_inner(service, data, db, subscription_reader, None).await
+    session_verdict::user_check(save_auth_result_inner(
+        service,
+        data,
+        db,
+        subscription_reader,
+        None,
+    ))
+    .await
 }
 
 /// ¿La comprobación dice que la cuenta recién guardada no sirve? Devuelve el
@@ -1066,6 +1073,22 @@ async fn account_refusal(
             "{name} rejected this session. Sign in to {name} again."
         )),
         _ => None,
+    }
+}
+
+/// ¿Las credenciales traen con qué preguntar al proveedor?
+fn has_provider_token(service: &str, credentials: &serde_json::Value) -> bool {
+    let present = |key: &str| {
+        credentials[key]
+            .as_str()
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if service.eq_ignore_ascii_case("tidal") {
+        present("access_token") && (present("user_id") || credentials["user_id"].as_i64().is_some())
+    } else {
+        ["user_auth_token", "auth_token", "access_token"]
+            .into_iter()
+            .any(present)
     }
 }
 
@@ -1322,7 +1345,7 @@ async fn save_auth_result_inner(
     // reciba las descargas que se re-encolan. Esa lectura es además la
     // comprobación de la cuenta: nada se da por reconectado sin ella.
     if has_session {
-        session_verdict::forget_refusal(db, account_id).await;
+        session_verdict::forget_refusal(db, service, account_id).await;
     }
     let reading = crate::commands::account_subscription_refresh::refresh_account_subscription(
         db,
@@ -1351,7 +1374,16 @@ async fn save_auth_result_inner(
             });
         }
     }
-    let checked = check_error.is_none() && !session_verdict::is_provider_blocked(db, service).await;
+    // Sin una respuesta del proveedor con su token, la cuenta no se da por
+    // comprobada: queda en espera y se vuelve a preguntar sola.
+    let unchecked = has_session
+        && (check_error.is_some() || !has_provider_token(service, &credentials_payload));
+    if unchecked {
+        session_verdict::mark_pending(db, service, account_id).await;
+    }
+    let checked = check_error.is_none()
+        && !unchecked
+        && !session_verdict::is_provider_blocked(db, service).await;
 
     // Re-queue de descargas: por SERVICIO, no por cuenta — download_queue no
     // tiene dimensión de cuenta en esta iteración, así que las descargas
@@ -1362,19 +1394,7 @@ async fn save_auth_result_inner(
     // Auto-retry downloads stuck in requires_auth / failed for this service
     // Sin comprobación correcta no se re-encola: las filas volverían a fallar.
     let re_queued = if checked {
-        sqlx::query(&format!(
-            "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
-             retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
-            crate::download::job::retryable_rows_sql(
-                "f.status IN ('requires_auth', 'failed') \
-                 AND (LOWER(f.service_name) = LOWER(?) OR f.service_name IS NULL)"
-            )
-        ))
-        .bind(service)
-        .execute(db)
-        .await
-        .map(|r| r.rows_affected())
-        .unwrap_or(0)
+        session_verdict::requeue_after_reconnect(db, service).await
     } else {
         0
     };

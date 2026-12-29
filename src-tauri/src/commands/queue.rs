@@ -4728,7 +4728,19 @@ pub async fn annotate_blocked_rows(
                         .split(',')
                         .any(|service| provider_blocked.iter().any(|b| b == service))
                 });
-        item.blocked_reason = if blocked {
+        let paused = crate::services::session_verdict::is_paused(&service)
+            || item
+                .failure_class
+                .as_deref()
+                .and_then(|class| class.strip_prefix("waiting_reconnect:"))
+                .is_some_and(|services| {
+                    services
+                        .split(',')
+                        .any(crate::services::session_verdict::is_paused)
+                });
+        item.blocked_reason = if paused {
+            Some("provider_down".to_string())
+        } else if blocked {
             Some("account_blocked".to_string())
         } else if marked || (!can_cross.contains(&item.id) && auth_paused.contains(&service)) {
             Some("auth".to_string())

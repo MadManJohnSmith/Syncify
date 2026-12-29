@@ -317,17 +317,19 @@ pub async fn fetch_tidal_session_id(
     client: &reqwest::Client,
     creds: &TidalGuiCredentials,
 ) -> Option<String> {
-    let resp = client
-        .get(format!("{}/sessions", tidal_api_base()))
-        .timeout(Duration::from_secs(10))
-        .header("Authorization", format!("Bearer {}", creds.access_token))
-        .header(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        )
-        .send()
-        .await
-        .ok()?;
+    let resp = syncify_core_domain::account_http::send(
+        syncify_core_domain::account_http::Provider::Tidal,
+        &creds.access_token,
+        client
+            .get(format!("{}/sessions", tidal_api_base()))
+            .timeout(Duration::from_secs(10))
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            ),
+    )
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         debug!(
             http_status = resp.status().as_u16(),
@@ -1305,16 +1307,15 @@ impl TidalDownloader {
                 country_code
             );
 
-            if let Ok(resp) = self
-                .client
-                .get(&url)
-                .header("Authorization", format!("Bearer {}", token))
-                .header(
+            if let Ok(resp) = syncify_core_domain::account_http::send(
+                syncify_core_domain::account_http::Provider::Tidal,
+                &token,
+                self.client.get(&url).header(
                     "User-Agent",
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                )
-                .send()
-                .await
+                ),
+            )
+            .await
             {
                 if resp.status().is_success() {
                     if let Ok(mut track) = resp.json::<TidalTrack>().await {
@@ -1413,17 +1414,18 @@ impl TidalDownloader {
         );
         let mut last_error = String::from("no token available");
         for token in &tokens {
-            let sent = self
-                .client
-                .get(&url)
-                .timeout(Duration::from_secs(10))
-                .header("Authorization", format!("Bearer {}", token))
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                )
-                .send()
-                .await;
+            let sent = syncify_core_domain::account_http::send(
+                syncify_core_domain::account_http::Provider::Tidal,
+                &token,
+                self.client
+                    .get(&url)
+                    .timeout(Duration::from_secs(10))
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    ),
+            )
+            .await;
             match sent {
                 Ok(resp) if resp.status().is_success() => {
                     match resp.json::<serde_json::Value>().await {
@@ -1475,16 +1477,15 @@ impl TidalDownloader {
                 country_code
             );
 
-            if let Ok(resp) = self
-                .client
-                .get(&url)
-                .header("Authorization", format!("Bearer {}", token))
-                .header(
+            if let Ok(resp) = syncify_core_domain::account_http::send(
+                syncify_core_domain::account_http::Provider::Tidal,
+                &token,
+                self.client.get(&url).header(
                     "User-Agent",
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                )
-                .send()
-                .await
+                ),
+            )
+            .await
             {
                 if resp.status().is_success() {
                     if let Ok(album) = resp.json::<TidalAlbum>().await {
@@ -1546,17 +1547,18 @@ impl TidalDownloader {
             let official_urls = official_search_urls(query, &country);
 
             for official_url in &official_urls {
-                if let Ok(response) = self
-                    .client
-                    .get(official_url)
-                    .timeout(Duration::from_secs(5))
-                    .header("Authorization", format!("Bearer {}", token))
-                    .header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    )
-                    .send()
-                    .await
+                if let Ok(response) = syncify_core_domain::account_http::send(
+                    syncify_core_domain::account_http::Provider::Tidal,
+                    &token,
+                    self.client
+                        .get(official_url)
+                        .timeout(Duration::from_secs(5))
+                        .header(
+                            "User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                        ),
+                )
+                .await
                 {
                     if response.status().is_success() {
                         if let Ok(result) = response.json::<TidalSearchResponse>().await {
@@ -1931,19 +1933,21 @@ impl TidalDownloader {
                 // OAuth always travels in `Authorization: Bearer`. The session
                 // id travels in `X-Tidal-SessionId` ONLY when a real one was
                 // resolved from `/v1/sessions`; never fall back to the token.
-                let mut request = self
-                    .client
-                    .get(official_url)
-                    .header("Authorization", format!("Bearer {}", user_tok))
-                    .header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    );
+                let mut request = self.client.get(official_url).header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                );
                 if let Some(session_id) = tidal_session_header_value(creds) {
                     request = request.header("X-Tidal-SessionId", session_id);
                 }
 
-                match request.send().await {
+                match syncify_core_domain::account_http::send(
+                    syncify_core_domain::account_http::Provider::Tidal,
+                    &user_tok,
+                    request,
+                )
+                .await
+                {
                     Ok(resp) => {
                         let status = resp.status();
                         let text = resp.text().await.unwrap_or_default();
@@ -2092,6 +2096,9 @@ impl TidalDownloader {
                                 continue;
                             }
                         }
+                    }
+                    Err(syncify_core_domain::account_http::SendError::Refused(reason)) => {
+                        return Err(anyhow!(reason));
                     }
                     Err(e) => {
                         warn!(

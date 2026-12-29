@@ -5,7 +5,7 @@ edition = "2021"
 description = "Pure domain contracts, quality policies, validators, manifest, and typed progress states for Syncify"
 
 [features]
-reqwest-guard = ["dep:reqwest", "dep:tokio", "dep:tracing"]
+reqwest-guard = ["dep:reqwest", "dep:tokio", "dep:tracing", "dep:http"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -14,6 +14,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 regex = "1.10"
 unicode-normalization = "0.1"
 url = "2"
+http = { version = "1", optional = true }
 reqwest = { version = "0.12", default-features = false, optional = true }
 tokio = { version = "1", features = ["net"], optional = true }
 tracing = { version = "0.1", optional = true }

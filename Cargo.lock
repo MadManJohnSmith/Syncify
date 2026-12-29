@@ -5628,6 +5628,7 @@ name = "syncify-core-domain"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "http",
  "regex",
  "reqwest 0.12.28",
  "serde",

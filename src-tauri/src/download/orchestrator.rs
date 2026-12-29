@@ -330,64 +330,7 @@ impl DownloadOrchestrator {
             account_id,
             routing,
         };
-        match provider.download(&provider_request, cancel_token).await {
-            Ok(delivery) => Ok(delivery),
-            Err(error) => Err(Box::pin(self.judge_rejection(service, account_id, error)).await),
-        }
-    }
-
-    /// Un 401 se contrasta con el endpoint de usuario antes de decidir nada
-    /// sobre la pista: ver [`session_verdict`].
-    async fn judge_rejection(
-        &self,
-        service: &str,
-        account_id: Option<i64>,
-        error: ProviderError,
-    ) -> ProviderError {
-        let Some(db) = self.db.as_ref() else {
-            return error;
-        };
-        let message = Self::without_item_id(&error.message);
-        if session_verdict::is_blocked_response(&message) {
-            let account_id = match account_id {
-                Some(id) => Some(id),
-                None => session_verdict::default_account(db, service).await,
-            };
-            if let Some(account_id) = account_id {
-                session_verdict::mark_blocked(db, account_id).await;
-            }
-            return ProviderError::classify(service, &session_verdict::blocked_error(service));
-        }
-        if !crate::download::resolver::mentions_auth_status(&message)
-            || crate::worker::is_transport_failure(&message)
-            || message.contains(syncify_tidal_downloader::ASSET_NOT_READY)
-        {
-            return error;
-        }
-        match session_verdict::verify(db, service, account_id, self.refresh_transport.as_ref())
-            .await
-        {
-            session_verdict::Verdict::Expired => {
-                ProviderError::classify(service, &session_verdict::expired_error(service))
-            }
-            session_verdict::Verdict::Blocked => {
-                ProviderError::classify(service, &session_verdict::blocked_error(service))
-            }
-            session_verdict::Verdict::Unreachable
-                if session_verdict::mentions_unauthorized(&message) =>
-            {
-                ProviderError::classify(
-                    service,
-                    &format!(
-                        "NetworkError: the {service} session could not be verified; \
-                     the download will be retried"
-                    ),
-                )
-            }
-            session_verdict::Verdict::Unreachable
-            | session_verdict::Verdict::Valid
-            | session_verdict::Verdict::NotChecked => error,
-        }
+        provider.download(&provider_request, cancel_token).await
     }
 
     /// ¿El rechazo habla de lo que se pidió y no de la sesión? Un 403 solo es
@@ -2461,7 +2404,10 @@ impl DownloadOrchestrator {
             warn!("[Orchestrator] Qobuz download failed: {}", err.message);
             let err_msg = Self::without_item_id(&err.message);
 
-            if session_verdict::blocked_service(&err_msg) == Some("qobuz") {
+            if session_verdict::blocked_service(&err_msg)
+                .or_else(|| session_verdict::paused_service(&err_msg))
+                == Some("qobuz")
+            {
                 PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));
                 return Err(anyhow!("{}", err_msg));
             }
@@ -2668,7 +2614,9 @@ impl DownloadOrchestrator {
                             // The track is on Qobuz after all: this is a
                             // network failure to retry, not a missing track.
                             let refresh_msg = refresh_err.to_string();
-                            if session_verdict::blocked_service(&refresh_msg).is_some() {
+                            if session_verdict::blocked_service(&refresh_msg).is_some()
+                                || session_verdict::paused_service(&refresh_msg).is_some()
+                            {
                                 return Err(anyhow!("{}", refresh_msg));
                             }
                             if session_verdict::expired_service(&refresh_msg) == Some("qobuz") {
@@ -3415,7 +3363,10 @@ impl DownloadOrchestrator {
             let err_msg = err.message.clone();
             warn!("[Orchestrator] Tidal download failed: {}", err_msg);
 
-            if session_verdict::blocked_service(&err_msg) == Some("tidal") {
+            if session_verdict::blocked_service(&err_msg)
+                .or_else(|| session_verdict::paused_service(&err_msg))
+                == Some("tidal")
+            {
                 PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));
                 return Err(anyhow!("{}", err_msg));
             }

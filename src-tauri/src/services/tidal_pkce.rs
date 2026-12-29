@@ -158,11 +158,14 @@ pub async fn exchange_code(
         .is_some();
     if !has_country || !has_user_id {
         if let Some(access) = token.get("access_token").and_then(Value::as_str) {
-            if let Ok(resp) = client
-                .get(format!("{api_base}/sessions"))
-                .bearer_auth(access)
-                .send()
-                .await
+            if let Ok(resp) = crate::services::session_verdict::user_check(
+                syncify_core_domain::account_http::send(
+                    syncify_core_domain::account_http::Provider::Tidal,
+                    &access,
+                    client.get(format!("{api_base}/sessions")),
+                ),
+            )
+            .await
             {
                 // Un cuerpo de error puede tener la misma forma: solo 2xx es sesión.
                 let ok = resp.status().is_success();

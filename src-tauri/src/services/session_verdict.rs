@@ -14,11 +14,13 @@
 //! servicio se para hasta que la persona pida volver a comprobarlo.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sqlx::SqlitePool;
+use syncify_core_domain::account_http::{self, AccountGate, GateFuture, Provider};
 
 use crate::commands::account_refresh::{
     self, CredentialRefreshTransport, RefreshOutcome, RejectionOutcome,
@@ -29,16 +31,20 @@ const SERVICES: [&str; 2] = ["qobuz", "tidal"];
 
 const EXPIRED_MARKER: &str = "SessionExpired[";
 const BLOCKED_MARKER: &str = "AccountBlocked[";
+const PAUSED_MARKER: &str = "ServicePaused[";
 /// Código con el que Qobuz dice que ha bloqueado la cuenta.
 const PROVIDER_BLOCK_CODE: &str = "USER_BLOCKED";
 /// `accounts.invalid_reason` de una cuenta bloqueada por el proveedor.
 pub const ACCOUNT_BLOCKED_REASON: &str = "account_blocked";
+/// `accounts.invalid_reason` de una cuenta recién guardada que aún no se ha
+/// podido comprobar.
+pub const ACCOUNT_PENDING_REASON: &str = "check_pending";
 const BLOCKED_MESSAGE: &str = "Qobuz blocked this account. Contact Qobuz support.";
 
-/// Tokens de Qobuz cuyo rechazo ya está confirmado (`true`: cuenta bloqueada).
-/// No se vuelven a enviar, tampoco desde las descargas que ya iban en vuelo.
+/// Tokens cuyo rechazo ya está confirmado (`true`: cuenta bloqueada). Cubre
+/// los que no están guardados tal cual en la cuenta.
 static REFUSED_TOKENS: LazyLock<RwLock<HashMap<String, bool>>> = LazyLock::new(Default::default);
-/// Base en la que se anota un bloqueo visto por un cliente HTTP.
+/// Base que consulta el portero.
 static STORE: LazyLock<RwLock<Option<SqlitePool>>> = LazyLock::new(Default::default);
 /// Servicios cuya cuenta se está comprobando: aún no se usan.
 static HELD: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
@@ -62,11 +68,124 @@ pub enum Verdict {
 }
 
 /// Comprobaciones recientes con respuesta buena, por cuenta y credencial (una
-/// reconexión cambia la credencial y se vuelve a preguntar). El mutex se
-/// mantiene durante la comprobación: las descargas concurrentes esperan su
-/// resultado en vez de repetirla.
-static CONFIRMED: LazyLock<tokio::sync::Mutex<HashMap<(i64, String), Instant>>> =
+/// reconexión cambia la credencial y se vuelve a preguntar).
+static CONFIRMED: LazyLock<Mutex<HashMap<(i64, String), Instant>>> =
     LazyLock::new(Default::default);
+
+/// Una comprobación a la vez: las descargas concurrentes esperan su resultado
+/// en vez de repetirla.
+static VERIFYING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+
+/// Rechazos de credencial seguidos que pausan un servicio aunque el endpoint
+/// de usuario responda bien.
+const REJECTIONS_BEFORE_PAUSE: u32 = 3;
+const PAUSE_CAP: Duration = Duration::from_secs(15 * 60);
+static PAUSE_BASE_MS: AtomicU64 = AtomicU64::new(30_000);
+
+#[derive(Default)]
+struct Breaker {
+    rejections: u32,
+    level: u32,
+    until: Option<Instant>,
+}
+
+impl Breaker {
+    fn paused(&self) -> bool {
+        self.until.is_some_and(|until| Instant::now() < until)
+    }
+}
+
+static BREAKERS: LazyLock<Mutex<HashMap<&'static str, Breaker>>> = LazyLock::new(Default::default);
+
+/// Espera creciente con tope.
+fn backoff(level: u32) -> Duration {
+    Duration::from_millis(PAUSE_BASE_MS.load(Ordering::Relaxed))
+        .saturating_mul(1 << level.min(16))
+        .min(PAUSE_CAP)
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn set_backoff_base_for_test(base: Duration) {
+    PAUSE_BASE_MS.store(base.as_millis() as u64, Ordering::Relaxed);
+}
+
+fn service_key(service: &str) -> Option<&'static str> {
+    SERVICES
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(service))
+}
+
+fn with_breaker<T>(service: &str, change: impl FnOnce(&mut Breaker) -> T) -> Option<T> {
+    let key = service_key(service)?;
+    let mut breakers = BREAKERS.lock().ok()?;
+    Some(change(breakers.entry(key).or_default()))
+}
+
+fn open_pause(breaker: &mut Breaker) {
+    // Las respuestas que ya iban en vuelo no alargan la misma pausa.
+    if !breaker.paused() {
+        breaker.until = Some(Instant::now() + backoff(breaker.level));
+        breaker.level += 1;
+    }
+}
+
+/// Detiene las peticiones al servicio un rato; se reanuda solo.
+pub fn pause(service: &str) {
+    with_breaker(service, open_pause);
+    if let Ok(mut confirmed) = CONFIRMED.lock() {
+        confirmed.clear();
+    }
+    tracing::warn!(service, "Requests to the service are paused for a while");
+}
+
+/// Anota un rechazo de credencial. `true`: ya son demasiados seguidos.
+fn count_rejection(service: &str) -> bool {
+    with_breaker(service, |breaker| {
+        breaker.rejections += 1;
+        breaker.rejections >= REJECTIONS_BEFORE_PAUSE
+    })
+    .unwrap_or(false)
+}
+
+/// Una respuesta correcta o un login nuevo: se empieza de cero.
+pub fn reset_breaker(service: &str) {
+    with_breaker(service, |breaker| *breaker = Breaker::default());
+}
+
+pub fn is_paused(service: &str) -> bool {
+    with_breaker(service, |breaker| breaker.paused()).unwrap_or(false)
+}
+
+pub fn paused_services() -> Vec<String> {
+    SERVICES
+        .into_iter()
+        .filter(|service| is_paused(service))
+        .map(str::to_string)
+        .collect()
+}
+
+tokio::task_local! {
+    static PURPOSE: Purpose;
+}
+
+/// Para qué se está enviando. Lo normal es usar la cuenta; la comprobación y el
+/// login que pide la persona se marcan por ámbito de tarea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Use,
+    Probe,
+    UserCheck,
+}
+
+fn purpose() -> Purpose {
+    PURPOSE.try_with(|purpose| *purpose).unwrap_or(Purpose::Use)
+}
+
+/// Lo que la persona ha pedido comprobar (login, reconexión) sale aunque la
+/// cuenta esté marcada.
+pub async fn user_check<F: std::future::Future>(work: F) -> F::Output {
+    PURPOSE.scope(Purpose::UserCheck, work).await
+}
 
 fn display_name(service: &str) -> &'static str {
     if service.eq_ignore_ascii_case("tidal") {
@@ -98,6 +217,20 @@ pub fn blocked_error(service: &str) -> String {
     )
 }
 
+/// Error con el que se responde mientras el servicio está en pausa.
+pub fn paused_error(service: &str) -> String {
+    format!(
+        "{PAUSED_MARKER}{}]: {} is not accepting requests. Syncify retries on its own.",
+        service.to_ascii_lowercase(),
+        display_name(service)
+    )
+}
+
+/// El servicio de un [`paused_error`].
+pub fn paused_service(error: &str) -> Option<&'static str> {
+    marked_service(error, PAUSED_MARKER)
+}
+
 /// ¿La respuesta o el error dicen que la cuenta está bloqueada?
 pub fn is_blocked_response(text: &str) -> bool {
     text.contains(PROVIDER_BLOCK_CODE) || text.contains(BLOCKED_MARKER)
@@ -119,9 +252,11 @@ pub fn blocked_service(error: &str) -> Option<&'static str> {
     marked_service(error, BLOCKED_MARKER)
 }
 
-/// El servicio que no puede seguir: caducado o bloqueado.
+/// El servicio que no puede seguir: caducado, bloqueado o en pausa.
 pub fn stopped_service(error: &str) -> Option<&'static str> {
-    expired_service(error).or_else(|| blocked_service(error))
+    expired_service(error)
+        .or_else(|| blocked_service(error))
+        .or_else(|| paused_service(error))
 }
 
 /// El freno de los adaptadores de descarga: sin ninguna sesión válida del
@@ -139,20 +274,50 @@ pub async fn stopped_error(db: Option<&SqlitePool>, service: &str) -> Option<Str
 pub async fn stop_error(db: &SqlitePool, service: &str) -> String {
     if is_provider_blocked(db, service).await {
         blocked_error(service)
+    } else if is_paused(service) {
+        paused_error(service)
     } else {
         expired_error(service)
     }
 }
 
-/// Dónde anotar los bloqueos que ven los clientes HTTP. Además recuerda los
-/// tokens de las cuentas ya bloqueadas, para no enviarlos tras un reinicio.
+/// El login con usuario y contraseña no lleva token: con la cuenta bloqueada
+/// solo sale si la persona lo pide.
+pub async fn admit_login() -> Result<(), String> {
+    match store() {
+        Some(db) if purpose() != Purpose::UserCheck && is_provider_blocked(&db, "qobuz").await => {
+            Err(blocked_error("qobuz"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Instala el portero de [`account_http::send`] sobre esta base y retoma las
+/// comprobaciones que quedaron pendientes.
 pub async fn install(db: &SqlitePool) {
     if let Ok(mut store) = STORE.write() {
         *store = Some(db.clone());
     }
-    for (_, token) in qobuz_tokens(db, true).await {
-        refuse(&token, true);
+    account_http::install(Arc::new(Gate));
+    let pending: Result<Vec<(i64, String)>, sqlx::Error> = sqlx::query_as(
+        "SELECT a.id, LOWER(s.name) FROM accounts a JOIN services s ON s.id = a.service_id \
+         WHERE a.invalid_reason = ?",
+    )
+    .bind(ACCOUNT_PENDING_REASON)
+    .fetch_all(db)
+    .await;
+    match pending {
+        Ok(pending) => {
+            for (account_id, service) in pending {
+                schedule_check(db.clone(), service, account_id);
+            }
+        }
+        Err(error) => tracing::warn!(%error, "Could not read the pending account checks"),
     }
+}
+
+fn store() -> Option<SqlitePool> {
+    STORE.read().ok().and_then(|store| store.clone())
 }
 
 fn refuse(token: &str, blocked: bool) {
@@ -162,67 +327,233 @@ fn refuse(token: &str, blocked: bool) {
     }
 }
 
-async fn refuse_account(db: &SqlitePool, account_id: i64, blocked: bool) {
-    for (id, token) in qobuz_tokens(db, false).await {
-        if id == account_id {
-            refuse(&token, blocked);
+struct AccountToken {
+    id: i64,
+    token: Option<String>,
+    enabled: bool,
+    invalid: bool,
+    reason: Option<String>,
+}
+
+/// Descifrar en cada petición sería caro; la clave es el texto cifrado, que
+/// cambia con la credencial.
+static DECRYPTED: LazyLock<Mutex<HashMap<String, Option<String>>>> =
+    LazyLock::new(Default::default);
+
+fn stored_token(service: &str, encrypted: &str) -> Option<String> {
+    if let Some(known) = DECRYPTED.lock().ok()?.get(encrypted) {
+        return known.clone();
+    }
+    let keys: &[&str] = if service == "tidal" {
+        &["access_token"]
+    } else {
+        &["user_auth_token", "auth_token", "access_token"]
+    };
+    let token = crate::crypto::decrypt(encrypted)
+        .ok()
+        .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
+        .and_then(|credentials| {
+            keys.iter()
+                .find_map(|key| credentials[*key].as_str())
+                .map(str::to_string)
+        });
+    DECRYPTED
+        .lock()
+        .ok()?
+        .insert(encrypted.to_string(), token.clone());
+    token
+}
+
+async fn accounts_of(db: &SqlitePool, service: &str) -> Vec<AccountToken> {
+    type Row = (i64, Option<String>, Option<i64>, Option<String>, String);
+    let rows: Result<Vec<Row>, sqlx::Error> = sqlx::query_as(
+        "SELECT a.id, a.credentials_json, a.credentials_invalid, a.invalid_reason, a.state \
+         FROM accounts a JOIN services s ON s.id = a.service_id WHERE LOWER(s.name) = ?",
+    )
+    .bind(service)
+    .fetch_all(db)
+    .await;
+    let rows = rows.unwrap_or_else(|error| {
+        tracing::warn!(%error, service, "Could not read the accounts");
+        Vec::new()
+    });
+    rows.into_iter()
+        .map(|(id, encrypted, invalid, reason, state)| AccountToken {
+            id,
+            token: encrypted.and_then(|encrypted| stored_token(service, &encrypted)),
+            enabled: state == "enabled",
+            invalid: invalid.unwrap_or(0) != 0,
+            reason,
+        })
+        .collect()
+}
+
+async fn refuse_account(db: &SqlitePool, service: &str, account_id: i64, blocked: bool) {
+    for account in accounts_of(db, service).await {
+        if account.id == account_id {
+            if let Some(token) = account.token {
+                refuse(&token, blocked);
+            }
         }
     }
 }
 
 /// El error con el que se responde, sin salir a la red, a un token ya
 /// rechazado.
-pub fn refusal(token: &str) -> Option<String> {
+fn refusal(service: &str, token: &str) -> Option<String> {
     let blocked = *REFUSED_TOKENS.read().ok()?.get(token)?;
     Some(if blocked {
-        blocked_error("qobuz")
+        blocked_error(service)
     } else {
-        expired_error("qobuz")
+        expired_error(service)
     })
 }
 
-async fn qobuz_tokens(db: &SqlitePool, only_blocked: bool) -> Vec<(i64, String)> {
-    let rows: Result<Vec<(i64, String)>, sqlx::Error> = sqlx::query_as(
-        "SELECT a.id, COALESCE(a.credentials_json, '') FROM accounts a \
-         JOIN services s ON s.id = a.service_id \
-         WHERE LOWER(s.name) = 'qobuz' AND (? = 0 OR a.invalid_reason = ?)",
-    )
-    .bind(only_blocked)
-    .bind(ACCOUNT_BLOCKED_REASON)
-    .fetch_all(db)
-    .await;
-    let rows = rows.unwrap_or_else(|error| {
-        tracing::warn!(%error, "Could not read the Qobuz accounts");
-        Vec::new()
-    });
-    rows.into_iter()
-        .filter_map(|(id, encrypted)| {
-            let plain = crate::crypto::decrypt(&encrypted).ok()?;
-            let credentials: Value = serde_json::from_str(&plain).ok()?;
-            let token = ["user_auth_token", "auth_token"]
-                .iter()
-                .find_map(|key| credentials[*key].as_str())?
-                .to_string();
-            Some((id, token))
-        })
-        .collect()
+struct Gate;
+
+impl AccountGate for Gate {
+    fn admit<'a>(
+        &'a self,
+        provider: Provider,
+        token: &'a str,
+    ) -> GateFuture<'a, Result<(), String>> {
+        let purpose = purpose();
+        Box::pin(admit(provider.name(), token, purpose))
+    }
+
+    fn judge<'a>(
+        &'a self,
+        provider: Provider,
+        token: &'a str,
+        status: u16,
+        headers: &'a reqwest::header::HeaderMap,
+        body: &'a [u8],
+    ) -> GateFuture<'a, Option<String>> {
+        let purpose = purpose();
+        let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+        let body = if body.is_empty() {
+            String::new()
+        } else {
+            crate::services::qobuz::format_qobuz_error_body(
+                body,
+                text(reqwest::header::CONTENT_ENCODING),
+                text(reqwest::header::CONTENT_TYPE),
+            )
+        };
+        Box::pin(judge(provider.name(), token, status, body, purpose))
+    }
 }
 
-/// Un cliente HTTP ha visto el bloqueo con este token.
-pub async fn report_blocked(token: &str) {
-    refuse(token, true);
-    let store = STORE.read().ok().and_then(|store| store.clone());
-    let Some(db) = store else { return };
-    for (account_id, stored) in qobuz_tokens(&db, false).await {
-        if stored == token {
-            mark_blocked(&db, account_id).await;
-        }
+async fn admit(service: &'static str, token: &str, purpose: Purpose) -> Result<(), String> {
+    if purpose == Purpose::UserCheck {
+        return Ok(());
     }
+    if let Some(refused) = refusal(service, token) {
+        return Err(refused);
+    }
+    if purpose == Purpose::Use && is_paused(service) {
+        return Err(paused_error(service));
+    }
+    let Some(db) = store() else { return Ok(()) };
+    let accounts = accounts_of(&db, service).await;
+    // Con una cuenta bloqueada no se envía nada del servicio: usar otra sería
+    // rotar para esquivar el bloqueo (ADR-0027).
+    if accounts
+        .iter()
+        .any(|a| a.enabled && a.reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON))
+    {
+        return Err(blocked_error(service));
+    }
+    let same: Vec<&AccountToken> = accounts
+        .iter()
+        .filter(|a| a.token.as_deref() == Some(token))
+        .collect();
+    let refused = if same.is_empty() {
+        // Un token que no es el guardado: vale mientras quede una cuenta sana.
+        accounts.iter().any(|a| a.enabled) && !accounts.iter().any(|a| a.enabled && !a.invalid)
+    } else {
+        same.iter().all(|a| a.invalid)
+    };
+    if refused {
+        Err(expired_error(service))
+    } else {
+        Ok(())
+    }
+}
+
+async fn judge(
+    service: &'static str,
+    token: &str,
+    status: u16,
+    body: String,
+    purpose: Purpose,
+) -> Option<String> {
+    if (200..300).contains(&status) {
+        if purpose == Purpose::Use {
+            reset_breaker(service);
+        }
+        return None;
+    }
+    if is_blocked_response(&body) {
+        refuse(token, true);
+        if let Some(db) = store() {
+            for account in accounts_of(&db, service).await {
+                if account.token.as_deref() == Some(token) {
+                    mark_blocked(&db, account.id).await;
+                }
+            }
+        }
+        return Some(blocked_error(service));
+    }
+    // Un 403 es ambiguo (cuenta, región o derechos) y el `subStatus` 4005 de
+    // Tidal habla de la pista.
+    if purpose != Purpose::Use
+        || status != 401
+        || (service == "tidal" && tidal_asset_not_ready(&body))
+    {
+        return None;
+    }
+    let tripped = count_rejection(service);
+    let db = store()?;
+    let account = accounts_of(&db, service)
+        .await
+        .into_iter()
+        .find(|a| a.token.as_deref() == Some(token));
+    let verdict = match account {
+        Some(account) => {
+            let transport = account_refresh::ProductionRefreshTransport::default();
+            verify(&db, service, Some(account.id), &transport).await
+        }
+        None => Verdict::Valid,
+    };
+    match verdict {
+        Verdict::Expired => {
+            refuse(token, false);
+            Some(expired_error(service))
+        }
+        Verdict::Blocked => Some(blocked_error(service)),
+        Verdict::Unreachable | Verdict::NotChecked => {
+            pause(service);
+            Some(paused_error(service))
+        }
+        Verdict::Valid if tripped => {
+            pause(service);
+            Some(paused_error(service))
+        }
+        Verdict::Valid => None,
+    }
+}
+
+fn tidal_asset_not_ready(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|json| json.get("subStatus")?.as_i64())
+        == Some(4005)
 }
 
 /// Marca la cuenta como bloqueada y avisa una vez.
 pub async fn mark_blocked(db: &SqlitePool, account_id: i64) {
-    refuse_account(db, account_id, true).await;
+    refuse_account(db, "qobuz", account_id, true).await;
     let marked = crate::db::write_or_log(
         "session_mark_blocked",
         sqlx::query(
@@ -262,10 +593,11 @@ pub async fn mark_blocked(db: &SqlitePool, account_id: i64) {
 }
 
 /// La persona ha pedido comprobar de nuevo la cuenta: su token puede enviarse.
-pub async fn forget_refusal(db: &SqlitePool, account_id: i64) {
-    for (id, token) in qobuz_tokens(db, false).await {
-        if id == account_id {
-            if let Ok(mut tokens) = REFUSED_TOKENS.write() {
+pub async fn forget_refusal(db: &SqlitePool, service: &str, account_id: i64) {
+    reset_breaker(service);
+    for account in accounts_of(db, &service.to_ascii_lowercase()).await {
+        if account.id == account_id {
+            if let (Some(token), Ok(mut tokens)) = (account.token, REFUSED_TOKENS.write()) {
                 tokens.remove(&token);
             }
         }
@@ -306,7 +638,8 @@ pub fn mentions_unauthorized(error: &str) -> bool {
 }
 
 /// Servicios que no se pueden usar: sin ninguna cuenta habilitada con la
-/// sesión válida, con alguna bloqueada por el proveedor o en comprobación.
+/// sesión válida, con alguna bloqueada por el proveedor, en comprobación o en
+/// pausa.
 pub async fn stopped_services(db: &SqlitePool) -> Vec<String> {
     let stopped: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
         "SELECT LOWER(s.name) FROM services s \
@@ -324,7 +657,7 @@ pub async fn stopped_services(db: &SqlitePool) -> Vec<String> {
         tracing::warn!(%error, "Could not read which services need attention");
         Vec::new()
     });
-    for service in held_services() {
+    for service in held_services().into_iter().chain(paused_services()) {
         if !stopped.contains(&service) {
             stopped.push(service);
         }
@@ -393,7 +726,7 @@ pub async fn verify(
         },
     };
 
-    let mut confirmed = CONFIRMED.lock().await;
+    let _one_at_a_time = VERIFYING.lock().await;
 
     // Tidal publica la expiración: un token vencido se renueva antes de
     // preguntar, o el 401 marcaría una cuenta que solo había que refrescar.
@@ -410,7 +743,7 @@ pub async fn verify(
             return if is_provider_blocked(db, &service).await {
                 Verdict::Blocked
             } else {
-                refuse_account(db, account_id, false).await;
+                refuse_account(db, &service, account_id, false).await;
                 Verdict::Expired
             }
         }
@@ -431,10 +764,12 @@ pub async fn verify(
         return Verdict::NotChecked;
     };
     let key = (account_id, encrypted.clone());
-    if confirmed
-        .get(&key)
-        .is_some_and(|at| at.elapsed() < CONFIRMED_VALID_FOR)
-    {
+    let recently_valid = CONFIRMED.lock().ok().is_some_and(|confirmed| {
+        confirmed
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < CONFIRMED_VALID_FOR)
+    });
+    if recently_valid {
         return Verdict::Valid;
     }
     let Some(credentials) = crate::crypto::decrypt(&encrypted)
@@ -444,16 +779,18 @@ pub async fn verify(
         return Verdict::NotChecked;
     };
 
-    let probed = match service.as_str() {
-        "qobuz" => probe_qobuz(db, account_id, &credentials).await,
-        _ => probe_tidal(&credentials).await,
-    };
+    let probed = PURPOSE
+        .scope(
+            Purpose::Probe,
+            probe(db, &service, account_id, &credentials),
+        )
+        .await;
     if probed == Verdict::Blocked {
         mark_blocked(db, account_id).await;
         return Verdict::Blocked;
     }
     if probed != Verdict::Expired {
-        if probed == Verdict::Valid {
+        if let (Verdict::Valid, Ok(mut confirmed)) = (probed, CONFIRMED.lock()) {
             confirmed.insert(key, Instant::now());
         }
         return probed;
@@ -470,15 +807,17 @@ pub async fn verify(
     .await
     {
         Ok(RejectionOutcome::MarkedForReauth) => {
-            refuse_account(db, account_id, false).await;
+            refuse_account(db, &service, account_id, false).await;
             announce_expired(db, &service, account_id).await;
             Verdict::Expired
         }
         Ok(RejectionOutcome::AlreadyMarked) => {
-            refuse_account(db, account_id, false).await;
+            refuse_account(db, &service, account_id, false).await;
             Verdict::Expired
         }
-        // Credencial renovada o renovación que no llegó: se reintenta.
+        // Token renovado: el siguiente intento ya va con el nuevo.
+        Ok(RejectionOutcome::Refreshed) => Verdict::Valid,
+        // La renovación no llegó.
         Ok(_) => Verdict::Unreachable,
         Err(error) => {
             tracing::warn!(%error, service = %service, account_id, "Could not mark the rejected session");
@@ -487,12 +826,22 @@ pub async fn verify(
     }
 }
 
+async fn probe(db: &SqlitePool, service: &str, account_id: i64, credentials: &Value) -> Verdict {
+    if service == "qobuz" {
+        probe_qobuz(db, account_id, credentials).await
+    } else {
+        probe_tidal(credentials).await
+    }
+}
+
 async fn probe_qobuz(db: &SqlitePool, account_id: i64, credentials: &Value) -> Verdict {
-    let Ok(token) =
-        crate::commands::service::resolve_qobuz_user_auth_token(db, account_id, credentials).await
-    else {
-        return Verdict::NotChecked;
-    };
+    let token =
+        match crate::commands::service::resolve_qobuz_user_auth_token(db, account_id, credentials)
+            .await
+        {
+            Ok(token) => token,
+            Err(_) => return Verdict::NotChecked,
+        };
     let app_id = std::env::var("QOBUZ_APP_ID")
         .unwrap_or_else(|_| crate::services::qobuz::QOBUZ_APP_ID.to_string());
     let app_secret = std::env::var("QOBUZ_APP_SECRET")
@@ -501,7 +850,11 @@ async fn probe_qobuz(db: &SqlitePool, account_id: i64, credentials: &Value) -> V
     match client.get_user_raw().await {
         Ok(_) => Verdict::Valid,
         Err(error) if is_blocked_response(&error) => Verdict::Blocked,
-        Err(error) if error.starts_with("Qobuz API error (401") => Verdict::Expired,
+        Err(error)
+            if expired_service(&error).is_some() || error.starts_with("Qobuz API error (401") =>
+        {
+            Verdict::Expired
+        }
         Err(error) if error.starts_with("Qobuz API error (4") => Verdict::NotChecked,
         Err(_) => Verdict::Unreachable,
     }
@@ -518,18 +871,156 @@ async fn probe_tidal(credentials: &Value) -> Verdict {
         .ok()
         .filter(|base| !base.trim().is_empty())
         .unwrap_or_else(|| "https://api.tidal.com/v1".to_string());
-    let response = crate::download::http_client::create_http_client()
+    let request = crate::download::http_client::create_http_client()
         .get(format!("{}/sessions", base.trim_end_matches('/')))
-        .bearer_auth(token)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await;
+        .timeout(Duration::from_secs(10));
+    let response = account_http::send(Provider::Tidal, token, request).await;
     match response.map(|response| response.status()) {
         Ok(status) if status.is_success() => Verdict::Valid,
         Ok(status) if status.as_u16() == 401 => Verdict::Expired,
         Ok(status) if status.is_server_error() || status.as_u16() == 429 => Verdict::Unreachable,
         Ok(_) => Verdict::NotChecked,
-        Err(_) => Verdict::Unreachable,
+        Err(account_http::SendError::Refused(reason)) => {
+            if blocked_service(&reason).is_some() {
+                Verdict::Blocked
+            } else {
+                Verdict::Expired
+            }
+        }
+        Err(account_http::SendError::Transport(_)) => Verdict::Unreachable,
+    }
+}
+
+/// Las descargas que un fallo de cuenta dejó fallidas vuelven a la cola. Solo
+/// tras comprobar que la cuenta sirve.
+pub async fn requeue_after_reconnect(db: &SqlitePool, service: &str) -> u64 {
+    let requeued = sqlx::query(&format!(
+        "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
+         retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
+        crate::download::job::retryable_rows_sql(
+            "f.status IN ('requires_auth', 'failed') \
+             AND (LOWER(f.service_name) = LOWER(?) OR f.service_name IS NULL)"
+        )
+    ))
+    .bind(service)
+    .execute(db)
+    .await;
+    match requeued {
+        Ok(result) => result.rows_affected(),
+        Err(error) => {
+            tracing::warn!(%error, service, "Could not re-queue the failed downloads");
+            0
+        }
+    }
+}
+
+/// La cuenta no se pudo comprobar: queda en espera hasta que se pueda.
+pub async fn mark_pending(db: &SqlitePool, service: &str, account_id: i64) {
+    crate::db::write_or_log(
+        "session_mark_pending",
+        sqlx::query(
+            "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
+             last_auth_error = 'The account could not be checked yet', last_auth_error_at = ? \
+             WHERE id = ? AND IFNULL(invalid_reason, '') <> ?",
+        )
+        .bind(ACCOUNT_PENDING_REASON)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(account_id)
+        .bind(ACCOUNT_BLOCKED_REASON)
+        .execute(db),
+    )
+    .await;
+    schedule_check(db.clone(), service.to_ascii_lowercase(), account_id);
+}
+
+static CHECKING: LazyLock<Mutex<Vec<i64>>> = LazyLock::new(Default::default);
+
+fn schedule_check(db: SqlitePool, service: String, account_id: i64) {
+    let Ok(mut checking) = CHECKING.lock() else {
+        return;
+    };
+    if checking.contains(&account_id) {
+        return;
+    }
+    checking.push(account_id);
+    drop(checking);
+    tokio::spawn(async move {
+        let mut attempt = 0;
+        loop {
+            tokio::time::sleep(backoff(attempt)).await;
+            if check_pending_account(&db, &service, account_id).await {
+                break;
+            }
+            attempt += 1;
+        }
+        if let Ok(mut checking) = CHECKING.lock() {
+            checking.retain(|id| *id != account_id);
+        }
+    });
+}
+
+/// `true`: ya no queda nada que comprobar.
+async fn check_pending_account(db: &SqlitePool, service: &str, account_id: i64) -> bool {
+    let row: Result<Option<(Option<String>, Option<String>)>, sqlx::Error> =
+        sqlx::query_as("SELECT credentials_json, invalid_reason FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_optional(db)
+            .await;
+    let encrypted = match row {
+        Ok(Some((Some(encrypted), Some(reason)))) if reason == ACCOUNT_PENDING_REASON => encrypted,
+        Ok(_) => return true,
+        Err(_) => return false,
+    };
+    let Some(credentials) = crate::crypto::decrypt(&encrypted)
+        .ok()
+        .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
+    else {
+        return true;
+    };
+    match user_check(probe(db, service, account_id, &credentials)).await {
+        Verdict::Valid => {
+            crate::db::write_or_log(
+                "session_pending_checked",
+                sqlx::query(
+                    "UPDATE accounts SET credentials_invalid = 0, invalid_reason = NULL, \
+                     last_auth_error = NULL WHERE id = ? AND invalid_reason = ?",
+                )
+                .bind(account_id)
+                .bind(ACCOUNT_PENDING_REASON)
+                .execute(db),
+            )
+            .await;
+            forget_refusal(db, service, account_id).await;
+            if !is_provider_blocked(db, service).await {
+                requeue_after_reconnect(db, service).await;
+            }
+            crate::commands::emit_auth_state_updated_for_account(
+                service,
+                "connected",
+                Some(account_id),
+                None,
+            );
+            true
+        }
+        Verdict::Blocked => {
+            mark_blocked(db, account_id).await;
+            true
+        }
+        Verdict::Expired => {
+            crate::db::write_or_log(
+                "session_pending_rejected",
+                sqlx::query(
+                    "UPDATE accounts SET invalid_reason = 'token_expired', \
+                     last_auth_error = 'Provider rejected credentials' WHERE id = ?",
+                )
+                .bind(account_id)
+                .execute(db),
+            )
+            .await;
+            announce_expired(db, service, account_id).await;
+            true
+        }
+        Verdict::Unreachable | Verdict::NotChecked => false,
     }
 }
 

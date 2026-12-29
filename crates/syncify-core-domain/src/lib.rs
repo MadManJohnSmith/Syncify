@@ -12,6 +12,8 @@
 //! `serde_json`, `chrono` and `regex`.
 
 pub mod account_failure;
+#[cfg(feature = "reqwest-guard")]
+pub mod account_http;
 pub mod byte_validators;
 
 pub mod concurrency;

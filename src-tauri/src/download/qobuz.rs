@@ -29,6 +29,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
+use syncify_core_domain::account_http::{self, Provider, SendError};
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::layout::sanitize_filename;
@@ -358,46 +359,20 @@ fn is_account_rejection(error: &anyhow::Error) -> bool {
 /// ¿El fallo del stream oficial es la sesión caducada o rechazada?
 fn rejects_the_session(error: &str) -> bool {
     crate::services::session_verdict::is_blocked_response(error)
-        || crate::services::session_verdict::expired_service(error).is_some()
+        || crate::services::session_verdict::stopped_service(error).is_some()
         || error.contains("RequiresAuth")
         || crate::download::resolver::mentions_auth_status(error)
 }
 
-/// El cuerpo de una respuesta de error: si dice que la cuenta está bloqueada,
-/// se anota y ese es el error.
-async fn account_block(response: reqwest::Response, token: Option<&str>) -> Option<anyhow::Error> {
-    let header = |name| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-    };
-    let encoding = header(reqwest::header::CONTENT_ENCODING);
-    let kind = header(reqwest::header::CONTENT_TYPE);
-    let bytes = response.bytes().await.ok()?;
-    let body = crate::services::qobuz::format_qobuz_error_body(
-        &bytes,
-        encoding.as_deref(),
-        kind.as_deref(),
-    );
-    if !crate::services::session_verdict::is_blocked_response(&body) {
-        return None;
-    }
-    if let Some(token) = token {
-        crate::services::session_verdict::report_blocked(token).await;
-    }
-    Some(anyhow!(crate::services::session_verdict::blocked_error(
-        "qobuz"
-    )))
-}
-
-/// Un token ya rechazado no se vuelve a enviar.
-fn refuse_rejected_token(token: Option<&str>) -> Result<()> {
-    match token.and_then(crate::services::session_verdict::refusal) {
-        Some(refused) => Err(anyhow!(refused)),
-        None => Ok(()),
-    }
+/// Con sesión, la petición sale por el punto único de las cuentas.
+async fn send_as(
+    token: Option<&str>,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response> {
+    Ok(match token.filter(|token| !token.trim().is_empty()) {
+        Some(token) => account_http::send(Provider::Qobuz, token, request).await?,
+        None => request.send().await?,
+    })
 }
 
 /// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
@@ -719,14 +694,12 @@ impl QobuzDownloader {
                 format_id, track_id_str
             );
 
-            refuse_rejected_token(Some(user_auth_token))?;
-            let response = self
-                .client
-                .get(&get_url)
-                .header("X-App-Id", &self.app_id)
-                .header("X-User-Auth-Token", user_auth_token)
-                .send()
-                .await;
+            let response = account_http::send(
+                Provider::Qobuz,
+                user_auth_token,
+                self.client.get(&get_url).header("X-App-Id", &self.app_id),
+            )
+            .await;
 
             match response {
                 Ok(resp) => {
@@ -735,12 +708,6 @@ impl QobuzDownloader {
                         || status == reqwest::StatusCode::FORBIDDEN
                     {
                         let error_body = resp.text().await.unwrap_or_default();
-                        if crate::services::session_verdict::is_blocked_response(&error_body) {
-                            crate::services::session_verdict::report_blocked(user_auth_token).await;
-                            return Err(anyhow!(crate::services::session_verdict::blocked_error(
-                                "qobuz"
-                            )));
-                        }
                         warn!(
                             "[Qobuz] Token expired or unauthorized (HTTP {}): {}",
                             status, error_body
@@ -796,6 +763,8 @@ impl QobuzDownloader {
                         last_error = format!("HTTP {} - {}", status, error_body);
                     }
                 }
+                // El portero niega la cuenta: ningún otro formato cambia eso.
+                Err(SendError::Refused(reason)) => return Err(anyhow!(reason)),
                 Err(e) => {
                     last_error = e.to_string();
                 }
@@ -944,20 +913,10 @@ impl QobuzDownloader {
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
-
-        refuse_rejected_token(user_auth_token)?;
-        let response = req.send().await?;
+        let response = send_as(user_auth_token, req).await?;
 
         let status = response.status();
         if !status.is_success() {
-            if let Some(blocked) = account_block(response, user_auth_token).await {
-                return Err(blocked);
-            }
             return Err(anyhow!("Qobuz search failed: HTTP {}", status));
         }
 
@@ -1578,20 +1537,10 @@ impl QobuzDownloader {
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
-
-        refuse_rejected_token(user_auth_token)?;
-        let response = req.send().await?;
+        let response = send_as(user_auth_token, req).await?;
 
         let status = response.status();
         if !status.is_success() {
-            if let Some(blocked) = account_block(response, user_auth_token).await {
-                return Err(blocked);
-            }
             return Err(anyhow!("Qobuz search failed: HTTP {}", status));
         }
 
@@ -1627,20 +1576,10 @@ impl QobuzDownloader {
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
-
-        refuse_rejected_token(user_auth_token)?;
-        let response = req.send().await?;
+        let response = send_as(user_auth_token, req).await?;
 
         let status = response.status();
         if !status.is_success() {
-            if let Some(blocked) = account_block(response, user_auth_token).await {
-                return Err(blocked);
-            }
             return Err(anyhow!(
                 "Qobuz track/get failed for ID {}: HTTP {}",
                 track_id,
@@ -1816,20 +1755,10 @@ impl QobuzDownloader {
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
-
-        refuse_rejected_token(user_auth_token)?;
-        let response = req.send().await?;
+        let response = send_as(user_auth_token, req).await?;
 
         let status = response.status();
         if !status.is_success() {
-            if let Some(blocked) = account_block(response, user_auth_token).await {
-                return Err(blocked);
-            }
             return Err(anyhow!(
                 "Qobuz album/get failed for ID {}: HTTP {}",
                 album_id,
