@@ -34,16 +34,16 @@ con `sccache` (opcional) y guarda las medidas del perfil de release.
 
 ```bash
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
-cargo check --workspace --all-targets --locked
+cargo check --workspace --all-targets --locked   # solo local; CI valida con cargo clippy estricto
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 cargo nextest run --workspace --locked --no-fail-fast   # 26 objetivos de test: recuento real
-cargo test --workspace --locked --doc   # nextest no corre doctests
+python3 scripts/ci/run_doctests_if_present.py   # nextest no corre doctests; solo ejecuta cargo test --doc si hay doctests ejecutables
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 331 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelo bidireccional 672
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 486 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 492 tests (2 skipped)
 
 ```
 

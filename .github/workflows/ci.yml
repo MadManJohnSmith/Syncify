@@ -246,12 +246,9 @@ jobs:
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     # --workspace: el job corre desde `src-tauri`, que es un miembro del
     # workspace virtual de la raiz; sin la bandera solo se compilaba ese
-    # paquete y los crates/ solo entraban como dependencias. Con ella se
-    # compilan y se ejecutan sus targets propios (lib y tests) sin cambiar
-    # el directorio de trabajo ni el target cacheado (`./target`).
-    - name: cargo check --workspace --all-targets --locked
-      run: cargo check --workspace --all-targets --locked
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
+    # paquete y los crates/ solo entraban como dependencias. El chequeo sin
+    # tests lo cubre `cargo clippy estricto` (default + test-helpers con
+    # `-D warnings`), asi que no se duplica un `cargo check` separado.
     # Los exe de test no llevan el manifiesto que tauri-build embebe en el
     # binario de la app: el loader de Windows resuelve comctl32 v5 y mueren al
     # cargar (STATUS_ENTRYPOINT_NOT_FOUND) por imports que solo existen en v6
@@ -307,8 +304,16 @@ jobs:
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       run: cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers --profile ci --failure-output final --status-level fail
     - name: Doctests
-      # nextest no ejecuta doctests; `cargo test --workspace` si lo hacia.
-      run: cargo test --workspace --locked --doc
+      working-directory: ${{ github.workspace }}
+      shell: bash
+      # nextest no ejecuta doctests; este helper omite cargo test --doc cuando
+      # no hay doctests ejecutables y reutiliza test-helpers cuando existen.
+      run: |
+        if python3 --version >/dev/null 2>&1; then
+          python3 scripts/ci/run_doctests_if_present.py
+        else
+          python scripts/ci/run_doctests_if_present.py
+        fi
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: batch_50_audit_test serializado (--test-threads=1)
       timeout-minutes: 10

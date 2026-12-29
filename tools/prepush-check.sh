@@ -197,7 +197,7 @@ if [ "$has_rust" -eq 1 ]; then
     run_cmd cargo clippy --workspace --all-targets --locked --features syncify-tauri/test-helpers -- -D warnings
     if [ "$run_tests" -eq 1 ]; then
         run_cmd cargo nextest run --workspace --locked --no-fail-fast --features syncify-tauri/test-helpers
-        run_cmd cargo test --workspace --locked --doc
+        run_cmd python3 scripts/ci/run_doctests_if_present.py
     fi
 fi
 
