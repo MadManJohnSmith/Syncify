@@ -85,7 +85,7 @@ async fn favorites_batch_preserves_coalesce_and_overwrite_conflict_semantics() {
         favorited_at: Some("2025-01-02T00:00:00Z".to_string()),
         canonical: FavoriteCanonicalOp::None,
     });
-    let r1 = tidal_batch.flush(&pool).await.expect("initial flush");
+    let r1 = tidal_batch.flush(&pool).await;
     assert_eq!(r1.commits, 1);
     assert_eq!(r1.favorites_statements, 1);
     assert_eq!(r1.imported, 2);
@@ -115,7 +115,7 @@ async fn favorites_batch_preserves_coalesce_and_overwrite_conflict_semantics() {
         favorited_at: None,
         canonical: FavoriteCanonicalOp::None,
     });
-    tidal_batch.flush(&pool).await.expect("coalesce flush");
+    tidal_batch.flush(&pool).await;
 
     let track_row: (String, String, Option<String>, Option<String>, Option<String>, Option<String>) =
         sqlx::query_as(
@@ -183,7 +183,7 @@ async fn favorites_batch_preserves_coalesce_and_overwrite_conflict_semantics() {
         favorited_at: Some("2024-01-01T00:00:00Z".to_string()),
         canonical: FavoriteCanonicalOp::None,
     });
-    sp_batch.flush(&pool).await.unwrap();
+    sp_batch.flush(&pool).await;
 
     sp_batch.push(FavoriteBatchItem {
         item_type: "track",
@@ -197,7 +197,7 @@ async fn favorites_batch_preserves_coalesce_and_overwrite_conflict_semantics() {
         favorited_at: Some("2026-06-01T00:00:00Z".to_string()),
         canonical: FavoriteCanonicalOp::None,
     });
-    sp_batch.flush(&pool).await.unwrap();
+    sp_batch.flush(&pool).await;
 
     let sp_row: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT isrc, image_url, favorited_at FROM favorites
@@ -318,7 +318,7 @@ async fn favorites_batch_preserves_album_identity_stub_status_and_merges_provide
             image_url: None,
         },
     });
-    let report = tidal_albums.flush(&pool).await.expect("tidal albums flush");
+    let report = tidal_albums.flush(&pool).await;
     assert_eq!(report.commits, 1);
     assert_eq!(report.canonical_succeeded, 2);
     assert_eq!(report.canonical_failed, 0);
@@ -377,7 +377,7 @@ async fn favorites_batch_preserves_album_identity_stub_status_and_merges_provide
             image_url: None,
         },
     });
-    qobuz_albums.flush(&pool).await.expect("qobuz albums flush");
+    qobuz_albums.flush(&pool).await;
 
     let merged_ids: (Option<String>, Option<String>) =
         sqlx::query_as("SELECT tidal_id, qobuz_id FROM albums WHERE id = ?")
@@ -434,7 +434,7 @@ async fn favorite_album_matches_a_stored_title_with_stray_spaces() {
             image_url: None,
         },
     });
-    assert_eq!(batch.flush(&pool).await.unwrap().canonical_succeeded, 1);
+    assert_eq!(batch.flush(&pool).await.canonical_succeeded, 1);
 
     let albums: Vec<(i64, i64)> = sqlx::query_as("SELECT id, is_favorite FROM albums")
         .fetch_all(&pool)
@@ -530,7 +530,7 @@ async fn favorites_batch_scale_commit_count_and_runtime_benchmark() {
             canonical: FavoriteCanonicalOp::None,
         });
     }
-    let tracks_report = track_fav_batch.flush(&pool).await.expect("tracks flush");
+    let tracks_report = track_fav_batch.flush(&pool).await;
 
     let mut album_fav_batch = FavoritesBatch::for_canonical(
         account_id,
@@ -562,7 +562,7 @@ async fn favorites_batch_scale_commit_count_and_runtime_benchmark() {
             },
         });
     }
-    let albums_report = album_fav_batch.flush(&pool).await.expect("albums flush");
+    let albums_report = album_fav_batch.flush(&pool).await;
 
     let mut artist_fav_batch = FavoritesBatch::for_canonical(
         account_id,
@@ -588,7 +588,7 @@ async fn favorites_batch_scale_commit_count_and_runtime_benchmark() {
             },
         });
     }
-    let artists_report = artist_fav_batch.flush(&pool).await.expect("artists flush");
+    let artists_report = artist_fav_batch.flush(&pool).await;
 
     let batched_elapsed = batched_start.elapsed();
 
@@ -729,13 +729,11 @@ async fn favorites_batch_retries_transient_lock_and_yields_to_ui_reads() {
         });
     }
 
-    let report = batch
-        .flush(&pool)
-        .await
-        .expect("FavoritesBatch must recover from transient SQLITE_BUSY");
+    let report = batch.flush(&pool).await;
     blocker.await.expect("blocker task");
     reader.await.expect("reader task");
 
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(report.commits, 3);
     assert_eq!(report.canonical_succeeded, 150);
     assert_eq!(ui_reads.load(Ordering::Relaxed), 10);
@@ -776,4 +774,53 @@ fn regression_perform_sync_favorites_never_uses_per_item_autocommit_writes() {
             && body.contains("FavoritesBatch::for_canonical"),
         "perform_sync_favorites must use FavoritesBatch for tracks, albums, and artists"
     );
+}
+
+/// Una fila que la base de datos rechaza no arrastra a las demás de su página, y
+/// el resultado dice cuál falta.
+#[tokio::test]
+async fn one_rejected_row_does_not_drop_the_rest_of_the_page() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let (account_id, service_id) = seed_account(&pool, "qobuz").await;
+    sqlx::query(
+        "CREATE TRIGGER reject_one BEFORE INSERT ON favorites WHEN NEW.service_item_id = '42' \
+         BEGIN SELECT RAISE(ABORT, 'rejected row'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut batch = FavoritesBatch::for_tracks(
+        account_id,
+        service_id,
+        "qobuz",
+        FavoritedAtConflictPolicy::Coalesce,
+    );
+    for id in 0..100 {
+        batch.push(FavoriteBatchItem {
+            item_type: "track",
+            service_item_id: id.to_string(),
+            title: format!("Song {id}"),
+            artist_name: None,
+            album_name: None,
+            isrc: None,
+            upc: None,
+            image_url: None,
+            favorited_at: None,
+            canonical: FavoriteCanonicalOp::None,
+        });
+    }
+    let report = batch.flush(&pool).await;
+
+    assert_eq!((report.rows, report.imported), (100, 99));
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].service_item_id, "42");
+    assert_eq!(report.failed[0].title, "Song 42");
+    assert!(report.failed[0].error.contains("rejected row"));
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM favorites WHERE account_id = ?")
+        .bind(account_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 99);
 }

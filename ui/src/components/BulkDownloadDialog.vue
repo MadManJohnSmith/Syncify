@@ -235,7 +235,8 @@ async function syncFavoritesFirst(seq: number): Promise<void> {
   for (const account of accounts) {
     if (seq !== prepareSeq) return
     try {
-      await syncFavorites(account.service_name, 'tracks', account.id)
+      const result = await syncFavorites(account.service_name, 'tracks', account.id)
+      if (result.unsaved?.length) failed.push(account.display_name || formatServiceName(account.service_name))
     } catch {
       failed.push(account.display_name || formatServiceName(account.service_name))
     }

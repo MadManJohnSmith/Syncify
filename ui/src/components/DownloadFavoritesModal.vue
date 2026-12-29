@@ -281,7 +281,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ICONS } from '@/design/icons'
 import { formatSizeMb } from '@/utils/downloadRow'
 import { computed, ref, watch } from 'vue'
-import { syncFavorites } from '../api/library'
+import { syncFavorites, unsavedFavoritesNote } from '../api/library'
 import {
   estimateDownloadJob,
   type DownloadJobEstimate,
@@ -490,14 +490,16 @@ async function syncFavoritesIfRequested(serviceParam: string | undefined, typePa
     const failed: string[] = []
     if (targets.length === 0 && serviceParam) {
       try {
-        await syncFavorites(serviceParam, favType)
+        const unsaved = unsavedFavoritesNote(await syncFavorites(serviceParam, favType))
+        if (unsaved) failed.push(`${serviceParam}: ${unsaved}`)
       } catch (syncError) {
         failed.push(`${serviceParam}: ${formatActionError(syncError)}`)
       }
     }
     for (const account of targets) {
       try {
-        await syncFavorites(account.service_name, favType, account.id)
+        const unsaved = unsavedFavoritesNote(await syncFavorites(account.service_name, favType, account.id))
+        if (unsaved) failed.push(`${account.service_name}: ${unsaved}`)
       } catch (syncError) {
         failed.push(`${account.service_name}: ${formatActionError(syncError)}`)
       }

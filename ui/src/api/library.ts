@@ -833,6 +833,8 @@ export interface FavoritesSyncResult {
     imported?: number;
     cached?: number;
     message?: string;
+    /** Títulos de los favoritos que el servicio devolvió y no se pudieron guardar. */
+    unsaved?: string[];
 }
 
 export interface PushFavoriteResponse {
@@ -883,7 +885,17 @@ export async function syncFavorites(service: string, favType?: string, accountId
         imported: pickNumber(raw, ['imported']),
         cached: pickNumber(raw, ['cached']),
         message: asString(pick(raw, ['message'])),
+        unsaved: pickArray<unknown>(raw, ['failed']).map(item => asString(pick(item, ['title']))),
     };
+}
+
+/** «3 favorites could not be saved (A, B…)», o `null` si se guardaron todos. */
+export function unsavedFavoritesNote(result: FavoritesSyncResult): string | null {
+    const titles = result.unsaved ?? [];
+    if (titles.length === 0) return null;
+    const names = titles.filter(Boolean).slice(0, 3).join(', ');
+    const rest = titles.length > 3 ? '…' : '';
+    return `${titles.length} favorite${titles.length === 1 ? '' : 's'} could not be saved${names ? ` (${names}${rest})` : ''}`;
 }
 
 /**

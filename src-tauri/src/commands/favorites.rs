@@ -83,6 +83,9 @@ pub struct FavoritesSyncResult {
     pub imported: i64,
     pub cached: i64,
     pub message: String,
+    /// Favoritos que el servicio devolvió y no se pudieron guardar.
+    #[serde(default)]
+    pub failed: Vec<crate::sync::batch::FavoriteSaveFailure>,
 }
 
 /// Predicado «la pista favorita sigue viva» (L-66, L-69): no está plegada en
@@ -2240,22 +2243,10 @@ async fn flush_favorite_track_batch(
 async fn flush_favorites_batch(
     batch: &mut crate::sync::batch::FavoritesBatch,
     db: &sqlx::Pool<sqlx::Sqlite>,
-    imported: &mut i64,
+    saved: &mut crate::sync::batch::FavoritesBatchFlushReport,
 ) {
-    if batch.is_empty() {
-        return;
-    }
-    match batch.flush(db).await {
-        Ok(report) => {
-            *imported += report.imported;
-        }
-        Err(e) => {
-            tracing::warn!(
-                context = "flush_favorites_batch",
-                error = %e,
-                "SQLite favorites batch write failed (non-fatal)"
-            );
-        }
+    if !batch.is_empty() {
+        saved.add(batch.flush(db).await);
     }
 }
 
@@ -2894,7 +2885,7 @@ pub async fn perform_sync_favorites(
         .await
         .map_err(|e| format!("Service {} not registered: {}", service_lower, e))?;
 
-    let mut imported = 0i64;
+    let mut flushed = crate::sync::batch::FavoritesBatchFlushReport::default();
     let mut total_found = 0i64;
 
     // F2-4: un solo motor por invocación para todos los servicios.
@@ -2972,7 +2963,7 @@ pub async fn perform_sync_favorites(
                             canonical: crate::sync::batch::FavoriteCanonicalOp::None,
                         });
                         if fav_batch.is_full() {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine (por lote)
@@ -2995,7 +2986,7 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
@@ -3033,7 +3024,7 @@ pub async fn perform_sync_favorites(
                         match serde_json::from_value(item) {
                             Ok(decoded) => decoded,
                             Err(e) => {
-                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                                 return Err(format!("Tidal album decode error: {}", e));
                             }
                         };
@@ -3071,10 +3062,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
             if type_filter == "all" || type_filter == "artists" {
                 let source = crate::sync::tidal_source::TidalLibrarySource::new(&client);
@@ -3098,7 +3089,7 @@ pub async fn perform_sync_favorites(
                         match serde_json::from_value(item) {
                             Ok(decoded) => decoded,
                             Err(e) => {
-                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                                 return Err(format!("Tidal artist decode error: {}", e));
                             }
                         };
@@ -3127,10 +3118,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
         }
         "qobuz" => {
@@ -3207,7 +3198,7 @@ pub async fn perform_sync_favorites(
                             canonical: crate::sync::batch::FavoriteCanonicalOp::None,
                         });
                         if fav_batch.is_full() {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine (por lote)
@@ -3230,7 +3221,7 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
@@ -3269,7 +3260,7 @@ pub async fn perform_sync_favorites(
                         match serde_json::from_value(item) {
                             Ok(decoded) => decoded,
                             Err(e) => {
-                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                                 return Err(format!("Qobuz album decode error: {}", e));
                             }
                         };
@@ -3305,10 +3296,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
             if type_filter == "all" || type_filter == "artists" {
                 let source = crate::sync::qobuz_source::QobuzLibrarySource::new(&client);
@@ -3332,7 +3323,7 @@ pub async fn perform_sync_favorites(
                         match serde_json::from_value(item) {
                             Ok(decoded) => decoded,
                             Err(e) => {
-                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                                 return Err(format!("Qobuz artist decode error: {}", e));
                             }
                         };
@@ -3355,10 +3346,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
         }
         "spotify" => {
@@ -3426,7 +3417,7 @@ pub async fn perform_sync_favorites(
                             canonical: crate::sync::batch::FavoriteCanonicalOp::None,
                         });
                         if fav_batch.is_full() {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine (por lote)
@@ -3449,7 +3440,7 @@ pub async fn perform_sync_favorites(
                                 .await;
                         }
                     }
-                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
@@ -3487,7 +3478,7 @@ pub async fn perform_sync_favorites(
                         match serde_json::from_value(item) {
                             Ok(decoded) => decoded,
                             Err(e) => {
-                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                                 return Err(format!("Spotify album decode error: {}", e));
                             }
                         };
@@ -3518,10 +3509,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
             if type_filter == "all" || type_filter == "artists" {
                 let source = crate::sync::spotify_source::SpotifyLibrarySource::new(&client);
@@ -3546,7 +3537,7 @@ pub async fn perform_sync_favorites(
                         match serde_json::from_value(item) {
                             Ok(decoded) => decoded,
                             Err(e) => {
-                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                                 return Err(format!("Spotify artist decode error: {}", e));
                             }
                         };
@@ -3569,10 +3560,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
         }
         "deezer" => {
@@ -3651,7 +3642,7 @@ pub async fn perform_sync_favorites(
                             canonical: crate::sync::batch::FavoriteCanonicalOp::None,
                         });
                         if fav_batch.is_full() {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                         }
 
                         track_batch.push(
@@ -3674,7 +3665,7 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
-                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     match crate::services::import_pagination::next_offset(
                         offset,
@@ -3712,7 +3703,7 @@ pub async fn perform_sync_favorites(
                         match serde_json::from_value(item) {
                             Ok(decoded) => decoded,
                             Err(e) => {
-                                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                                 return Err(format!("Deezer album decode error: {}", e));
                             }
                         };
@@ -3745,10 +3736,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
 
             if type_filter == "all" || type_filter == "artists" {
@@ -3772,7 +3763,7 @@ pub async fn perform_sync_favorites(
                     {
                         Ok(decoded) => decoded,
                         Err(e) => {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                             return Err(format!("Deezer artist decode error: {}", e));
                         }
                     };
@@ -3795,10 +3786,10 @@ pub async fn perform_sync_favorites(
                         },
                     });
                     if fav_batch.is_full() {
-                        flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                        flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     }
                 }
-                flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
             }
         }
         "soundcloud" => {
@@ -3877,7 +3868,7 @@ pub async fn perform_sync_favorites(
                             canonical: crate::sync::batch::FavoriteCanonicalOp::None,
                         });
                         if fav_batch.is_full() {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                         }
 
                         track_batch.push(
@@ -3900,7 +3891,7 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
-                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     if !has_next {
                         break;
@@ -3991,7 +3982,7 @@ pub async fn perform_sync_favorites(
                             canonical: crate::sync::batch::FavoriteCanonicalOp::None,
                         });
                         if fav_batch.is_full() {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                         }
 
                         track_batch.push(
@@ -4014,7 +4005,7 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
-                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     flush_favorite_track_batch(&mut track_batch, &enrichment_engine, db).await;
                     let total = page.meta.as_ref().and_then(|m| m.total);
                     match crate::services::import_pagination::next_apple_music_offset(
@@ -4078,11 +4069,11 @@ pub async fn perform_sync_favorites(
                             },
                         });
                         if fav_batch.is_full() {
-                            flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                            flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                         }
                     }
 
-                    flush_favorites_batch(&mut fav_batch, db, &mut imported).await;
+                    flush_favorites_batch(&mut fav_batch, db, &mut flushed).await;
                     match crate::services::import_pagination::next_apple_music_offset(
                         offset,
                         items_len,
@@ -4123,12 +4114,20 @@ pub async fn perform_sync_favorites(
     )
     .await;
 
+    let mut message = format!(
+        "Synchronized {} favorites for {}",
+        flushed.imported, service
+    );
+    if !flushed.failed.is_empty() {
+        message.push_str(&format!("; {} could not be saved", flushed.failed.len()));
+    }
     Ok(FavoritesSyncResult {
         service: service_lower,
         item_type: type_filter,
         total_found,
-        imported,
+        imported: flushed.imported,
         cached: total_found,
-        message: format!("Synchronized {} favorites for {}", imported, service),
+        message,
+        failed: flushed.failed,
     })
 }
