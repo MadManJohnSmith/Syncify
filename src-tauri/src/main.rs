@@ -1462,6 +1462,8 @@ fn main() {
             commands::disconnect_lastfm,
             commands::validate_and_save_listenbrainz_token,
             commands::disconnect_listenbrainz,
+            commands::retry_scrobble_queue,
+            commands::clear_scrobble_queue,
             commands::delete_lyrics,
             commands::search_lyrics,
             commands::fetch_and_save_lyrics,

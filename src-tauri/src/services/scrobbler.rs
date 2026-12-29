@@ -888,6 +888,117 @@ async fn flush_listenbrainz_queue(
     Ok(())
 }
 
+/// Flush all due pending scrobbles in `scrobble_queue` for a single provider.
+/// Serialized process-wide so concurrent calls do not double-send the same batch.
+pub async fn flush_provider_scrobble_queue(
+    db: &DbPool,
+    provider: ScrobbleProvider,
+) -> Result<FlushReport, String> {
+    let _guard = flush_lock().lock().await;
+    flush_provider_scrobble_queue_with_endpoints(db, provider, now_unix_secs(), None).await
+}
+
+/// Testable single-provider flush pass accepting an explicit timestamp and optional mock base URL.
+pub async fn flush_provider_scrobble_queue_with_endpoints(
+    db: &DbPool,
+    provider: ScrobbleProvider,
+    now_ts: i64,
+    base_url: Option<&str>,
+) -> Result<FlushReport, String> {
+    let config = load_scrobble_config(db).await?;
+    let flush_started = std::time::Instant::now();
+    let mut report = FlushReport::default();
+
+    match provider {
+        ScrobbleProvider::LastFm => {
+            if config.lastfm_ready() && !config.lastfm_auth_paused {
+                if let (Some(api_key), Some(api_secret), Some(session_key)) = (
+                    config.lastfm_api_key.clone(),
+                    config.lastfm_api_secret.clone(),
+                    config.lastfm_session_key.clone(),
+                ) {
+                    let mut client = LastFmClient::with_credentials(
+                        api_key,
+                        Some(api_secret),
+                        Some(session_key),
+                    );
+                    if let Some(base) = base_url {
+                        client = client.with_base_url(base);
+                    }
+                    flush_lastfm_queue(db, &client, &config, now_ts, flush_started, &mut report)
+                        .await?;
+                }
+            }
+        }
+        ScrobbleProvider::ListenBrainz => {
+            if config.listenbrainz_ready() && !config.listenbrainz_auth_paused {
+                if let Some(token) = config.listenbrainz_user_token.clone() {
+                    let mut client = ListenBrainzClient::new(token);
+                    if let Some(base) = base_url {
+                        client = client.with_base_url(base);
+                    }
+                    flush_listenbrainz_queue(
+                        db,
+                        &client,
+                        &config,
+                        now_ts,
+                        flush_started,
+                        &mut report,
+                    )
+                    .await?;
+                }
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Re-arm backoff-deferred `pending` rows for a provider so a manual retry flushes them immediately.
+pub async fn rearm_pending_scrobbles(
+    db: &DbPool,
+    provider: ScrobbleProvider,
+    now_ts: i64,
+) -> Result<u64, String> {
+    let res = sqlx::query(
+        "UPDATE scrobble_queue \
+         SET next_retry_at = ?, updated_at = datetime('now') \
+         WHERE provider = ? AND status = 'pending' AND next_retry_at > ?",
+    )
+    .bind(now_ts)
+    .bind(provider.as_str())
+    .bind(now_ts)
+    .execute(db)
+    .await
+    .map_err(|e| {
+        format!(
+            "Failed to re-arm pending scrobbles for {}: {}",
+            provider.as_str(),
+            e
+        )
+    })?;
+    Ok(res.rows_affected())
+}
+
+/// Delete all queued scrobbles for a provider.
+pub async fn clear_queued_scrobbles(
+    db: &DbPool,
+    provider: ScrobbleProvider,
+) -> Result<u64, String> {
+    let res = sqlx::query("DELETE FROM scrobble_queue WHERE provider = ?")
+        .bind(provider.as_str())
+        .execute(db)
+        .await
+        .map_err(|e| {
+            format!(
+                "Failed to clear queued scrobbles for {}: {}",
+                provider.as_str(),
+                e
+            )
+        })?;
+    Ok(res.rows_affected())
+}
+
 /// Count pending (or auth-paused) rows in `scrobble_queue` for a provider.
 pub async fn count_queued_scrobbles(
     db: &DbPool,

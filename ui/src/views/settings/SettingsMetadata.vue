@@ -19,11 +19,22 @@
       />
       <BaseToggle
         title="Enable Last.fm tags"
-        subtitle="Fetch genres, moods, and community tags (requires Last.fm API key)"
-        tooltip="Queries Last.fm to fill in secondary genres and moods in your library. Requires a configured API key."
+        subtitle="Genre and mood tag enrichment only (requires Last.fm API key)"
+        tooltip="Queries Last.fm to fill in secondary genres and moods in your library. Does not control playback scrobbling."
         :checked="metadataSettings.settings.enable_lastfm"
         @click="metadataSettings.settings.enable_lastfm = !metadataSettings.settings.enable_lastfm; metadataSettings.saveSettings()"
       />
+      <p class="text-xs text-ink-2" data-testid="metadata-scrobbling-helper">
+        This toggle controls Last.fm genre and mood tag enrichment only. For playback scrobbling, open
+        <button
+          type="button"
+          class="text-xs font-medium text-accent-ink hover:underline cursor-pointer"
+          data-testid="metadata-scrobbling-link"
+          @click="openScrobblingSettings"
+        >
+          Settings → Scrobbling
+        </button>.
+      </p>
     </section>
 
     <!-- Cat B: Tagging Behavior -->
@@ -545,6 +556,7 @@
 <script setup lang="ts">
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import { computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useIncrementalEnrichment } from '@/composables/useIncrementalEnrichment'
 import { useTempoAnalysis } from '@/composables/useTempoAnalysis'
@@ -555,6 +567,11 @@ import SliderInput from './SliderInput.vue'
 import { nextFormId } from '@/utils/formId'
 
 const separatorSelectId = nextFormId('settings-metadata-separator')
+const router = useRouter()
+
+function openScrobblingSettings() {
+  void router.push({ path: '/settings', query: { tab: 'scrobbling' } })
+}
 
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()

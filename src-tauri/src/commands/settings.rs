@@ -2798,9 +2798,65 @@ pub async fn validate_and_save_listenbrainz_token(
     Ok(status)
 }
 
+pub async fn perform_retry_scrobble_queue(
+    db: &crate::DbPool,
+    provider: &str,
+    base_url: Option<&str>,
+) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{
+        flush_provider_scrobble_queue, flush_provider_scrobble_queue_with_endpoints, now_unix_secs,
+        rearm_pending_scrobbles, ScrobbleProvider,
+    };
+    let parsed = ScrobbleProvider::parse(provider).ok_or_else(|| {
+        format!(
+            "Unsupported scrobble provider '{}' (expected 'lastfm' or 'listenbrainz')",
+            provider
+        )
+    })?;
+    let now_ts = now_unix_secs();
+    rearm_pending_scrobbles(db, parsed, now_ts).await?;
+    if base_url.is_some() {
+        flush_provider_scrobble_queue_with_endpoints(db, parsed, now_ts, base_url).await?;
+    } else {
+        flush_provider_scrobble_queue(db, parsed).await?;
+    }
+    perform_get_scrobble_status(db).await
+}
+
+pub async fn perform_clear_scrobble_queue(
+    db: &crate::DbPool,
+    provider: &str,
+) -> Result<ScrobbleStatus, String> {
+    use crate::services::scrobbler::{clear_queued_scrobbles, ScrobbleProvider};
+    let parsed = ScrobbleProvider::parse(provider).ok_or_else(|| {
+        format!(
+            "Unsupported scrobble provider '{}' (expected 'lastfm' or 'listenbrainz')",
+            provider
+        )
+    })?;
+    clear_queued_scrobbles(db, parsed).await?;
+    perform_get_scrobble_status(db).await
+}
+
 #[tauri::command]
 pub async fn disconnect_listenbrainz(state: State<'_, AppState>) -> Result<ScrobbleStatus, String> {
     perform_disconnect_listenbrainz(&state.db).await
+}
+
+#[tauri::command]
+pub async fn retry_scrobble_queue(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ScrobbleStatus, String> {
+    perform_retry_scrobble_queue(&state.db, &provider, None).await
+}
+
+#[tauri::command]
+pub async fn clear_scrobble_queue(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ScrobbleStatus, String> {
+    perform_clear_scrobble_queue(&state.db, &provider).await
 }
 
 // ==============================================

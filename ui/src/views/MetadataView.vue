@@ -414,6 +414,17 @@
                 <p v-else class="text-label-sm text-ink-2 mt-1">
                   Get one free at last.fm/api — required for genres.
                 </p>
+                <p class="text-xs text-ink-2 mt-2" data-testid="metadata-view-scrobbling-helper">
+                  Used for Last.fm genre tags only. To scrobble playback history, go to
+                  <button
+                    type="button"
+                    class="text-xs font-medium text-accent-ink hover:underline cursor-pointer"
+                    data-testid="metadata-view-scrobbling-link"
+                    @click="router.push({ path: '/settings', query: { tab: 'scrobbling' } })"
+                  >
+                    Settings → Scrobbling
+                  </button>.
+                </p>
               </div>
             </div>
 
