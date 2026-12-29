@@ -359,13 +359,7 @@ Open Accounts to Sync
       </div>
 
       <!-- Elapsed / total time -->
-      <span
-        v-if="durationSec > 0"
-        class="font-mono text-[10px] text-ink-3 shrink-0 tabular-nums hidden sm:inline lg:hidden"
-        data-testid="status-bar-time"
-      >
-        {{ formatClock(positionSec, { showHours: false }) }} / {{ formatClock(durationSec, { showHours: false }) }}
-      </span>
+      <StatusBarClock v-if="durationSec > 0" :clock-source="playbackClockSource" />
 
       <!-- #735: with the volume at 0 the track "plays" and nothing sounds. The
            state is always visible here and one click gets the sound back. -->
@@ -582,6 +576,7 @@ import TrackCover from './TrackCover.vue'
 import FavoriteButton from './FavoriteButton.vue'
 import FullscreenPlayer from './player/FullscreenPlayer.vue'
 import StatusBarDownloadSpeed from './StatusBarDownloadSpeed.vue'
+import StatusBarClock from './StatusBarClock.vue'
 import { MOBILE_TABS, OPEN_BACKGROUND_PROCESSES_EVENT, UTILITY_ITEMS, isItemActive, type NavItem } from './shell/navigation'
 import {
   deriveSyncErrorMessage,
@@ -591,7 +586,6 @@ import {
   isTerminalDownloadStatus,
   parseSqliteUtc,
 } from '../utils/statusTelemetry'
-import { formatClock } from '@/utils/clock'
 import { formatBytes } from '@/utils/downloadRow'
 
 // The footer must not cover shell-level modals when one is open.
@@ -726,8 +720,11 @@ const playbackStatus = computed<PlaybackStatus>(() =>
 )
 const statusDetail = computed(() => player.playbackStatusDetail?.value ?? playerError.value ?? null)
 const statusView = computed(() => describePlaybackStatus(playbackStatus.value, statusDetail.value))
-const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
+const playbackClockSource = {
+  positionSec: player.positionSec ?? ref(0),
+  durationSec,
+}
 const toggle = player.toggle ?? (() => {})
 const next = player.next ?? (() => {})
 const previous = player.previous ?? (() => {})

@@ -621,30 +621,14 @@
           </div>
 
           <!-- Synced Lyrics Display -->
-          <div v-else-if="currentTrack?.lyricsStatus === 'synced'" class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad" data-testid="synced-lyrics-container">
-            <div class="space-y-1 max-w-2xl mx-auto">
-              <button
-                v-for="(line, index) in syncedLyrics"
-                :key="index"
-                type="button"
-                :data-line-index="index"
-                :ref="el => setLineRef(el, index)"
-                :dir="textDirection(line.text)"
-                :class="[
-                  'synced-line w-full text-left flex items-start gap-4 py-2 px-4 rounded-lg transition-colors cursor-pointer appearance-none border-0 bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
-                  isActiveLine(index) ? 'bg-accent-soft' : 'hover:bg-elevated'
-                ]"
-                @click="seekToLine(index)"
-              >
-                <!-- LY-01: Only show timestamps when toggled or in edit mode -->
-                <span v-if="showTimestamps" class="timestamp text-xs font-mono text-ink-2 w-16 shrink-0 pt-1">{{ line.label }}</span>
-                <p :class="[
-                  'text-lg transition-colors',
-                  isActiveLine(index) ? 'text-accent font-medium' : 'text-ink-2'
-                ]">{{ line.text || '…' }}</p>
-              </button>
-            </div>
-          </div>
+          <LyricsSyncedLines
+            v-else-if="currentTrack?.lyricsStatus === 'synced'"
+            :lines="syncedLyrics"
+            :show-timestamps="showTimestamps"
+            :auto-scroll="autoScroll"
+            :position-source="playbackPositionSource"
+            @seek-line="seekToLine"
+          />
           
           <!-- Unsynced Lyrics Display -->
           <ScrollRegion v-else label="Unsynced lyrics" class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
@@ -654,35 +638,16 @@
           </ScrollRegion>
           
           <!-- Playback Controls (for synced lyrics) -->
-          <div v-if="currentTrack?.lyricsStatus === 'synced'" class="shrink-0 px-6 py-4 border-t border-line bg-elevated">
-            <div class="flex items-center gap-4">
-              <button @click="togglePlayback" class="p-2 bg-accent hover:bg-accent-hover text-on-accent rounded-full transition-colors" title="Play the downloaded track">
-                <span class="material-symbols-outlined text-[20px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
-              </button>
-              <div class="flex-1">
-                <SeekBar
-                  :value="playbackPosition"
-                  :max="effectiveDurationSec"
-                  label="Playback position"
-                  @seek="seekSelected"
-                />
-              </div>
-              <span class="text-sm font-mono text-ink-2 w-28 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
-              <button
-                type="button"
-                @click="autoScroll = !autoScroll"
-                :class="[
-                  'p-2 rounded-lg transition-colors',
-                  autoScroll ? 'bg-accent-soft text-accent' : 'hover:bg-highest text-ink-2'
-                ]"
-                title="Auto-scroll"
-                aria-label="Auto-scroll"
-                :aria-pressed="autoScroll"
-              >
-                <span class="material-symbols-outlined text-[18px]">sync</span>
-              </button>
-            </div>
-          </div>
+          <LyricsPlaybackBar
+            v-if="currentTrack?.lyricsStatus === 'synced'"
+            :position-source="playbackPositionSource"
+            :duration-sec="effectiveDurationSec"
+            :is-playing="isPlayingAudio"
+            :auto-scroll="autoScroll"
+            @toggle-playback="togglePlayback"
+            @seek="seekSelected"
+            @toggle-auto-scroll="autoScroll = !autoScroll"
+          />
         </div>
       </template>
     </div>
@@ -1064,36 +1029,14 @@
           </div>
           
           <!-- Timeline: las barras son decorativas, no la onda del audio (PL-69). -->
-          <div
-            class="waveform-display h-32 bg-shell border-b border-line relative cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
-            role="slider"
-            tabindex="0"
-            aria-label="Seek audio position"
-            aria-valuemin="0"
-            :aria-valuemax="Math.max(0, Math.round(effectiveDurationSec))"
-            :aria-valuenow="Math.round(playbackPosition)"
-            :aria-valuetext="`${formatClock(playbackPosition)} of ${formatClock(effectiveDurationSec)}`"
-            title="Click or use arrow keys to seek. The bars are decorative, not the audio waveform."
-            @click="seekFromWaveform($event)"
-            @keydown="handleWaveformKeydown"
-          >
-            <div aria-hidden="true" class="absolute inset-x-0 top-0 bottom-6 flex items-end gap-0.5 px-2">
-              <div v-for="(h, i) in waveformBars" :key="i" class="flex-1 bg-accent/40 rounded-t pointer-events-none" :style="{ height: h + '%' }"></div>
-            </div>
-            <!-- Timestamp markers -->
-            <div
-              v-for="(entry, i) in markedSyncEntries"
-              :key="'m' + i"
-              class="absolute bottom-6 w-0.5 h-4 bg-accent pointer-events-none"
-              :style="{ left: linePct(entry.line.t) + '%' }"
-            ></div>
-            <!-- Playhead -->
-            <div class="absolute top-0 bottom-6 w-0.5 bg-accent pointer-events-none" :style="{ left: linePct(playbackPosition) + '%' }"></div>
-            <!-- Time ruler -->
-            <div class="absolute bottom-0 left-0 right-0 h-6 flex items-center px-4 pointer-events-none">
-              <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-label-sm text-ink-2 tabular-nums">{{ formatClock(t) }}</span>
-            </div>
-          </div>
+          <LyricsWaveformSlider
+            :position-source="playbackPositionSource"
+            :duration-sec="effectiveDurationSec"
+            :waveform-bars="waveformBars"
+            :marked-timestamps="markedSyncTimestamps"
+            :wave-ruler-ticks="waveRulerTicks"
+            @seek-percent="onSeekPercent"
+          />
           
           <!-- Main Content -->
           <div class="flex-1 flex overflow-hidden">
@@ -1198,15 +1141,11 @@
             <button @click="togglePlayback" class="p-3 bg-accent hover:bg-accent-hover text-on-accent rounded-full transition-colors">
               <span class="material-symbols-outlined text-[24px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
             </button>
-            <div class="flex-1">
-              <SeekBar
-                :value="playbackPosition"
-                :max="effectiveDurationSec"
-                label="Playback position"
-                @seek="seekSelected"
-              />
-            </div>
-            <span class="text-sm font-mono text-ink-2 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
+            <LyricsSyncScrubber
+              :position-source="playbackPositionSource"
+              :duration-sec="effectiveDurationSec"
+              @seek="seekSelected"
+            />
             <div class="flex items-center gap-2">
               <button v-for="r in [0.5, 1, 1.5]" :key="r" type="button" :aria-pressed="playbackRateValue === r" :class="['min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-2 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
             </div>
@@ -1402,7 +1341,10 @@ import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
-import SeekBar from '@/components/ui/SeekBar.vue'
+import LyricsSyncedLines from '@/components/lyrics/LyricsSyncedLines.vue'
+import LyricsPlaybackBar from '@/components/lyrics/LyricsPlaybackBar.vue'
+import LyricsWaveformSlider from '@/components/lyrics/LyricsWaveformSlider.vue'
+import LyricsSyncScrubber from '@/components/lyrics/LyricsSyncScrubber.vue'
 import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
@@ -1421,9 +1363,8 @@ import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import { useLyricsSettings } from '../composables/useLyricsSettings'
 import { syncLevelLabel } from '../utils/lyricsType'
 import { formatClock, lrcOffsetSec } from '../utils/lrcParser'
-import { formatClock as formatPlaybackClock } from '@/utils/clock'
 import { formatTrackDuration } from '@/utils/playerTrack'
-import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDirection } from '../utils/lyricsPresentation'
+import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics } from '../utils/lyricsPresentation'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
@@ -1511,6 +1452,7 @@ const isSelectedPlaying = computed(() =>
   playerTrackId.value !== null && playerTrackId.value === selectedTrackId.value,
 )
 const playbackPosition = computed(() => (isSelectedPlaying.value ? player.positionSec.value : 0))
+const playbackPositionSource = { positionSec: playbackPosition }
 
 // Real data refs
 const tracks = ref<LibraryTrack[]>([])
@@ -1806,42 +1748,6 @@ function extractTtmlText(xml: string): string {
 const effectiveDurationSec = computed(() => {
   if (player.durationSec.value > 0 && playerTrackId.value === selectedTrackId.value) return player.durationSec.value
   return (currentTrack.value?.duration_ms ?? 0) / 1000
-})
-
-const currentTimeLabel = computed(() => formatPlaybackClock(playbackPosition.value, { showHours: false }))
-const totalTimeLabel = computed(() => formatPlaybackClock(effectiveDurationSec.value, { showHours: false }))
-
-const activeLineIndex = computed(() => {
-  const lines = syncedLyrics.value
-  if (lines.length === 0) return -1
-  const pos = playbackPosition.value
-  let idx = -1
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].t <= pos + 0.05) idx = i
-    else break
-  }
-  return idx
-})
-
-/** PL-67: las líneas del mismo instante que la activa también lo están. */
-function isActiveLine(index: number): boolean {
-  const active = activeLineIndex.value
-  return active >= 0 && syncedLyrics.value[index]?.t === syncedLyrics.value[active]?.t
-}
-
-// Auto-scroll the active line into view
-const lineRefs = new Map<number, HTMLElement>()
-function setLineRef(el: unknown, index: number): void {
-  if (el instanceof HTMLElement) lineRefs.set(index, el)
-}
-watch(activeLineIndex, async (idx) => {
-  if (!autoScroll.value || idx < 0) return
-  await nextTick()
-  const el = lineRefs.get(syncedLyrics.value.findIndex(line => line.t === syncedLyrics.value[idx]?.t))
-  // jsdom (tests) does not implement scrollIntoView
-  if (el && typeof el.scrollIntoView === 'function') {
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  }
 })
 
 async function togglePlayback(): Promise<void> {
@@ -3515,17 +3421,13 @@ const markedSyncEntries = computed<MarkedSyncEntry[]>(() => {
   return out
 })
 
+const markedSyncTimestamps = computed(() => markedSyncEntries.value.map(entry => entry.line.t))
+
 const waveRulerTicks = computed(() => {
   const dur = Math.max(effectiveDurationSec.value, 1)
   const n = 8
   return Array.from({ length: n }, (_, i) => (dur * i) / (n - 1))
 })
-
-function linePct(sec: number): number {
-  const dur = effectiveDurationSec.value
-  if (dur <= 0) return 0
-  return Math.min(100, Math.max(0, (sec / dur) * 100))
-}
 
 /**
  * Every row of the stored text, timed or not. Times are shown as they play
@@ -3685,39 +3587,6 @@ function onSyncEditorShortcuts(e: KeyboardEvent) {
       e.preventDefault()
       syncSelectedIdx.value = Math.max(syncSelectedIdx.value - 1, 0)
       break
-  }
-}
-
-function seekFromWaveform(e: MouseEvent) {
-  const target = e.currentTarget as HTMLElement
-  const rect = target.getBoundingClientRect()
-  const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0
-  onSeekPercent(ratio * 100)
-}
-
-function handleWaveformKeydown(e: KeyboardEvent) {
-  const dur = effectiveDurationSec.value
-  if (dur <= 0) return
-  const stepSec = 5
-  const largeStepSec = 15
-  let nextSec: number | null = null
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-    nextSec = Math.max(0, playbackPosition.value - stepSec)
-  } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-    nextSec = Math.min(dur, playbackPosition.value + stepSec)
-  } else if (e.key === 'PageDown') {
-    nextSec = Math.max(0, playbackPosition.value - largeStepSec)
-  } else if (e.key === 'PageUp') {
-    nextSec = Math.min(dur, playbackPosition.value + largeStepSec)
-  } else if (e.key === 'Home') {
-    nextSec = 0
-  } else if (e.key === 'End') {
-    nextSec = dur
-  }
-  if (nextSec !== null) {
-    e.preventDefault()
-    e.stopPropagation()
-    onSeekPercent((nextSec / dur) * 100)
   }
 }
 

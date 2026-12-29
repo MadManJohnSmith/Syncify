@@ -326,10 +326,12 @@
                         <p class="text-sm font-medium text-ink truncate">{{ item.track.title }}</p>
                         <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">{{ item.isCurrent && isPlaying ? 'pause' : 'play_arrow' }}</span>
                       </div>
-                      <p class="text-xs text-ink-2 truncate">{{ item.track.artist || 'Unknown artist' }} · {{ item.detail }}</p>
-                      <div v-if="item.progress !== null" class="mt-1 h-1 rounded-full bg-elevated overflow-hidden">
-                        <div class="h-full rounded-full bg-accent" :style="{ width: `${item.progress}%` }"></div>
-                      </div>
+                      <ContinueListeningProgress
+                        v-if="item.isCurrent"
+                        :artist="item.track.artist || 'Unknown artist'"
+                        :clock-source="playbackClockSource"
+                      />
+                      <p v-else class="text-xs text-ink-2 truncate">{{ item.track.artist || 'Unknown artist' }} · {{ item.detail }}</p>
                     </div>
                   </button>
                 </template>
@@ -730,9 +732,9 @@
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
 import { listPlaylistConflictReviews } from '@/api/playlists'
-import { formatClock } from '@/utils/clock'
 import { formatBytes } from '@/utils/downloadRow'
 import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
+import ContinueListeningProgress from '@/components/ContinueListeningProgress.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import { ICONS } from '@/design/icons'
@@ -1250,7 +1252,11 @@ interface ContinueItem {
   track: PlayerTrack
   isCurrent: boolean
   detail: string
-  progress: number | null
+}
+
+const playbackClockSource = {
+  positionSec: player.positionSec ?? ref(0),
+  durationSec: player.durationSec ?? ref(0),
 }
 
 const continueItems = computed<ContinueItem[]>(() => {
@@ -1258,14 +1264,11 @@ const continueItems = computed<ContinueItem[]>(() => {
   const seen = new Set<number>()
   const current = player.current.value
   if (current && current.id > 0) {
-    const duration = player.durationSec.value
-    const position = player.positionSec.value
     items.push({
       key: `current-${current.id}`,
       track: current,
       isCurrent: true,
-      detail: duration > 0 ? `${formatClock(duration - position, { rounding: 'round', showHours: false })} left` : 'Now playing',
-      progress: duration > 0 ? Math.min(100, Math.round((position / duration) * 100)) : null,
+      detail: 'Now playing',
     })
     seen.add(current.id)
   }
@@ -1276,7 +1279,7 @@ const continueItems = computed<ContinueItem[]>(() => {
     const track = entry.track ?? resolvedHistory.value.get(entry.trackId)
     if (!track) continue
     seen.add(entry.trackId)
-    items.push({ key: `history-${entry.entryId}`, track, isCurrent: false, detail: 'Played recently', progress: null })
+    items.push({ key: `history-${entry.entryId}`, track, isCurrent: false, detail: 'Played recently' })
   }
   return items
 })
