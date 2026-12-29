@@ -244,9 +244,11 @@ qué sigue abierto solo en ese fichero:
   pendiente en sesión gráfica real.
 - `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
   `RELEASE_NOTES_v0.6.2.md`, `RELEASE_NOTES_v0.6.3.md`,
-  `RELEASE_NOTES_v0.6.4.md`, `RELEASE_NOTES_v0.6.5.md` y
-  `RELEASE_NOTES_v0.6.6.md`: notas de las releases etiquetadas `v0.6.0`,
-  `v0.6.1`, `v0.6.2`, `v0.6.3`, `v0.6.4`, `v0.6.5` y `v0.6.6`.
+  `RELEASE_NOTES_v0.6.4.md`, `RELEASE_NOTES_v0.6.5.md`,
+  `RELEASE_NOTES_v0.6.6.md` y
+  `RELEASE_NOTES_v0.6.7.md`: notas de las releases etiquetadas `v0.6.0`,
+  `v0.6.1`, `v0.6.2`, `v0.6.3`, `v0.6.4`, `v0.6.5`,
+  `v0.6.6` y `v0.6.7`.
 
 ## Espacios de identificadores
 
