@@ -1635,7 +1635,6 @@ onMounted(async () => {
     loadAccounts(),
   ])
   initialDataLoaded.value = true
-  tryOpenPendingEditTemplate()
   await migration.setupProgressListener()
 
   // M-04: Re-engage in-flight migration job on mount
@@ -1658,6 +1657,8 @@ onMounted(async () => {
     svcComplete.value = false
     currentStep.value = 4
   }
+  // After the running job is restored: editing a preset rewrites the selection.
+  tryOpenPendingEditTemplate()
 })
 
 // Cleanup event listener on unmount
@@ -3537,9 +3538,12 @@ function tryOpenPendingEditTemplate(): void {
   const targetId = pendingEditTemplateId.value
   pendingEditTemplateId.value = null
   const found = migration.templates.value.find(template => template.id === targetId)
-  if (found) {
-    editTemplate(found)
+  if (!found) return
+  if (transferRunning.value) {
+    toast.error('Cannot edit the preset', 'Wait for the running transfer to finish.')
+    return
   }
+  editTemplate(found)
 }
 
 useRouteQuery(
@@ -3687,8 +3691,8 @@ async function saveTemplate(): Promise<void> {
   }
   const primaryDestination = destinationServices.value[0]
   isSavingTemplate.value = true
+  // A paused preset keeps its playlist scope: resuming does not restore it.
   const effectivePlaylistIds =
-    templateScheduleEnabled.value &&
     templatePlaylistScopeMode.value === 'selected' &&
     templateSchedulePlaylistIds.value &&
     templateSchedulePlaylistIds.value.length > 0

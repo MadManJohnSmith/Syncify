@@ -12,6 +12,7 @@ import { defineComponent, KeepAlive, ref } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsProcessing from '../../views/settings/SettingsProcessing.vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { useAudioOutputDevices } from '@/composables/useAudioOutputDevices'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
 import type { AudioOutputDevicesState } from '@/api/types'
@@ -274,5 +275,39 @@ describe('SettingsProcessing output device selector', () => {
       .findAll('option')
       .map((o) => o.attributes('value'))
     expect(options).toEqual(['', 'alsa:default', 'alsa:new-dac'])
+  })
+})
+
+describe('output device request ordering', () => {
+  it('a refresh overlapping a switch neither sticks the busy flags nor undoes the choice', async () => {
+    resetMocks()
+    const state = (selected: string): AudioOutputDevicesState => ({
+      devices: [],
+      selected_device_id: selected,
+      selected_device_name: selected,
+      active_device_id: selected,
+      active_device_name: selected,
+      using_default: false,
+      fallback_reason: null,
+    })
+    let finishSwitch: (value: AudioOutputDevicesState) => void = () => {}
+    mockInvoke((cmd) => {
+      if (cmd === 'player_set_output_device') {
+        return new Promise<AudioOutputDevicesState>((resolve) => { finishSwitch = resolve })
+      }
+      if (cmd === 'player_list_output_devices') return state('old')
+      return null
+    })
+    const output = useAudioOutputDevices()
+
+    const switching = output.setAudioOutputDevice('new')
+    await output.refreshAudioOutputDevices()
+    expect(output.selectedDeviceId.value).toBe('new')
+    finishSwitch(state('new'))
+    await switching
+
+    expect(output.activeDeviceId.value).toBe('new')
+    expect(output.isSwitchingOutputDevice.value).toBe(false)
+    expect(output.isLoadingOutputDevices.value).toBe(false)
   })
 })

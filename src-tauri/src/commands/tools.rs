@@ -826,6 +826,14 @@ pub fn stop_library_watcher(directory: &str) -> bool {
 /// firma del árbol de audio; si cambió desde el último scan, re-ejecuta el scan
 /// real (mismos filtros) y emite el progreso por el canal estándar. Un watcher
 /// previo del mismo directorio se cancela.
+/// The scanner prefixes every relative changed path with the watched directory,
+/// so a relative snapshot path would get it twice and be skipped.
+fn absolute_watch_directory(directory: String) -> String {
+    std::path::absolute(&directory)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or(directory)
+}
+
 fn spawn_library_watcher(
     app_handle: tauri::AppHandle,
     directory: String,
@@ -833,6 +841,7 @@ fn spawn_library_watcher(
     min_size_bytes: Option<i64>,
 ) {
     let key = watcher_key(&directory);
+    let directory = absolute_watch_directory(directory);
 
     {
         let mut watchers = library_watchers()
@@ -2344,6 +2353,13 @@ mod library_watch_tests {
 #[cfg(test)]
 mod playlist_read_path_tests {
     use super::*;
+
+    #[test]
+    fn watched_directory_is_made_absolute_before_snapshotting() {
+        let absolute = absolute_watch_directory("music".to_string());
+        assert!(std::path::Path::new(&absolute).is_absolute(), "{absolute}");
+        assert!(std::path::Path::new(&absolute).ends_with("music"));
+    }
 
     fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
