@@ -448,7 +448,7 @@ describe('S200: local lyrics harvest', () => {
     it('probes the local file (embedded/sidecar) when the DB has no lyrics', async () => {
         const embedded = plainLyrics(7);
         embedded.source = 'sidecar';
-        let probeCalls: number[] = [];
+        const probeCalls: number[] = [];
         mockInvoke((cmd, args) => {
             // After a successful probe the refreshed list reports the lyrics.
             if (cmd === 'get_library' && probeCalls.length > 0) return { tracks: [createTestTrack({ id: 7, lyrics_type: 'plain' })], total: 1, offset: 0, limit: 500, has_more: false };

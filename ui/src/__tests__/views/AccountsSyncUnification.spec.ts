@@ -142,7 +142,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
       { id: 3, service_name: 'tidal', priority: 3, auto_import_enabled: false },
     ]
 
-    let mockGranularPrefs: Record<string, any> = {
+    const mockGranularPrefs: Record<string, any> = {
       spotify: {
         service_name: 'spotify',
         favorite_tracks: true,
@@ -265,7 +265,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
   })
 
   it('4. Sync invokes sync_service and never calls legacy import_qobuz_library from AccountsView', async () => {
-    let invokedCommands: string[] = []
+    const invokedCommands: string[] = []
     mockInvoke((command, args: any) => {
       invokedCommands.push(command)
       if (command === 'get_services') return mockServices

@@ -103,7 +103,9 @@ async function syncFromBackend(): Promise<boolean> {
             if (typeof localStorage !== "undefined") {
               localStorage.setItem(STORAGE_KEY, backendTheme);
             }
-          } catch {}
+          } catch {
+            // Ignore storage quota or private-mode errors
+          }
         }
       }
       const backendDyn = res[DYNAMIC_COVER_KEY];
@@ -117,7 +119,9 @@ async function syncFromBackend(): Promise<boolean> {
           if (typeof localStorage !== "undefined") {
             localStorage.setItem(DYNAMIC_COVER_KEY, String(isDyn));
           }
-        } catch {}
+        } catch {
+          // Ignore storage quota or private-mode errors
+        }
       }
     }
   } catch (err) {

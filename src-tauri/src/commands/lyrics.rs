@@ -1572,6 +1572,47 @@ pub(crate) async fn fetch_missing_candidates(
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// All live (non-merged) track IDs that currently have no active lyrics and are
+/// not suppressed by a total deletion mark. Matches `active_lyrics_type_sql(t.id) = 'none'`
+/// and `fetch_missing_candidates` semantics using indexed `NOT EXISTS` anti-joins
+/// instead of a per-row `UNION ALL + ORDER BY + LIMIT 1` subquery.
+pub async fn fetch_missing_lyrics_track_ids(db: &crate::DbPool) -> Result<Vec<i64>, String> {
+    let sql = format!(
+        r#"
+        SELECT t.id
+        FROM tracks t
+        WHERE {live}
+          AND NOT EXISTS (
+              SELECT 1 FROM lyrics_versions lv
+              WHERE lv.track_id = t.id
+                AND (
+                    lv.content IS NOT NULL
+                    OR lv.format = 'instrumental'
+                    OR lv.sync_level IN ('syllable', 'word', 'line')
+                )
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM lyrics l
+              WHERE l.track_id = t.id
+                AND (
+                    l.content IS NOT NULL
+                    OR LOWER(TRIM(l.format)) IN ('instrumental', 'lrc', 'ttml')
+                    OR LOWER(TRIM(l.sync_level)) IN ('syllable', 'word', 'line')
+                )
+          )
+          AND {marks}
+        ORDER BY t.title ASC, t.id ASC
+        "#,
+        live = crate::services::track_duplicates::not_merged_sql("t"),
+        marks = lyrics_total_mark_exclusion("t.id"),
+    );
+    let rows: Vec<(i64,)> = sqlx::query_as(&sql)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
 async fn auto_upsert_lyrics(
     db: &crate::DbPool,
     params: &SaveLyricsParams,
@@ -2264,6 +2305,12 @@ pub async fn fetch_missing_lyrics(
     tracing::info!("Found {} tracks missing lyrics", total);
 
     run_lyrics_batch(&track_ids, state.db.clone(), 0, None, |_, _, _, _| {}).await
+}
+
+/// Return all live track IDs missing active lyrics in a single SQL query.
+#[tauri::command]
+pub async fn get_missing_lyrics_track_ids(state: State<'_, AppState>) -> Result<Vec<i64>, String> {
+    fetch_missing_lyrics_track_ids(&state.db).await
 }
 
 /// One track as the batch queue sees it: the label shown in progress plus the

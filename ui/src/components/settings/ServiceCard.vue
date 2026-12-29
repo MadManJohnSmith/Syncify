@@ -121,6 +121,7 @@
 import { computed } from 'vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { resolveServiceLogo } from '@/utils/serviceLogos'
+import { getServiceBgClass, getServiceMetadata } from '@/utils/serviceMetadata'
 
 export interface ServiceCardProps {
   id?: string | number
@@ -187,22 +188,8 @@ const logoKey = computed<string | null>(() => {
   return null
 })
 
-const PROVIDER_ICON_CLASSES: Record<string, string> = {
-  spotify: 'bg-provider-spotify/10 text-provider-spotify',
-  apple: 'bg-provider-apple/10 text-provider-apple',
-  apple_music: 'bg-provider-apple/10 text-provider-apple',
-  qobuz: 'bg-provider-qobuz/10 text-provider-qobuz',
-  tidal: 'bg-provider-tidal/10 text-provider-tidal',
-  deezer: 'bg-provider-deezer/10 text-provider-deezer',
-  soundcloud: 'bg-provider-soundcloud/10 text-provider-soundcloud',
-  musix: 'bg-provider-musixmatch/10 text-provider-musixmatch',
-  musixmatch: 'bg-provider-musixmatch/10 text-provider-musixmatch',
-}
-
 const providerIconClass = computed<string>(() => {
-  const byId = currentServiceId.value.toLowerCase().replace(/[\s-]+/g, '_')
-  const byName = props.name.toLowerCase().replace(/[\s-]+/g, '_')
-  return PROVIDER_ICON_CLASSES[byId] ?? PROVIDER_ICON_CLASSES[byName] ?? 'bg-elevated text-ink-2'
+  return getServiceMetadata(currentServiceId.value)?.bgClass ?? getServiceBgClass(props.name)
 })
 
 function onConnect() {

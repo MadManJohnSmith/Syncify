@@ -20,7 +20,7 @@
       <div
         v-for="review in reviews"
         :key="review.id"
-        class="py-4 space-y-3 outline-none"
+        class="py-4 space-y-3 outline-2 outline-transparent"
         :class="review.id === focusId ? 'bg-accent-soft rounded-lg px-2' : ''"
         :data-testid="`playlist-conflict-review-${review.id}`"
         :tabindex="review.id === focusId ? -1 : undefined"

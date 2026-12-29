@@ -7,6 +7,7 @@
  * would let the gradient ids of `qobuz.svg` and `qqmusic.svg` collide when
  * several marks are on screen at once.
  */
+import { normalizeServiceKey } from './serviceMetadata'
 import spotify from '@/assets/logos/spotify.svg'
 import qobuz from '@/assets/logos/qobuz.svg'
 import tidal from '@/assets/logos/tidal.svg'
@@ -80,12 +81,7 @@ const ALIASES: ReadonlyArray<readonly [string, string]> = [
   ['ultrastar', 'ultrastar'],
 ]
 
-export function normalizeServiceKey(service: string | null | undefined): string {
-  return String(service ?? '')
-    .toLowerCase()
-    .trim()
-    .replace(/[\s.-]+/g, '_')
-}
+export { normalizeServiceKey } from './serviceMetadata'
 
 /** Logo for a service id or provider id; null when the app has none. */
 export function resolveServiceLogo(service: string | null | undefined): ServiceLogoMeta | null {

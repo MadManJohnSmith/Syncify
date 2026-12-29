@@ -144,7 +144,7 @@
             type="button"
             data-testid="concurrency-less"
             aria-label="Fewer parallel downloads"
-            class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            class="h-8 w-8 rounded-lg bg-lowest border border-line-control text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             :disabled="currentConcurrency <= DOWNLOAD_CONCURRENCY.min"
             @click="setConcurrency(currentConcurrency - 1)"
           >−</button>
@@ -152,7 +152,7 @@
             type="button"
             data-testid="concurrency-more"
             aria-label="More parallel downloads"
-            class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            class="h-8 w-8 rounded-lg bg-lowest border border-line-control text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             :disabled="currentConcurrency >= DOWNLOAD_CONCURRENCY.max"
             @click="setConcurrency(currentConcurrency + 1)"
           >+</button>
@@ -174,6 +174,7 @@
     <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 page-gutter py-2 text-label-sm text-ink-2" data-testid="queue-report">
       <span title="Total tracks included in the current download jobs">Selected <b>{{ queueStats?.job_selected ?? '—' }}</b></span>
       <span title="Tracks that can be queued for download">Eligible <b>{{ queueStats?.job_eligible ?? '—' }}</b></span>
+      <span title="Excluded before queuing by the preflight filter">Excluded preflight <b>{{ (queueStats?.job_selected ?? 0) - (queueStats?.job_eligible ?? 0) }}</b></span>
       <span title="Tracks with no available download source on your connected services">Missing sources <b>{{ queueStats?.missing_sources ?? 0 }}</b></span>
       <span title="Tracks skipped because they are already queued or downloaded">Already queued or downloaded <b>{{ queueStats?.deduplicated ?? 0 }}</b></span>
       <span title="Downloads cancelled before completion">Cancelled <b>{{ queueStats?.cancelled ?? 0 }}</b></span>
@@ -221,7 +222,7 @@
         <!-- Sin datos no se puede afirmar que la cola esté vacía. -->
         <div v-if="loadError" class="flex flex-col items-center justify-center text-center py-12 px-6" data-testid="downloads-load-error" role="alert">
           <span class="material-symbols-outlined text-[60px] text-error mb-4" aria-hidden="true">error</span>
-          <h3 class="text-xl font-bold text-ink mb-2">Could not load the download queue</h3>
+          <SectionHeading class="text-xl font-bold text-ink mb-2">Could not load the download queue</SectionHeading>
           <p class="text-ink-2 mb-2 max-w-md">Your downloads are still there — the app could not read them just now.</p>
           <p class="select-text text-xs text-ink-2 mb-6 max-w-md break-words">{{ loadError }}</p>
           <button type="button" :class="primaryButton" @click="fetchData">
@@ -248,7 +249,7 @@
               <div
                 v-for="row in visibleRows"
                 :key="row.id"
-                :class="['queue-grid queue-row cursor-pointer border-b border-line/50 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
+                :class="['queue-grid queue-row cursor-pointer border-b border-line/50 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
                 :data-testid="row.status === 'downloading' ? `active-download-${row.id}` : `download-row-${row.id}`"
                 :data-row-id="row.id"
                 :style="{ height: rowHeight + 'px' }"
@@ -279,9 +280,9 @@
                   ><ServiceLogo :service="row.serviceLabel" size="xs" /></span>
                   <span
                     v-else-if="row.serviceLabel !== 'Auto'"
-                    :class="['w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold shadow-xs', getServiceStyle(row.serviceLabel)]"
+                    :class="['w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold shadow-xs', getServiceSolidBadgeClass(row.serviceLabel)]"
                     aria-hidden="true"
-                  >{{ getServiceIcon(row.serviceLabel) }}</span>
+                  >{{ getServiceInitial(row.serviceLabel) }}</span>
                   <span class="truncate">{{ row.serviceLabel }}</span>
                 </span>
                 <span class="col-requested truncate">{{ row.requestedLabel }}</span>
@@ -434,6 +435,7 @@ import StatusPill from '@/components/StatusPill.vue'
 import DownloadFailureGroups from '@/components/DownloadFailureGroups.vue'
 import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'
@@ -442,7 +444,8 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { ICONS } from '@/design/icons'
-import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
+import { getQualityStyle } from '@/utils/serviceBadges'
+import { formatServiceName, getServiceInitial, getServiceSolidBadgeClass } from '@/utils/serviceMetadata'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import {
@@ -451,7 +454,6 @@ import {
   primaryButton,
 } from '@/utils/uiClasses'
 import { auditDownloadQueue, libraryApi, reorderQueue, type QueueAuditReport } from '@/api/library'
-import { formatServiceName } from '@/composables/useGlobalTasks'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
   cancelDownloadJob,

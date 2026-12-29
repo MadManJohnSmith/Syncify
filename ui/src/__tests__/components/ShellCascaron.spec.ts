@@ -36,7 +36,6 @@ function mountApp() {
     },
     StatusBar: { props: ['overlayActive'], template: '<div data-testid="footer-stub" :data-overlay-active="overlayActive" />' },
     ToastNotifications: true, CommandPalette: true, KeyboardShortcuts: true,
-    OnboardingWizard: true,
   } } })
 }
 

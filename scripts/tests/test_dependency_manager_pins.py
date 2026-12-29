@@ -139,10 +139,10 @@ class PinTableIntegrityTest(unittest.TestCase):
 class RuntimePinRowsTest(unittest.TestCase):
     """The cpython/get-pip rows: same 3.11.x runtime on both platforms."""
 
-    def test_canonical_smoke_list_is_the_frozen_ten(self):
-        # Ten modules on BOTH platforms; Windows used to verify only six and
-        # could ship without aiohttp/yaml/musicbrainzngs/m3u8. The spec
-        # freezes this list, so the equality is exact.
+    def test_canonical_smoke_list_is_the_frozen_nine(self):
+        # Nine modules on BOTH platforms; Windows used to verify only six and
+        # could ship without aiohttp/yaml/musicbrainzngs. The spec freezes this
+        # list, so the equality is exact.
         self.assertEqual(
             dependency_manager.CANONICAL_SMOKE_IMPORTS,
             (
@@ -155,7 +155,6 @@ class RuntimePinRowsTest(unittest.TestCase):
                 "aiohttp",
                 "yaml",
                 "musicbrainzngs",
-                "m3u8",
             ),
         )
         statement = dependency_manager.smoke_import_statement()

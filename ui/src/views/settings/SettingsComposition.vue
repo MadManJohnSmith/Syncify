@@ -1,7 +1,7 @@
 <template>
   <section class="space-y-4" data-testid="composition-settings">
     <div class="flex flex-col gap-1">
-      <h2 class="text-base font-semibold text-ink">Rendering composition</h2>
+      <SectionHeading class="text-base font-semibold text-ink">Rendering composition</SectionHeading>
       <p class="text-xs text-ink-2">
         How WebKitGTK paints the window. The mode is stored and applied the next time
         Syncify starts; changing it never edits configuration by hand.
@@ -93,6 +93,7 @@ let runningMode: import('@/api/types').CompositionMode | null = null
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { SectionHeading } from '@/components/ui'
 import {
   COMPOSITION_MODE_OPTIONS,
   getCompositionMode,

@@ -8,7 +8,7 @@ import { favoriteState, recordFavorite } from './favoriteState'
 import { getFavoriteIds, type FavoriteKind } from '@/api/favorites'
 import { setFavorite } from '@/api/library'
 import type { SetFavoriteResult } from '@/api/types'
-import { formatServiceName } from './useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 
 export function useFavoriteToggle() {
     const toast = useToast()

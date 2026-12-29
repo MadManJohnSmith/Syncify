@@ -56,7 +56,7 @@
             :id="`${formId}-preset`"
             data-testid="preset-template-select"
             v-model="selectedPreset" 
-            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent appearance-none cursor-pointer"
           >
             <option v-for="(_preset, key) in folderPresets" :key="key" :value="key">{{ key }}</option>
             <option value="Custom">Custom (User Defined)</option>
@@ -80,7 +80,7 @@
               v-model="folderTemplate" 
               @input="selectedPreset = 'Custom'" 
               @blur="saveTemplates"
-              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
             />
           </div>
           <div>
@@ -92,7 +92,7 @@
               v-model="fileTemplate" 
               @input="selectedPreset = 'Custom'" 
               @blur="saveTemplates"
-              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
             />
           </div>
         </div>
@@ -124,7 +124,7 @@
                   :key="v"
                   type="button"
                   @click="insertVariable(v)"
-                  class="min-h-8 px-2 py-1 bg-elevated rounded border border-line text-ink-2 font-mono text-xs cursor-pointer hover:bg-accent-soft hover:text-accent-ink hover:border-accent/30 transition-colors"
+                  class="min-h-8 px-2 py-1 bg-elevated rounded border border-line-control text-ink-2 font-mono text-xs cursor-pointer hover:bg-accent-soft hover:text-accent-ink hover:border-accent/30 transition-colors"
                   title="Click to copy variable"
                 >
                   {{ v }}
@@ -161,7 +161,7 @@
               :aria-invalid="Boolean(separatorError)"
               @change="saveArtistSeparator"
               placeholder=", "
-              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3 text-sm focus:ring-2 focus:ring-accent outline-none"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3 text-sm focus-visible:focus-ring"
             />
             <p :id="`${formId}-artist-separator-hint`" class="text-[11px] text-ink-2 mt-1">Delimiter for multi-artist tracks (e.g., ', ', '; ', ' / ')</p>
             <p v-if="separatorError" role="alert" class="text-xs text-error">{{ separatorError }}</p>
@@ -173,7 +173,7 @@
               v-model="downloadSettings.folderSettings.replace_spaces_with"
               :aria-describedby="`${formId}-replace-spaces-hint`"
               @change="downloadSettings.saveFolderSettings()"
-              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus-visible:focus-ring"
             >
               <option :value="null">Keep spaces (Default)</option>
               <option value="_">Underscore (_)</option>
@@ -194,7 +194,7 @@
             @change="saveMaxPathLength"
             min="64"
             max="1024"
-            class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none"
+            class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus-visible:focus-ring"
           />
           <p v-if="pathLengthError" role="alert" class="text-xs text-error">{{ pathLengthError }}</p>
         </div>

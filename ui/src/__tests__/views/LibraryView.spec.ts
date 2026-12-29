@@ -48,7 +48,7 @@ describe('LibraryView', () => {
         vi.clearAllMocks();
     });
 
-    it('keeps complete-library download inert even for a synthetic 30k-track inventory with overlaps and cancellation', async () => {
+    it('omits the unavailable complete-library button and never triggers bulk playlist batches on mount', async () => {
         const ids = Array.from({ length: 30_000 }, (_, index) => index % 15_000);
         expect(new Set(ids).size).toBe(15_000);
         const commands: string[] = [];
@@ -59,10 +59,8 @@ describe('LibraryView', () => {
         });
         const wrapper = mount(LibraryView);
         await flushPromises();
-        const bulk = wrapper.get('button[aria-label="Download complete library including playlists unavailable"]');
-        expect(bulk.attributes('disabled')).toBeDefined();
-        await bulk.trigger('click');
-        wrapper.unmount(); // cancellation/navigation cannot begin a batch
+        expect(wrapper.find('button[aria-label="Download complete library including playlists unavailable"]').exists()).toBe(false);
+        wrapper.unmount();
         expect(commands.filter(cmd => /enqueue|download|playlist_tracks/.test(cmd))).toEqual([]);
     });
 
