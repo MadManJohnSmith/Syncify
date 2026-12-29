@@ -3881,43 +3881,25 @@ pub struct HealthCheck {
     pub errors: Vec<String>,
 }
 
-/// Run health check and return status
-#[tauri::command]
-pub async fn run_health_check(state: State<'_, AppState>) -> Result<HealthCheck, String> {
+/// Run health check with explicit probe binaries and timeout (testable entry point).
+pub async fn run_health_check_with_probes(
+    db: &crate::db::DbPool,
+    python_cmd: &str,
+    ffmpeg_cmd: &str,
+    fpcalc_cmd: &str,
+    probe_timeout: std::time::Duration,
+) -> Result<HealthCheck, String> {
     // 1. Check Database connection
-    let database_ok = sqlx::query("SELECT 1").execute(&state.db).await.is_ok();
+    let database_ok = sqlx::query("SELECT 1").execute(db).await.is_ok();
 
-    // 2. Python runtime: resolve it exactly like the bridges do (bundled
-    // runtime -> .venv -> system interpreter). CWD-relative `.venv` paths made
-    // packaged Windows builds report "Python not found" while the bundled
-    // interpreter was in place.
-    let python_cmd = crate::commands::get_python_executable();
-    let python_ok = crate::cmd_utils::create_std_command(&python_cmd)
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    // 3. External tools: `create_std_command` resolves the bundled copy first
-    // and only then falls back to PATH, so this reports what the app will
-    // actually use. The previous hardcoded `true` hid a missing ffmpeg/fpcalc
-    // from Settings > Diagnostics.
-    let ffmpeg_available = crate::cmd_utils::create_std_command("ffmpeg")
-        .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    let chromaprint_available = crate::cmd_utils::create_std_command("fpcalc")
-        .arg("-v")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    // 2 & 3. Python runtime and external tools: probe concurrently via
+    // `create_tokio_command` (which resolves bundled copies before PATH),
+    // with `Stdio::null()`, `kill_on_drop(true)`, and a bounded timeout.
+    let (python_ok, ffmpeg_available, chromaprint_available) = tokio::join!(
+        crate::cmd_utils::probe_tool_status(python_cmd, &["--version"], probe_timeout),
+        crate::cmd_utils::probe_tool_status(ffmpeg_cmd, &["-version"], probe_timeout),
+        crate::cmd_utils::probe_tool_status(fpcalc_cmd, &["-v"], probe_timeout),
+    );
 
     Ok(HealthCheck {
         database_ok,
@@ -3927,6 +3909,24 @@ pub async fn run_health_check(state: State<'_, AppState>) -> Result<HealthCheck,
         services_configured: vec![],
         errors: vec![],
     })
+}
+
+/// Run health check and return status
+#[tauri::command]
+pub async fn run_health_check(state: State<'_, AppState>) -> Result<HealthCheck, String> {
+    // Python runtime: resolve it exactly like the bridges do (bundled
+    // runtime -> .venv -> system interpreter). CWD-relative `.venv` paths made
+    // packaged Windows builds report "Python not found" while the bundled
+    // interpreter was in place.
+    let python_cmd = crate::commands::get_python_executable();
+    run_health_check_with_probes(
+        &state.db,
+        &python_cmd,
+        "ffmpeg",
+        "fpcalc",
+        crate::cmd_utils::DEFAULT_TOOL_PROBE_TIMEOUT,
+    )
+    .await
 }
 
 /// Audit summary report for download_queue
