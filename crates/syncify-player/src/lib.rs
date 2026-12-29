@@ -277,11 +277,127 @@ impl ArmFailure {
     }
 }
 
+/// Instantánea inmutable de los ajustes DSP para preparar una fuente fuera
+/// del lock de [`PlayerEngine`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DspSnapshot {
+    pub eq: EqSettings,
+    pub gain: GainSettings,
+    pub agc: AgcSettings,
+    pub replaygain: ReplayGain,
+}
+
+impl Default for DspSnapshot {
+    fn default() -> Self {
+        Self {
+            eq: EqSettings::flat(),
+            gain: GainSettings::default(),
+            agc: AgcSettings::disabled(),
+            replaygain: ReplayGain::default(),
+        }
+    }
+}
+
 /// Fuente decodificada lista para el backend, con su asa de corte.
 struct Decoded {
     source: EngineSource,
     duration: Option<Duration>,
     cut: CutHandle,
+}
+
+/// Pista ya abierta y decodificada con su cadena DSP aplicada, lista para
+/// instalarse en un [`PlayerEngine`] sin volver a tocar el disco.
+pub struct PreparedTrack {
+    path: PathBuf,
+    decoded: Decoded,
+    replaygain: ReplayGain,
+}
+
+impl PreparedTrack {
+    /// Ruta original de la pista preparada.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Duración reportada por el decodificador, si el contenedor la conoce.
+    pub fn duration(&self) -> Option<Duration> {
+        self.decoded.duration
+    }
+}
+
+/// Resultado de preparar una carga fuera del lock del motor: opcionalmente un
+/// backend de audio recién abierto y la pista ya decodificada.
+pub struct PreparedLoad {
+    pub backend: Option<(Box<dyn PlaybackBackend>, OutputDeviceStatus)>,
+    pub track: PreparedTrack,
+}
+
+/// Abre y decodifica un fichero con una instantánea de ajustes DSP, sin tocar
+/// el backend ni requerir `&mut PlayerEngine`. Cadena fija de ADR-0014:
+/// EQ → ganancia (AGC **o** ReplayGain) → limiter → corte.
+fn decode_source_with_dsp(path: &Path, dsp: DspSnapshot) -> Result<Decoded, EngineError> {
+    if !path.is_file() {
+        tracing::warn!("player: file not found: {}", path.display());
+        return Err(EngineError::FileNotFound);
+    }
+
+    let file = std::fs::File::open(path).map_err(|e| {
+        tracing::warn!("player: could not open {}: {e}", path.display());
+        EngineError::FileNotFound
+    })?;
+    // El impl `TryFrom<File>` fija `byte_len` desde los metadatos y activa el
+    // seek: imprescindible para duración fiable (MP3/Vorbis) y para contenedores
+    // como MP4 cuyo `moov` puede estar al final del archivo.
+    let decoder = Decoder::try_from(file).map_err(|e| EngineError::Decode(e.to_string()))?;
+    let duration = rodio::Source::total_duration(&decoder);
+    let mut source: EngineSource = if dsp.eq.is_flat() {
+        Box::new(decoder)
+    } else {
+        Box::new(EqSource::new(decoder, dsp.eq))
+    };
+    if dsp.agc.enabled {
+        source = Box::new(AgcSource::with_settings(source, dsp.agc));
+    } else if dsp.gain.mode != GainMode::Off {
+        source = Box::new(GainSource::with_settings(source, dsp.gain, &dsp.replaygain));
+    }
+    // El corte es transparente hasta que un crossfade lo arma.
+    let source = CutSource::new(source);
+    let cut = source.handle();
+    Ok(Decoded {
+        source: Box::new(source),
+        duration,
+        cut,
+    })
+}
+
+/// Decodifica una pista con la instantánea DSP indicada sin requerir el lock
+/// del motor. Pensada para ejecutarse en un hilo bloqueante (`spawn_blocking`)
+/// e instalarse después con [`PlayerEngine::install_prepared`].
+pub fn prepare_track(path: &Path, dsp: DspSnapshot) -> Result<PreparedTrack, EngineError> {
+    let decoded = decode_source_with_dsp(path, dsp)?;
+    Ok(PreparedTrack {
+        path: path.to_path_buf(),
+        decoded,
+        replaygain: dsp.replaygain,
+    })
+}
+
+/// Prepara una carga completa fuera del lock del motor: abre el dispositivo de
+/// salida vía [`open_output_backend`] si `open_backend` es `true`, y decodifica
+/// la pista con la instantánea DSP indicada.
+pub fn prepare_track_load(
+    device_id: Option<&str>,
+    open_backend: bool,
+    path: &Path,
+    dsp: DspSnapshot,
+) -> Result<PreparedLoad, EngineError> {
+    let backend = if open_backend {
+        Some(open_output_backend(device_id)?)
+    } else {
+        None
+    };
+    let track = prepare_track(path, dsp)?;
+    Ok(PreparedLoad { backend, track })
 }
 
 /// Motor de reproducción. Mantiene un único stream de salida abierto durante
@@ -439,59 +555,37 @@ impl PlayerEngine {
     /// La usan [`PlayerEngine::load`] y [`PlayerEngine::prefetch_next`]: la
     /// única diferencia entre ambas es cuándo y cómo se encola la fuente.
     fn decode_source(&self, path: &Path, rg: &ReplayGain) -> Result<Decoded, EngineError> {
-        if !path.is_file() {
-            tracing::warn!("player: file not found: {}", path.display());
-            return Err(EngineError::FileNotFound);
-        }
-
-        let file = std::fs::File::open(path).map_err(|e| {
-            tracing::warn!("player: could not open {}: {e}", path.display());
-            EngineError::FileNotFound
-        })?;
-        // El impl `TryFrom<File>` fija `byte_len` desde los metadatos y activa el
-        // seek: imprescindible para duración fiable (MP3/Vorbis) y para contenedores
-        // como MP4 cuyo `moov` puede estar al final del archivo.
-        let decoder = Decoder::try_from(file).map_err(|e| EngineError::Decode(e.to_string()))?;
-        let duration = rodio::Source::total_duration(&decoder);
-        let mut source: EngineSource = if self.eq.is_flat() {
-            Box::new(decoder)
-        } else {
-            Box::new(EqSource::new(decoder, self.eq))
-        };
-        if self.agc.enabled {
-            source = Box::new(AgcSource::with_settings(source, self.agc));
-        } else if self.gain.mode != GainMode::Off {
-            source = Box::new(GainSource::with_settings(source, self.gain, rg));
-        }
-        // El corte es transparente hasta que un crossfade lo arma.
-        let source = CutSource::new(source);
-        let cut = source.handle();
-        Ok(Decoded {
-            source: Box::new(source),
-            duration,
-            cut,
-        })
+        decode_source_with_dsp(
+            path,
+            DspSnapshot {
+                eq: self.eq,
+                gain: self.gain,
+                agc: self.agc,
+                replaygain: *rg,
+            },
+        )
     }
 
-    /// Carga un archivo local sustituyendo cualquier pista anterior (cola
-    /// vaciada, posición a cero). Con `autoplay = false` la fuente queda
-    /// cargada y **pausada** en la posición 0 (restauración de sesión).
-    pub fn load(&mut self, path: &Path, autoplay: bool) -> Result<LoadedTrack, EngineError> {
-        self.load_with_gain(path, autoplay, ReplayGain::default())
-    }
-
-    /// Como [`PlayerEngine::load`], con las etiquetas ReplayGain de la pista.
-    pub fn load_with_gain(
+    /// Instala una pista previamente decodificada con [`prepare_track`] (y, si
+    /// se aporta, sustituye el backend de salida por uno preabierto con
+    /// [`open_output_backend`]), aplicando volumen, velocidad y `try_seek(0)`
+    /// con la misma semántica que [`PlayerEngine::load_with_gain`].
+    pub fn install_prepared(
         &mut self,
-        path: &Path,
+        prepared: PreparedTrack,
         autoplay: bool,
-        replaygain: ReplayGain,
-    ) -> Result<LoadedTrack, EngineError> {
-        let Decoded {
-            source,
-            duration,
-            cut,
-        } = self.decode_source(path, &replaygain)?;
+        new_backend: Option<(Box<dyn PlaybackBackend>, OutputDeviceStatus)>,
+    ) -> LoadedTrack {
+        let PreparedTrack {
+            path,
+            decoded:
+                Decoded {
+                    source,
+                    duration,
+                    cut,
+                },
+            replaygain,
+        } = prepared;
 
         // Sustituir la pista anterior: `stop()` vacía la cola del reproductor,
         // incluida cualquier siguiente encadenada (y su mezcla armada).
@@ -502,6 +596,10 @@ impl PlayerEngine {
         self.clear_crossfade();
         self.current_cut = Some(cut);
         self.backend.stop();
+        if let Some((backend, status)) = new_backend {
+            self.backend = backend;
+            self.output_status = status;
+        }
         if !autoplay {
             self.backend.pause();
         }
@@ -518,10 +616,7 @@ impl PlayerEngine {
             self.backend.play();
         }
 
-        let info = LoadedTrack {
-            path: path.to_path_buf(),
-            duration,
-        };
+        let info = LoadedTrack { path, duration };
         self.loaded = Some(info.clone());
         tracing::info!(
             "player: {} {} ({:?})",
@@ -529,7 +624,33 @@ impl PlayerEngine {
             info.path.display(),
             info.duration
         );
-        Ok(info)
+        info
+    }
+
+    /// Carga un archivo local sustituyendo cualquier pista anterior (cola
+    /// vaciada, posición a cero). Con `autoplay = false` la fuente queda
+    /// cargada y **pausada** en la posición 0 (restauración de sesión).
+    pub fn load(&mut self, path: &Path, autoplay: bool) -> Result<LoadedTrack, EngineError> {
+        self.load_with_gain(path, autoplay, ReplayGain::default())
+    }
+
+    /// Como [`PlayerEngine::load`], con las etiquetas ReplayGain de la pista.
+    pub fn load_with_gain(
+        &mut self,
+        path: &Path,
+        autoplay: bool,
+        replaygain: ReplayGain,
+    ) -> Result<LoadedTrack, EngineError> {
+        let prepared = prepare_track(
+            path,
+            DspSnapshot {
+                eq: self.eq,
+                gain: self.gain,
+                agc: self.agc,
+                replaygain,
+            },
+        )?;
+        Ok(self.install_prepared(prepared, autoplay, None))
     }
 
     /// Carga y reproduce (equivale a `load(path, true)`).
