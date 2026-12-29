@@ -1605,17 +1605,51 @@ async fn unnamed_playlists_resolve_consistently_without_mutating_db_name() {
         .unwrap();
     assert_eq!(reviews[0].playlist_name, UNTITLED_PLAYLIST_NAME);
 
+    // Seed 9 shared tracks + 1 extra in pl_spaces so overlap is 9/10 (90% near-duplicate).
+    for idx in 1..=9 {
+        let tid: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, duration_ms) VALUES (?, 180000) RETURNING id",
+        )
+        .bind(format!("Shared Song {idx}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for pid in [pl_empty, pl_spaces] {
+            sqlx::query(
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+            )
+            .bind(pid)
+            .bind(tid)
+            .bind(idx)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+    let extra_tid: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms) VALUES ('Only In Spaces', 180000) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 10)")
+        .bind(pl_spaces)
+        .bind(extra_tid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let hash_a = "a".repeat(64);
     let hash_b = "b".repeat(64);
     let c1: i64 = sqlx::query_scalar(
-        "INSERT INTO playlist_canonicals (normalized_name, content_hash, track_count) VALUES ('mix', ?, 1) RETURNING id",
+        "INSERT INTO playlist_canonicals (normalized_name, content_hash, track_count) VALUES ('mix', ?, 10) RETURNING id",
     )
     .bind(&hash_a)
     .fetch_one(&pool)
     .await
     .unwrap();
     let c2: i64 = sqlx::query_scalar(
-        "INSERT INTO playlist_canonicals (normalized_name, content_hash, track_count) VALUES ('mix', ?, 1) RETURNING id",
+        "INSERT INTO playlist_canonicals (normalized_name, content_hash, track_count) VALUES ('mix', ?, 11) RETURNING id",
     )
     .bind(&hash_b)
     .fetch_one(&pool)
@@ -1633,7 +1667,7 @@ async fn unnamed_playlists_resolve_consistently_without_mutating_db_name() {
     .unwrap();
     sqlx::query(
         "INSERT INTO playlist_duplicate_reviews (playlist_low_id, playlist_high_id, normalized_name, shared_tracks, union_tracks, status)
-         VALUES (?, ?, 'mix', 1, 1, 'possible_duplicate')",
+         VALUES (?, ?, 'mix', 10, 11, 'possible_duplicate')",
     )
     .bind(pl_empty)
     .bind(pl_spaces)
