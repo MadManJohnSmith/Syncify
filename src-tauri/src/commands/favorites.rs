@@ -1,6 +1,6 @@
 use super::{
     get_or_refresh_spotify_token, load_service_credentials, load_service_credentials_for_account,
-    set_favorite,
+    set_favorite, QueueTrackRow,
 };
 use crate::AppState;
 use serde::{Deserialize, Serialize};
