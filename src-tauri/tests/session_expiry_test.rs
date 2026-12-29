@@ -800,6 +800,33 @@ async fn with_every_account_invalid_nothing_is_asked() {
     assert!(app.providers.requests().is_empty());
 }
 
+/// Quitar de en medio la cuenta que no sirve suelta las filas que esperaban.
+#[tokio::test(flavor = "multi_thread")]
+async fn disabling_the_blocked_account_releases_the_waiting_rows() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    let account = app
+        .add_account("qobuz", EMAIL, "disable_blocked_token_01", false)
+        .await;
+    app.providers
+        .set_session("disable_blocked_token_01", Session::Blocked);
+    let row = app.enqueue(1, true).await;
+    app.start_worker();
+    app.waiting(row).await;
+    let asked = app.providers.requests().len();
+
+    sqlx::query("UPDATE accounts SET state = 'disabled', is_active = 0 WHERE id = ?")
+        .bind(account)
+        .execute(&app.db)
+        .await
+        .expect("disable");
+
+    // Sin otra fuente, ahora dice que no hay cuenta, sin preguntar a Qobuz.
+    app.until(row, |row| row.status == "failed").await;
+    app.worker.stop();
+    assert_eq!(app.providers.requests().len(), asked);
+}
+
 // ── Otro servicio ────────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread")]

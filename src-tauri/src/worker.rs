@@ -1428,16 +1428,20 @@ impl DownloadWorker {
             AND NOT (
                 COALESCE(dq.failure_class, '') LIKE 'waiting_reconnect:%'
                 AND NOT EXISTS (
-                    SELECT 1 FROM accounts wa
-                    JOIN services ws ON ws.id = wa.service_id
+                    SELECT 1 FROM services ws
                     WHERE instr(',' || substr(dq.failure_class, 19) || ',',
                                 ',' || LOWER(ws.name) || ',') > 0
-                      AND wa.state = 'enabled'
-                      AND IFNULL(wa.credentials_invalid, 0) = 0
-                      AND NOT EXISTS (
-                          SELECT 1 FROM accounts wb
-                          WHERE wb.service_id = ws.id AND wb.state = 'enabled'
-                            AND wb.invalid_reason = 'account_blocked'
+                      AND (
+                          -- Sin cuentas habilitadas ya no hay nada que esperar:
+                          -- la fila se resuelve con lo que quede.
+                          NOT EXISTS (SELECT 1 FROM accounts na
+                              WHERE na.service_id = ws.id AND na.state = 'enabled')
+                          OR (EXISTS (SELECT 1 FROM accounts wa
+                                  WHERE wa.service_id = ws.id AND wa.state = 'enabled'
+                                    AND IFNULL(wa.credentials_invalid, 0) = 0)
+                              AND NOT EXISTS (SELECT 1 FROM accounts wb
+                                  WHERE wb.service_id = ws.id AND wb.state = 'enabled'
+                                    AND wb.invalid_reason = 'account_blocked'))
                       )
                 )
             )
