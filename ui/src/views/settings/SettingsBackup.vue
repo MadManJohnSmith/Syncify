@@ -59,7 +59,7 @@
           v-model="importFilePath"
           aria-label="Backup file path"
           placeholder="Enter or paste absolute backup file path..."
-          class="flex-1 px-4 py-2.5 bg-shell border border-line rounded-lg text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent"
+          class="flex-1 px-4 py-2.5 bg-shell border border-line rounded-lg text-sm text-ink placeholder:text-ink-3 focus-visible:focus-ring"
         />
         <button
           type="button"
@@ -105,7 +105,7 @@
             type="button"
             @click="showImportConfirm = false"
             :disabled="isImporting"
-            class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-semibold transition-colors"
+            class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest text-ink border border-line-control rounded-lg text-xs font-semibold transition-colors"
           >
             Cancel
           </button>
@@ -218,7 +218,7 @@
           <select
             :id="`${formId}-missing-policy`"
             v-model="reconcileOptions.missingFilePolicy"
-            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus-visible:focus-ring"
           >
             <option value="report_only">Report Only (Safe)</option>
             <option value="mark_missing">Mark Missing</option>
@@ -232,7 +232,7 @@
           <select
             :id="`${formId}-orphan-policy`"
             v-model="reconcileOptions.orphanPolicy"
-            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus-visible:focus-ring"
           >
             <option value="report_only">Report Only</option>
             <option value="relink_if_exact_identity">Relink Exact Identity (ISRC / ID)</option>
@@ -246,7 +246,7 @@
           <select
             :id="`${formId}-staging-policy`"
             v-model="reconcileOptions.stagingPolicy"
-            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus-visible:focus-ring"
           >
             <option value="report_only">Report Only</option>
             <option value="purge_safe_residuals">Purge Safe Residuals</option>
@@ -296,7 +296,7 @@
           <button
             type="button"
             @click="copyReportJson"
-            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line-control rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
             title="Copy full JSON report to clipboard"
           >
             <span class="material-symbols-outlined text-[16px]">content_copy</span>
@@ -305,7 +305,7 @@
           <button
             type="button"
             @click="exportReportJson"
-            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line-control rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
             title="Download JSON report"
           >
             <span class="material-symbols-outlined text-[16px]">download</span>

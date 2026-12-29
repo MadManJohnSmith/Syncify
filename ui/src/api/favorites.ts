@@ -3,7 +3,8 @@
  * biblioteca: las usa el estado compartido de corazones.
  */
 import { invokeCommand } from './tauri'
-import { pickNumber } from './normalize'
+import { asArray, pickNumber } from './normalize'
+import type { QueueTrack } from './types'
 
 export type FavoriteKind = 'track' | 'album' | 'artist'
 
@@ -30,4 +31,14 @@ export async function getFavoritesCounts(service?: string, search?: string): Pro
         albums: pickNumber(raw, ['albums']),
         artists: pickNumber(raw, ['artists']),
     }
+}
+
+/** Lightweight queue rows for all matching favorite tracks (no pagination cap). */
+export async function getFavoriteQueueTracks(
+    service?: string,
+    search?: string,
+    sort?: string,
+): Promise<QueueTrack[]> {
+    const raw = await invokeCommand<unknown>('get_favorite_queue_tracks', { service, search, sort })
+    return asArray<QueueTrack>(raw)
 }

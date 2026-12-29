@@ -107,7 +107,7 @@ import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { computed } from 'vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import type { DownloadJob, DownloadJobProgress, DownloadJobStatus } from '@/api/downloadJobs'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { formatEta, formatSpeed } from '@/utils/downloadRow'
 
 const props = defineProps<{

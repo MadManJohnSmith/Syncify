@@ -28,8 +28,7 @@ vi.mock('vue-router', async (importOriginal) => {
 
 vi.mock('@/api/library', () => ({
   searchTracks: vi.fn(),
-  getFavoriteTracks: vi.fn(),
-  getLibrary: vi.fn(),
+  getFavoriteTrackIds: vi.fn(),
   exportLibrary: vi.fn(),
 }))
 
@@ -41,6 +40,7 @@ vi.mock('@/api/accounts', () => ({
 vi.mock('@/api/lyrics', () => ({
   batchFetchLyricsWithProgress: vi.fn(),
   cancelBatchFetchLyrics: vi.fn(),
+  getMissingLyricsTrackIds: vi.fn(),
   newBatchRunId: vi.fn(() => 9001),
 }))
 
@@ -192,6 +192,14 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
         wrapper.unmount()
       }
     })
+
+    it.each(['>mbdump', '>offline catalog'])('matches Metadata & Tags when searching %s', async (query) => {
+      const wrapper = await openPaletteWith(query)
+      const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
+      expect(settingRows).toHaveLength(1)
+      expect(settingRows[0].textContent).toContain('Metadata & Tags')
+      wrapper.unmount()
+    })
   })
 
   describe('Dynamic service sync listing', () => {
@@ -263,11 +271,10 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       wrapper.unmount()
     })
 
-    it('cancels Download all favorites cleanly between pagination pages', async () => {
-      type FavoritesPage = Awaited<ReturnType<typeof libraryApi.getFavoriteTracks>>
-      let resolveFirstPage!: (value: FavoritesPage) => void
-      vi.mocked(libraryApi.getFavoriteTracks).mockImplementationOnce(
-        () => new Promise<FavoritesPage>((resolve) => { resolveFirstPage = resolve }),
+    it('cancels Download all favorites cleanly while single ID query is in flight', async () => {
+      let resolveIds!: (value: number[]) => void
+      vi.mocked(libraryApi.getFavoriteTrackIds).mockImplementationOnce(
+        () => new Promise<number[]>((resolve) => { resolveIds = resolve }),
       )
 
       const wrapper = await openPaletteWith('/Download all favorites')
@@ -280,10 +287,10 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       expect(task?.cancellable).toBe(true)
 
       await cancelTask(PALETTE_TASK_IDS.downloadFavorites)
-      resolveFirstPage({ tracks: [{ id: 1 }], total: 400, offset: 0, limit: 200, has_more: true } as unknown as FavoritesPage)
+      resolveIds([1, 2, 3])
       await flushPromises()
 
-      expect(libraryApi.getFavoriteTracks).toHaveBeenCalledTimes(1)
+      expect(libraryApi.getFavoriteTrackIds).toHaveBeenCalledTimes(1)
       expect(downloadEnqueue.enqueueDownloads).not.toHaveBeenCalled()
       expect(tasks.value.has(PALETTE_TASK_IDS.downloadFavorites)).toBe(false)
 
@@ -291,17 +298,7 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
     })
 
     it('tracks batch lyrics with newBatchRunId, updates progress, and calls cancelBatchFetchLyrics on cancel', async () => {
-      vi.mocked(libraryApi.getLibrary).mockResolvedValueOnce({
-        tracks: [
-          { id: 10, title: 'A', lyrics_type: 'none' },
-          { id: 11, title: 'B', lyrics_type: 'synced' },
-          { id: 12, title: 'C', lyrics_type: null },
-        ],
-        total: 3,
-        offset: 0,
-        limit: 200,
-        has_more: false,
-      } as unknown as Awaited<ReturnType<typeof libraryApi.getLibrary>>)
+      vi.mocked(lyricsApi.getMissingLyricsTrackIds).mockResolvedValueOnce([10, 12])
 
       type BatchLyricsResult = Awaited<ReturnType<typeof lyricsApi.batchFetchLyricsWithProgress>>
       let resolveBatch!: (value: BatchLyricsResult) => void
@@ -314,6 +311,7 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       ;(document.body.querySelector('.result-action') as HTMLElement).click()
       await flushPromises()
 
+      expect(lyricsApi.getMissingLyricsTrackIds).toHaveBeenCalledTimes(1)
       expect(lyricsApi.newBatchRunId).toHaveBeenCalledTimes(1)
       expect(lyricsApi.batchFetchLyricsWithProgress).toHaveBeenCalledWith([10, 12], 9001)
 

@@ -60,7 +60,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     name: 'Metadata & Tags',
     icon: ICONS.settings.metadata,
     desc: 'Tagging sources and rules',
-    keywords: ['tags', 'templates', 'musicbrainz', 'cover art', 'artwork', 'tagging'],
+    keywords: ['tags', 'templates', 'musicbrainz', 'mbdump', 'offline catalog', 'cover art', 'artwork', 'tagging'],
   },
   {
     id: 'lyrics',

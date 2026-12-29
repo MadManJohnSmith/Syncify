@@ -14,6 +14,11 @@ import { toolsApi, type DialogPathSelection } from '@/api/tools'
 import { TauriEvents, invokeCommand } from '@/api/tauri'
 import { useToast } from './useToast'
 import { copyText } from '@/utils/clipboard'
+import {
+    STREAMING_SERVICE_IDS,
+    formatServiceName,
+    getServiceLogBadgeClass,
+} from '@/utils/serviceMetadata'
 
 export interface LogEntry {
     id: string
@@ -33,7 +38,26 @@ const isListening = ref(false)
 let unlistenFns: UnlistenFn[] = []
 let logIdCounter = 1000
 
+// O(1) index of committed log entries in toRaw(logs.value)
+const logIndexById = new Map<string, number>()
+
+// Pending batch queue flushed at most once per animation frame (with timer fallback)
+let pendingQueue: LogEntry[] = []
+const pendingIndexById = new Map<string, number>()
+let flushFrameId: number | null = null
+let flushTimerId: ReturnType<typeof setTimeout> | null = null
+let unloadListenerBound = false
+
 export const SESSION_STORAGE_KEY = 'syncify_cached_logs'
+
+/** Trailing debounce delay (ms) before scheduling idle sessionStorage persistence. */
+export const PERSIST_DEBOUNCE_MS = 750
+
+/** Fallback delay (ms) if requestAnimationFrame is throttled (e.g. background tab). */
+const FLUSH_FALLBACK_MS = 50
+
+/** Delay (ms) when requestAnimationFrame is unavailable (non-browser environments). */
+const FLUSH_NO_RAF_MS = 16
 
 /**
  * R15 / limits: the native ring buffer keeps 2000 entries
@@ -70,20 +94,28 @@ export function formatLogTime(isoOrDate?: string | Date): string {
     }
 }
 
+const LOG_STREAMING_MATCHERS: ReadonlyArray<readonly [string, string]> = STREAMING_SERVICE_IDS.map((id) => [
+    id === 'apple_music' ? 'apple' : id,
+    id,
+])
+
+function matchLogStreamingService(lower: string): string | null {
+    for (const [needle, serviceId] of LOG_STREAMING_MATCHERS) {
+        if (lower.includes(needle)) return serviceId
+    }
+    return null
+}
+
 /**
  * Normalize provider / module name for badges and UI categorization
  */
 export function normalizeProviderName(raw?: string): string {
     if (!raw) return 'System'
     const lower = raw.toLowerCase()
-    if (lower.includes('spotify')) return 'Spotify'
-    if (lower.includes('qobuz')) return 'Qobuz'
-    if (lower.includes('tidal')) return 'Tidal'
-    if (lower.includes('deezer')) return 'Deezer'
-    if (lower.includes('apple')) return 'Apple Music'
-    if (lower.includes('soundcloud')) return 'SoundCloud'
-    if (lower.includes('musicbrainz')) return 'MusicBrainz'
-    if (lower.includes('lastfm')) return 'Last.fm'
+    const matchedService = matchLogStreamingService(lower)
+    if (matchedService) return formatServiceName(matchedService)
+    if (lower.includes('musicbrainz')) return formatServiceName('musicbrainz')
+    if (lower.includes('lastfm')) return formatServiceName('lastfm')
     if (lower.includes('enrichment')) return 'Enrichment'
     if (lower.includes('downloader') || lower.includes('download')) return 'Downloads'
     if (lower.includes('worker')) return 'Worker'
@@ -116,12 +148,11 @@ export function getLevelBadgeClass(level: string): string {
  */
 export function getProviderBadgeClass(provider: string): string {
     const p = (provider || '').toLowerCase()
-    if (p.includes('spotify')) return 'bg-provider-spotify/10 text-provider-spotify border border-provider-spotify/20'
-    if (p.includes('qobuz')) return 'bg-provider-qobuz/10 text-provider-qobuz border border-provider-qobuz/20'
-    if (p.includes('tidal')) return 'bg-provider-tidal/10 text-provider-tidal border border-provider-tidal/20'
-    if (p.includes('deezer')) return 'bg-provider-deezer/10 text-provider-deezer border border-provider-deezer/20'
-    if (p.includes('apple')) return 'bg-provider-apple/10 text-provider-apple border border-provider-apple/20'
-    if (p.includes('soundcloud')) return 'bg-provider-soundcloud/10 text-provider-soundcloud border border-provider-soundcloud/20'
+    const matchedService = matchLogStreamingService(p)
+    if (matchedService) {
+        const badgeClass = getServiceLogBadgeClass(matchedService)
+        if (badgeClass) return badgeClass
+    }
     if (p.includes('musicbrainz') || p.includes('enrichment')) return 'bg-warn/10 text-warn border border-warn/20'
     if (p.includes('lastfm') || p.includes('security')) return 'bg-error/10 text-error border border-error/20'
     if (p.includes('download') || p.includes('worker') || p.includes('lyrics')) return 'bg-accent-soft text-accent-ink border border-accent/20'
@@ -137,12 +168,12 @@ const SENSITIVE_KEY_REGEX = /(password|passwd|pwd|secret|api[_-]?key|apikey|cook
 /**
  * Regular expressions for detecting secrets in strings
  */
-const BEARER_REGEX = /\b(bearer\s+)([a-zA-Z0-9_\-\.=]+)/gi
+const BEARER_REGEX = /\b(bearer\s+)([a-zA-Z0-9_\-.=]+)/gi
 const BASIC_AUTH_REGEX = /\b(basic\s+)([a-zA-Z0-9+/=]{8,})/gi
 const COOKIE_HEADER_REGEX = /\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/gi
 const KEY_VALUE_SECRET_REGEX = /\b((?:token|access_token|refresh_token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|pwd|auth_token|cookie|arl|sp_dc|sp_key)\s*[:=]\s*)(['"]?)([^'"\s,;&)]+)(\2)/gi
-const SIGNED_URL_PARAM_REGEX = /\b((?:Signature|Expires|Key-Pair-Id)=)([A-Za-z0-9_\-\.%+=]+)/gi
-const OAUTH_CODE_QUERY_REGEX = /([?&]code=)([A-Za-z0-9_\-\.%+=]+)/gi
+const SIGNED_URL_PARAM_REGEX = /\b((?:Signature|Expires|Key-Pair-Id)=)([A-Za-z0-9_\-.%+=]+)/gi
+const OAUTH_CODE_QUERY_REGEX = /([?&]code=)([A-Za-z0-9_\-.%+=]+)/gi
 const BASIC_AUTH_URL_REGEX = /(https?:\/\/)([^:\s]+):([^@\s]+)@/gi
 const JWT_REGEX = /\beyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]+/g
 
@@ -204,38 +235,182 @@ export function redactLogEntry(entry: LogEntry): LogEntry {
     }
 }
 
-let persistTimeout: any = null
+let persistDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let persistIdleHandle: number | null = null
+let persistIdleFallbackTimer: ReturnType<typeof setTimeout> | null = null
+let latestEntriesToPersist: LogEntry[] | null = null
+
+function cancelPendingPersist() {
+    if (persistDebounceTimer !== null) {
+        clearTimeout(persistDebounceTimer)
+        persistDebounceTimer = null
+    }
+    if (persistIdleHandle !== null) {
+        if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+            window.cancelIdleCallback(persistIdleHandle)
+        }
+        persistIdleHandle = null
+    }
+    if (persistIdleFallbackTimer !== null) {
+        clearTimeout(persistIdleFallbackTimer)
+        persistIdleFallbackTimer = null
+    }
+}
+
+function writeEntriesToSessionStorage(entries: LogEntry[]) {
+    try {
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+            const slice = entries.slice(0, 200).map(redactLogEntry)
+            window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(slice))
+        }
+    } catch {
+        // Ignore session storage quota or restriction errors
+    }
+}
 
 /**
- * Safely cache recent logs to sessionStorage to prevent massive sync writes on flood.
- * Sanitizes and redacts all secrets before storing.
+ * Safely cache recent logs to sessionStorage using a trailing debounce scheduled
+ * on idle (`requestIdleCallback` with `setTimeout` fallback) to avoid main-thread
+ * stalls during log bursts. Sanitizes and redacts all secrets before every write.
  */
 export function persistToSessionStorage(entries: LogEntry[], immediate: boolean = false) {
-    const doPersist = () => {
-        try {
-            if (typeof window !== 'undefined' && window.sessionStorage) {
-                const slice = entries.slice(0, 200).map(redactLogEntry)
-                window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(slice))
-            }
-        } catch {
-            // Ignore session storage quota or restriction errors
-        }
-    }
-
     if (immediate) {
-        if (persistTimeout) {
-            clearTimeout(persistTimeout)
-            persistTimeout = null
-        }
-        doPersist()
+        cancelPendingPersist()
+        latestEntriesToPersist = null
+        writeEntriesToSessionStorage(entries)
         return
     }
 
-    if (persistTimeout) return
-    persistTimeout = setTimeout(() => {
-        persistTimeout = null
-        doPersist()
-    }, 50)
+    latestEntriesToPersist = entries
+    cancelPendingPersist()
+
+    persistDebounceTimer = setTimeout(() => {
+        persistDebounceTimer = null
+        const runWrite = () => {
+            persistIdleHandle = null
+            persistIdleFallbackTimer = null
+            const toWrite = latestEntriesToPersist
+            latestEntriesToPersist = null
+            if (toWrite) {
+                writeEntriesToSessionStorage(toWrite)
+            }
+        }
+
+        if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+            persistIdleHandle = window.requestIdleCallback(runWrite, { timeout: 1000 })
+        } else {
+            persistIdleFallbackTimer = setTimeout(runWrite, 0)
+        }
+    }, PERSIST_DEBOUNCE_MS)
+}
+
+function rebuildLogIndex(entries: LogEntry[]) {
+    logIndexById.clear()
+    for (let i = 0; i < entries.length; i++) {
+        logIndexById.set(entries[i].id, i)
+    }
+}
+
+function cancelScheduledFlush() {
+    if (flushFrameId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(flushFrameId)
+        }
+        flushFrameId = null
+    }
+    if (flushTimerId !== null) {
+        clearTimeout(flushTimerId)
+        flushTimerId = null
+    }
+}
+
+/**
+ * Flush all queued log entries into the reactive buffer in a single batch.
+ * Triggers `triggerRef(logs)` at most once and schedules trailing idle persistence.
+ */
+export function flushPendingLogs() {
+    cancelScheduledFlush()
+    if (pendingQueue.length === 0) return
+
+    const batch = pendingQueue
+    pendingQueue = []
+    pendingIndexById.clear()
+
+    const rawLogs = toRaw(logs.value)
+    const newEntries: LogEntry[] = []
+
+    // Walk newest-to-oldest so newEntries is newest-first and capped at MAX_LOG_ENTRIES
+    for (let i = batch.length - 1; i >= 0; i--) {
+        const item = batch[i]
+        const existingIdx = logIndexById.get(item.id)
+        if (existingIdx !== undefined) {
+            rawLogs[existingIdx] = item
+        } else if (newEntries.length < MAX_LOG_ENTRIES) {
+            newEntries.push(item)
+        }
+    }
+
+    if (newEntries.length > 0) {
+        const newLen = newEntries.length
+        const keepOld = Math.max(0, MAX_LOG_ENTRIES - newLen)
+        const actualKeepOld = Math.min(rawLogs.length, keepOld)
+        rawLogs.length = newLen + actualKeepOld
+
+        // Shift kept old entries right in a single pass (backwards to avoid clobbering)
+        for (let i = actualKeepOld - 1; i >= 0; i--) {
+            rawLogs[i + newLen] = rawLogs[i]
+        }
+        for (let i = 0; i < newLen; i++) {
+            rawLogs[i] = newEntries[i]
+        }
+        rebuildLogIndex(rawLogs)
+    }
+
+    triggerRef(logs)
+    persistToSessionStorage(rawLogs)
+}
+
+function scheduleFlush() {
+    if (flushFrameId !== null || flushTimerId !== null) return
+
+    if (typeof requestAnimationFrame === 'function') {
+        flushFrameId = requestAnimationFrame(() => {
+            flushFrameId = null
+            flushPendingLogs()
+        })
+        // Safety fallback when rAF is paused (e.g. backgrounded window)
+        flushTimerId = setTimeout(() => {
+            flushTimerId = null
+            flushPendingLogs()
+        }, FLUSH_FALLBACK_MS)
+    } else {
+        flushTimerId = setTimeout(() => {
+            flushTimerId = null
+            flushPendingLogs()
+        }, FLUSH_NO_RAF_MS)
+    }
+}
+
+function handlePageUnload() {
+    flushPendingLogs()
+    const rawLogs = toRaw(logs.value)
+    if (latestEntriesToPersist !== null || rawLogs.length > 0) {
+        persistToSessionStorage(rawLogs, true)
+    }
+}
+
+function bindUnloadPersistence() {
+    if (unloadListenerBound || typeof window === 'undefined') return
+    window.addEventListener('beforeunload', handlePageUnload)
+    window.addEventListener('pagehide', handlePageUnload)
+    unloadListenerBound = true
+}
+
+function unbindUnloadPersistence() {
+    if (!unloadListenerBound || typeof window === 'undefined') return
+    window.removeEventListener('beforeunload', handlePageUnload)
+    window.removeEventListener('pagehide', handlePageUnload)
+    unloadListenerBound = false
 }
 
 /**
@@ -312,11 +487,15 @@ export interface LogHistoryPage {
  * Reset all logs and listeners (primarily for tests)
  */
 export function resetLogs(initialEntries: LogEntry[] = []) {
-    if (persistTimeout) {
-        clearTimeout(persistTimeout)
-        persistTimeout = null
-    }
+    cancelScheduledFlush()
+    cancelPendingPersist()
+    latestEntriesToPersist = null
+    pendingQueue = []
+    pendingIndexById.clear()
+    unbindUnloadPersistence()
+
     logs.value = [...initialEntries]
+    rebuildLogIndex(toRaw(logs.value))
     unlistenFns.forEach(fn => fn())
     unlistenFns = []
     initialized.value = false
@@ -334,7 +513,8 @@ export function useLogs() {
     const toast = useToast()
 
     /**
-     * Add a structured log entry into the reactive array
+     * Queue a structured log entry for frame-batched insertion into the reactive buffer.
+     * Deduplicates within the pending batch in O(1) and flushes once per animation frame.
      */
     function addLog(entry: Omit<LogEntry, 'id' | 'time'> & { id?: string; time?: string }) {
         const timeStr = entry.time || formatLogTime()
@@ -351,30 +531,15 @@ export function useLogs() {
             details: entry.details,
         }
 
-        // R15 (performance): the list can receive bursts of thousands of
-        // entries, and mutating the reactive proxy is O(n) per call (unshift
-        // fires a reactive set for every shifted element). The raw array is
-        // mutated and signalled ONCE with triggerRef: any consumer reacts the
-        // same because it always reads `logs.value` (a dependency on the ref
-        // itself) before walking the list.
-        const rawLogs = toRaw(logs.value)
-
-        // Avoid adding duplicate identical ID if re-fetched
-        const existingIdx = rawLogs.findIndex(l => l.id === idStr)
-        if (existingIdx >= 0) {
-            rawLogs[existingIdx] = fullEntry
+        const pendingIdx = pendingIndexById.get(idStr)
+        if (pendingIdx !== undefined) {
+            pendingQueue[pendingIdx] = fullEntry
         } else {
-            rawLogs.unshift(fullEntry)
+            pendingIndexById.set(idStr, pendingQueue.length)
+            pendingQueue.push(fullEntry)
         }
 
-        // Bound memory array: aligned with the native 2000-entry ring buffer
-        // (MAX_LOG_ENTRIES); older entries live on disk and are paged in.
-        if (rawLogs.length > MAX_LOG_ENTRIES) {
-            rawLogs.pop()
-        }
-
-        triggerRef(logs)
-        persistToSessionStorage(logs.value)
+        scheduleFlush()
     }
 
     /**
@@ -382,18 +547,23 @@ export function useLogs() {
      */
     async function fetchLogs(params?: { limit?: number; level_filter?: string; module_filter?: string; search?: string }) {
         try {
-            const rawLogs = await getSystemLogs(params)
-            if (rawLogs && Array.isArray(rawLogs) && rawLogs.length > 0) {
-                const mapped = rawLogs.map(mapSystemLogToLogEntry)
-                // Merge without duplicating IDs
-                const existingIds = new Set(logs.value.map(l => l.id))
+            const fetchedLogs = await getSystemLogs(params)
+            if (fetchedLogs && Array.isArray(fetchedLogs) && fetchedLogs.length > 0) {
+                flushPendingLogs()
+                const mapped = fetchedLogs.map(mapSystemLogToLogEntry)
+                const rawLogs = toRaw(logs.value)
+                let mutated = false
                 for (const item of mapped) {
-                    if (!existingIds.has(item.id)) {
-                        logs.value.push(item)
+                    if (!logIndexById.has(item.id) && rawLogs.length < MAX_LOG_ENTRIES) {
+                        logIndexById.set(item.id, rawLogs.length)
+                        rawLogs.push(item)
+                        mutated = true
                     }
                 }
-                // Sort newest first if timestamps available
-                persistToSessionStorage(logs.value)
+                if (mutated) {
+                    triggerRef(logs)
+                }
+                persistToSessionStorage(rawLogs)
             }
         } catch (err) {
             console.warn('[useLogs] Could not fetch native backend logs:', err)
@@ -409,12 +579,20 @@ export function useLogs() {
         } catch {
             // Ignore if backend not reachable
         }
+        cancelScheduledFlush()
+        cancelPendingPersist()
+        latestEntriesToPersist = null
+        pendingQueue = []
+        pendingIndexById.clear()
+        logIndexById.clear()
         logs.value = []
         try {
             if (typeof window !== 'undefined' && window.sessionStorage) {
                 window.sessionStorage.removeItem(SESSION_STORAGE_KEY)
             }
-        } catch {}
+        } catch {
+            // Ignore storage errors when clearing session logs
+        }
         toast.success('Logs Cleared', 'System and console logs buffer cleared')
     }
 
@@ -493,17 +671,20 @@ export function useLogs() {
 
         // Newest-first pages: page 2+ (older entries) appends below what is
         // already on screen; ids are stable so reloads do not duplicate rows.
-        const existingIds = new Set(logs.value.map(l => l.id))
+        flushPendingLogs()
+        const rawLogs = toRaw(logs.value)
+        let mutated = false
         for (const item of mapped) {
-            if (!existingIds.has(item.id)) {
-                logs.value.push(item)
-                existingIds.add(item.id)
+            if (!logIndexById.has(item.id) && rawLogs.length < MAX_LOG_ENTRIES) {
+                logIndexById.set(item.id, rawLogs.length)
+                rawLogs.push(item)
+                mutated = true
             }
         }
-        if (logs.value.length > MAX_LOG_ENTRIES) {
-            logs.value.splice(MAX_LOG_ENTRIES)
+        if (mutated) {
+            triggerRef(logs)
         }
-        persistToSessionStorage(logs.value, true)
+        persistToSessionStorage(rawLogs, true)
 
         const total = typeof rec.total === 'number' ? rec.total : mapped.length
         const pageLimit = typeof rec.limit === 'number' ? rec.limit : limit
@@ -566,6 +747,9 @@ export function useLogs() {
         // Clean any previous listeners
         unlistenFns.forEach(fn => fn())
         unlistenFns = []
+
+        // Persist buffered logs immediately on page unload
+        bindUnloadPersistence()
 
         // 1. Fetch existing log buffer from Rust backend
         await fetchLogs({ limit: 200 })
@@ -719,6 +903,7 @@ export function useLogs() {
 
         // Actions
         addLog,
+        flushPendingLogs,
         clearLogs,
         copyLogs,
         exportLogsFile,

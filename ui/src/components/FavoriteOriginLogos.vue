@@ -8,7 +8,7 @@
 import { computed } from 'vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 
 const props = defineProps<{
   origins?: string[] | null

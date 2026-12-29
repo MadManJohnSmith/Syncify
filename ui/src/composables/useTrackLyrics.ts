@@ -11,7 +11,7 @@ import type { PlayerTrack } from './usePlayer';
  * conserva la anterior de la misma pista, sin parpadeo.
  */
 export function useTrackLyrics(track: Ref<PlayerTrack | null | undefined>, active: Ref<boolean>) {
-    const { lyrics, searching } = useTrackLyricsLookup(track);
+    const { lyrics, searching, error } = useTrackLyricsLookup(track);
 
     watch(
         [track, active],
@@ -23,5 +23,5 @@ export function useTrackLyrics(track: Ref<PlayerTrack | null | undefined>, activ
 
     const lyricsDocument = computed(() => buildLyricsDocument(lyrics.value));
 
-    return { lyricsDocument, searching };
+    return { lyricsDocument, searching, error };
 }

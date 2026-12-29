@@ -6,9 +6,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import LogsView from '../../views/LogsView.vue'
-import { useLogs, resetLogs } from '@/composables/useLogs'
+import { useLogs, resetLogs, flushPendingLogs, MAX_LOG_ENTRIES } from '@/composables/useLogs'
 import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
+import * as clipboard from '@/utils/clipboard'
 
 describe('LogsView.vue', () => {
   beforeEach(() => {
@@ -39,6 +40,7 @@ describe('LogsView.vue', () => {
   it('R15: level "success" stays in-memory only — the disk history query never carries it', async () => {
     const { addLog } = useLogs()
     addLog({ level: 'success', provider: 'Tidal', category: 'Downloads', message: 'Download 100% complete', rawCategory: 'downloads' })
+    flushPendingLogs()
 
     const historyCalls: Array<Record<string, unknown> | undefined> = []
     mockInvoke((command, args) => {
@@ -120,6 +122,122 @@ describe('LogsView.vue', () => {
     expect(isPaused).toBe(true)
 
     errorSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('virtualizes 2,000 log entries while keeping full count and Copy Logs intact', async () => {
+    const copySpy = vi.spyOn(clipboard, 'copyText').mockResolvedValue()
+    const { addLog } = useLogs()
+    for (let i = 0; i < MAX_LOG_ENTRIES; i++) {
+      addLog({
+        id: `virt-${i}`,
+        time: '12:00:00',
+        level: i % 5 === 0 ? 'error' : 'info',
+        provider: 'Qobuz',
+        category: 'Downloads',
+        message: `Virtualized log entry #${i}`,
+        rawCategory: 'downloads',
+      })
+    }
+    flushPendingLogs()
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    // Rendered DOM rows stay bounded by useVirtualWindow (viewport + overscan), not 2,000
+    const renderedRows = wrapper.findAll('[data-testid="log-row"]')
+    expect(renderedRows.length).toBeGreaterThan(0)
+    expect(renderedRows.length).toBeLessThan(60)
+
+    // Badge and Copy Logs reflect all 2,000 filtered entries
+    expect(wrapper.text().includes(`${MAX_LOG_ENTRIES} / ${MAX_LOG_ENTRIES} logs`)).toBe(true)
+
+    const copyBtn = wrapper.get('button[aria-label="Copy displayed logs"]')
+    await copyBtn.trigger('click')
+    await flushPromises()
+
+    expect(copySpy).toHaveBeenCalledTimes(1)
+    const copiedLines = copySpy.mock.calls[0][0].split('\n')
+    expect(copiedLines).toHaveLength(MAX_LOG_ENTRIES)
+
+    copySpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('updates virtual row heights on toggleDetails without overlapping rows or breaking autoScroll', async () => {
+    const { addLog } = useLogs()
+    addLog({
+      id: 'detail-older',
+      time: '12:00:01',
+      level: 'info',
+      provider: 'System',
+      category: 'Core',
+      message: 'Neighboring older row',
+      rawCategory: 'system',
+    })
+    addLog({
+      id: 'detail-top',
+      time: '12:00:02',
+      level: 'warn',
+      provider: 'Tidal',
+      category: 'Downloads',
+      message: 'Row with expandable JSON details',
+      rawCategory: 'downloads',
+      details: {
+        trackId: 12345,
+        codec: 'FLAC',
+        bitDepth: 24,
+        sampleRate: 192000,
+        nested: { verified: true, attempts: 2 },
+      },
+    })
+    flushPendingLogs()
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    const spacer = wrapper.get('[data-testid="logs-virtual-spacer"]')
+    const parseHeight = () => parseFloat(spacer.attributes('style')?.match(/height:\s*(\d+(?:\.\d+)?)px/)?.[1] ?? '0')
+    const baseHeight = parseHeight()
+    expect(baseHeight).toBeGreaterThan(0)
+    expect(wrapper.findAll('[data-testid="log-details"]')).toHaveLength(0)
+
+    // Expand JSON details on top row
+    const toggleBtn = wrapper.get('[data-testid="log-details-toggle"]')
+    await toggleBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-testid="log-details"]')).toHaveLength(1)
+    const expandedHeight = parseHeight()
+    expect(expandedHeight).toBeGreaterThan(baseHeight)
+
+    // Both rows remain mounted in flow without overlapping; autoScroll remains pinned at top
+    const rows = wrapper.findAll('[data-testid="log-row"]')
+    expect(rows).toHaveLength(2)
+    const autoScrollBtn = wrapper.get('button[aria-label="Auto-scroll"]')
+    expect(autoScrollBtn.attributes('aria-pressed')).toBe('true')
+
+    // New incoming log keeps autoScroll pinned at top (scrollTop === 0)
+    addLog({
+      id: 'detail-newest',
+      time: '12:00:03',
+      level: 'success',
+      provider: 'Tidal',
+      category: 'Downloads',
+      message: 'Newest arrived entry',
+      rawCategory: 'downloads',
+    })
+    flushPendingLogs()
+    await flushPromises()
+    expect(autoScrollBtn.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.findAll('[data-testid="log-row"]')[0].text().includes('Newest arrived entry')).toBe(true)
+
+    // Collapse JSON details and verify height returns to expected collapsed total
+    await wrapper.get('[data-testid="log-details-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="log-details"]')).toHaveLength(0)
+    expect(parseHeight()).toBeLessThan(expandedHeight + 52)
+
     wrapper.unmount()
   })
 })

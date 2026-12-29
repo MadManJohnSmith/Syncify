@@ -3,7 +3,7 @@
 Test Suite: Services Imports and Instantiation Hygiene (TASK-46)
 
 Verifies:
-1. All critical service dependencies (pycryptodome, m3u8, musicbrainzngs)
+1. All critical service dependencies (such as musicbrainzngs)
    are declared in requirements.txt.
 2. Clean imports of core Python services: deezer_service, soundcloud_service,
    musicbrainz_matcher.

@@ -33,33 +33,38 @@
     </div>
 
     <!-- Error banner (load / save / clear failures) -->
-    <div
-      v-if="error !== ''"
-      data-testid="spotify-api-error"
-      role="alert"
-      class="mb-4 p-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm flex items-start gap-2"
-    >
-      <span class="material-symbols-outlined text-[18px] mt-0.5">error</span>
-      <span class="select-text flex-1">{{ error }}</span>
-      <button
-        type="button"
-        aria-label="Dismiss error"
-        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-error hover:bg-error/15 transition-colors"
-        @click="error = ''"
+    <div aria-live="assertive" aria-atomic="true">
+      <div
+        v-if="error !== ''"
+        id="spotify-api-error"
+        data-testid="spotify-api-error"
+        role="alert"
+        class="mb-4 p-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm flex items-start gap-2"
       >
-        <span class="material-symbols-outlined text-[16px]">close</span>
-      </button>
+        <span class="material-symbols-outlined text-[18px] mt-0.5">error</span>
+        <span class="select-text flex-1">{{ error }}</span>
+        <button
+          type="button"
+          aria-label="Dismiss error"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-error hover:bg-error/15 transition-colors"
+          @click="error = ''"
+        >
+          <span class="material-symbols-outlined text-[16px]">close</span>
+        </button>
+      </div>
     </div>
 
     <!-- Success feedback (transient) -->
-    <div
-      v-if="successMessage !== ''"
-      data-testid="spotify-api-success"
-      role="status"
-      class="mb-4 p-3 rounded-lg bg-ok/10 border border-ok/20 text-ok text-sm flex items-center gap-2"
-    >
-      <span class="material-symbols-outlined text-[18px]">check_circle</span>
-      {{ successMessage }}
+    <div aria-live="polite" aria-atomic="true">
+      <div
+        v-if="successMessage !== ''"
+        data-testid="spotify-api-success"
+        role="status"
+        class="mb-4 p-3 rounded-lg bg-ok/10 border border-ok/20 text-ok text-sm flex items-center gap-2"
+      >
+        <span class="material-symbols-outlined text-[18px]">check_circle</span>
+        {{ successMessage }}
+      </div>
     </div>
 
     <!-- Form -->
@@ -74,8 +79,11 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
+          aria-required="true"
+          :aria-invalid="clientIdField.ariaInvalid.value"
+          :aria-describedby="clientIdField.describedBy.value"
           placeholder="Paste the Client ID from your Spotify dashboard here"
-          class="form-field font-mono"
+          :class="['form-field font-mono', { 'border-error': clientIdField.isInvalid.value }]"
         />
       </div>
 
@@ -90,8 +98,11 @@
             :type="showSecret ? 'text' : 'password'"
             autocomplete="new-password"
             spellcheck="false"
+            :aria-required="!configured || undefined"
+            :aria-invalid="clientSecretField.ariaInvalid.value"
+            :aria-describedby="clientSecretField.describedBy.value"
             :placeholder="secretMask !== '' ? secretMask : 'Paste the Client Secret here'"
-            class="form-field pr-20 font-mono"
+            :class="['form-field pr-20 font-mono', { 'border-error': clientSecretField.isInvalid.value }]"
           />
           <button
             type="button"
@@ -102,7 +113,7 @@
             {{ showSecret ? 'Hide' : 'Show' }}
           </button>
         </div>
-        <p v-if="secretMask !== ''" class="text-[11px] text-ink-2 mt-1">
+        <p v-if="secretMask !== ''" id="spotify-client-secret-hint" class="text-[11px] text-ink-2 mt-1">
           Saved: <span class="font-mono">{{ secretMask }}</span> — leave the field empty to keep it.
         </p>
       </div>
@@ -240,7 +251,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import {
   getSpotifyApiConfig,
@@ -249,6 +260,7 @@ import {
   type SpotifyApiConfig,
 } from '@/api/accounts'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
+import { useFieldError } from '@/composables/useFieldError'
 import { copyText } from '@/utils/clipboard'
 
 const emit = defineEmits<{
@@ -263,12 +275,27 @@ const config = ref<SpotifyApiConfig | null>(null)
 
 // User-visible error banner (load / validation / save / clear failures).
 const error = ref('')
+const invalidTarget = ref<'clientId' | 'clientSecret' | 'both' | null>(null)
 // Transient in-card success feedback (complements the parent's toast).
 const successMessage = ref('')
 let successTimer: ReturnType<typeof setTimeout> | null = null
 
 // Masked secret as stored server-side ('' when not configured).
 const secretMask = computed(() => config.value?.secretMask ?? '')
+
+watch(error, (value) => {
+  if (!value) invalidTarget.value = null
+})
+
+const clientIdField = useFieldError({
+  errorId: 'spotify-api-error',
+  error: () => error.value !== '' && (invalidTarget.value === 'clientId' || invalidTarget.value === 'both'),
+})
+const clientSecretField = useFieldError({
+  errorId: 'spotify-api-error',
+  error: () => error.value !== '' && (invalidTarget.value === 'clientSecret' || invalidTarget.value === 'both'),
+  describedBy: () => (secretMask.value !== '' ? 'spotify-client-secret-hint' : undefined),
+})
 
 // Form state
 const clientId = ref('')
@@ -328,10 +355,12 @@ async function save() {
   if (saving.value) return
   // Pre-save validation: never invoke the backend with incomplete data.
   if (clientId.value.trim() === '') {
+    invalidTarget.value = 'clientId'
     error.value = 'The Client ID is required. Copy it from the Spotify dashboard (Settings → Client ID).'
     return
   }
   if (clientSecret.value.trim() === '' && !configured.value) {
+    invalidTarget.value = 'clientSecret'
     error.value = 'The Client Secret is required the first time. Copy it from the Spotify dashboard (View client secret).'
     return
   }
@@ -353,6 +382,7 @@ async function save() {
   } catch (e) {
     console.error('Could not save the credentials:', e)
     successMessage.value = ''
+    invalidTarget.value = 'both'
     error.value = toUserMessage(
       e,
       'Could not save the credentials. Check the values and try again.'

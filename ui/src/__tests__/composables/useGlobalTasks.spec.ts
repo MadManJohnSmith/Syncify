@@ -4,7 +4,6 @@ import {
     useGlobalTasks,
     resetGlobalTasks,
     MAX_FAILED_DOWNLOAD_TASKS,
-    formatServiceName,
     parseServiceAndPhase,
     generateTaskId
 } from '@/composables/useGlobalTasks'

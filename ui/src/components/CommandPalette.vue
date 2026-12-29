@@ -272,7 +272,8 @@ import { foldText } from '@/utils/searchText'
 import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useCombobox } from '@/composables/useCombobox'
-import { formatServiceName, parseServiceAndPhase } from '@/composables/useGlobalTasks'
+import { parseServiceAndPhase } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { usePaletteCommandRunner } from '@/composables/usePaletteCommandRunner'
 import { ALL_NAV_ITEMS } from '@/components/shell/navigation'
 import { SETTINGS_CATEGORIES } from '@/views/settings/settingsCategories'
@@ -867,7 +868,9 @@ onMounted(() => {
   if (stored) {
     try {
       recentSearches.value = JSON.parse(stored)
-    } catch {}
+    } catch {
+      // Ignore malformed stored search history
+    }
   }
 })
 

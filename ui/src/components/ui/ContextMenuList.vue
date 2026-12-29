@@ -112,8 +112,13 @@ function onItemKeydown(event: KeyboardEvent, it: MenuItem) {
     emit('close-submenu')
     return
   }
-  // Flechas arriba/abajo dentro de un submenú: se mueven entre sus hermanos.
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+  // Flechas arriba/abajo y Home/End dentro del menú o submenú: se mueven entre sus hermanos.
+  if (
+    event.key === 'ArrowDown' ||
+    event.key === 'ArrowUp' ||
+    event.key === 'Home' ||
+    event.key === 'End'
+  ) {
     const siblings = Array.from(
       listEl.value?.querySelectorAll<HTMLElement>(':scope > li > [role="menuitem"]:not(:disabled)') ?? [],
     )
@@ -121,6 +126,14 @@ function onItemKeydown(event: KeyboardEvent, it: MenuItem) {
     if (i < 0 || siblings.length === 0) return
     event.preventDefault()
     event.stopPropagation()
+    if (event.key === 'Home') {
+      siblings[0].focus()
+      return
+    }
+    if (event.key === 'End') {
+      siblings[siblings.length - 1].focus()
+      return
+    }
     const next = event.key === 'ArrowDown' ? (i + 1) % siblings.length : (i - 1 + siblings.length) % siblings.length
     siblings[next].focus()
   }

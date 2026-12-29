@@ -397,6 +397,23 @@ pub struct LibraryTrack {
     pub file_sample_rate: Option<i64>,
 }
 
+/// Lightweight track projection carrying only the fields consumed by `toPlayerTrack`
+/// for full-collection playback queues (playlists, favorites, artists).
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq, Eq)]
+pub struct QueueTrackRow {
+    pub id: i64,
+    pub title: String,
+    pub display_title: Option<String>,
+    pub artist_name: Option<String>,
+    pub artist_id: Option<i64>,
+    pub album_name: Option<String>,
+    pub album_id: Option<i64>,
+    pub cover_art_url: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub quality: Option<String>,
+    pub explicit: Option<bool>,
+}
+
 /// Paginated library response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibraryPage {
