@@ -27,12 +27,17 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-import json
 import os
+from pathlib import Path
 import re
-import subprocess
 import sys
 from typing import Any
+
+_CI_DIR = str(Path(__file__).resolve().parent)
+if _CI_DIR not in sys.path:
+    sys.path.insert(0, _CI_DIR)
+
+from _gh_helpers import emit_error, parse_paginated_json_list, run_command as _run
 
 DEFAULT_REF = "refs/heads/main"
 DEFAULT_KEY_PREFIX = "v0-rust-"
@@ -44,18 +49,9 @@ DEFAULT_KEEP = 1
 _TRAILING_HEX_SEGMENT_RE = re.compile(r"(?:-[0-9a-fA-F]{8,})+$")
 
 
-def emit_error(message: str) -> None:
-    """Emit an Actions error annotation."""
-    print(f"::error::{message}", flush=True)
-
-
 def emit_warning(message: str) -> None:
     """Emit an Actions warning annotation."""
     print(f"::warning::{message}", flush=True)
-
-
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True)
 
 
 def extract_cache_prefix(key: str) -> str:
@@ -71,35 +67,7 @@ def extract_cache_prefix(key: str) -> str:
 
 def _parse_paginated_caches(raw_output: str) -> list[dict[str, Any]] | None:
     """Parse one or more JSON pages emitted by `gh api .../actions/caches --paginate`."""
-    decoder = json.JSONDecoder()
-    idx = 0
-    length = len(raw_output)
-    caches: list[dict[str, Any]] = []
-    parsed_any = False
-
-    while idx < length:
-        while idx < length and raw_output[idx].isspace():
-            idx += 1
-        if idx >= length:
-            break
-        try:
-            payload, next_idx = decoder.raw_decode(raw_output, idx)
-        except json.JSONDecodeError:
-            return None
-        parsed_any = True
-        idx = next_idx
-
-        if not isinstance(payload, dict):
-            return None
-        page_caches = payload.get("actions_caches")
-        if not isinstance(page_caches, list):
-            return None
-        for item in page_caches:
-            if not isinstance(item, dict):
-                return None
-            caches.append(item)
-
-    return caches if parsed_any else None
+    return parse_paginated_json_list(raw_output, "actions_caches")
 
 
 def _sort_key(entry: dict[str, Any]) -> tuple[str, str, int]:

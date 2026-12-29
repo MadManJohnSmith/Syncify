@@ -151,6 +151,7 @@ class SharedPathFiltersTest(unittest.TestCase):
             "crates/syncify-core/Cargo.toml",
             "ui/src/App.vue",
             "scripts/e2e/runner.py",
+            "scripts/ci/_gh_helpers.py",
             "scripts/ci/e2e_scope.py",
             "tools/e2e.sh",
             "scripts/install_native_deps.sh",
@@ -221,6 +222,12 @@ class SharedPathFiltersTest(unittest.TestCase):
                 ["README.md"],
                 ["docs"],
                 [],
+            ),
+            (
+                "shared_ci_gh_helpers",
+                ["scripts/ci/_gh_helpers.py"],
+                ["python"],
+                ["e2e"],
             ),
             (
                 "shared_filters_change",

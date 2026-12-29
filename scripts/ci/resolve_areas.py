@@ -40,7 +40,14 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import sys
+
+_CI_DIR = str(Path(__file__).resolve().parent)
+if _CI_DIR not in sys.path:
+    sys.path.insert(0, _CI_DIR)
+
+from _gh_helpers import emit_github_output, parse_filter_bool as detected
 
 # Orden fijo de la lista emitida: determinista e independiente del orden en
 # que lleguen las variables de entorno.
@@ -57,16 +64,6 @@ INPUT_VARS = {
 FALLBACK_NOTICE = "::notice::El filtro de rutas no detecto areas; se ejecutan todas."
 
 
-def detected(raw_value: str | None) -> bool:
-    """True solo cuando el filtro dijo explicitamente "true".
-
-    Comparacion exacta, nunca truthy: los strings "false", "0" o vacio no
-    detectan nada (ese era el bug original). Se recortan espacios y se ignora
-    el caso por robustez, no por semantica: dorny emite "true" en minusculas.
-    """
-    return (raw_value or "").strip().lower() == "true"
-
-
 def resolve_areas(raw_outputs: dict[str, str | None]) -> list[str]:
     """Areas a ejecutar para los outputs crudos del filtro de rutas."""
     areas = [area for area in AREAS if detected(raw_outputs.get(area))]
@@ -80,12 +77,7 @@ def resolve_areas(raw_outputs: dict[str, str | None]) -> list[str]:
 
 def emit_areas(areas: list[str]) -> None:
     """Escribe el unico output `areas` y lo deja tambien en el log."""
-    line = f"areas={json.dumps(areas)}"
-    output_path = os.environ.get("GITHUB_OUTPUT")
-    if output_path:
-        with open(output_path, "a", encoding="utf-8") as output_file:
-            output_file.write(line + "\n")
-    print(line, flush=True)
+    emit_github_output("areas", json.dumps(areas))
 
 
 def main(argv: list[str] | None = None) -> int:
