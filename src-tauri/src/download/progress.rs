@@ -374,6 +374,10 @@ pub struct DownloadResult {
     /// inspección en vez de releer el fichero por resultado (DLX-03).
     #[serde(skip)]
     pub physical_audio: Option<crate::download::audio_inspector::PhysicalAudioMetadata>,
+    /// Silencio digital quitado de los bordes (ADR-0030). `None`: no se sabe,
+    /// es de una versión que recortaba sin anotarlo.
+    #[serde(default)]
+    pub edge_trim: Option<syncify_flac_writer::silence_trim::TrimmedEdges>,
 }
 
 /// Download Phase state machine according to strict contract
@@ -764,6 +768,9 @@ pub struct ArtifactPolicy {
     /// #623: opt-in embed of the animated WebP as the FLAC CoverFront block.
     /// Independent of the animated sidecar above; default off.
     pub embed_animated_cover: bool,
+    /// ADR-0032: how animated and static covers coexist when `embed_animated_cover`
+    /// is enabled. Default: `AnimatedInStaticOut` (Symfonium-compatible).
+    pub animated_cover_coexistence: crate::download::cover_embed::AnimatedCoverCoexistence,
     pub booklet: bool,
     pub artist_sidecars: bool,
     /// #760: no escribir el `.lrc` aparte cuando la letra ya quedó incrustada
@@ -781,6 +788,8 @@ impl Default for ArtifactPolicy {
             cover_art: true,
             animated_cover: true,
             embed_animated_cover: false,
+            animated_cover_coexistence:
+                crate::download::cover_embed::AnimatedCoverCoexistence::AnimatedInStaticOut,
             booklet: true,
             artist_sidecars: true,
             skip_lrc_when_lyrics_embedded: false,
@@ -798,19 +807,60 @@ impl ArtifactPolicy {
         self.skip_lrc_when_lyrics_embedded && lyrics_embedded
     }
 
-    /// #760: igual que [`Self::lrc_redundant`] para `cover.jpg`.
+    /// #760 + ADR-0032: whether `cover.jpg` is redundant because a static cover
+    /// is already embedded inside the audio file.
+    ///
+    /// When animated cover embedding is active in `AnimatedInStaticOut` mode,
+    /// the FLAC carries ONLY the animated WebP so `cover.jpg` is the sole static
+    /// cover (required by Symfonium) and is NEVER suppressed by
+    /// `skip_cover_when_embedded`. If the user explicitly disabled `cover_art`
+    /// (`dl_generate_cover_art = false`), `without_embedded_duplicates` still
+    /// leaves `effective.cover_art = false`.
     pub fn cover_redundant(&self, cover_embedded: bool) -> bool {
-        self.skip_cover_when_embedded && cover_embedded
+        self.cover_redundant_for(
+            cover_embedded,
+            self.animated_cover && self.embed_animated_cover,
+        )
+    }
+
+    /// Exact variant when the caller knows whether the embedded CoverFront was
+    /// actually animated (`true`) or static (`false`).
+    pub fn cover_redundant_for(&self, cover_embedded: bool, embedded_is_animated: bool) -> bool {
+        if !self.skip_cover_when_embedded || !cover_embedded {
+            return false;
+        }
+        if embedded_is_animated
+            && self.animated_cover_coexistence
+                == crate::download::cover_embed::AnimatedCoverCoexistence::AnimatedInStaticOut
+        {
+            return false;
+        }
+        true
     }
 
     /// Política efectiva tras saber qué quedó incrustado: retira del permiso
     /// los sidecars redundantes (#760). El resto no cambia.
     pub fn without_embedded_duplicates(&self, lyrics_embedded: bool, cover_embedded: bool) -> Self {
+        self.without_embedded_duplicates_with_cover(
+            lyrics_embedded,
+            cover_embedded,
+            self.animated_cover && self.embed_animated_cover,
+        )
+    }
+
+    /// Same as [`Self::without_embedded_duplicates`] with explicit knowledge of
+    /// whether the embedded CoverFront is animated (ADR-0032).
+    pub fn without_embedded_duplicates_with_cover(
+        &self,
+        lyrics_embedded: bool,
+        cover_embedded: bool,
+        embedded_is_animated: bool,
+    ) -> Self {
         let mut effective = *self;
         if self.lrc_redundant(lyrics_embedded) {
             effective.lyrics_lrc = false;
         }
-        if self.cover_redundant(cover_embedded) {
+        if self.cover_redundant_for(cover_embedded, embedded_is_animated) {
             effective.cover_art = false;
         }
         effective
@@ -957,6 +1007,7 @@ impl Default for DownloadResult {
             account_id: None,
             unsaved_files: Vec::new(),
             physical_audio: None,
+            edge_trim: None,
         }
     }
 }
@@ -1133,6 +1184,8 @@ mod tests {
             cover_art: false,
             animated_cover: false,
             embed_animated_cover: false,
+            animated_cover_coexistence:
+                crate::download::cover_embed::AnimatedCoverCoexistence::AnimatedInStaticOut,
             booklet: false,
             artist_sidecars: false,
             skip_lrc_when_lyrics_embedded: false,
@@ -1160,5 +1213,59 @@ mod tests {
         assert!(!restored.artifact_policy.cover_art);
         let legacy: ArtifactPolicy = serde_json::from_str("{}").unwrap();
         assert!(legacy.cover_art && legacy.lyrics_lrc);
+        assert_eq!(
+            legacy.animated_cover_coexistence,
+            crate::download::cover_embed::AnimatedCoverCoexistence::AnimatedInStaticOut
+        );
+    }
+
+    #[test]
+    fn animated_in_static_out_preserves_cover_jpg_even_with_skip_cover_when_embedded() {
+        use crate::download::cover_embed::AnimatedCoverCoexistence;
+
+        // Default coexistence: animated embedded inside FLAC does NOT suppress cover.jpg
+        // even when skip_cover_when_embedded is enabled.
+        let policy = ArtifactPolicy {
+            cover_art: true,
+            animated_cover: true,
+            embed_animated_cover: true,
+            animated_cover_coexistence: AnimatedCoverCoexistence::AnimatedInStaticOut,
+            skip_cover_when_embedded: true,
+            ..ArtifactPolicy::default()
+        };
+        assert!(policy.without_embedded_duplicates(false, true).cover_art);
+        assert!(
+            policy
+                .without_embedded_duplicates_with_cover(false, true, true)
+                .cover_art
+        );
+        // When an album had no animated cover (static JPEG embedded), skip_cover_when_embedded still works.
+        assert!(
+            !policy
+                .without_embedded_duplicates_with_cover(false, true, false)
+                .cover_art
+        );
+
+        // User explicitly disabled folder cover art: MUST be respected.
+        let folder_disabled = ArtifactPolicy {
+            cover_art: false,
+            ..policy
+        };
+        assert!(
+            !folder_disabled
+                .without_embedded_duplicates_with_cover(false, true, true)
+                .cover_art
+        );
+
+        // BothEmbedded mode: static cover IS inside the FLAC, so skip_cover_when_embedded applies.
+        let both_embedded = ArtifactPolicy {
+            animated_cover_coexistence: AnimatedCoverCoexistence::BothEmbedded,
+            ..policy
+        };
+        assert!(
+            !both_embedded
+                .without_embedded_duplicates_with_cover(false, true, true)
+                .cover_art
+        );
     }
 }

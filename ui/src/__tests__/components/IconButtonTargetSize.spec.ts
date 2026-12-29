@@ -198,7 +198,7 @@ describe('WCAG 2.2 SC 2.5.8: DownloadsView row action buttons', () => {
   })
 })
 
-describe('WCAG 2.2 SC 2.5.8: FullscreenPlayer cover switcher pills and icon buttons', () => {
+describe('WCAG 2.2 SC 2.5.8: FullscreenPlayer cover switcher and icon buttons', () => {
   const player = usePlayer()
 
   beforeEach(() => {
@@ -228,7 +228,7 @@ describe('WCAG 2.2 SC 2.5.8: FullscreenPlayer cover switcher pills and icon butt
     player.closeFullscreen()
   })
 
-  it('gives cover switcher pills and dock icon buttons >= 24px target sizing', async () => {
+  it('gives the cover switcher and dock icon buttons >= 24px target sizing', async () => {
     player.current.value = {
       id: 99,
       title: 'Animated Track',
@@ -241,14 +241,8 @@ describe('WCAG 2.2 SC 2.5.8: FullscreenPlayer cover switcher pills and icon butt
     await flushPromises()
     await nextTick()
 
-    const animatedPill = document.querySelector<HTMLButtonElement>('[data-testid="toggle-cover-animated"]')
-    const hdPill = document.querySelector<HTMLButtonElement>('[data-testid="toggle-cover-hd"]')
-    expect(animatedPill).not.toBeNull()
-    expect(hdPill).not.toBeNull()
-    expect(animatedPill!.classList.contains('filter-pill')).toBe(true)
-    expect(hdPill!.classList.contains('filter-pill')).toBe(true)
-
     for (const testid of [
+      'toggle-cover-mode',
       'fullscreen-shuffle',
       'fullscreen-repeat',
       'fullscreen-prev',

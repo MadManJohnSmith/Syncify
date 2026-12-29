@@ -1117,6 +1117,12 @@ fn rank_accounts(
     service_preferred_account_id: Option<i64>,
     evidence: Option<(&TrackEvidence, &str)>,
 ) -> Vec<CandidateAccount> {
+    // Una cuenta con las credenciales rechazadas no va de hermana de una sana:
+    // su 401/403 taparía lo que la sana diga de la pista. Si no queda ninguna
+    // sana se conserva la lista, y es el worker quien pausa el servicio.
+    if rows.iter().any(|row| account_validity(row) == 0) {
+        rows.retain(|row| account_validity(row) == 0);
+    }
     rows.retain(|row| !evidence.is_some_and(|(facts, service)| facts.is_denied(service, row.id)));
     rows.sort_by(|a, b| {
         let preference_rank = |id: i64| {
@@ -1152,6 +1158,15 @@ fn rank_accounts(
             streaming_entitled: r.streaming_entitled,
         })
         .collect()
+}
+
+/// ¿El mensaje nombra un 401/403 como número suelto? Un id de pista que lleve
+/// esas cifras dentro (`142401376`) no es un status HTTP.
+pub fn mentions_auth_status(error: &str) -> bool {
+    error
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|token| token.trim_start_matches(|c: char| c.is_ascii_alphabetic()))
+        .any(|token| token == "401" || token == "403")
 }
 
 /// Clasifica el mensaje de un proveedor en un motivo de re-resolución.
@@ -1199,9 +1214,13 @@ pub fn classify_attempt_failure(error: &str) -> Option<ReResolutionTrigger> {
         return Some(ReResolutionTrigger::TransientFailure);
     }
 
+    // Tidal tiene la pista en el catálogo pero no la sirve: es de la edición.
+    if error.contains(syncify_tidal_downloader::ASSET_NOT_READY) {
+        return Some(ReResolutionTrigger::NotFound);
+    }
+
     if error.contains("RequiresAuth")
-        || error.contains("401")
-        || error.contains("403")
+        || mentions_auth_status(error)
         || error.contains("authentication failed")
     {
         return Some(ReResolutionTrigger::RequiresAuth);

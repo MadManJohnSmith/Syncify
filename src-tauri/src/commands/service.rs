@@ -883,12 +883,12 @@ pub async fn import_spotify_library(
                 let album_key = format!("{}:{}", effective_primary_artist_id, album.name);
                 let image_url = album.images.first().map(|i| i.url.as_str());
                 let album_id = cache
-                    .get_or_create_album_with_compilation(
+                    .get_or_create_release_album(
                         &state.db,
                         &album_key,
                         &album.name,
                         effective_primary_artist_id,
-                        album.release_date.as_deref(),
+                        &album.release_identity(),
                         image_url,
                         is_compilation,
                     )
@@ -1126,7 +1126,7 @@ pub async fn import_spotify_playlists(
                     playlist_db_id.0,
                 )
                 .await?;
-            let mut provider_track_ids: Vec<i64> = Vec::new();
+            let mut provider_tracks: Vec<(i64, Option<String>)> = Vec::new();
 
             loop {
                 tracing::debug!(
@@ -1188,12 +1188,12 @@ pub async fn import_spotify_playlists(
                         let album_key = format!("{}:{}", effective_artist_id, album.name);
                         let image_url = album.images.first().map(|i| i.url.as_str());
                         let album_id = cache
-                            .get_or_create_album_with_compilation(
+                            .get_or_create_release_album(
                                 &state.db,
                                 &album_key,
                                 &album.name,
                                 effective_artist_id,
-                                album.release_date.as_deref(),
+                                &album.release_identity(),
                                 image_url,
                                 is_compilation,
                             )
@@ -1243,16 +1243,23 @@ pub async fn import_spotify_playlists(
                             .bind(&track.id)
                             .execute(&state.db)).await;
 
-                        // Add to playlist_tracks
+                        // Add to playlist_tracks (preserving real provider added_at and backfilling NULL rows)
+                        let normalized_added_at = item.normalized_added_at();
                         let _ = crate::db::write_or_log("import_spotify_playlists", sqlx::query(
-                                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)"
+                                "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                                 VALUES (?, ?, ?, ?)
+                                 ON CONFLICT(playlist_id, position) DO UPDATE SET
+                                     added_at = excluded.added_at
+                                 WHERE playlist_tracks.track_id = excluded.track_id
+                                   AND playlist_tracks.added_at IS NULL
+                                   AND excluded.added_at IS NOT NULL"
                             )
                             .bind(playlist_db_id.0)
                             .bind(track_id)
                             .bind(track_offset + position as i32 + 1)
-                            .bind(item.added_at.as_deref())
+                            .bind(normalized_added_at.as_deref())
                             .execute(&state.db)).await;
-                        provider_track_ids.push(track_id);
+                        provider_tracks.push((track_id, normalized_added_at));
 
                         tracks_imported += 1;
                     }
@@ -1272,13 +1279,13 @@ pub async fn import_spotify_playlists(
             .await;
             // #398/#403: mismo cierre que el brazo del sync, para que una
             // importación manual también aplique el modo y alimente las canónicas.
-            crate::services::playlist_canonical::finish_playlist_import(
+            crate::services::playlist_canonical::finish_playlist_import_with_dates(
                 &state.db,
                 playlist_db_id.0,
                 expansion_failed,
                 account_id,
                 &playlist.id,
-                &provider_track_ids,
+                &provider_tracks,
                 &local_tracks_before_sync,
             )
             .await;
@@ -3730,7 +3737,8 @@ pub(crate) async fn enrich_persist_with_locked_retry(
 /// failing the whole sync — tokens issued before the scope existed keep
 /// syncing everything else until the user re-authenticates.
 fn is_spotify_scope_forbidden_error(err: &str) -> bool {
-    err.contains("403") && err.to_lowercase().contains("insufficient client scope")
+    crate::download::resolver::mentions_auth_status(err)
+        && err.to_lowercase().contains("insufficient client scope")
 }
 
 /// True when `err` is SoundCloud's answer to a rejected/expired OAuth token.
@@ -4979,7 +4987,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                     let local_tracks_before_sync =
                         crate::services::playlist_canonical::read_playlist_track_ids(db, p_id)
                             .await?;
-                    let mut provider_track_ids: Vec<i64> = Vec::new();
+                    let mut provider_tracks: Vec<(i64, Option<String>)> = Vec::new();
                     let mut memberships =
                         crate::sync::batch::PlaylistMembershipBatch::new(account_id, p_id);
                     loop {
@@ -5011,8 +5019,11 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                                 playlist_total.map_or(page_total, |known| known.max(page_total)),
                             );
                         }
-                        let mut track_batch =
-                            crate::sync::batch::SyncTrackBatch::<(i64, String)>::new();
+                        let mut track_batch = crate::sync::batch::SyncTrackBatch::<(
+                            i64,
+                            String,
+                            Option<String>,
+                        )>::new();
                         for (idx, track) in tracks.iter().enumerate() {
                             let pos = track_offset as usize + idx;
                             arm.tracks_expanded += 1;
@@ -5047,7 +5058,10 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                                 query_musicbrainz: false,
                                 ..Default::default()
                             };
-                            track_batch.push(sync_input, (pos as i64 + 1, track.id.clone()));
+                            track_batch.push(
+                                sync_input,
+                                (pos as i64 + 1, track.id.clone(), track.added_at.clone()),
+                            );
                         }
                         // S189-F2-6: canonical bookkeeping.
                         let t_enrich = std::time::Instant::now();
@@ -5056,10 +5070,15 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                             .await;
                         arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                         for item in flushed {
-                            let (position, provider_item) = item.context;
+                            let (position, provider_item, added_at) = item.context;
                             if let Ok(res) = item.result {
-                                memberships.push(res.track_id, position, Some(provider_item), None);
-                                provider_track_ids.push(res.track_id);
+                                memberships.push(
+                                    res.track_id,
+                                    position,
+                                    Some(provider_item),
+                                    added_at.clone(),
+                                );
+                                provider_tracks.push((res.track_id, added_at));
                                 arm.tracks_processed += 1;
                                 if res.is_new_global_track {
                                     arm.tracks_new_global += 1;
@@ -5111,13 +5130,13 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                     // #398/#403: aplica el modo de conflicto (solo si el
                     // recorrido terminó), certifica la expansión y recalcula el
                     // grupo canónico al que pertenece la copia.
-                    crate::services::playlist_canonical::finish_playlist_import(
+                    crate::services::playlist_canonical::finish_playlist_import_with_dates(
                         db,
                         p_id,
                         expansion_failed,
                         account_id,
                         &pl.id,
-                        &provider_track_ids,
+                        &provider_tracks,
                         &local_tracks_before_sync,
                     )
                     .await;
@@ -5653,7 +5672,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                     db, p_id,
                                 )
                                 .await?;
-                            let mut provider_track_ids: Vec<i64> = Vec::new();
+                            let mut provider_tracks: Vec<(i64, Option<String>)> = Vec::new();
                             let mut memberships =
                                 crate::sync::batch::PlaylistMembershipBatch::new(account_id, p_id);
                             loop {
@@ -5764,7 +5783,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                             (
                                                 pos as i64 + 1,
                                                 track.id.clone(),
-                                                item.added_at.clone(),
+                                                item.normalized_added_at(),
                                             ),
                                         );
                                     }
@@ -5781,9 +5800,9 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                             res.track_id,
                                             position,
                                             Some(provider_item),
-                                            added_at,
+                                            added_at.clone(),
                                         );
-                                        provider_track_ids.push(res.track_id);
+                                        provider_tracks.push((res.track_id, added_at));
                                         arm.tracks_processed += 1;
 
                                         if res.is_new_global_track {
@@ -5839,13 +5858,13 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                     .await;
                             // #398/#403: aplica el modo de conflicto, cierra la
                             // expansión y repara la canónica del grupo.
-                            crate::services::playlist_canonical::finish_playlist_import(
+                            crate::services::playlist_canonical::finish_playlist_import_with_dates(
                                 db,
                                 p_id,
                                 expansion_failed,
                                 account_id,
                                 &pl.id,
-                                &provider_track_ids,
+                                &provider_tracks,
                                 &local_tracks_before_sync,
                             )
                             .await;
@@ -7019,7 +7038,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                     db, p_id,
                                 )
                                 .await?;
-                            let mut provider_track_ids: Vec<i64> = Vec::new();
+                            let mut provider_tracks: Vec<(i64, Option<String>)> = Vec::new();
                             let mut memberships =
                                 crate::sync::batch::PlaylistMembershipBatch::new(account_id, p_id);
                             loop {
@@ -7055,6 +7074,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         let mut track_batch = crate::sync::batch::SyncTrackBatch::<(
                                             i64,
                                             String,
+                                            Option<String>,
                                         )>::new(
                                         );
                                         for (pos, item) in tracks_page.items.iter().enumerate() {
@@ -7119,6 +7139,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                                 (
                                                     (track_offset + pos as i32 + 1) as i64,
                                                     track.id.to_string(),
+                                                    item.added_at(),
                                                 ),
                                             );
                                         }
@@ -7132,20 +7153,20 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                             .await;
                                         arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                         for entry in flushed {
-                                            let (position, track_id_str) = entry.context;
+                                            let (position, track_id_str, added_at) = entry.context;
                                             match entry.result {
                                                 Ok(res) => {
                                                     arm.tracks_processed += 1;
                                                     // L00 (#97): fila de playlist y pertenencia de
-                                                    // la colección con su id local y el ítem del
-                                                    // proveedor (Tidal no trae added_at por ítem).
+                                                    // la colección con su id local, el ítem del
+                                                    // proveedor y la fecha real (`dateAdded`) si Tidal la da.
                                                     memberships.push(
                                                         res.track_id,
                                                         position,
                                                         Some(track_id_str),
-                                                        None,
+                                                        added_at.clone(),
                                                     );
-                                                    provider_track_ids.push(res.track_id);
+                                                    provider_tracks.push((res.track_id, added_at));
 
                                                     if res.is_new_global_track {
                                                         arm.tracks_new_global += 1;
@@ -7217,13 +7238,13 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             // #398/#403: un fallo de página deja la fuente
                             // incompleta; el modo solo decide con observación
                             // completa, certifica y recalcula el grupo canónico.
-                            crate::services::playlist_canonical::finish_playlist_import(
+                            crate::services::playlist_canonical::finish_playlist_import_with_dates(
                                 db,
                                 p_id,
                                 playlist_fetch_error.is_some(),
                                 account_id,
                                 &pl.uuid,
-                                &provider_track_ids,
+                                &provider_tracks,
                                 &local_tracks_before_sync,
                             )
                             .await;
@@ -9936,6 +9957,10 @@ mod service_tests {
         // Scope text but not a 403 → NOT a scope issue.
         assert!(!is_spotify_scope_forbidden_error(
             "Spotify API error (400 Bad Request): Insufficient client scope - {}"
+        ));
+        // Las cifras dentro de un id no son un status HTTP.
+        assert!(!is_spotify_scope_forbidden_error(
+            "Spotify API error (400 Bad Request): Insufficient client scope - playlist 142403376"
         ));
         // Plain transport failure → NOT a scope issue.
         assert!(!is_spotify_scope_forbidden_error(

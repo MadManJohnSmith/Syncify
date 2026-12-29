@@ -190,6 +190,21 @@ impl SpotifyAlbum {
         }
     }
 
+    /// Lo que distingue esta edición de un homónimo.
+    pub(crate) fn release_identity(&self) -> crate::services::catalog_upsert::ReleaseIdentity<'_> {
+        crate::services::catalog_upsert::ReleaseIdentity {
+            spotify_id: Some(self.id.as_str()).filter(|id| !id.is_empty()),
+            upc: self
+                .external_ids
+                .as_ref()
+                .and_then(|ids| ids.upc.as_deref())
+                .filter(|upc| !upc.trim().is_empty()),
+            release_date: self.release_date.as_deref(),
+            total_tracks: self.total_tracks,
+            ..Default::default()
+        }
+    }
+
     /// Returns true if this album represents a compilation or multi-artist release.
     /// `album_type == "compilation"` solo cuenta si el álbum no trae un único
     /// artista propio: Spotify marca así los «best of» de un solo artista, y
@@ -308,8 +323,16 @@ pub struct SpotifyPlaylistTracks {
 pub struct SpotifyPlaylistItem {
     #[serde(default)]
     pub added_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "item")]
     pub track: Option<SpotifyTrack>,
+}
+
+impl SpotifyPlaylistItem {
+    /// Returns the normalized UTC RFC 3339 playlist `added_at` timestamp when
+    /// Spotify supplied a real date, or `None` for missing / 1970-sentinel values.
+    pub fn normalized_added_at(&self) -> Option<String> {
+        crate::services::import_pagination::normalize_optional_added_at(self.added_at.as_deref())
+    }
 }
 
 /// Default scopes for Syncify

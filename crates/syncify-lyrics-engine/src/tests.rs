@@ -72,6 +72,7 @@ fn sync_and_language_policy_reject_unmatched_candidates() {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     };
     assert!(!client.policy_accepts(&candidate, "Canción"));
     candidate.sync_type = "LINE_SYNCED".into();
@@ -103,6 +104,7 @@ fn cascade_keeps_below_target_candidates_but_search_filters_them() {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     };
 
     assert_eq!(response_sync_level(&line), SyncLevel::Line);
@@ -704,7 +706,11 @@ fn identity_cache_reuses_negative_resolution_without_expiry() {
             None,
         );
 
-        let (resolution, sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution,
+            sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar("artist x", "song y", Some("album z"), 180.0)
             .await
             .expect("la caché negativa se sirve como resultado");
@@ -1086,7 +1092,11 @@ fn native_candidate_competes_with_generic_source_by_case() {
             let native =
                 fake_tidal_native_gateway(&fake_native_json(case.subtitles, case.lyrics)).await;
 
-            let (winner, sidecar) = service
+            let crate::pipeline::LyricsDelivery {
+                resolution: winner,
+                sidecar,
+                ..
+            } = service
                 .resolve_lyrics_and_sidecar_competing(
                     "artist x",
                     "song y",
@@ -1131,11 +1141,19 @@ fn without_a_native_candidate_the_generic_result_is_unchanged() {
             fixture_generic_line_resolution().generate_sidecar_lrc(),
         );
 
-        let (plain_call, plain_sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: plain_call,
+            sidecar: plain_sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar("artist x", "song y", Some("album z"), 180.0)
             .await
             .expect("resolución genérica");
-        let (competing_call, competing_sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: competing_call,
+            sidecar: competing_sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "artist x",
                 "song y",
@@ -1174,7 +1192,9 @@ fn native_candidate_is_rejudged_instead_of_being_frozen_in_the_cache() {
         ))
         .await;
 
-        let (first, _) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: first, ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "artist x",
                 "song y",
@@ -1184,7 +1204,9 @@ fn native_candidate_is_rejudged_instead_of_being_frozen_in_the_cache() {
             )
             .await
             .expect("competición resuelta");
-        let (second, _) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution: second, ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "artist x",
                 "song y",
@@ -1269,7 +1291,11 @@ async fn sidecar_only_leaves_the_service_when_the_format_is_lrc() {
     for (format, expects_sidecar) in [("lrc", true), ("embedded", false), ("database", false)] {
         let service = storage_service(format);
         let native = fake_tidal_native_gateway(&payload).await;
-        let (resolution, sidecar) = service
+        let crate::pipeline::LyricsDelivery {
+            resolution,
+            sidecar,
+            ..
+        } = service
             .resolve_lyrics_and_sidecar_competing(
                 "Storage Artist",
                 "Storage Title",
@@ -1376,7 +1402,11 @@ async fn tidal_pipeline_entry_competes_when_enabled_and_never_calls_when_disable
 
     let (base, request) = one_shot_server(200, body).await;
     let service = storage_service("lrc");
-    let (resolution, sidecar) = service
+    let crate::pipeline::LyricsDelivery {
+        resolution,
+        sidecar,
+        ..
+    } = service
         .resolve_lyrics_and_sidecar_with_tidal(
             &tidal_access(base),
             "Tidal Artist",
@@ -1403,7 +1433,7 @@ async fn tidal_pipeline_entry_competes_when_enabled_and_never_calls_when_disable
     let off = crate::pipeline::LyricsPipelineService::with_client(
         LyricsClient::with_parts_and_config(reqwest::Client::new(), Arc::new(NoopHooks), config),
     );
-    let (resolution, _) = off
+    let crate::pipeline::LyricsDelivery { resolution, .. } = off
         .resolve_lyrics_and_sidecar_with_tidal(
             &tidal_access(base),
             "Tidal Artist Off",
@@ -1429,7 +1459,11 @@ async fn tidal_pipeline_entry_competes_when_enabled_and_never_calls_when_disable
 async fn tidal_native_failure_leaves_the_generic_result_untouched() {
     let (base, _) = one_shot_server(500, "boom").await;
     let service = storage_service("lrc");
-    let (resolution, sidecar) = service
+    let crate::pipeline::LyricsDelivery {
+        resolution,
+        sidecar,
+        ..
+    } = service
         .resolve_lyrics_and_sidecar_with_tidal(
             &tidal_access(base),
             "Tidal Artist Err",
@@ -1513,6 +1547,7 @@ mod quality_cascade {
                 source: provider.into(),
                 elrc_content: Some(elrc),
                 matched: None,
+                vocals: None,
             },
             Delivery::Line => LyricsResponse {
                 lines,
@@ -1523,6 +1558,7 @@ mod quality_cascade {
                 source: provider.into(),
                 elrc_content: None,
                 matched: None,
+                vocals: None,
             },
             Delivery::Plain => LyricsResponse {
                 lines: vec![],
@@ -1533,6 +1569,7 @@ mod quality_cascade {
                 source: provider.into(),
                 elrc_content: None,
                 matched: None,
+                vocals: None,
             },
         }
     }
@@ -2102,6 +2139,7 @@ fn fixture_response_in(plain: &str) -> LyricsResponse {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     }
 }
 
@@ -2165,6 +2203,7 @@ fn synced_string_keeps_the_enhanced_lrc_and_falls_back_to_line_timing() {
         source: "fixture".into(),
         elrc_content: Some("[00:01.00]<00:01.00>sung <00:01.50>line\n".into()),
         matched: None,
+        vocals: None,
     };
     assert_eq!(
         LyricsClient::to_synced_string(&karaoke),
@@ -2215,6 +2254,7 @@ fn line_lrc_keeps_the_end_of_a_line_before_a_pause() {
         source: "fixture".into(),
         elrc_content: None,
         matched: None,
+        vocals: None,
     };
     assert_eq!(
         LyricsClient::to_lrc_string(&response),
@@ -2718,9 +2758,10 @@ async fn resolve_generic_does_not_write_back_after_invalidation() {
         if guard.generation == stale_gen {
             guard.entries.get_or_insert_with(Default::default).insert(
                 key.to_string(),
-                (
+                crate::cache::CachedLyrics::new(
                     LyricsResolution::new_not_found("Orchestrator", "stale"),
                     None,
+                    Vec::new(),
                 ),
             );
         }
@@ -2833,6 +2874,7 @@ mod owner_rules {
             source: "fixture".into(),
             elrc_content: Some(elrc.into()),
             matched,
+            vocals: None,
         }
     }
 
@@ -2846,6 +2888,7 @@ mod owner_rules {
             source: "fixture".into(),
             elrc_content: None,
             matched,
+            vocals: None,
         }
     }
 
@@ -3120,7 +3163,7 @@ mod owner_rules {
     async fn an_instrumental_download_does_not_ask_tidal_either() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
-        let (resolution, _) = storage_service("lrc")
+        let crate::pipeline::LyricsDelivery { resolution, .. } = storage_service("lrc")
             .resolve_lyrics_and_sidecar_with_tidal(
                 &tidal_access(base),
                 "Linkin Park",

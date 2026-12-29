@@ -173,6 +173,9 @@ prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
   automática al bajar (2026-12-22).
 - En móvil, la barra inferior tiene Dashboard, Library, Playlists, Downloads y
   More.
+- En Playlists, las copias en las cuentas ocupan una línea con su resumen y el
+  detalle se despliega a demanda. Sin pulsarlo, solo se abre si un envío falló
+  (2026-12-29).
 
 **Calidad y conteos**
 
@@ -205,11 +208,24 @@ prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
 - Sus letras se abren con un botón: la tarjeta sube desde el mini reproductor y
   se queda fija hasta cerrarla. No se abre al pasar el cursor (2026-12-22, deja
   sin efecto el hover del 2026-12-18).
+- En las letras, el primer cantante va al lado de inicio, los demás al contrario
+  y el conjunto centrado. Los coros van debajo de su línea, al 62 % del tamaño,
+  atenuados y a su propio tiempo. Una letra sin voces no cambia. El lado no es la
+  única señal: un lector de pantalla oye quién canta cuando cambia la voz. Con
+  «reducir movimiento» los coros tampoco hacen barrido (2026-12-29, ADR-0031).
+- El crédito que pide una Fuente va al final de la letra, con enlace, en todas
+  las vistas que la muestran (2026-12-29).
 - Animaciones en las transiciones, en particular la portada y los datos de la
   pista que viajan del mini reproductor a la pantalla completa (2026-12-18).
 - Reproductor completo: artista y álbum navegan a su vista, no hay píldora
   sobre la portada, y «Up next» va junto a «Back to Library» (2026-12-22).
 - Por debajo de 1024 px, la portada y los datos van dentro del dock de
   controles (informe 2, 2026-12-22).
+- La portada animada o estática se elige solo en la barra superior del
+  reproductor completo, no bajo la portada. El mismo botón mueve o para el fondo
+  y recuerda la elección; si la pista no tiene portada animada, el botón dice que
+  solo afecta al fondo (2026-12-29).
+- Las letras sincronizadas por línea y por palabra o sílaba usan la misma
+  tipografía y los mismos estados (2026-12-29).
 - El cambio Cozy/Compact es un fundido corto; con «reducir movimiento» es
   inmediato (informe 1, 2026-12-22).

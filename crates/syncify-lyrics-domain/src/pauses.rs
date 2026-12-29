@@ -25,7 +25,7 @@ pub fn ms_to_word_timestamp(ms: i64) -> String {
 }
 
 /// Inicios de palabra de una línea y si termina en una marca sin texto (su fin).
-fn word_times(line: &str) -> (Vec<i64>, bool) {
+pub(crate) fn word_times(line: &str) -> (Vec<i64>, bool) {
     let mut times = Vec::new();
     let mut closed = false;
     for part in line.split('<').skip(1) {

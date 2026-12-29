@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -363,8 +363,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       expect(animatedImg!.getAttribute('src')).toContain(
         encodeURIComponent('/music/The Weeknd/Starboy/cover.animated.webp'),
       )
-      // El conmutador aparece porque hay portada animada.
-      expect(docQuery('[data-testid="toggle-cover-hd"]')).not.toBe(null)
+      expect(docQuery('[data-testid="toggle-cover-mode"]')!.textContent).toContain('Animated')
       wrapper.unmount()
 
       // Variante MP4: video, nunca <img> (un <img> no reproduce vídeo).
@@ -383,25 +382,102 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       wrapper2.unmount()
     })
 
-    it('#864: el conmutador Animated/Static HD va bajo la portada y no antes', async () => {
+    it('#864: la portada es el primer hijo de su columna', async () => {
       useRichMetadata()
       const wrapper = mount(FullscreenPlayer)
       player.current.value = sampleTrack
       player.openFullscreen()
       await paint()
 
-      const cover = docQuery('[data-testid="fullscreen-cover-container"]')!
-      const toggle = docQuery('[data-testid="toggle-cover-animated"]')!
-      expect(cover).not.toBe(null)
-      expect(toggle).not.toBe(null)
-      // El conmutador condicional sigue a la portada en el DOM: nada
-      // condicional encima desplaza la carátula al cargar la animada.
-      expect(
-        cover.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy()
-      // La portada es el primer hijo de su columna: sin hermanos previos.
-      expect(cover.previousElementSibling).toBe(null)
+      expect(docQuery('[data-testid="fullscreen-cover-container"]')!.previousElementSibling).toBe(null)
       wrapper.unmount()
+    })
+
+    describe('selector de portada animada o estática', () => {
+      const toggle = () => docQuery('[data-testid="toggle-cover-mode"]')!
+      beforeEach(() => localStorage.removeItem('syncify.player.coverMode'))
+      afterEach(() => localStorage.removeItem('syncify.player.coverMode'))
+
+      async function open(id = sampleTrack.id) {
+        const wrapper = mount(FullscreenPlayer)
+        player.current.value = { ...sampleTrack, id }
+        player.openFullscreen()
+        await paint()
+        return wrapper
+      }
+
+      it('solo está en la barra superior y cambia la portada visible al momento', async () => {
+        useRichMetadata()
+        const wrapper = await open()
+
+        expect(docQuery('header [data-testid="toggle-cover-mode"]')).not.toBe(null)
+        expect(docQuery('[data-testid="fullscreen-cover-meta-row"] button')).toBe(null)
+        expect(toggle().getAttribute('aria-pressed')).toBe('true')
+
+        toggle().click()
+        await nextTick()
+        expect(docQuery('[data-testid="animated-cover-img"]')).toBe(null)
+        expect(docQuery('[data-testid="hd-cover-img"]')).not.toBe(null)
+        expect(toggle().getAttribute('aria-pressed')).toBe('false')
+
+        toggle().click()
+        await nextTick()
+        expect(docQuery('[data-testid="animated-cover-img"]')).not.toBe(null)
+        wrapper.unmount()
+      })
+
+      it('conserva la elección al cambiar de pista y al volver a montar el reproductor', async () => {
+        useRichMetadata()
+        const wrapper = await open()
+        toggle().click()
+        await paint()
+
+        player.current.value = { ...sampleTrack, id: 102 }
+        await paint()
+        expect(docQuery('[data-testid="animated-cover-img"]')).toBe(null)
+        wrapper.unmount()
+
+        const again = await open()
+        expect(docQuery('[data-testid="animated-cover-img"]')).toBe(null)
+        expect(toggle().getAttribute('aria-pressed')).toBe('false')
+        again.unmount()
+      })
+
+      it('sin portada animada dice que solo mueve el fondo, y lo mueve', async () => {
+        useRichMetadata({ animated_cover_path: null })
+        const wrapper = await open()
+        const drifting = () => docQuery('.fullscreen-backdrop__img--animated') !== null
+
+        expect(toggle().getAttribute('title')).toContain('no animated cover')
+        expect(toggle().textContent).not.toContain('Animated')
+        expect(drifting()).toBe(true)
+        toggle().click()
+        await paint()
+        expect(drifting()).toBe(false)
+        expect(docQuery('[data-testid="hd-cover-img"]')).not.toBe(null)
+        wrapper.unmount()
+      })
+
+      it('en ventana estrecha también cambia la portada del dock', async () => {
+        const original = window.matchMedia
+        Object.defineProperty(window, 'matchMedia', {
+          configurable: true,
+          writable: true,
+          value: (query: string) => ({ matches: query.includes('max-width'), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+        })
+        try {
+          useRichMetadata()
+          const wrapper = await open()
+          const inDock = () => docQuery('[data-testid="fullscreen-dock-track"] [data-testid="animated-cover-img"]')
+          expect(inDock()).not.toBe(null)
+          toggle().click()
+          await nextTick()
+          expect(inDock()).toBe(null)
+          wrapper.unmount()
+        } finally {
+          Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original })
+        }
+      })
     })
 
     it('fuera de la escena de letras, la portada y los datos bajan junto a los controles sin tapar la letra', async () => {
@@ -979,8 +1055,8 @@ describe('Reduced motion & animated cover video controls (WCAG 2.2 SC 2.2.2 / 2.
       // Should default to Static HD even though animated cover exists
       expect(docQuery('[data-testid="hd-cover-img"]')).not.toBeNull()
       expect(docQuery('[data-testid="animated-cover-video"]')).toBeNull()
-      expect(docQuery('[data-testid="toggle-cover-hd"]')?.getAttribute('aria-pressed')).toBe('true')
-      expect(docQuery('[data-testid="toggle-cover-animated"]')?.getAttribute('aria-pressed')).toBe('false')
+      expect(docQuery('[data-testid="toggle-cover-mode"]')?.textContent).toContain('Static HD')
+      expect(docQuery('[data-testid="toggle-cover-mode"]')?.getAttribute('aria-pressed')).toBe('false')
 
       // Track change must keep Static HD instead of resetting to animated
       player.current.value = { ...sampleTrack, id: 102, title: 'Blinding Lights' }
@@ -989,7 +1065,7 @@ describe('Reduced motion & animated cover video controls (WCAG 2.2 SC 2.2.2 / 2.
       expect(docQuery('[data-testid="animated-cover-video"]')).toBeNull()
 
       // User can still manually opt into Animated; video does not have autoplay
-      ;(docQuery('[data-testid="toggle-cover-animated"]') as HTMLButtonElement).click()
+      ;(docQuery('[data-testid="toggle-cover-mode"]') as HTMLButtonElement).click()
       await paint()
       const video = docQuery('[data-testid="animated-cover-video"]') as HTMLVideoElement
       expect(video).not.toBeNull()
