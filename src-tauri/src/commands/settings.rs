@@ -675,7 +675,9 @@ pub async fn update_folder_settings(
     state: State<'_, AppState>,
     settings: FolderSettings,
 ) -> Result<FolderSettings, String> {
-    perform_update_folder_settings(&state.db, settings).await
+    let updated = perform_update_folder_settings(&state.db, settings).await?;
+    state.storage_stats_cache.invalidate_all();
+    Ok(updated)
 }
 
 /// Preview folder path for a track (template substitution using LibraryLayout)
@@ -3110,6 +3112,12 @@ pub async fn save_setting(
     if key.starts_with("spotify_") {
         refresh_spotify_credentials_cache(&state.db).await;
     }
+    if matches!(
+        key.as_str(),
+        "dl_download_path" | "download_dir" | "download_path"
+    ) {
+        state.storage_stats_cache.invalidate_all();
+    }
     Ok(())
 }
 
@@ -3282,7 +3290,17 @@ pub async fn save_settings_batch(
     state: State<'_, AppState>,
     settings: std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    perform_save_settings_batch(&state.db, settings).await
+    let touches_download_path = settings.keys().any(|k| {
+        matches!(
+            k.as_str(),
+            "dl_download_path" | "download_dir" | "download_path"
+        )
+    });
+    perform_save_settings_batch(&state.db, settings).await?;
+    if touches_download_path {
+        state.storage_stats_cache.invalidate_all();
+    }
+    Ok(())
 }
 
 // ==============================================
@@ -3540,6 +3558,8 @@ pub async fn perform_save_download_settings(
             .await
             .map_err(|e| format!("Database error saving setting '{}': {}", k, e))?;
     }
+
+    state.storage_stats_cache.invalidate_all();
 
     perform_get_download_settings(state).await
 }
@@ -4058,6 +4078,7 @@ pub async fn perform_save_effective_download_preferences(
     // 9. Update runtime worker state
     let concurrency = (prefs.max_concurrent_downloads as usize).max(1);
     state.worker_state.set_max_concurrent(concurrency);
+    state.storage_stats_cache.invalidate_all();
 
     resolve_effective_download_preferences(&state.db).await
 }

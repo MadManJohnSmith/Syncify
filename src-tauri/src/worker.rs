@@ -15,7 +15,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tokio::sync::{Notify, Semaphore};
 
 // BPM DSP is CPU intensive; never run more than one analysis per worker process.
@@ -1125,6 +1125,7 @@ pub struct DownloadWorker {
     db: SqlitePool,
     state: DownloadWorkerState,
     app_handle: Option<tauri::AppHandle>,
+    storage_stats_cache: Option<crate::commands::storage::StorageStatsCache>,
     breaker: crate::download::breaker::ProviderBreaker,
     /// #891: solo lo lleva el clon que procesa un intento de descarga.
     previous: Option<Arc<crate::download::previous_delivery::PreviousDelivery>>,
@@ -1163,9 +1164,28 @@ impl DownloadWorker {
             db,
             state,
             app_handle: None,
+            storage_stats_cache: None,
             breaker,
             previous: None,
             manifests: Default::default(),
+        }
+    }
+
+    pub fn with_storage_stats_cache(
+        mut self,
+        cache: crate::commands::storage::StorageStatsCache,
+    ) -> Self {
+        self.storage_stats_cache = Some(cache);
+        self
+    }
+
+    fn invalidate_storage_stats_cache(&self) {
+        if let Some(cache) = &self.storage_stats_cache {
+            cache.invalidate_all();
+        } else if let Some(handle) = &self.app_handle {
+            if let Some(app_state) = handle.try_state::<crate::AppState>() {
+                app_state.storage_stats_cache.invalidate_all();
+            }
         }
     }
 
@@ -2424,6 +2444,9 @@ impl DownloadWorker {
                 ),
             }
         }
+
+        // Non-blocking invalidation so subsequent storage stats reads reflect the new file.
+        self.invalidate_storage_stats_cache();
 
         // D04: una entrega correcta es evidencia reutilizable durante 30 días,
         // con la calidad FÍSICA verificada en este mismo método.

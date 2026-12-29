@@ -462,6 +462,7 @@ fn main() {
                 concurrency_manager: concurrency_manager.clone(),
                 identity_duplicates_cache:
                     services::identity_duplicates::IdentityDuplicatesCache::default(),
+                storage_stats_cache: commands::storage::StorageStatsCache::default(),
             });
             app.manage(import_lock);
             // Fase 1 del player: motor nativo (rodio + symphonia). El motor de

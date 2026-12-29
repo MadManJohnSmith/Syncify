@@ -608,7 +608,7 @@ import {
   type PlaybackStatus,
 } from '../composables/playerPlaybackStatus'
 import { registerPlaybackShortcuts } from '../composables/useKeyboardShortcuts'
-import { getStorageStats, type StorageStats } from '../api/storage'
+import { getStorageStats, invalidateStorageStatsCache, type StorageStats } from '../api/storage'
 import { getServiceStatuses } from '../api/accounts'
 import { saveSetting } from '../api/settings'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -1018,12 +1018,41 @@ function toggleStoragePopover() {
   }
 }
 
+const STORAGE_POLL_INTERVAL_MS = 60_000
+let storageFetchInFlight = false
+let lastStorageFetchAt = 0
+let storagePollSkippedWhileHidden = false
+
 async function fetchStorage() {
+  if (storageFetchInFlight) return
+  storageFetchInFlight = true
   try {
     const stats = await getStorageStats()
     updateStorageUI(stats)
+    lastStorageFetchAt = Date.now()
+    storagePollSkippedWhileHidden = false
   } catch (e) {
     console.error('Failed to fetch storage stats:', e)
+  } finally {
+    storageFetchInFlight = false
+  }
+}
+
+function pollStorage() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    storagePollSkippedWhileHidden = true
+    return
+  }
+  void fetchStorage()
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && !document.hidden) {
+    const isStale = storagePollSkippedWhileHidden
+      || (Date.now() - lastStorageFetchAt >= STORAGE_POLL_INTERVAL_MS)
+    if (isStale) {
+      void fetchStorage()
+    }
   }
 }
 
@@ -1178,6 +1207,7 @@ async function changeLocation() {
     
     if (selected && typeof selected === 'string') {
       await saveSetting('download_path', selected)
+      invalidateStorageStatsCache?.()
       storagePath.value = selected
       toast.success('Download location updated')
       await fetchStorage()
@@ -1286,6 +1316,7 @@ onMounted(async () => {
   }
 
   document.addEventListener('click', handleOutsideClick)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   window.addEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.addEventListener('online', checkOnline)
   window.addEventListener('offline', checkOnline)
@@ -1336,14 +1367,15 @@ onMounted(async () => {
   ])
   hasInitializedNetwork = true
 
-  // Periodic refresh
-  storageInterval = setInterval(fetchStorage, 60000)
+  // Periodic refresh (paused while window is hidden)
+  storageInterval = setInterval(pollStorage, STORAGE_POLL_INTERVAL_MS)
 })
 
 onUnmounted(() => {
   statusBarHeightObserver?.disconnect()
   statusBarHeightObserver = null
   document.removeEventListener('click', handleOutsideClick)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   window.removeEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.removeEventListener('online', checkOnline)
   window.removeEventListener('offline', checkOnline)

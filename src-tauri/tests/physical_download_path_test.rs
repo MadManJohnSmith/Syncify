@@ -67,6 +67,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     };
 
     // 1. Save settings to physical path
@@ -112,6 +113,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     };
 
     let loaded = perform_get_download_settings(&restarted_state)

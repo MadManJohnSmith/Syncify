@@ -243,6 +243,7 @@ async fn test_single_pass_lyrics_stats_edge_cases_and_legacy_parity() {
         enrichment_state: EnrichmentWorkerState::new(),
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
     });
 
     let lyrics_cmd = get_lyrics_stats(app.state::<AppState>())

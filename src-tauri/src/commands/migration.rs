@@ -9843,6 +9843,7 @@ mod migration_tests {
             enrichment_state: crate::EnrichmentWorkerState::new(),
             concurrency_manager: std::sync::Arc::new(crate::services::ConcurrencyManager::new()),
             identity_duplicates_cache: Default::default(),
+            storage_stats_cache: Default::default(),
         });
         app
     }
