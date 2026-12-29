@@ -176,6 +176,24 @@ async fn untouched_audio_leaves_the_lyrics_as_they_came() {
     );
 }
 
+/// Quitarle los bordes a un AAC obliga a recodificarlo: ni con el ajuste activo.
+#[tokio::test]
+async fn an_m4a_is_never_trimmed() {
+    let library = Library::new().await;
+    library
+        .run("INSERT INTO settings (key, value) VALUES ('dl_trim_digital_silence', 'true')")
+        .await;
+    let path = library.dir.path().join("song.m4a");
+    let delivered = synthetic_media::build_m4a(400_000);
+    std::fs::write(&path, &delivered).unwrap();
+
+    let trim =
+        syncify_tauri_lib::services::silence_trimmer::trim_new_download(&library.pool, &path).await;
+
+    assert_eq!(trim, TrimmedEdges::default());
+    assert!(std::fs::read(&path).unwrap() == delivered);
+}
+
 /// Lo que el usuario escribió sigue siendo la letra de la canción, en la app y
 /// en el fichero, aunque la descarga traiga la del proveedor.
 #[tokio::test]
