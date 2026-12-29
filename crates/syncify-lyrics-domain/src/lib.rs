@@ -1223,6 +1223,8 @@ pub use header::{
 // the top would shift every line number cited by `docs/auditoria/` and tests.
 /// Lectura de palabras tapadas y su restauración desde otra Fuente.
 pub mod censorship;
+/// Saneado único de una letra, nueva o guardada.
+pub mod cleanup;
 /// Porcentaje de coincidencia entre la pista y el resultado de una Fuente.
 pub mod matching;
 /// Fin de línea y pausas instrumentales del LRC mejorado.
@@ -1236,6 +1238,10 @@ mod text;
 pub mod vocals;
 
 pub use censorship::{censored_word_count, restore_censored_words, wording, Wording};
+pub use cleanup::{
+    clean_lyrics_text, decode_html_entities, fits_the_audio, last_line_start_ms, repair_word_times,
+    without_word_times, WordTimeCheck,
+};
 pub use matching::{
     match_percent, MatchedTrack, EXACT_MATCH_PERCENT, MIN_MATCH_PERCENT, TRUSTED_MATCH_PERCENT,
 };

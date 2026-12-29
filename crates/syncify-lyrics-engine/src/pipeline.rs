@@ -120,7 +120,7 @@ impl LyricsPipelineService {
             .resolve_generic(artist, title, release.into(), duration_sec)
             .await?;
         let native = native.map(|mut lyrics| {
-            lyrics.refine(artist, title);
+            lyrics.refine(artist, title, duration_sec);
             lyrics
         });
         // La que pierde puede decir las palabras tapadas de la que gana.

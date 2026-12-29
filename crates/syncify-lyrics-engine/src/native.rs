@@ -167,7 +167,7 @@ pub fn parse_tidal_native_payload(payload: &Value) -> Option<LyricsResponse> {
 
 /// Parses an LRC payload into ordered lines plus whether it carries word-level
 /// timings. `None` when it has no parsable timestamped line.
-fn synced_lines(lrc: &str) -> Option<(Vec<LyricsLine>, bool)> {
+pub(crate) fn synced_lines(lrc: &str) -> Option<(Vec<LyricsLine>, bool)> {
     let mut raw_lines: Vec<&str> = lrc.lines().collect();
     raw_lines.sort_by_key(|line| parse_lrc_line(line).map_or(0, |l| l.start_time_ms));
 

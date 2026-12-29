@@ -331,8 +331,7 @@ impl LyricsClient {
             {
                 continue;
             }
-            lyrics.lines.sort_by_key(|line| line.start_time_ms);
-            lyrics.refine(target.artist, target.title);
+            lyrics.refine(target.artist, target.title, target.duration_sec);
             // Antes de la política: prestada sin tiempos es letra plana.
             if let Some(karaoke_sec) = target.karaoke_sec {
                 lyrics.lend_to_karaoke(karaoke_sec);
@@ -514,8 +513,7 @@ impl LyricsClient {
                     reject(format!("lyrics of another song ({percent}% match)"));
                     return;
                 }
-                lyrics.lines.sort_by_key(|line| line.start_time_ms);
-                lyrics.refine(target.artist, target.title);
+                lyrics.refine(target.artist, target.title, target.duration_sec);
                 // Antes de puntuar: una por sílaba que no dura lo mismo presta
                 // solo el texto, y no debe ganar a una por línea que sí encaja.
                 if let Some(karaoke_sec) = target.karaoke_sec {

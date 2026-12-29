@@ -397,7 +397,7 @@ fn header_and_masked_words_change_in_every_copy() {
     vocals.lines[2].words[1].text = "stars above the bay".into();
     lyrics.lines[2].words = "T*n stars above the bay".into();
 
-    lyrics.refine("Nobody", "Paper Boats");
+    lyrics.refine("Nobody", "Paper Boats", 0.0);
     lyrics.restore_censored(&["Tin stars above the bay\nWe float"]);
     let vocals = lyrics.vocals.as_ref().unwrap();
     let texts: Vec<_> = vocals.plain_lines().into_iter().map(|l| l.words).collect();
