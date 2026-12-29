@@ -146,6 +146,9 @@ class DoctorScriptTest(unittest.TestCase):
             '[toolchain]\nchannel = "1.98.1"\n',
             encoding="utf-8",
         )
+        ruff_pin = self.fixture_repo / "scripts" / "ci" / "ruff-version"
+        ruff_pin.parent.mkdir(parents=True, exist_ok=True)
+        ruff_pin.write_text("0.17.7\n", encoding="utf-8")
 
         subprocess.run(
             ["git", "init", "-q"],
