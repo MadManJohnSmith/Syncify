@@ -16,6 +16,7 @@ use crate::download::progress::{
 use crate::download::promotion::promote_file;
 use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
+use crate::download::tag_title::tag_title;
 use crate::services::account_subscription::record_delivery;
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
@@ -102,6 +103,12 @@ impl QobuzGenre {
     /// sonoras de cine»); los tags y la BD llevan la forma canónica en inglés.
     pub fn english_name(&self) -> String {
         syncify_metadata_domain::canonicalize_genre(&self.name)
+    }
+
+    /// [`Self::english_name`], o nada si el nombre no es un género («Varios»):
+    /// es lo que se escribe cuando el enriquecimiento no da otro.
+    fn tag_genre(&self) -> Option<String> {
+        Some(self.english_name()).filter(|genre| syncify_metadata_domain::is_valid_genre(genre))
     }
 }
 
@@ -2889,7 +2896,7 @@ impl QobuzDownloader {
                 .album
                 .as_ref()
                 .and_then(|a| a.genre.as_ref())
-                .map(|g| g.english_name());
+                .and_then(|g| g.tag_genre());
             let mut resolved_release_type: Option<String> = None;
             let mut resolved_media: Option<String> = None;
             let mut resolved_barcode = barcode_val.clone();
@@ -2905,7 +2912,13 @@ impl QobuzDownloader {
                 PROGRESS_TRACKER.update(DownloadProgress::finalizing(item_id));
 
                 let mut flac_meta = FlacMetadata {
-                    title: track.title.clone(),
+                    title: tag_title(
+                        &track.title,
+                        track.version.as_deref(),
+                        &album_title,
+                        &request.track_name,
+                    ),
+                    version: track.version.clone(),
                     artist: artist_name.clone(),
                     album: album_title.clone(),
                     album_artist: album_artist.clone(),
@@ -3327,14 +3340,8 @@ impl QobuzDownloader {
                 if let Some(genre) = enriched.genre.value() {
                     flac_meta.genre = Some(genre.to_string());
                     resolved_genre = Some(genre.to_string());
-                } else if let Some(ref g) = track
-                    .album
-                    .as_ref()
-                    .and_then(|a| a.genre.as_ref())
-                    .map(|g| g.english_name())
-                {
-                    flac_meta.genre = Some(g.clone());
-                    resolved_genre = Some(g.clone());
+                } else {
+                    flac_meta.genre = resolved_genre.clone();
                 }
                 if let Some(style) = enriched.style.value() {
                     flac_meta.style = Some(style.to_string());

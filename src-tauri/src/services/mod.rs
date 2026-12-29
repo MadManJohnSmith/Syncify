@@ -21,6 +21,7 @@ pub mod enriched_file_tags;
 pub mod enrichment;
 pub mod favorite_collections;
 pub mod favorite_release;
+pub(crate) mod flac_container;
 pub mod flac_cover_sanitizer;
 pub mod flac_picture;
 pub mod http_retry;

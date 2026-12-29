@@ -77,6 +77,17 @@ pub struct TidalAlbum {
 }
 
 impl TidalAlbum {
+    /// Lo que distingue esta edición de un homónimo.
+    fn release_identity(&self) -> crate::services::catalog_upsert::ReleaseIdentity<'_> {
+        crate::services::catalog_upsert::ReleaseIdentity {
+            tidal_id: Some(self.tidal_id),
+            upc: self.upc.as_deref(),
+            release_date: self.release_date.as_deref(),
+            total_tracks: self.total_tracks,
+            ..Default::default()
+        }
+    }
+
     /// Returns true if this album represents a compilation or multi-artist release.
     /// `album_type == "COMPILATION"` solo cuenta si el álbum no trae un único
     /// artista propio: un «best of» de un solo artista no es Various Artists
@@ -1583,18 +1594,14 @@ impl TidalClient {
                         syncify_core_domain::metadata::sanitize_album_title(&album.title);
 
                     let existing_id: Option<i64> = if is_comp {
-                        sqlx::query_scalar(
-                            "SELECT a.id FROM albums a
-                             JOIN album_artists aa ON aa.album_id = a.id
-                             WHERE LOWER(a.title) = LOWER(?) AND (aa.artist_id = ? OR a.is_compilation = 1)
-                             ORDER BY a.is_compilation DESC, a.total_tracks DESC, a.id ASC LIMIT 1",
+                        crate::services::catalog_upsert::find_compilation_album(
+                            &mut tx,
+                            &clean_album_title,
+                            effective_album_artist_id,
+                            &album.release_identity(),
                         )
-                        .bind(&clean_album_title)
-                        .bind(effective_album_artist_id)
-                        .fetch_optional(&mut *tx)
                         .await
-                        .ok()
-                        .flatten()
+                        .map_err(|e| e.to_string())?
                     } else {
                         None
                     };
@@ -2586,18 +2593,14 @@ impl TidalClient {
                     syncify_core_domain::metadata::sanitize_album_title(&album.title);
 
                 let existing_id: Option<i64> = if is_comp {
-                    sqlx::query_scalar(
-                        "SELECT a.id FROM albums a
-                         JOIN album_artists aa ON aa.album_id = a.id
-                         WHERE LOWER(a.title) = LOWER(?) AND (aa.artist_id = ? OR a.is_compilation = 1)
-                         ORDER BY a.is_compilation DESC, a.total_tracks DESC, a.id ASC LIMIT 1",
+                    crate::services::catalog_upsert::find_compilation_album(
+                        &mut tx,
+                        &clean_album_title,
+                        effective_album_artist_id,
+                        &album.release_identity(),
                     )
-                    .bind(&clean_album_title)
-                    .bind(effective_album_artist_id)
-                    .fetch_optional(&mut *tx)
                     .await
-                    .ok()
-                    .flatten()
+                    .map_err(|e| e.to_string())?
                 } else {
                     None
                 };

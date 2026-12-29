@@ -178,6 +178,15 @@ async fn spawn_mock_with_stream_status(
     jpeg: Vec<u8>,
     stream_status: u16,
 ) -> MockServer {
+    spawn_mock_serving(flac, jpeg, stream_status, track_json).await
+}
+
+async fn spawn_mock_serving(
+    flac: Vec<u8>,
+    jpeg: Vec<u8>,
+    stream_status: u16,
+    track: fn(&str) -> serde_json::Value,
+) -> MockServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let address = listener.local_addr().expect("mock address");
     let base = format!("http://{}", address);
@@ -197,7 +206,7 @@ async fn spawn_mock_with_stream_status(
             "/track/get" => (
                 200,
                 "application/json",
-                serde_json::to_vec(&track_json(&base_for_responder)).expect("track json"),
+                serde_json::to_vec(&track(&base_for_responder)).expect("track json"),
             ),
             "/track/getFileUrl" => {
                 let params = query_params(target);
@@ -542,6 +551,81 @@ async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
     assert!(ledger_size > 0, "file_size registrado: {ledger_size}");
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+/// Lo que Qobuz sirve aparte o sucio (la versión, los espacios, las editoriales)
+/// llega bien al fichero y pasa el gate de entrega.
+#[tokio::test]
+async fn qobuz_writes_the_version_the_date_and_clean_credits() {
+    fn remastered(base: &str) -> serde_json::Value {
+        let mut track = track_json(base);
+        track["version"] = "2009 Remaster".into();
+        track["performers"] =
+            "Fictional Music, MusicPublisher - Happy Path Artist, MainArtist, Guitar".into();
+        track["album"]["title"] = format!("{ALBUM} ").into();
+        track["album"]["label"] = serde_json::json!({"name": "Fictional Label "});
+        track["album"]["genre"] = serde_json::json!({"name": "Varios"});
+        track
+    }
+
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    for var in ["QOBUZ_APP_ID", "QOBUZ_APP_SECRET", "QOBUZ_USER_TOKEN"] {
+        std::env::remove_var(var);
+    }
+    let pool = migrated_pool().await;
+    let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
+    seed_offline_edges(&pool).await;
+    let flac = build_flac(DURATION_SECS as u64 * SAMPLE_RATE as u64);
+    let mock = spawn_mock_serving(flac, build_jpeg(), 200, remastered).await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    let _loopback_covers = syncify_tauri_lib::download::cover_art::allow_loopback_covers_for_test();
+    let output_dir = TempDir::new().expect("output dir");
+    let request = delivery_request(
+        queue_id,
+        track_id,
+        &output_dir,
+        ArtifactPolicy {
+            lyrics_lrc: false,
+            animated_cover: false,
+            booklet: false,
+            artist_sidecars: false,
+            ..Default::default()
+        },
+    );
+
+    let result = QobuzDownloader::new()
+        .download_track(&request, Some(&pool), None)
+        .await
+        .expect("la descarga completa contra el proveedor simulado");
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+
+    let tag = metaflac::Tag::read_from_path(&result.file_path).expect("FLAC releído");
+    let comments = tag.vorbis_comments().expect("VorbisComments presentes");
+    let all = |key: &str| comments.get(key).cloned().unwrap_or_default();
+    assert_eq!(all("TITLE"), [format!("{TITLE} (2009 Remaster)")]);
+    assert_eq!(all("VERSION"), ["2009 Remaster"]);
+    assert_eq!(all("DATE"), ["2020-01-01"]);
+    assert_eq!(all("ALBUM"), [ALBUM]);
+    assert_eq!(all("LABEL"), ["Fictional Label"]);
+    assert_eq!(all("GENRE"), Vec::<String>::new());
+    let performers = all("PERFORMER").join("; ");
+    assert!(!performers.contains("Fictional Music"), "{performers}");
+
+    let expected = ExpectedDelivery {
+        title: TITLE.to_string(),
+        artist: ARTIST.to_string(),
+        album: Some(ALBUM.to_string()),
+        track_number: Some(1),
+        disc_number: Some(1),
+        isrc: None,
+        catalog_duration_ms: Some(DURATION_SECS as i64 * 1000),
+    };
+    let (_, outcome) = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+        .verify_then_complete(queue_id, &result, expected, true, false, 0.0)
+        .await
+        .expect("la entrega pasa el gate de verificación");
+    assert_eq!(outcome, CompletionOutcome::Completed);
 }
 
 // ============================================================

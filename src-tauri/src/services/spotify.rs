@@ -190,6 +190,21 @@ impl SpotifyAlbum {
         }
     }
 
+    /// Lo que distingue esta edición de un homónimo.
+    pub(crate) fn release_identity(&self) -> crate::services::catalog_upsert::ReleaseIdentity<'_> {
+        crate::services::catalog_upsert::ReleaseIdentity {
+            spotify_id: Some(self.id.as_str()).filter(|id| !id.is_empty()),
+            upc: self
+                .external_ids
+                .as_ref()
+                .and_then(|ids| ids.upc.as_deref())
+                .filter(|upc| !upc.trim().is_empty()),
+            release_date: self.release_date.as_deref(),
+            total_tracks: self.total_tracks,
+            ..Default::default()
+        }
+    }
+
     /// Returns true if this album represents a compilation or multi-artist release.
     /// `album_type == "compilation"` solo cuenta si el álbum no trae un único
     /// artista propio: Spotify marca así los «best of» de un solo artista, y

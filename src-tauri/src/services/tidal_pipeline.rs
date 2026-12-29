@@ -295,6 +295,9 @@ pub struct AlbumCompilationContext {
     /// What the API says the release is (#664). Unlike `is_compilation`,
     /// several track artists do not make it a compilation.
     pub release_kind: ReleaseKind,
+    /// The album endpoint's own data (without its track listing): the album
+    /// embedded in a track lacks the track total, UPC, label and copyright.
+    pub release: Option<syncify_core_domain::metadata::TidalAlbum>,
 }
 
 /// Builds album-wide `FlacMetadata` stubs so the shared
@@ -344,12 +347,14 @@ pub async fn resolve_album_compilation_context(
                 evidence_tracks: 1,
                 label: None,
                 release_kind: ReleaseKind::Unknown,
+                release: None,
             };
         }
     };
 
     let mut fetched_album_label = None;
     let mut fetched_release_kind = ReleaseKind::Unknown;
+    let mut fetched_release = None;
     let album_tracks = match album.tracks.clone() {
         Some(list) if !list.is_empty() => list,
         _ => match album.id {
@@ -357,13 +362,15 @@ pub async fn resolve_album_compilation_context(
                 .get_album_with_country(album_id, country_code)
                 .await
             {
-                Ok(full) => {
+                Ok(mut full) => {
+                    let listing = full.tracks.take();
+                    fetched_release = Some(full.clone());
                     fetched_album_label = full.label.clone();
                     fetched_release_kind = ReleaseKind::from_provider_evidence(
                         full.album_type.as_deref(),
                         full.release_artist().as_deref(),
                     );
-                    full.tracks
+                    listing
                         .filter(|list| !list.is_empty())
                         .unwrap_or_else(|| vec![track.clone()])
                 }
@@ -378,6 +385,7 @@ pub async fn resolve_album_compilation_context(
     if fetched_release_kind != ReleaseKind::Unknown {
         context.release_kind = fetched_release_kind;
     }
+    context.release = fetched_release;
     context
 }
 
@@ -427,7 +435,120 @@ pub fn decide_album_compilation(
             album.album_type.as_deref(),
             album.release_artist().as_deref(),
         ),
+        release: None,
     }
+}
+
+/// Lo que la biblioteca ya sabe de la pista y de su álbum, para rellenar lo que
+/// Tidal no da (el género no existe en su API; sello y UPC faltan a menudo).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CatalogTagFacts {
+    genre: Option<String>,
+    label: Option<String>,
+    upc: Option<String>,
+    track_total: Option<u32>,
+}
+
+/// Lee [`CatalogTagFacts`]. Los datos del álbum solo valen si la entrega es ese
+/// mismo álbum: una pista de recopilación puede venir de su disco original.
+async fn load_catalog_tag_facts(
+    db: &DbPool,
+    track_id: Option<i64>,
+    delivered: Option<&syncify_core_domain::metadata::TidalAlbum>,
+) -> CatalogTagFacts {
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
+    let Some(track_id) = track_id else {
+        return CatalogTagFacts::default();
+    };
+    let row: Result<Option<Row>, _> = sqlx::query_as(
+        "SELECT t.genre, t.record_label, a.label, a.upc, a.declared_total_tracks,
+                CAST(a.tidal_id AS TEXT), a.title
+         FROM tracks t LEFT JOIN albums a ON a.id = t.album_id WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await;
+    let (genre, track_label, album_label, upc, total, album_tidal_id, album_title) = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return CatalogTagFacts::default(),
+        Err(error) => {
+            warn!(track_id, %error, "[Pipeline §6] Could not read the library tags of the track");
+            return CatalogTagFacts::default();
+        }
+    };
+    let filled = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+    let same_release = delivered.is_some_and(|album| match (album.id, filled(album_tidal_id)) {
+        (Some(delivered_id), Some(library_id)) => delivered_id.to_string() == library_id,
+        _ => crate::download::identity::same_release_title(
+            &album.title,
+            album_title.as_deref().unwrap_or_default(),
+        ),
+    });
+    CatalogTagFacts {
+        genre: filled(genre).filter(|raw| !syncify_metadata_domain::fuse_genres(&[raw]).is_empty()),
+        label: filled(track_label).or_else(|| filled(album_label).filter(|_| same_release)),
+        upc: filled(upc).filter(|_| same_release),
+        track_total: total
+            .filter(|_| same_release)
+            .and_then(|total| u32::try_from(total).ok())
+            .filter(|total| *total > 0),
+    }
+}
+
+/// Completa el álbum incrustado en la pista con el del endpoint de álbum y, donde
+/// tampoco esté, con la biblioteca. Nunca pisa un dato que la pista ya trae.
+fn complete_track_album(
+    track: &mut TidalTrack,
+    release: Option<&syncify_core_domain::metadata::TidalAlbum>,
+    catalog: &CatalogTagFacts,
+) {
+    let Some(album) = track.album.as_mut() else {
+        return;
+    };
+    fn fill(target: &mut Option<String>, sources: [Option<&String>; 2]) {
+        if target.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            *target = sources
+                .into_iter()
+                .flatten()
+                .find(|v| !v.trim().is_empty())
+                .cloned();
+        }
+    }
+    fill(
+        &mut album.upc,
+        [release.and_then(|r| r.upc.as_ref()), catalog.upc.as_ref()],
+    );
+    fill(
+        &mut album.label,
+        [
+            release.and_then(|r| r.label.as_ref()),
+            catalog.label.as_ref(),
+        ],
+    );
+    fill(
+        &mut album.copyright,
+        [release.and_then(|r| r.copyright.as_ref()), None],
+    );
+    fill(
+        &mut album.release_date,
+        [release.and_then(|r| r.release_date.as_ref()), None],
+    );
+    album.number_of_tracks = album
+        .number_of_tracks
+        .or(release.and_then(|r| r.number_of_tracks))
+        .filter(|total| *total > 0)
+        .or(catalog.track_total);
+    album.number_of_volumes = album
+        .number_of_volumes
+        .or(release.and_then(|r| r.number_of_volumes));
 }
 
 /// Compute a safe track filename ensuring no empty title components and no symbol-only filenames (e.g. `01 - .flac` and `01 - ★.flac` are strictly forbidden).
@@ -2079,6 +2200,23 @@ where
     // Cada rama de etiquetado (FLAC o MP4) lo asigna antes de leerlo.
     let cover_embedded_in_tags: bool;
 
+    // Album-level compilation decision. Taken ONCE over the whole release (not per
+    // track) so sibling files of the same album can never disagree on COMPILATION
+    // or ALBUMARTIST, and so the SQLite album row written in §9 agrees with the
+    // tags written here.
+    let album_compilation =
+        resolve_album_compilation_context(&downloader, &track, &country_code).await;
+    let catalog_facts =
+        load_catalog_tag_facts(db, request.hint_track_id, track.album.as_ref()).await;
+    let track = {
+        let mut completed = track.clone();
+        complete_track_album(
+            &mut completed,
+            album_compilation.release.as_ref(),
+            &catalog_facts,
+        );
+        completed
+    };
     let track_total = track
         .album
         .as_ref()
@@ -2089,13 +2227,24 @@ where
         .as_ref()
         .and_then(|a| a.number_of_volumes)
         .unwrap_or(1);
-
-    // Album-level compilation decision. Taken ONCE over the whole release (not per
-    // track) so sibling files of the same album can never disagree on COMPILATION
-    // or ALBUMARTIST, and so the SQLite album row written in §9 agrees with the
-    // tags written here.
-    let album_compilation =
-        resolve_album_compilation_context(&downloader, &track, &country_code).await;
+    // Solo una fecha que alguien dio: `release_date` cae a un valor de relleno
+    // que sirve para la carpeta, pero en una etiqueta sería un dato inventado.
+    let tag_release_date = track
+        .album
+        .as_ref()
+        .and_then(|a| a.release_date.clone())
+        .or_else(|| request.hint_release_date.clone())
+        .filter(|date| !date.trim().is_empty());
+    let tag_release_year = tag_release_date
+        .as_deref()
+        .and_then(|date| date.get(..4))
+        .map(str::to_string);
+    let file_title = crate::download::tag_title::tag_title(
+        &track.title,
+        track.version.as_deref(),
+        &album_title,
+        request.hint_title.as_deref().unwrap_or_default(),
+    );
     let is_comp_release = album_compilation.is_compilation
         || syncify_core_domain::metadata::is_various_artists_variant(&artist_name);
     let pipeline_album_artist = album_compilation.album_artist.clone().unwrap_or_else(|| {
@@ -2124,7 +2273,8 @@ where
 
     if stream_res.codec == "FLAC" {
         let mut flac_meta = FlacMetadata {
-            title: track.title.clone(),
+            title: file_title.clone(),
+            version: track.version.clone(),
             artist: artist_name.clone(),
             album: album_title.clone(),
             album_artist: Some(pipeline_album_artist.clone()),
@@ -2137,9 +2287,9 @@ where
             } else {
                 Some(isrc_str.clone())
             },
-            release_year: Some(year_str.to_string()),
-            release_date: Some(release_date.to_string()),
-            original_date: Some(format!("{}-01-01", year_str)),
+            release_year: tag_release_year.clone(),
+            release_date: tag_release_date.clone(),
+            original_date: tag_release_date.clone(),
             audio_source: Some("Tidal".to_string()),
             comment: Some(format!(
                 "Audio: {} | Source: Tidal | Engine: Syncify Production",
@@ -2398,14 +2548,15 @@ where
                 None
             },
             disc_total: Some(disc_total),
-            release_year: Some(year_str.to_string()),
-            release_date: Some(release_date.to_string()),
-            original_date: Some(format!("{}-01-01", year_str)),
+            release_year: tag_release_year.clone(),
+            release_date: tag_release_date.clone(),
+            original_date: tag_release_date.clone(),
             isrc: if isrc_str.is_empty() {
                 None
             } else {
                 Some(isrc_str.clone())
             },
+            genre: catalog_facts.genre.clone(),
             ..tidal_origin_metadata(&track, album_compilation.label.clone())
         };
 
@@ -2908,14 +3059,15 @@ where
                 None
             },
             disc_total: Some(disc_total),
-            release_year: Some(year_str.to_string()),
-            release_date: Some(release_date.to_string()),
-            original_date: Some(format!("{}-01-01", year_str)),
+            release_year: tag_release_year.clone(),
+            release_date: tag_release_date.clone(),
+            original_date: tag_release_date.clone(),
             isrc: if isrc_str.is_empty() {
                 None
             } else {
                 Some(isrc_str.clone())
             },
+            genre: catalog_facts.genre.clone(),
             ..tidal_origin_metadata(&track, album_compilation.label.clone())
         };
 
@@ -2956,7 +3108,7 @@ where
         // #857: créditos por rol de Tidal (átomos libres de iTunes en el M4A).
         let tidal_credits = fetch_tidal_credit_string(&downloader, track.id, &country_code).await;
         let mut mp4_meta = Mp4Metadata {
-            title: track.title.clone(),
+            title: file_title.clone(),
             artist: artist_name.clone(),
             album: album_title.clone(),
             album_artist: Some(pipeline_album_artist.clone()),
@@ -2964,13 +3116,13 @@ where
             performer: Some(artist_name.clone()),
             credits: tidal_credits,
             genre: enriched.genre.value().map(|s| s.to_string()),
-            release_year: Some(year_str.to_string()),
-            release_date: Some(release_date.to_string()),
+            release_year: tag_release_year.clone(),
+            release_date: tag_release_date.clone(),
             original_date: enriched
                 .original_date
                 .value()
                 .map(|s| s.to_string())
-                .or_else(|| Some(format!("{}-01-01", year_str))),
+                .or_else(|| tag_release_date.clone()),
             track_number: track_number as u32,
             track_total: enriched
                 .track_total
@@ -3033,7 +3185,7 @@ where
                 .value()
                 .map(|s| s.to_string()),
             musicbrainz_albumartist_id: enriched
-                .musicbrainz_artist_id
+                .musicbrainz_albumartist_id
                 .value()
                 .map(|s| s.to_string()),
             musicbrainz_release_group_id: enriched
@@ -3653,18 +3805,26 @@ where
 
         // Deduplication lookup
         let existing_album_id: Option<i64> = if is_compilation {
-            sqlx::query_scalar(
-                "SELECT a.id FROM albums a
-                 JOIN album_artists aa ON aa.album_id = a.id
-                 WHERE LOWER(a.title) = LOWER(?) AND (aa.artist_id = ? OR a.is_compilation = 1)
-                 ORDER BY a.is_compilation DESC, a.total_tracks DESC, a.id ASC LIMIT 1",
+            let release = track.album.as_ref();
+            crate::services::catalog_upsert::find_compilation_album(
+                &mut tx,
+                &album_title,
+                effective_album_artist_id,
+                &crate::services::catalog_upsert::ReleaseIdentity {
+                    tidal_id: release.and_then(|a| a.id),
+                    upc: release.and_then(|a| a.upc.as_deref()),
+                    release_date: release.and_then(|a| a.release_date.as_deref()),
+                    total_tracks: release
+                        .and_then(|a| a.number_of_tracks)
+                        .and_then(|total| i32::try_from(total).ok()),
+                    ..Default::default()
+                },
             )
-            .bind(&album_title)
-            .bind(effective_album_artist_id)
-            .fetch_optional(&mut *tx)
             .await
-            .ok()
-            .flatten()
+            .unwrap_or_else(|error| {
+                warn!(%error, "[Pipeline §9] Could not look up the compilation album");
+                None
+            })
         } else {
             sqlx::query_scalar(
                 "SELECT a.id FROM albums a
@@ -3693,13 +3853,14 @@ where
             }
             None => {
                 sqlx::query_scalar(
-                    "INSERT INTO albums (title, release_date, cover_art_url, is_compilation) VALUES (?, ?, ?, ?)
+                    "INSERT INTO albums (title, release_date, cover_art_url, is_compilation, upc) VALUES (?, ?, ?, ?, ?)
                      RETURNING id",
                 )
                 .bind(&album_title)
                 .bind(release_date)
                 .bind(track.album.as_ref().and_then(|a| a.cover_url()))
                 .bind(is_comp_val)
+                .bind(track.album.as_ref().and_then(|a| a.upc.as_deref()))
                 .fetch_one(&mut *tx)
                 .await
                 .unwrap_or(1)
@@ -5866,6 +6027,106 @@ mod tidal_label_tests {
         let track = track_with_album_label(None);
         let origin = tidal_origin_metadata(&track, Some("Album Endpoint Label".to_string()));
         assert_eq!(origin.label.as_deref(), Some("Album Endpoint Label"));
+    }
+
+    fn release(id: i64, title: &str) -> TidalAlbum {
+        TidalAlbum {
+            id: Some(id),
+            title: title.to_string(),
+            ..track_with_album_label(None).album.unwrap()
+        }
+    }
+
+    /// El álbum incrustado en la pista no trae total, UPC ni sello: salen del
+    /// endpoint de álbum y, si tampoco los da, de la biblioteca.
+    #[test]
+    fn the_embedded_album_is_completed_from_the_release_and_the_library() {
+        let bare = || {
+            let mut track = track_with_album_label(None);
+            let album = track.album.as_mut().unwrap();
+            album.number_of_tracks = None;
+            album.number_of_volumes = None;
+            track
+        };
+        let catalog = CatalogTagFacts {
+            genre: Some("Rock".to_string()),
+            label: Some("Library Label".to_string()),
+            upc: Some("000000000002".to_string()),
+            track_total: Some(9),
+        };
+        let full = TidalAlbum {
+            number_of_tracks: Some(14),
+            number_of_volumes: Some(2),
+            upc: Some("000000000001".to_string()),
+            label: Some("Release Label".to_string()),
+            copyright: Some("(C) Fixture".to_string()),
+            ..release(645, "Fixture Album")
+        };
+
+        let mut track = bare();
+        complete_track_album(&mut track, Some(&full), &catalog);
+        let album = track.album.unwrap();
+        assert_eq!(album.number_of_tracks, Some(14));
+        assert_eq!(album.number_of_volumes, Some(2));
+        assert_eq!(album.upc.as_deref(), Some("000000000001"));
+        assert_eq!(album.label.as_deref(), Some("Release Label"));
+        assert_eq!(album.copyright.as_deref(), Some("(C) Fixture"));
+
+        let mut track = bare();
+        complete_track_album(&mut track, None, &catalog);
+        let album = track.album.unwrap();
+        assert_eq!(album.number_of_tracks, Some(9));
+        assert_eq!(album.upc.as_deref(), Some("000000000002"));
+        assert_eq!(album.label.as_deref(), Some("Library Label"));
+
+        // Lo que la pista ya trae manda.
+        let mut track = track_with_album_label(Some("Track Label"));
+        complete_track_album(&mut track, Some(&full), &catalog);
+        let album = track.album.unwrap();
+        assert_eq!(album.label.as_deref(), Some("Track Label"));
+        assert_eq!(album.number_of_tracks, Some(1));
+    }
+
+    #[tokio::test]
+    async fn library_album_facts_only_apply_to_the_same_release() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let album: i64 = sqlx::query_scalar(
+            "INSERT INTO albums (title, label, upc, declared_total_tracks, tidal_id)
+             VALUES ('Fixture Album', 'Library Label', '000000000002', 9, '645') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let track: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, album_id, genre) VALUES ('Fixture Track', ?, 'Rock')
+             RETURNING id",
+        )
+        .bind(album)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        let same = release(645, "Fixture Album");
+        let facts = load_catalog_tag_facts(&db, Some(track), Some(&same)).await;
+        assert_eq!(facts.genre.as_deref(), Some("Rock"));
+        assert_eq!(facts.label.as_deref(), Some("Library Label"));
+        assert_eq!(facts.upc.as_deref(), Some("000000000002"));
+        assert_eq!(facts.track_total, Some(9));
+
+        // Una pista del recopilatorio servida desde otro disco: solo el género.
+        let other = release(7, "Fixture Album");
+        let facts = load_catalog_tag_facts(&db, Some(track), Some(&other)).await;
+        assert_eq!(
+            facts,
+            CatalogTagFacts {
+                genre: Some("Rock".to_string()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            load_catalog_tag_facts(&db, None, Some(&same)).await,
+            CatalogTagFacts::default()
+        );
     }
 
     /// The M4A path does not run `apply_tag_policy`, so the provider label

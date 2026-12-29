@@ -5,7 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tracing::{debug, info};
 
+mod container;
 pub mod silence_trim;
+
+pub use container::{
+    complete_flac_container, flac_container_gaps, flac_first_frame_offset, FlacContainerCompletion,
+    FlacContainerGaps,
+};
 
 pub use syncify_core_domain::byte_validators::{
     ImageByteValidator, ImageDimensions, WebpByteValidator,
@@ -42,6 +48,9 @@ pub fn hidden_std_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlacMetadata {
     pub title: String,
+    /// Versión que el proveedor sirve aparte del título («2009 Remaster»,
+    /// «Radio Edit»). Es el campo `VERSION` estándar de Vorbis.
+    pub version: Option<String>,
     pub artist: String,
     pub album: String,
     pub album_artist: Option<String>,
@@ -121,6 +130,15 @@ pub struct FlacMetadata {
 }
 
 impl FlacMetadata {
+    /// Valor de `DATE`: la fecha completa si se conoce; si no, el año.
+    fn vorbis_date(&self) -> Option<&str> {
+        [&self.release_date, &self.release_year]
+            .into_iter()
+            .flatten()
+            .map(|date| date.trim())
+            .find(|date| !date.is_empty())
+    }
+
     /// Return the effective total tracks for the specific disc.
     /// In multidisc releases, TRACKTOTAL must reflect the local disc track count,
     /// preferring `disc_track_total` if set, otherwise falling back to `track_total`.
@@ -204,6 +222,17 @@ pub struct TagVerification {
 /// Strip LRC timestamps [mm:ss.xx] or <mm:ss.xx> for clean UNSYNCEDLYRICS plain text
 pub fn strip_lrc_timestamps(lrc: &str) -> String {
     syncify_lyrics_domain::strip_lrc_timestamps(lrc)
+}
+
+/// Texto de una etiqueta sin espacios sobrantes en los extremos ni caracteres de
+/// control (los proveedores sirven «Álbum » o nombres con `\r`).
+pub fn clean_tag_text(value: &str) -> String {
+    value
+        .split(char::is_control)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Validate tag value to reject empty and placeholder strings ("Unknown", "N/A", "null", "none", "???")
@@ -387,6 +416,7 @@ impl Default for TagWriteOptions {
 /// `TagWriteOptions::preserve_custom_tags` is `true`.
 const MANAGED_VORBIS_KEYS: &[&str] = &[
     "TITLE",
+    "VERSION",
     "ARTIST",
     "ALBUM",
     "ALBUMARTIST",
@@ -542,6 +572,9 @@ pub fn apply_flac_tags_with_options(
     if is_valid_tag_val(title_to_write) {
         comments.set_title(vec![title_to_write.clone()]);
     }
+    if let Some(version) = metadata.version.as_deref().filter(|v| is_valid_tag_val(v)) {
+        comments.set("VERSION", vec![clean_tag_text(version)]);
+    }
 
     let artists_to_write = resolve_flac_artists(
         &metadata.artist,
@@ -554,14 +587,14 @@ pub fn apply_flac_tags_with_options(
         comments.set_artist(vec![metadata.artist.clone()]);
     }
     if is_valid_tag_val(&metadata.album) {
-        comments.set_album(vec![metadata.album.clone()]);
+        comments.set_album(vec![clean_tag_text(&metadata.album)]);
     }
 
     let is_comp = metadata.is_compilation();
 
     if let Some(ref album_artist) = metadata.album_artist {
         if is_valid_tag_val(album_artist) {
-            comments.set("ALBUMARTIST", vec![album_artist.clone()]);
+            comments.set("ALBUMARTIST", vec![clean_tag_text(album_artist)]);
         } else if is_comp {
             comments.set("ALBUMARTIST", vec!["Various Artists".to_string()]);
         }
@@ -573,8 +606,11 @@ pub fn apply_flac_tags_with_options(
     // reparte en etiquetas por rol (PRODUCER, MIXER, ENGINEER, LYRICIST, …) y
     // `PERFORMER` pasa a ser `Nombre (instrumento)`. Sin créditos con rol, la
     // cadena se escribe como siempre.
-    let credit_tags = metadata
+    let performers = metadata
         .performers
+        .as_deref()
+        .map(syncify_core_domain::credits_without_business_roles);
+    let credit_tags = performers
         .as_deref()
         .filter(|p| is_valid_tag_val(p))
         .map(syncify_core_domain::credit_tags_from_string)
@@ -594,7 +630,7 @@ pub fn apply_flac_tags_with_options(
     // no deben saltárselo.
     if let Some(ref composer) = metadata.composer {
         if is_valid_tag_val(composer) {
-            comments.set("COMPOSER", vec![composer.clone()]);
+            comments.set("COMPOSER", vec![clean_tag_text(composer)]);
         }
     }
 
@@ -605,9 +641,9 @@ pub fn apply_flac_tags_with_options(
             }
             comments.set(key, values.clone());
         }
-    } else if let Some(ref performers) = metadata.performers {
+    } else if let Some(ref performers) = performers {
         if is_valid_tag_val(performers) {
-            comments.set("PERFORMER", vec![performers.clone()]);
+            comments.set("PERFORMER", vec![clean_tag_text(performers)]);
         }
     }
 
@@ -767,9 +803,10 @@ pub fn apply_flac_tags_with_options(
 
     if let Some(ref label) = metadata.label {
         if is_valid_tag_val(label) {
+            let label = clean_tag_text(label);
             comments.set("LABEL", vec![label.clone()]);
             comments.set("RECORDLABEL", vec![label.clone()]);
-            comments.set("ORGANIZATION", vec![label.clone()]);
+            comments.set("ORGANIZATION", vec![label]);
         }
     }
 
@@ -840,6 +877,19 @@ pub fn apply_flac_tags_with_options(
     if let Some(ref date) = metadata.release_date {
         if !date.trim().is_empty() {
             comments.set("RELEASEDATE", vec![date.clone()]);
+        }
+    }
+
+    // `DATE` es la fecha estándar de Vorbis; `YEAR` y `RELEASEDATE` solo los lee
+    // parte de los reproductores.
+    if let Some(date) = metadata.vorbis_date() {
+        // Un año suelto no rebaja la fecha completa que el fichero ya tenga.
+        let more_precise = comments
+            .get("DATE")
+            .and_then(|values| values.first())
+            .is_some_and(|current| current.starts_with(date));
+        if !more_precise {
+            comments.set("DATE", vec![date.to_string()]);
         }
     }
 
@@ -2113,7 +2163,7 @@ pub fn verify_flac_tags(
             if let Some(exp) = expected_val {
                 if !exp.trim().is_empty() {
                     let actual = actual_val.unwrap_or_default();
-                    if actual != exp {
+                    if actual != exp && actual != clean_tag_text(exp) {
                         mismatches.push((key.to_string(), exp.to_string(), actual));
                     }
                 }
@@ -2196,8 +2246,11 @@ pub fn verify_flac_tags(
             read_val("COMPOSER"),
         );
         // #851: la cadena de créditos se escribe repartida por rol, no cruda.
-        let expected_credits = expected
+        let expected_performers = expected
             .performers
+            .as_deref()
+            .map(syncify_core_domain::credits_without_business_roles);
+        let expected_credits = expected_performers
             .as_deref()
             .filter(|p| is_valid_tag_val(p))
             .map(syncify_core_domain::credit_tags_from_string)
@@ -2206,7 +2259,7 @@ pub fn verify_flac_tags(
             check_field(
                 &mut mismatches,
                 "PERFORMER",
-                expected.performers.as_deref(),
+                expected_performers.as_deref(),
                 read_val("PERFORMER"),
             );
         } else {
@@ -2452,6 +2505,12 @@ pub fn verify_flac_tags(
             "RELEASEDATE",
             expected.release_date.as_deref(),
             read_val("RELEASEDATE"),
+        );
+        check_field(
+            &mut mismatches,
+            "DATE",
+            expected.release_date.as_deref().map(str::trim),
+            read_val("DATE"),
         );
         if let Some(bpm) = expected.bpm {
             check_field(
