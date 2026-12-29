@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tracing::{debug, info};
 
+pub mod silence_trim;
+
 pub use syncify_core_domain::byte_validators::{
     ImageByteValidator, ImageDimensions, WebpByteValidator,
 };
@@ -3221,135 +3223,6 @@ pub fn finalize_flac_streaminfo_after_remux(
 /// Sufijo de los ficheros temporales del recorte de silencio. Un crash durante
 /// el recorte los deja huérfanos junto al FLAC final (#848).
 pub const SILENCE_TRIM_TMP_SUFFIX: &str = ".silencetrim.tmp.flac";
-
-/// Performs a lossless FLAC lead-in/lead-out trim via stream-copy remux (TASK-76).
-///
-/// Copies the FLAC frames covering `[start_seconds, end_seconds)` verbatim into a
-/// sibling temp file: no decode/re-encode occurs, so the retained audio is bit-identical
-/// to the source. Boundary accuracy is FLAC frame granular (~4096 samples); callers keep
-/// an edge guard (see services::silence_trimmer) so real audio is never clipped.
-///
-/// Metadata blocks are intentionally NOT copied (`-map_metadata -1`): callers must
-/// restore them with `restore_flac_metadata_blocks` and then fix the stale STREAMINFO
-/// with `finalize_flac_streaminfo_after_remux`. Returns the temp file path; the caller
-/// is responsible for promoting (rename) or removing it.
-pub fn trim_flac_stream_copy(
-    input_path: &Path,
-    start_seconds: Option<f64>,
-    end_seconds: Option<f64>,
-) -> Result<std::path::PathBuf, String> {
-    let parent = input_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("FLAC trim input has no parent directory: {:?}", input_path))?;
-    let file_stem = input_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("FLAC trim input has invalid file name: {:?}", input_path))?;
-
-    let tmp_path = parent.join(format!("{}{}", file_stem, SILENCE_TRIM_TMP_SUFFIX));
-    let _ = std::fs::remove_file(&tmp_path);
-
-    let mut cmd = hidden_std_command("ffmpeg");
-    cmd.args(["-v", "error", "-y", "-i"]).arg(input_path);
-    if let Some(ss) = start_seconds {
-        cmd.args(["-ss", &format!("{:.6}", ss.max(0.0))]);
-    }
-    if let Some(to) = end_seconds {
-        cmd.args(["-to", &format!("{:.6}", to.max(0.0))]);
-    }
-    cmd.args([
-        "-map",
-        "0:a:0",
-        "-c",
-        "copy",
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "-1",
-        "-f",
-        "flac",
-    ]);
-    cmd.arg(&tmp_path);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to spawn ffmpeg for FLAC stream-copy trim: {}", e))?;
-
-    if !output.status.success() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!(
-            "ffmpeg FLAC stream-copy trim failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-
-    let tmp_size = std::fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
-    if tmp_size == 0 {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err("ffmpeg FLAC stream-copy trim produced an empty file".to_string());
-    }
-
-    debug!(
-        input = %input_path.display(),
-        tmp = %tmp_path.display(),
-        start = ?start_seconds,
-        end = ?end_seconds,
-        "FLAC stream-copy trim remux completed"
-    );
-    Ok(tmp_path)
-}
-
-/// Restores VorbisComment / PICTURE / other metadata blocks from a source FLAC onto a
-/// remuxed (trimmed) FLAC, preserving the trimmed file's fresh STREAMINFO (TASK-76).
-///
-/// Restored: VORBIS_COMMENT (all tags written by the download pipeline), PICTURE
-/// (CoverFront animated WebP 0x03 and friends), APPLICATION and UNKNOWN blocks.
-/// Dropped: the source STREAMINFO (stale sample count/MD5 — the remuxed one is kept),
-/// SEEKTABLE (frame offsets of the untrimmed stream), PADDING (rewritten) and CUESHEET
-/// (absolute sample positions invalidated by the trim).
-///
-/// Returns the number of restored metadata blocks.
-pub fn restore_flac_metadata_blocks(
-    trimmed_path: &Path,
-    source_path: &Path,
-) -> Result<usize, String> {
-    let source_tag = metaflac::Tag::read_from_path(source_path)
-        .map_err(|e| format!("Failed to read source FLAC metadata for restore: {}", e))?;
-    let mut target_tag = metaflac::Tag::read_from_path(trimmed_path)
-        .map_err(|e| format!("Failed to read trimmed FLAC metadata for restore: {}", e))?;
-
-    // Drop the remuxer's own (vendor-only) VorbisComment and any picture blocks so the
-    // restored ones are the only instances — `vorbis_comments()` / `pictures()` read the
-    // FIRST matching block.
-    target_tag.remove_blocks(metaflac::block::BlockType::VorbisComment);
-    target_tag.remove_blocks(metaflac::block::BlockType::Picture);
-
-    let mut restored = 0usize;
-    for block in source_tag.blocks() {
-        match block {
-            metaflac::Block::VorbisComment(_)
-            | metaflac::Block::Picture(_)
-            | metaflac::Block::Application(_)
-            | metaflac::Block::Unknown(_) => {
-                target_tag.push_block(block.clone());
-                restored += 1;
-            }
-            metaflac::Block::StreamInfo(_)
-            | metaflac::Block::SeekTable(_)
-            | metaflac::Block::Padding(_)
-            | metaflac::Block::CueSheet(_) => {
-                // Intentionally not restored (see doc comment).
-            }
-        }
-    }
-
-    target_tag
-        .save()
-        .map_err(|e| format!("Failed to write restored FLAC metadata: {}", e))?;
-    Ok(restored)
-}
 
 /// Reads FLAC tags and StreamInfo from an audio file into a structured `FlacMetadata`.
 /// F-01/F-02: Local library scanning and metadata extraction.

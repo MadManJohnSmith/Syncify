@@ -6,6 +6,7 @@ use super::*;
 
 // Note: Most imports come from mod.rs via include!()
 // Only import what's specifically needed here
+use crate::services::lyrics_timing::fit_to_download;
 use sqlx::FromRow;
 
 /// Default timeout for keyed lyrics/FLAC file lock acquisition.
@@ -904,15 +905,32 @@ pub(crate) fn resolution_content(resolution: &syncify_lyrics_domain::LyricsResol
         .unwrap_or_default()
 }
 
+/// ADR-0030: los tiempos del proveedor, a los del fichero descargado.
+async fn fit_resolution_to_download(
+    db: &crate::DbPool,
+    track_id: i64,
+    resolution: &mut syncify_lyrics_domain::LyricsResolution,
+) {
+    if let Some(synced) = resolution.generate_sidecar_lrc() {
+        let fitted = fit_to_download(db, track_id, &synced).await;
+        if fitted != synced {
+            resolution.synced_content = Some(fitted);
+        }
+    }
+}
+
 /// Process domain resolution, execute strict FLAC verification (if path provided),
 /// and persist to SQLite ONLY if re-read verification succeeded.
 pub async fn process_and_persist_resolution(
     db: &sqlx::SqlitePool,
-    resolution: syncify_lyrics_domain::LyricsResolution,
+    mut resolution: syncify_lyrics_domain::LyricsResolution,
     latency_ms: u64,
     file_path: Option<&std::path::Path>,
     track_id: Option<i64>,
 ) -> Result<LyricsResolutionPayload, String> {
+    if let Some(tid) = track_id {
+        fit_resolution_to_download(db, tid, &mut resolution).await;
+    }
     let mut embedded_in_file = false;
     // Read-only configuration query runs outside the per-track/per-path lock.
     let storage = if file_path.is_some() {
@@ -1313,9 +1331,31 @@ pub(crate) async fn save_lyrics_and_files(
     db: &crate::DbPool,
     params: &SaveLyricsParams,
 ) -> Result<Lyrics, String> {
-    let saved = upsert_lyrics(db, params).await?;
+    let mut params = params.clone();
+    let from_provider = !matches!(params.source.as_deref(), Some("manual" | "manual_import"));
+    if from_provider && !lyrics_already_stored(db, &params).await? {
+        params.content = fit_to_download(db, params.track_id, &params.content).await;
+    }
+    let saved = upsert_lyrics(db, &params).await?;
     write_saved_lyrics_files(db, saved.track_id, &saved.format, &saved.content, true).await;
     Ok(saved)
+}
+
+/// Guardar otra vez una letra que la pista ya tiene (cambiarle el idioma, por
+/// ejemplo): ya va a los tiempos de su fichero.
+async fn lyrics_already_stored(
+    db: &crate::DbPool,
+    params: &SaveLyricsParams,
+) -> Result<bool, String> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM lyrics WHERE track_id = ?1 AND content = ?2) \
+         OR EXISTS(SELECT 1 FROM lyrics_versions WHERE track_id = ?1 AND content = ?2)",
+    )
+    .bind(params.track_id)
+    .bind(&params.content)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) async fn lyrics_auto_blocked(
@@ -1379,11 +1419,12 @@ pub(crate) enum AutoFetchOutcome {
 /// whose mark deletion is reserved to explicit user saves/imports).
 pub(crate) async fn save_auto_fetched(
     db: &crate::DbPool,
-    params: SaveLyricsParams,
+    mut params: SaveLyricsParams,
 ) -> Result<AutoFetchOutcome, String> {
     if lyrics_auto_blocked(db, params.track_id, &params.format).await? {
         return Ok(AutoFetchOutcome::Blocked);
     }
+    params.content = fit_to_download(db, params.track_id, &params.content).await;
     match auto_upsert_lyrics(db, &params).await? {
         Some(lyrics) => {
             write_saved_lyrics_files(db, lyrics.track_id, &lyrics.format, &lyrics.content, false)
@@ -3840,6 +3881,57 @@ async fn write_saved_lyrics_files(
     }
 }
 
+/// Tras una descarga: si la letra activa es la que eligió el usuario, vuelve a
+/// ponerla donde la descarga acaba de escribir la del proveedor.
+pub(crate) async fn keep_user_lyrics_in_file(db: &crate::DbPool, track_id: i64, embed: bool) {
+    let active = match crate::services::lyrics_versions::active_version(db, track_id).await {
+        Ok(Some(active)) if crate::services::lyrics_versions::is_user_choice(&active) => active,
+        Ok(_) => return,
+        Err(error) => {
+            tracing::warn!(track_id, %error, "The user's lyrics could not be read after the download");
+            return;
+        }
+    };
+    let storage = load_lyrics_engine_config(db).await.storage_policy();
+    if storage.write_sidecar {
+        write_saved_lyrics_files(db, track_id, &active.format, &active.content, true).await;
+    }
+    if !embed || !storage.embed_in_tags || !matches!(active.format.as_str(), "lrc" | "plain") {
+        return;
+    }
+    let path: Option<String> = sqlx::query_scalar(
+        "SELECT file_path FROM downloads WHERE track_id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(track_id, %error, "The user's lyrics were not embedded: no download lookup");
+        None
+    });
+    let Some(path) = path.map(std::path::PathBuf::from).filter(|path| {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("flac"))
+    }) else {
+        return;
+    };
+    let embedded =
+        match acquire_lyrics_file_guard(Some(track_id), Some(&path), "keep_user_lyrics_in_file")
+            .await
+        {
+            Ok(_guard) => {
+                crate::download::file_io::run_flac_write_blocking(move || {
+                    write_flac_lyrics_tags(&path, &active.format, &active.content)
+                })
+                .await
+            }
+            Err(error) => Err(error),
+        };
+    if let Err(error) = embedded {
+        tracing::warn!(track_id, %error, "The user's lyrics could not be embedded in the new file");
+    }
+}
+
 /// #761: the download pipelines record a lyric through its `.lrc`; when
 /// `storage_format` asks for no sidecar, the database row comes from the
 /// resolved lyric itself so "Database only" never loses it.
@@ -5766,7 +5858,8 @@ pub async fn refetch_karaoke_lyrics(
                 false,
             )
             .await?;
-            let resolution = report.resolution;
+            let mut resolution = report.resolution;
+            fit_resolution_to_download(&state.db, tr.track_id, &mut resolution).await;
 
             if resolution.status != ResolutionStatus::Resolved {
                 result.failed += 1;

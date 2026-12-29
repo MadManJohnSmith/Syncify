@@ -848,6 +848,35 @@ fn is_user_source(provider_id: &str) -> bool {
     USER_SOURCE_IDS.contains(&provider_id)
 }
 
+/// La elige el usuario: la fijó, la escribió o la importó él.
+pub fn is_user_choice(version: &UnifiedLyricsVersion) -> bool {
+    version.pinned_at.is_some() || is_user_source(&version.provider_id)
+}
+
+/// Copia al almacén de versiones las letras del usuario que solo están en
+/// `lyrics` (las anteriores a la migración 0121): esa fila se reescribe con la
+/// del proveedor en cada descarga.
+pub async fn archive_user_lyrics(db: &SqlitePool, track_id: i64) -> Result<(), String> {
+    for version in list_unified_versions(db, track_id).await? {
+        if version.origin == LyricsVersionOrigin::Legacy && is_user_source(&version.provider_id) {
+            record_version(
+                db,
+                &NewLyricsVersion {
+                    track_id,
+                    provider_id: version.provider_id,
+                    language: Some(version.language),
+                    format: version.format,
+                    sync_level: Some(version.sync_level),
+                    content: version.content,
+                    embedded_in_file: version.embedded_in_file != 0,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 fn compare_candidates(
     a: &UnifiedLyricsVersion,
     b: &UnifiedLyricsVersion,
