@@ -3210,7 +3210,17 @@ async function cleanSavedLyrics(): Promise<LyricsCleanupTotals> {
   return res
 }
 
+// Las dos acciones reescriben ficheros del usuario: se dice qué antes de empezar.
+const CLEANUP_REWRITES =
+  'Saved lyrics are rewritten in the database, in the LYRICS tags of your FLAC files and in their .lrc files. '
+  + 'A .lrc left without usable times is deleted; its words stay in Syncify. Lyrics you edited or pinned stay as they are.'
+
+async function confirmRewrite(title: string, message: string, confirmLabel: string): Promise<boolean> {
+  return (await confirm(message, { title, variant: 'warning', confirmLabel })) === true
+}
+
 async function runCleanup() {
+  if (!await confirmRewrite('Clean saved lyrics?', CLEANUP_REWRITES, 'Clean lyrics')) return
   isRunningAction.value = true
   try {
     const res = await cleanSavedLyrics()
@@ -3228,6 +3238,12 @@ async function runCleanup() {
 }
 
 async function autoFixAll() {
+  const ok = await confirmRewrite(
+    'Run Auto-Fix All?',
+    `${CLEANUP_REWRITES} It then downloads lyrics for up to 50 tracks without them and up to 50 upgrades to synced, writing them the same way.`,
+    'Run Auto-Fix',
+  )
+  if (!ok) return
   isRunningAction.value = true
   try {
     const cleaned = await cleanSavedLyrics()

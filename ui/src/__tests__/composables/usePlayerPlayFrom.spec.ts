@@ -137,12 +137,46 @@ describe('usePlayer.playFrom (#798)', () => {
         const stale = player.playFrom(tracks(5, 8));
         await flushPromises();
         await player.playFrom(tracks(20, 22));
+        const sent = mockInvoke.mock.calls.length;
         releaseSetCurrent();
         await stale;
         await flushPromises();
 
         expect(player.current.value?.id).toBe(20);
         expect(player.queue.value.map(e => e.trackId)).toEqual([21, 22]);
+        // La relevada no vacía ni rellena la cola guardada de la nueva.
+        expect(mockInvoke.mock.calls.slice(sent)
+            .map(([cmd]) => cmd as string)
+            .filter(cmd => cmd.startsWith('playback_queue_') || cmd === 'playback_history_clear'))
+            .toEqual([]);
+    });
+
+    it('las escrituras sin enviar de la cola anterior se descartan al reemplazarla', async () => {
+        const player = usePlayer();
+        await player.playFrom(tracks(5, 9));
+        const [first, second] = player.queue.value.map(e => e.entryId);
+        let release: () => void = () => {};
+        mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_remove' && args?.entryId === first) {
+                return new Promise(resolve => { release = () => resolve(undefined); });
+            }
+            if (cmd === 'playback_queue_enqueue') {
+                return Promise.resolve((args?.trackIds as number[]).map(id => `be-${id}`));
+            }
+            return Promise.resolve(undefined);
+        });
+        player.removeEntry(first);
+        player.removeEntry(second);
+        await flushPromises();
+
+        await player.playFrom(tracks(20, 22));
+        release();
+        await flushPromises();
+
+        const removed = mockInvoke.mock.calls
+            .filter(([cmd]) => cmd === 'playback_queue_remove')
+            .map(([, args]) => (args as { entryId: string }).entryId);
+        expect(removed).toEqual([first]);
     });
 
     it('si la primera pista falla, salta a la siguiente y avisa', async () => {

@@ -528,7 +528,14 @@ impl TrackNames {
         if !rest.is_empty() {
             return HeaderLine::No;
         }
+        // En una canción que se llama como su artista, repetir el nombre no es
+        // «título y artista»: puede ser el estribillo.
+        let self_titled = self.titles.iter().any(|title| self.artists.contains(title));
+        let joined = words(text)
+            .iter()
+            .any(|word| JOINING_WORDS.contains(&word.as_str()));
         match (has_title, has_artist) {
+            (true, true) if self_titled && !joined => HeaderLine::No,
             (true, true) => HeaderLine::Sure,
             (true, false) | (false, true) => HeaderLine::NameOnly,
             (false, false) => HeaderLine::No,
@@ -597,6 +604,22 @@ fn starts_with_credit_verb(folded: &str) -> bool {
     }) && any
 }
 
+/// Si detrás de «by» vienen nombres («Guy Chambers & X») y no una frase
+/// («the stars above»).
+fn names_follow_by(text: &str) -> bool {
+    const PARTICLES: &[&str] = &["and", "de", "del", "der", "la", "van", "von", "y", "e"];
+    let mut names = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';' | '、'))
+        .skip_while(|word| !word.eq_ignore_ascii_case("by"))
+        .skip(1)
+        .filter(|word| !word.is_empty())
+        .peekable();
+    names.peek().is_some()
+        && names.all(|word| {
+            PARTICLES.contains(&word) || !word.chars().next().is_some_and(char::is_lowercase)
+        })
+}
+
 /// Líneas con forma de ficha que por sí solas también pueden ser letra.
 fn is_header_shaped(text: &str) -> bool {
     let folded = fold(text.trim());
@@ -637,7 +660,8 @@ pub fn song_header_lines(texts: &[&str], title: &str, artist: &str) -> Vec<bool>
     for nth in (0..kinds.len()).rev() {
         if kinds[nth] == HeaderLine::Shaped {
             let above = nth > 0 && kinds[nth - 1] == HeaderLine::Sure;
-            let verb = starts_with_credit_verb(&fold(texts[filled[nth]].trim()));
+            let text = texts[filled[nth]].trim();
+            let verb = starts_with_credit_verb(&fold(text)) && names_follow_by(text);
             let below = kinds.get(nth + 1) == Some(&HeaderLine::Sure);
             kinds[nth] = if below || (above && verb) {
                 HeaderLine::Sure
@@ -842,6 +866,53 @@ mod tests {
         assert_eq!(
             strip("[00:00.00]Robbie Williams - Angels\n[00:10.00]Angels (oh yeah)\n[00:12.00]All around us\n"),
             "[00:10.00]Angels (oh yeah)\n[00:12.00]All around us\n"
+        );
+    }
+
+    #[test]
+    fn a_verse_with_by_under_the_header_stays() {
+        for verse in [
+            "Written by the stars above",
+            "Words by the fire, soft and low",
+            "Music by the river",
+        ] {
+            let raw = format!("[00:00.00]Robbie Williams - Angels\n[00:10.00]{verse}\n{VERSES}");
+            assert_eq!(
+                strip(&raw),
+                format!("[00:10.00]{verse}\n{VERSES}"),
+                "{verse}"
+            );
+        }
+    }
+
+    #[test]
+    fn verses_with_names_or_the_title_and_a_dash_stay() {
+        for verse in [
+            "Angels - falling over me",
+            "Angels by my side",
+            "Robbie, where did you go",
+            "Mary: don't you weep",
+            "Johnny and Sally - gone by June",
+            "Angels",
+        ] {
+            let body = format!("[00:10.00]{verse}\n{VERSES}");
+            assert_eq!(strip(&body), body, "{verse}");
+            let raw = format!("[00:00.00]Robbie Williams - Angels\n{body}");
+            assert_eq!(strip(&raw), body, "{verse}");
+        }
+    }
+
+    #[test]
+    fn a_self_titled_chorus_stays() {
+        let body = "[00:10.00]Paper Boats, Paper Boats\n[00:12.00]All around us\n";
+        assert_eq!(strip_song_header(body, "Paper Boats", "Paper Boats"), body);
+        assert_eq!(
+            strip_song_header(
+                &format!("[00:00.00]Paper Boats - Paper Boats\n{body}"),
+                "Paper Boats",
+                "Paper Boats"
+            ),
+            body
         );
     }
 

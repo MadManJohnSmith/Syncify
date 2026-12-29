@@ -46,7 +46,7 @@
           />
           <span>
             <span class="font-medium block">Animated inside FLAC, static outside (cover.jpg) — Default</span>
-            <span class="text-xs text-ink-2 block">Keeps only the animated WebP inside the FLAC (recommended for Symfonium, which hides animation if any static image is embedded) and saves the static cover as cover.jpg in the album folder.</span>
+            <span class="text-xs text-ink-2 block">Keeps only the animated WebP inside the FLAC (recommended for Symfonium, which hides animation if any static image is embedded) and saves the static cover as cover.jpg in the album folder. A file whose static cover cannot be kept there is left unchanged.</span>
           </span>
         </label>
         <label :for="`${formId}-coexistence-both_embedded`" class="flex items-start gap-3 cursor-pointer">
