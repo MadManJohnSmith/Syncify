@@ -61,7 +61,7 @@ import type { JobQuality } from '@/utils/downloadQuality'
 
 import type { PlayerTrack } from '@/composables/usePlayer'
 import { usePlayer } from '@/composables/usePlayer'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useToast } from '@/composables/useToast'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'

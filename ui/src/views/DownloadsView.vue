@@ -279,9 +279,9 @@
                   ><ServiceLogo :service="row.serviceLabel" size="xs" /></span>
                   <span
                     v-else-if="row.serviceLabel !== 'Auto'"
-                    :class="['w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold shadow-xs', getServiceStyle(row.serviceLabel)]"
+                    :class="['w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold shadow-xs', getServiceSolidBadgeClass(row.serviceLabel)]"
                     aria-hidden="true"
-                  >{{ getServiceIcon(row.serviceLabel) }}</span>
+                  >{{ getServiceInitial(row.serviceLabel) }}</span>
                   <span class="truncate">{{ row.serviceLabel }}</span>
                 </span>
                 <span class="col-requested truncate">{{ row.requestedLabel }}</span>
@@ -443,7 +443,8 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import { ICONS } from '@/design/icons'
-import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
+import { getQualityStyle } from '@/utils/serviceBadges'
+import { formatServiceName, getServiceInitial, getServiceSolidBadgeClass } from '@/utils/serviceMetadata'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import {
@@ -452,7 +453,6 @@ import {
   primaryButton,
 } from '@/utils/uiClasses'
 import { auditDownloadQueue, libraryApi, reorderQueue, type QueueAuditReport } from '@/api/library'
-import { formatServiceName } from '@/composables/useGlobalTasks'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
   cancelDownloadJob,

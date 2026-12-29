@@ -1630,7 +1630,7 @@ import {
 } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
     emptySmartPlaylistRules,

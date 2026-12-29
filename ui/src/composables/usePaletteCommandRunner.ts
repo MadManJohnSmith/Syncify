@@ -16,10 +16,10 @@ import {
 } from '@/api/lyrics'
 import {
   useGlobalTasks,
-  formatServiceName,
   parseServiceAndPhase,
   generateTaskId,
 } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useToast } from '@/composables/useToast'
 

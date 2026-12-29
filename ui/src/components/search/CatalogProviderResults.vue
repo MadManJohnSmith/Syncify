@@ -233,7 +233,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 /**
  * P10b (#409): resultados de la pestaña de proveedores.
  *

@@ -433,7 +433,7 @@ import {
   type ExportLayout,
 } from '@/api/albumEditions'
 import AlbumExportModal from '@/components/AlbumExportModal.vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'

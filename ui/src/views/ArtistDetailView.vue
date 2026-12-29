@@ -423,7 +423,7 @@ import {
   queryLibraryArtistTracks,
   type MissingRelease,
 } from '@/api/library'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'

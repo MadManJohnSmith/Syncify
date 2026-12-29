@@ -142,7 +142,7 @@
 <script setup lang="ts">
 /** Panel lateral de Descargas (#766): qué pasó con la pista y qué se puede hacer. */
 import { computed } from 'vue'
-import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatServiceName } from '@/utils/serviceMetadata'
 import { formatDownloadPhase, formatDurationMs } from '@/utils/downloadPhase'
 import type { FailureAction } from '@/utils/downloadFailure'
 import { actionLabel, attemptsLabel, type DownloadRow, type EnrichedQueueItem } from '@/utils/downloadRow'

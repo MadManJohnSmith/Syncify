@@ -25,7 +25,7 @@
          >
            <div class="flex items-center justify-between gap-3">
              <p class="text-sm font-medium text-ink">
-               Signing in to {{ getServiceConfig(activeLogin.service).displayName }}…
+               Signing in to {{ formatServiceName(activeLogin.service) }}…
              </p>
              <button
                type="button"
@@ -54,15 +54,14 @@
              v-for="service in connectedServices"
              :key="service.name"
              :id="service.id" :serviceId="service.name"
-             :name="getServiceConfig(service.name).displayName"
-             :icon="getServiceConfig(service.name).icon"
-             :color="getServiceConfig(service.name).color"
+             :name="formatServiceName(service.name)"
+             :icon="getServiceMaterialIcon(service.name, 'cloud')"
+             :color="getServiceMetadata(service.name)?.colorToken"
              :isConnected="isServiceConnected(service.name)"
              :hasAccount="getAccountsForService(service.name).length > 0"
              :user="getAccountUserLabel(service.name)"
              :status="getServiceStatusText(service.name)"
              :statusType="getServiceStatusType(service.name)"
-             :isIconText="getServiceConfig(service.name).isIconText"
              :enabled="isServiceDownloadEnabled(service.name)"
              :download-supported="supportsDownload(service.name)"
              :download-locked="!disabledDownloadsLoaded"
@@ -75,7 +74,7 @@
                <ul
                  v-if="getAccountsForService(service.name).length"
                  class="mb-3 space-y-2"
-                 :aria-label="`${getServiceConfig(service.name).displayName} accounts`"
+                 :aria-label="`${formatServiceName(service.name)} accounts`"
                >
                  <li
                    v-for="acct in orderedAccounts(getAccountsForService(service.name))"
@@ -187,7 +186,7 @@
                  :data-testid="`add-account-${service.name}`"
                >
                  <span class="material-symbols-outlined text-[15px]">person_add</span>
-                 Add account for {{ getServiceConfig(service.name).displayName }}
+                 Add account for {{ formatServiceName(service.name) }}
                </button>
              </template>
            </ServiceCard>
@@ -202,11 +201,10 @@
                :key="service.name"
                compact
                :id="service.id" :serviceId="service.name"
-               :name="getServiceConfig(service.name).displayName"
-               :icon="getServiceConfig(service.name).icon"
-               :color="getServiceConfig(service.name).color"
+               :name="formatServiceName(service.name)"
+               :icon="getServiceMaterialIcon(service.name, 'cloud')"
+               :color="getServiceMetadata(service.name)?.colorToken"
                :isConnected="false"
-               :isIconText="getServiceConfig(service.name).isIconText"
                @connect="handleConnect(service.id)"
              />
            </div>
@@ -252,6 +250,11 @@
 
 <script setup lang="ts">
 import { serviceConnectionLabel } from '@/utils/serviceConnection'
+import {
+  formatServiceName,
+  getServiceMaterialIcon,
+  getServiceMetadata,
+} from '@/utils/serviceMetadata'
 import { ref, computed, onMounted } from 'vue'
 import { confirm as askConfirm, useToast } from '@/composables/useToast'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
@@ -319,18 +322,6 @@ let disabledSaveSeq = 0
 // D09 (#121): service_name (minúsculas) -> account_id preferida.
 const preferredAccounts = ref<Record<string, number>>({})
 
-const serviceConfigs: Record<string, { displayName: string; icon: string; color: string; isIconText?: boolean }> = {
-  spotify: { displayName: 'Spotify', icon: 'library_music', color: '#1ed760' },
-  apple: { displayName: 'Apple Music', icon: 'music_note', color: '#fa243c' },
-  apple_music: { displayName: 'Apple Music', icon: 'music_note', color: '#fa243c' },
-  tidal: { displayName: 'Tidal', icon: 'T', color: '#ffffff', isIconText: true },
-  qobuz: { displayName: 'Qobuz', icon: 'album', color: '#000000' },
-  musix: { displayName: 'Musixmatch', icon: 'lyrics', color: '#ff5a00' },
-  musixmatch: { displayName: 'Musixmatch', icon: 'lyrics', color: '#ff5a00' },
-  deezer: { displayName: 'Deezer', icon: 'graphic_eq', color: '#a238ff' },
-  soundcloud: { displayName: 'SoundCloud', icon: 'cloud_queue', color: '#ff5500' },
-}
-
 const serviceAutoImportOverrides = ref<Record<string, boolean>>({})
 
 // D12 (#467): what the backend measured; nothing is shown until it answers.
@@ -374,10 +365,6 @@ const connectedServices = computed(() =>
 const availableServices = computed(() =>
   services.value.filter(s => !isServiceConnected(s.name) && getAccountsForService(s.name).length === 0)
 )
-
-function getServiceConfig(name: string) {
-  return serviceConfigs[name.toLowerCase()] || { displayName: name, icon: 'cloud', color: '#666666' };
-}
 
 function getAccountsForService(serviceName: string): Account[] {
   if (!Array.isArray(services.value)) return [];
@@ -599,11 +586,11 @@ async function handleConnect(serviceIdOrName?: string | number) {
       const detail = payload.error
         ? safeAuthError(payload.error)
         : 'The sign-in window reported an error. Try again.'
-      toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, detail)
+      toast.error(`Could not sign in to ${formatServiceName(name)}`, detail)
     }
   } catch (err) {
     console.error(`Failed to connect ${name}:`, err)
-    toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, safeAuthError(err))
+    toast.error(`Could not sign in to ${formatServiceName(name)}`, safeAuthError(err))
   } finally {
     isConnecting.value = false
   }
@@ -618,7 +605,7 @@ async function handleDisconnect(serviceIdOrName?: string | number, accountId?: n
 
   const isTest = typeof process !== 'undefined' && process.env?.VITEST === 'true'
   if (!isTest) {
-    const ok = await askConfirm(`Disconnect the ${getServiceConfig(name).displayName} account? You will need to sign in again to sync.`, {
+    const ok = await askConfirm(`Disconnect the ${formatServiceName(name)} account? You will need to sign in again to sync.`, {
       title: 'Disconnect account',
       confirmLabel: 'Disconnect',
     })
@@ -631,7 +618,7 @@ async function handleDisconnect(serviceIdOrName?: string | number, accountId?: n
     await loadServicesAndAccounts()
   } catch (err) {
     console.error(`Failed to disconnect ${name}:`, err)
-    toast.error(`Could not disconnect ${getServiceConfig(name).displayName}`, String(err))
+    toast.error(`Could not disconnect ${formatServiceName(name)}`, String(err))
   }
 }
 
@@ -689,11 +676,11 @@ async function handleReauth(serviceIdOrName?: string | number) {
       const detail = payload.error
         ? safeAuthError(payload.error)
         : 'The sign-in window reported an error. Try again.'
-      toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, detail)
+      toast.error(`Could not sign in to ${formatServiceName(name)} again`, detail)
     }
   } catch (err) {
     console.error(`Failed to re-authenticate ${name}:`, err)
-    toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, safeAuthError(err))
+    toast.error(`Could not sign in to ${formatServiceName(name)} again`, safeAuthError(err))
   } finally {
     isConnecting.value = false
   }
@@ -716,7 +703,7 @@ async function handleToggleEnabled(serviceIdOrName: string | number, enabled: bo
     // Con otro guardado detrás, ese lleva la lista entera: no se toca la pantalla.
     if (seq === disabledSaveSeq) disabledDownloads.value = confirmedDisabledDownloads
     console.error(`Failed to save the download switch for ${name}:`, err)
-    toast.error(`Could not ${enabled ? 'enable' : 'disable'} ${getServiceConfig(name).displayName}`, String(err))
+    toast.error(`Could not ${enabled ? 'enable' : 'disable'} ${formatServiceName(name)}`, String(err))
   }
 }
 
@@ -737,10 +724,6 @@ async function handleToggleAutoImport(serviceIdOrName: string | number, enabled:
     console.error(`Failed to toggle auto import for ${name}:`, err)
     toast.error('Could not save auto-import', String(err))
   }
-}
-
-function formatServiceName(name: string): string {
-  return getServiceConfig(name).displayName;
 }
 
 async function movePriorityUp(index: number) {

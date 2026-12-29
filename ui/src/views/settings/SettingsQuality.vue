@@ -122,6 +122,7 @@ import {
   WORKER_QUALITY_TIERS,
   type GlobalMaxQuality,
 } from '@/api/settings'
+import { formatServiceName } from '@/utils/serviceMetadata'
 
 const downloadSettings = useDownloadSettings()
 
@@ -216,19 +217,6 @@ async function handleGlobalCeilingChange() {
 
 // Helper for template events
 const getEventValue = (e: Event) => (e.target as HTMLSelectElement).value;
-
-// Format service name for display
-function formatServiceName(name: string): string {
-  const mapping: Record<string, string> = {
-    'spotify': 'Spotify',
-    'qobuz': 'Qobuz',
-    'tidal': 'Tidal',
-    'deezer': 'Deezer',
-    'soundcloud': 'SoundCloud',
-    'apple_music': 'Apple Music',
-  }
-  return mapping[name.toLowerCase()] || name
-}
 
 // Update quality preference for a service
 async function updateQuality(

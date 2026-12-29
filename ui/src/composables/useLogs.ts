@@ -14,6 +14,11 @@ import { toolsApi, type DialogPathSelection } from '@/api/tools'
 import { TauriEvents, invokeCommand } from '@/api/tauri'
 import { useToast } from './useToast'
 import { copyText } from '@/utils/clipboard'
+import {
+    STREAMING_SERVICE_IDS,
+    formatServiceName,
+    getServiceLogBadgeClass,
+} from '@/utils/serviceMetadata'
 
 export interface LogEntry {
     id: string
@@ -89,20 +94,28 @@ export function formatLogTime(isoOrDate?: string | Date): string {
     }
 }
 
+const LOG_STREAMING_MATCHERS: ReadonlyArray<readonly [string, string]> = STREAMING_SERVICE_IDS.map((id) => [
+    id === 'apple_music' ? 'apple' : id,
+    id,
+])
+
+function matchLogStreamingService(lower: string): string | null {
+    for (const [needle, serviceId] of LOG_STREAMING_MATCHERS) {
+        if (lower.includes(needle)) return serviceId
+    }
+    return null
+}
+
 /**
  * Normalize provider / module name for badges and UI categorization
  */
 export function normalizeProviderName(raw?: string): string {
     if (!raw) return 'System'
     const lower = raw.toLowerCase()
-    if (lower.includes('spotify')) return 'Spotify'
-    if (lower.includes('qobuz')) return 'Qobuz'
-    if (lower.includes('tidal')) return 'Tidal'
-    if (lower.includes('deezer')) return 'Deezer'
-    if (lower.includes('apple')) return 'Apple Music'
-    if (lower.includes('soundcloud')) return 'SoundCloud'
-    if (lower.includes('musicbrainz')) return 'MusicBrainz'
-    if (lower.includes('lastfm')) return 'Last.fm'
+    const matchedService = matchLogStreamingService(lower)
+    if (matchedService) return formatServiceName(matchedService)
+    if (lower.includes('musicbrainz')) return formatServiceName('musicbrainz')
+    if (lower.includes('lastfm')) return formatServiceName('lastfm')
     if (lower.includes('enrichment')) return 'Enrichment'
     if (lower.includes('downloader') || lower.includes('download')) return 'Downloads'
     if (lower.includes('worker')) return 'Worker'
@@ -135,12 +148,11 @@ export function getLevelBadgeClass(level: string): string {
  */
 export function getProviderBadgeClass(provider: string): string {
     const p = (provider || '').toLowerCase()
-    if (p.includes('spotify')) return 'bg-provider-spotify/10 text-provider-spotify border border-provider-spotify/20'
-    if (p.includes('qobuz')) return 'bg-provider-qobuz/10 text-provider-qobuz border border-provider-qobuz/20'
-    if (p.includes('tidal')) return 'bg-provider-tidal/10 text-provider-tidal border border-provider-tidal/20'
-    if (p.includes('deezer')) return 'bg-provider-deezer/10 text-provider-deezer border border-provider-deezer/20'
-    if (p.includes('apple')) return 'bg-provider-apple/10 text-provider-apple border border-provider-apple/20'
-    if (p.includes('soundcloud')) return 'bg-provider-soundcloud/10 text-provider-soundcloud border border-provider-soundcloud/20'
+    const matchedService = matchLogStreamingService(p)
+    if (matchedService) {
+        const badgeClass = getServiceLogBadgeClass(matchedService)
+        if (badgeClass) return badgeClass
+    }
     if (p.includes('musicbrainz') || p.includes('enrichment')) return 'bg-warn/10 text-warn border border-warn/20'
     if (p.includes('lastfm') || p.includes('security')) return 'bg-error/10 text-error border border-error/20'
     if (p.includes('download') || p.includes('worker') || p.includes('lyrics')) return 'bg-accent-soft text-accent-ink border border-accent/20'
