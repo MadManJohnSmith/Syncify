@@ -597,6 +597,8 @@ async fn test_large_fixture_matching_precedence_hyphenated_isrc_duplicates_and_s
 async fn test_unnormalized_library_rows_still_match() {
     let pool = create_test_db().await;
     for sql in [
+        "INSERT INTO accounts (id, service_id, display_name, is_active) \
+         SELECT 1, id, 'Import User', 1 FROM services WHERE name = 'tidal'",
         "INSERT INTO tracks (id, title, isrc) VALUES (101, 'Hyphen Song', 'GB-LEG-22-00111')",
         "INSERT INTO tracks (id, title) VALUES (102, ' Padded Title ')",
         "INSERT INTO tracks (id, title) VALUES (103, 'Padded Title')",
