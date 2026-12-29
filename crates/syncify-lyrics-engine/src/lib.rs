@@ -34,7 +34,9 @@ pub use native::{
     fetch_tidal_native_lyrics, parse_tidal_native_payload, TidalNativeAccess, TIDAL_API_BASE,
     TIDAL_NATIVE_PROVIDER, TIDAL_NATIVE_SOURCE,
 };
-pub use pipeline::{compete_with_native, generate_sidecar_lrc, LyricsPipelineService};
+pub use pipeline::{
+    compete_with_native, generate_sidecar_lrc, LyricsDelivery, LyricsPipelineService,
+};
 pub use probe::{
     lyrics_source_probe_spec, resolve_probe_credential, LyricsProbeEndpoints, LyricsSourceProbe,
     LyricsSourceProbeSpec, LyricsSourceProbeStatus, LYRICS_SOURCE_PROBES,
@@ -43,10 +45,16 @@ pub use quality::{
     delivered_quality, plan_probe_order, source_best_quality, CandidateScore, SyncQuality,
 };
 pub use sources::lrclib::LRCLibResponse;
-pub use types::{LyricsLine, LyricsResponse};
+pub use types::{LyricsLine, LyricsResponse, ReleaseHints};
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod policy_tests;
+
+#[cfg(test)]
+mod vocal_tests;
+
+#[cfg(test)]
+mod cleanup_tests;

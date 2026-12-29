@@ -8,6 +8,7 @@
 
 import { invokeCommand, TauriEvents } from './tauri'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { displayPlaylistName } from '@/utils/playlistCatalog'
 
 export type DownloadJobKind =
     | 'favorites'
@@ -208,7 +209,9 @@ export interface FavoritePlaylistOption {
 
 export async function getFavoriteTrackPlaylists(): Promise<FavoritePlaylistOption[]> {
     const raw = await invokeCommand<FavoritePlaylistOption[] | null>('get_favorite_track_playlists')
-    return Array.isArray(raw) ? raw : []
+    return Array.isArray(raw)
+        ? raw.map((item) => ({ ...item, name: displayPlaylistName(item.name) }))
+        : []
 }
 
 export interface DownloadFreeSpace {

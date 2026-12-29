@@ -351,6 +351,7 @@ impl LyricsClient {
             source: "musixmatch.com".to_string(),
             elrc_content: Some(elrc_buf),
             matched: Some(musixmatch_matched(matched)),
+            vocals: None,
         })
     }
 
@@ -490,6 +491,7 @@ impl LyricsClient {
             source: "musixmatch.com".to_string(),
             elrc_content: None,
             matched: Some(musixmatch_matched(matched)),
+            vocals: None,
         })
     }
 }

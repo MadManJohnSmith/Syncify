@@ -300,6 +300,7 @@ impl LyricsClient {
             source: "kugou.com".to_string(),
             elrc_content: Some(elrc_buf),
             matched: Some(kugou_matched(first)),
+            vocals: None,
         })
     }
 }

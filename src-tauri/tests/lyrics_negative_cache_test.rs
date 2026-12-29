@@ -31,7 +31,7 @@ use syncify_tauri_lib::commands::{
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::models::LyricsConfig;
 use syncify_tauri_lib::services::lyrics_negative_cache::{
-    active_failed_sources, record_failures, resolve_with_negative_cache,
+    active_failed_sources, record_failures, resolve_with_negative_cache, DownloadLyricsAttempt,
 };
 use syncify_tauri_lib::settings_defaults::reset_all_settings;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -417,4 +417,47 @@ async fn persisted_detail_redacts_credentials() {
         detail.contains("usertoken=[REDACTED]"),
         "el parámetro queda redactado: {detail}"
     );
+}
+
+/// Una descarga sabe la pista al final: el motivo se escribe entonces, una letra
+/// posterior lo borra y la Marca de borrado del usuario no deja rastro.
+#[tokio::test]
+async fn a_download_writes_its_reasons_and_a_later_lyric_clears_them() {
+    let pool = setup_migrated_db().await;
+    let service = syncify_lyrics_engine::LyricsPipelineService::with_client(offline_client());
+    let mut missing = service
+        .resolve_lyrics_and_sidecar("Download Artist", "Download Song", None, 180.0)
+        .await
+        .unwrap();
+    missing.failures[0].kind = LyricsFailureKind::SourceUnavailable;
+
+    let mut attempt = DownloadLyricsAttempt::start();
+    attempt.observe(&missing);
+    attempt.record(&pool, 1).await;
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM lyrics_resolution_failures WHERE track_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reason, "source_unavailable");
+
+    // Sin haber llegado a buscar no hay nada que decir.
+    DownloadLyricsAttempt::start().record(&pool, 1).await;
+    assert_eq!(failure_count(&pool).await, 1);
+
+    let mut found = missing.clone();
+    found.resolution.status = ResolutionStatus::Resolved;
+    let mut attempt = DownloadLyricsAttempt::start();
+    attempt.observe(&found);
+    attempt.record(&pool, 1).await;
+    assert_eq!(failure_count(&pool).await, 0);
+
+    sqlx::query("INSERT INTO lyrics_deletion_marks (track_id, format) VALUES (1, '*')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut attempt = DownloadLyricsAttempt::start();
+    attempt.observe(&missing);
+    attempt.record(&pool, 1).await;
+    assert_eq!(failure_count(&pool).await, 0);
 }

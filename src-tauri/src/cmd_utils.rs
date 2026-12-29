@@ -202,6 +202,44 @@ pub fn packaged_python_candidates(scripts_dir: &Path) -> Vec<PathBuf> {
     candidates
 }
 
+/// Startup policy for checking optional Python dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PythonStartupCheckMode {
+    /// Packaged Linux AppImage without a bundled Python runtime: the read-only
+    /// AppDir has no `.venv` and modifying system Python via `pip` does not apply.
+    SkipAppImageWithoutBundledPython,
+    /// Packaged runtime with an embedded Python interpreter: verify imports
+    /// only, never suggest `.venv` or invoke `pip`.
+    VerifyBundledOnly,
+    /// Source checkout / non-AppImage environment: check `.venv`/imports and
+    /// offer `pip` auto-install.
+    CheckAndAutoInstall,
+}
+
+/// Decides how startup should handle Python dependency checks for the current runtime.
+pub fn python_startup_check_mode(
+    is_appimage: bool,
+    bundled_python: bool,
+) -> PythonStartupCheckMode {
+    if bundled_python {
+        PythonStartupCheckMode::VerifyBundledOnly
+    } else if is_appimage {
+        PythonStartupCheckMode::SkipAppImageWithoutBundledPython
+    } else {
+        PythonStartupCheckMode::CheckAndAutoInstall
+    }
+}
+
+/// True when running inside a Linux AppImage (`APPIMAGE` or `APPDIR` non-empty).
+pub fn is_running_in_appimage() -> bool {
+    std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .is_some()
+        || std::env::var_os("APPDIR")
+            .filter(|v| !v.is_empty())
+            .is_some()
+}
+
 /// Resolves the program name when it is one of the external tools; anything
 /// else (absolute paths, `python`, shell builtins) passes through untouched.
 fn resolve_known_program<S: AsRef<OsStr>>(program: S) -> OsString {
@@ -409,5 +447,38 @@ pub async fn run_command_with_timeout(
             "Command timed out after {} seconds",
             timeout_duration.as_secs()
         )),
+    }
+}
+
+#[cfg(test)]
+mod python_startup_mode_tests {
+    use super::{python_startup_check_mode, PythonStartupCheckMode};
+
+    #[test]
+    fn appimage_without_bundled_python_skips_venv_and_pip_checks() {
+        assert_eq!(
+            python_startup_check_mode(true, false),
+            PythonStartupCheckMode::SkipAppImageWithoutBundledPython
+        );
+    }
+
+    #[test]
+    fn bundled_python_always_verifies_bundled_only() {
+        assert_eq!(
+            python_startup_check_mode(true, true),
+            PythonStartupCheckMode::VerifyBundledOnly
+        );
+        assert_eq!(
+            python_startup_check_mode(false, true),
+            PythonStartupCheckMode::VerifyBundledOnly
+        );
+    }
+
+    #[test]
+    fn non_appimage_checkout_checks_venv_and_allows_auto_install() {
+        assert_eq!(
+            python_startup_check_mode(false, false),
+            PythonStartupCheckMode::CheckAndAutoInstall
+        );
     }
 }

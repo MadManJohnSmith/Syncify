@@ -2,6 +2,7 @@
 //!
 //! Provides caching and batch transaction support for efficient imports.
 
+use crate::services::catalog_upsert::ReleaseIdentity;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 
@@ -127,6 +128,34 @@ impl ImportCache {
         image_url: Option<&str>,
         is_compilation: bool,
     ) -> Result<i64, String> {
+        self.get_or_create_release_album(
+            db,
+            album_key,
+            album_name,
+            primary_artist_id,
+            &ReleaseIdentity {
+                release_date,
+                ..Default::default()
+            },
+            image_url,
+            is_compilation,
+        )
+        .await
+    }
+
+    /// Igual que [`Self::get_or_create_album_with_compilation`], con todo lo que el
+    /// servicio dice de la edición: dos recopilatorios de varios artistas con el
+    /// mismo título y distinta identidad son dos álbumes.
+    pub async fn get_or_create_release_album(
+        &mut self,
+        db: &SqlitePool,
+        album_key: &str,
+        album_name: &str,
+        primary_artist_id: i64,
+        release: &ReleaseIdentity<'_>,
+        image_url: Option<&str>,
+        is_compilation: bool,
+    ) -> Result<i64, String> {
         let clean_name = syncify_core_domain::metadata::sanitize_album_title(album_name);
         if clean_name.is_empty() {
             return Err("Cannot create album with empty title".to_string());
@@ -142,7 +171,20 @@ impl ImportCache {
         let effective_is_compilation = is_compilation || va_id.is_some();
         let effective_artist_id = va_id.unwrap_or(primary_artist_id);
         let canonical_key = if effective_is_compilation {
-            format!("va:{}", clean_name.to_lowercase())
+            // La edición forma parte de la clave: con el título solo, el segundo
+            // «Greatest Hits» de la importación heredaba el álbum del primero.
+            // Entra todo lo que identifique la edición: con un solo dato, dos
+            // recopilaciones sin UPC y con la misma fecha compartían la entrada.
+            // Si dos claves son el mismo álbum, la base de datos las reúne.
+            format!(
+                "va:{}:{}:{}:{}:{}:{}",
+                clean_name.to_lowercase(),
+                release.spotify_id.unwrap_or_default(),
+                release.tidal_id.unwrap_or_default(),
+                release.upc.unwrap_or_default(),
+                release.release_date.unwrap_or_default(),
+                release.total_tracks.unwrap_or_default(),
+            )
         } else {
             format!("{}:{}", primary_artist_id, clean_name.to_lowercase())
         };
@@ -150,8 +192,7 @@ impl ImportCache {
         // Check cache first
         if let Some(&id) = self.albums.get(&canonical_key).or_else(|| {
             if effective_is_compilation {
-                self.albums
-                    .get(&format!("va:{}", clean_name.to_lowercase()))
+                None
             } else {
                 self.albums.get(album_key)
             }
@@ -165,23 +206,14 @@ impl ImportCache {
             db,
             &clean_name,
             effective_artist_id,
-            release_date,
+            release,
             image_url,
             effective_is_compilation,
         )
         .await?;
 
-        // Cache the result under canonical key and VA alias
-        self.albums.insert(canonical_key.clone(), id);
-        if effective_is_compilation {
-            self.albums
-                .insert(format!("va:{}", clean_name.to_lowercase()), id);
-            self.albums.insert(
-                format!("{}:{}", effective_artist_id, clean_name.to_lowercase()),
-                id,
-            );
-        }
-        if !album_key.is_empty() {
+        self.albums.insert(canonical_key, id);
+        if !album_key.is_empty() && !effective_is_compilation {
             self.albums.insert(album_key.to_string(), id);
         }
         Ok(id)
@@ -212,5 +244,40 @@ pub fn process_track_title(track_title: &str, album_title: Option<&str>) -> Stri
         syncify_core_domain::metadata::strip_redundant_remaster(&clean_title, album)
     } else {
         clean_title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn homonymous_compilations_are_told_apart_by_any_provider_identity() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let mut cache = ImportCache::new();
+        let release = |tidal_id| ReleaseIdentity {
+            tidal_id: Some(tidal_id),
+            release_date: Some("2001-05-04"),
+            ..Default::default()
+        };
+        let mut ids = Vec::new();
+        for tidal_id in [111, 222, 111] {
+            ids.push(
+                cache
+                    .get_or_create_release_album(
+                        &db,
+                        "",
+                        "Greatest Hits",
+                        0,
+                        &release(tidal_id),
+                        None,
+                        true,
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[0], ids[2]);
     }
 }
