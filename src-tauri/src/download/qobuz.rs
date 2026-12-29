@@ -30,6 +30,7 @@ use std::pin::Pin;
 use std::time::Duration;
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::errors::ErrorTaxonomy;
+use syncify_core_domain::layout::sanitize_filename;
 use syncify_core_domain::library_signals::{impostor_markers, TrackText};
 use syncify_core_domain::quality::FormatId;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
@@ -3989,18 +3990,6 @@ pub fn clean_title(title: &str) -> String {
     clean.trim().to_string()
 }
 
-/// Sanitize filename for filesystem
-pub fn sanitize_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            _ => c,
-        })
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
 /// TASK-75: derive the stable AcoustID identifier for a Chromaprint fingerprint.
 ///
 /// Without an AcoustID web-service lookup the canonical identity is the UUIDv4-shaped
@@ -4845,5 +4834,37 @@ mod tests {
         child
             .join()
             .expect("Constrained stack thread must not abort with stack overflow");
+    }
+
+    #[test]
+    fn sanitize_filename_preserves_normal_staging_ids_and_replaces_forbidden_chars() {
+        assert_eq!(sanitize_filename("item_12345"), "item_12345");
+        assert_eq!(
+            sanitize_filename("qobuz:track/123*\"<>|?\\"),
+            "qobuz_track_123_______"
+        );
+    }
+
+    #[test]
+    fn sanitize_filename_handles_control_chars_and_consecutive_spaces() {
+        assert_eq!(sanitize_filename("id\t123\u{0}4\u{1b}5"), "id_123_4_5");
+        assert_eq!(sanitize_filename("track    id   42"), "track id 42");
+    }
+
+    #[test]
+    fn sanitize_filename_trims_dots_spaces_and_handles_empty_fallback() {
+        assert_eq!(sanitize_filename("  ...staged...  "), "staged");
+        assert_eq!(sanitize_filename(""), "Unknown");
+        assert_eq!(sanitize_filename("   "), "Unknown");
+        assert_eq!(sanitize_filename("..."), "Unknown");
+    }
+
+    #[test]
+    fn sanitize_filename_protects_windows_reserved_names() {
+        assert_eq!(sanitize_filename("CON"), "CON_");
+        assert_eq!(sanitize_filename("aux"), "aux_");
+        assert_eq!(sanitize_filename("Nul"), "Nul_");
+        assert_eq!(sanitize_filename("COM1"), "COM1_");
+        assert_eq!(sanitize_filename("LPT9"), "LPT9_");
     }
 }
