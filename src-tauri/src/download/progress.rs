@@ -374,6 +374,10 @@ pub struct DownloadResult {
     /// inspección en vez de releer el fichero por resultado (DLX-03).
     #[serde(skip)]
     pub physical_audio: Option<crate::download::audio_inspector::PhysicalAudioMetadata>,
+    /// Silencio digital quitado de los bordes (ADR-0030). `None`: no se sabe,
+    /// es de una versión que recortaba sin anotarlo.
+    #[serde(default)]
+    pub edge_trim: Option<syncify_flac_writer::silence_trim::TrimmedEdges>,
 }
 
 /// Download Phase state machine according to strict contract
@@ -957,6 +961,7 @@ impl Default for DownloadResult {
             account_id: None,
             unsaved_files: Vec::new(),
             physical_audio: None,
+            edge_trim: None,
         }
     }
 }

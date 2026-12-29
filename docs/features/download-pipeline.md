@@ -214,8 +214,8 @@ identidad (`resolve_catalog_source`, #739).
 
 Antes de promocionar una fila a `complete`, el worker corre el gate
 `verify_delivery_before_complete` (`download/verification.rs`, ejercitado por
-`tests/delivery_verification_test.rs`) sobre el fichero ya promovido y
-recortado (TASK-76), a través de `verify_then_complete` (`worker.rs`), que es
+`tests/delivery_verification_test.rs`) sobre el fichero ya promovido, y
+recortado si el usuario activó el ajuste (ADR-0030), a través de `verify_then_complete` (`worker.rs`), que es
 la costura única gate → `mark_complete`:
 
 - **Duración física** dentro de la tolerancia fijada de ±2 s frente a la del
@@ -298,6 +298,13 @@ fila de `downloads`. Si la entrega se rechaza o falla, todo vuelve a su sitio an
 de recoger los restos; si se acepta, la copia se borra. Tidal apunta su fichero en
 `downloads` antes del gate, así que la copia es también la que recuerda el fichero
 anterior: si la extensión cambió (AAC → FLAC), se retira al completar.
+
+**El audio se guarda como llega (ADR-0030).** El recorte de silencio digital está
+apagado de fábrica. Si se activa y quita el inicio, `lyrics_timing` mueve las
+letras de la etiqueta, del `.lrc` y de la base. Las letras que el usuario editó o
+fijó se conservan al volver a descargar y vuelven a la etiqueta y al `.lrc`.
+`find_trimmed_downloads` encuentra lo que recortaron versiones anteriores; volver
+a bajarlo es la acción `redownload`.
 
 **Una pista, una descarga a la vez (#891).** `claim_next_item` no reclama una pista
 que otra fila está descargando, y los reintentos (`job::retryable_rows_sql`: uno,

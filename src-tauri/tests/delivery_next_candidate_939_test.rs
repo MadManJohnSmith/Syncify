@@ -970,8 +970,11 @@ async fn a_held_delivery_survives_a_provider_failure_of_the_next_candidate() {
 // ---- El recorte de silencio previo al gate no cambia la grabación ----
 
 /// La única copia trae otro ISRC, suena 5 s y acaba en 4 s de silencio que el
-/// trimmer quita antes del gate. El catálogo dice 9 s, como Qobuz.
-async fn run_row_with_a_silent_tail(catalog_is_compilation: bool) -> Row {
+/// recorte, si está activo, quita antes del gate. El catálogo dice 9 s, como Qobuz.
+async fn run_row_with_a_silent_tail(
+    catalog_is_compilation: bool,
+    trim: bool,
+) -> (SqlitePool, TempDir, Row) {
     use std::sync::atomic::Ordering::SeqCst;
     const AUDIBLE_SECS: u32 = 5;
     const SILENT_SECS: u32 = 4;
@@ -990,6 +993,12 @@ async fn run_row_with_a_silent_tail(catalog_is_compilation: bool) -> Row {
         .execute(&pool)
         .await
         .expect("compilation flag");
+    if trim {
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_trim_digital_silence', 'true')")
+            .execute(&pool)
+            .await
+            .expect("trim setting");
+    }
     DECLARED_SECS.store(AUDIBLE_SECS + SILENT_SECS, SeqCst);
     BAD_ON_CATALOG_ALBUM.store(!catalog_is_compilation, SeqCst);
     let flac = build_flac_with_silent_tail(
@@ -1012,11 +1021,44 @@ async fn run_row_with_a_silent_tail(catalog_is_compilation: bool) -> Row {
     .fetch_one(&pool)
     .await
     .expect("queue row");
-    Row {
+    let row = Row {
         status,
         error,
         effective_item,
-    }
+    };
+    (pool, output_dir, row)
+}
+
+/// ADR-0030: `(milisegundos quitados, segundos del fichero)` de la entrega.
+async fn delivered_edges(pool: &SqlitePool) -> (i64, i64, f64) {
+    let (start, end, path): (i64, i64, String) =
+        sqlx::query_as("SELECT trimmed_start_ms, trimmed_end_ms, file_path FROM downloads")
+            .fetch_one(pool)
+            .await
+            .expect("ledger row");
+    let audio = syncify_tauri_lib::download::file_io::inspect_audio(std::path::Path::new(&path))
+        .await
+        .expect("audio");
+    (start, end, audio.duration_secs.expect("duration"))
+}
+
+/// De fábrica el audio se guarda como llega, también el silencio digital.
+#[tokio::test]
+async fn silence_is_kept_unless_the_user_asks_to_trim_it() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (pool, _dir, row) = run_row_with_a_silent_tail(false, false).await;
+    assert_eq!(row.status, "complete", "{:?}", row.error);
+    assert_eq!(delivered_edges(&pool).await, (0, 0, 9.0));
+
+    let (pool, _dir, row) = run_row_with_a_silent_tail(false, true).await;
+    assert_eq!(row.status, "complete", "{:?}", row.error);
+    let (start, end, secs) = delivered_edges(&pool).await;
+    assert_eq!(start, 0);
+    assert!((3_700..=3_850).contains(&end), "{end}");
+    assert!((secs + end as f64 / 1000.0 - 9.0).abs() < 0.01, "{secs}");
 }
 
 #[tokio::test]
@@ -1025,7 +1067,7 @@ async fn a_trimmed_silent_tail_is_still_the_same_recording() {
     let _ = crypto::init_crypto([42u8; 32]);
     reset_qobuz_env();
 
-    let row = run_row_with_a_silent_tail(false).await;
+    let (_pool, _dir, row) = run_row_with_a_silent_tail(false, true).await;
     assert_eq!(row.status, "complete", "{:?}", row.error);
 }
 
@@ -1037,6 +1079,6 @@ async fn a_trimmed_silent_tail_keeps_the_original_release_evidence() {
     let _ = crypto::init_crypto([42u8; 32]);
     reset_qobuz_env();
 
-    let row = run_row_with_a_silent_tail(true).await;
+    let (_pool, _dir, row) = run_row_with_a_silent_tail(true, true).await;
     assert_eq!(row.status, "complete", "{:?}", row.error);
 }

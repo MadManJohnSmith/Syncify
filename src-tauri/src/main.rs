@@ -1791,6 +1791,7 @@ fn main() {
             commands::get_storage_stats,
             commands::get_missing_downloads,
             commands::forget_missing_downloads,
+            commands::find_trimmed_downloads,
             commands::get_rejected_downloads_status,
             commands::save_rejected_downloads_limits,
             commands::delete_rejected_downloads,

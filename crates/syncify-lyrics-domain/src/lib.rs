@@ -365,6 +365,33 @@ pub fn strip_lrc_timestamps(lrc: &str) -> String {
         .join("\n")
 }
 
+/// Moves every `[mm:ss.xx]` and `<mm:ss.xx>` by `delta_ms`, keeping the precision
+/// each one was written with. A time that would fall before the start stays at 0.
+pub fn shift_lrc_timestamps(lrc: &str, delta_ms: i64) -> String {
+    let re = regex::Regex::new(r"([\[<])(\d{1,3}):(\d{2})(?:([.:])(\d{2,3}))?([\]>])").unwrap();
+    re.replace_all(lrc, |time: &regex::Captures<'_>| {
+        let number = |group: usize| -> i64 {
+            time.get(group)
+                .and_then(|digits| digits.as_str().parse().ok())
+                .unwrap_or(0)
+        };
+        let decimals = time.get(5).map_or(0, |digits| digits.as_str().len());
+        // Milisegundos por unidad de la última cifra escrita.
+        let unit = 10i64.pow(3 - decimals as u32);
+        let ms = (number(2) * 60 + number(3)) * 1000 + number(5) * unit + delta_ms;
+        let units = (ms.max(0) + unit / 2) / unit;
+        let per_second = 1000 / unit;
+        let seconds = units / per_second;
+        let mut shifted = format!("{}{:02}:{:02}", &time[1], seconds / 60, seconds % 60);
+        if let Some(separator) = time.get(4) {
+            shifted.push_str(separator.as_str());
+            shifted.push_str(&format!("{:0decimals$}", units % per_second));
+        }
+        shifted + &time[6]
+    })
+    .into_owned()
+}
+
 /// Parse a single LRC line like `[01:23.45]Hello world`
 pub fn parse_lrc_line(line: &str) -> Option<LyricsLineDomain> {
     if !line.starts_with('[') {
@@ -946,6 +973,19 @@ pub fn detect_language_heuristic(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shifting_moves_line_and_word_times_and_nothing_else() {
+        let lrc = "[ar:Someone]\n[length:03:20]\n[00:05.00]One <00:05.500>two\n\
+                   [01:00.10][02:00.10]Chorus\n[00:01.00]Intro\n[10:00]Plain [x] 3:20";
+        assert_eq!(
+            shift_lrc_timestamps(lrc, -3_350),
+            "[ar:Someone]\n[length:03:20]\n[00:01.65]One <00:02.150>two\n\
+             [00:56.75][01:56.75]Chorus\n[00:00.00]Intro\n[09:57]Plain [x] 3:20"
+        );
+        assert_eq!(shift_lrc_timestamps(lrc, 0), lrc);
+        assert_eq!(shift_lrc_timestamps("[00:59.90]a", 200), "[01:00.10]a");
+    }
 
     #[test]
     fn test_simplify_track_name_is_utf8_safe_when_lowercase_shifts_length() {

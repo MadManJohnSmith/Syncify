@@ -213,6 +213,7 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_generate_artist_sidecars",
     "dl_skip_lrc_when_embedded",
     "dl_skip_cover_when_embedded",
+    crate::services::silence_trimmer::TRIM_SETTING,
     "dl_allow_downgrade",
     "dl_analyze_bpm_on_download",
     "dl_rejected_max_age_days",

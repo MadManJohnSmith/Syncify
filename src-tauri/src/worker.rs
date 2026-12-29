@@ -2350,12 +2350,12 @@ impl DownloadWorker {
                     track_id, source_service_id, file_path, file_format, bit_depth, sample_rate, file_size_bytes, downloaded_at,
                     origin_service, origin_service_track_id, effective_service, effective_service_track_id, fallback_reason, match_method, match_confidence,
                     requested_quality, effective_quality, requested_format, effective_format, quality_decision, provider_fallback_used, quality_fallback_used, decision_reason,
-                    account_id
+                    account_id, trimmed_start_ms, trimmed_end_ms
                 )
                 SELECT track_id, (SELECT id FROM services WHERE LOWER(name) = LOWER(?)), ?, ?, ?, ?, ?, CURRENT_TIMESTAMP,
                        ?, ?, ?, ?, ?, ?, ?,
                        ?, ?, ?, ?, ?, ?, ?, ?,
-                       ?
+                       ?, ?, ?
                 FROM download_queue WHERE id = ?
                 ON CONFLICT(track_id) DO UPDATE SET
                     source_service_id = excluded.source_service_id,
@@ -2380,6 +2380,8 @@ impl DownloadWorker {
                     quality_fallback_used = excluded.quality_fallback_used,
                     decision_reason = excluded.decision_reason,
                     account_id = excluded.account_id,
+                    trimmed_start_ms = excluded.trimmed_start_ms,
+                    trimmed_end_ms = excluded.trimmed_end_ms,
                     downloaded_at = CURRENT_TIMESTAMP
                 "#,
             )
@@ -2405,6 +2407,8 @@ impl DownloadWorker {
             .bind(qual_fallback)
             .bind(&dec_reason)
             .bind(delivering_account_id)
+            .bind(res.edge_trim.map(|trim| trim.start_ms))
+            .bind(res.edge_trim.map(|trim| trim.end_ms))
             .bind(queue_id)
             .execute(&mut *tx)
             .await?;
@@ -2560,6 +2564,26 @@ impl DownloadWorker {
             }
         }
 
+        // ADR-0030: las letras van a los tiempos del fichero que queda.
+        if let Some(tid) = track_id_opt {
+            let not_redownloaded = Default::default();
+            let previous_timing = self
+                .previous
+                .as_ref()
+                .map_or(&not_redownloaded, |previous| previous.lyrics_timing());
+            if let Err(error) = crate::services::lyrics_timing::follow_delivered_file(
+                &self.db,
+                tid,
+                std::path::Path::new(&res.file_path),
+                previous_timing,
+                res.edge_trim.unwrap_or_default().start_ms,
+            )
+            .await
+            {
+                tracing::warn!(track_id = tid, %error, "The lyrics may be out of step with the trimmed file");
+            }
+        }
+
         // F5.3: Ensure .lrc sidecar is registered in lyrics ledger upon download completion (mitiga A11)
         let lrc_path = std::path::Path::new(&res.file_path).with_extension("lrc");
         if lrc_path.is_file() {
@@ -2608,6 +2632,13 @@ impl DownloadWorker {
                     }
                 }
             }
+        }
+
+        // La descarga trae la letra del proveedor; la que el usuario editó o
+        // fijó sigue siendo la suya, también en el fichero.
+        if let Some(tid) = track_id_opt {
+            let embed = matches!(self.resolve_embed_preferences().await, Ok((true, _)));
+            crate::commands::lyrics::keep_user_lyrics_in_file(&self.db, tid, embed).await;
         }
 
         // TASK-84: Retro-propagate MusicBrainz ID from physical FLAC Vorbis comments to tracks table
@@ -3998,6 +4029,13 @@ impl DownloadWorker {
             j.checkpoint_transfer(Some("transfer started")).await;
         }
 
+        // La descarga escribe la letra del proveedor sobre la fila antigua.
+        if let Err(error) =
+            crate::services::lyrics_versions::archive_user_lyrics(&self.db, track_id).await
+        {
+            tracing::warn!(track_id, %error, "The user's lyrics could not be set aside before the download");
+        }
+
         // #891: volver a descargar una pista escribe encima de su fichero; si la
         // entrega nueva no vale, el anterior vuelve a su sitio.
         let this = Self {
@@ -4162,51 +4200,33 @@ impl DownloadWorker {
                 let bit_depth = download_result.bit_depth;
                 let sample_rate = download_result.sample_rate;
 
-                // TASK-76: Dead-silence lead-in/lead-out hygiene. Runs at this exact point:
-                // AFTER the download pipeline has written all tags (they are restored onto
-                // the trimmed FLAC container), and BEFORE mark_complete so the downloads
-                // ledger records post-trim physical metrics (size/bitrate/duration).
-                // Fails soft: a trim error never fails the download.
-                //
-                // Gapless note: no `gapless` column exists in the schema (migrations
-                // 0001..0084), so there is no explicit continuous-album flag to honor
-                // here; the only exclusion path in the trimmer is an explicit flag
-                // (see services::silence_trimmer). A future schema column can be wired
-                // into `process_file_with_config(.., gapless_exempt)` in one line.
-                let trim_report =
-                    crate::download::DownloadOrchestrator::trim_downloaded_track_silence(
-                        &mut download_result,
-                    )
-                    .await;
                 // La duración que mandó el proveedor, antes de que el recorte o
                 // las etiquetas de ReplayGain invaliden la instantánea.
+                if download_result.physical_audio.is_none() {
+                    download_result.physical_audio =
+                        crate::download::file_io::inspect_audio(std::path::Path::new(&file_path))
+                            .await;
+                }
                 let delivered_duration_secs = download_result
                     .physical_audio
                     .as_ref()
-                    .and_then(|physical| physical.duration_secs)
-                    .or_else(|| {
-                        let before_ms = trim_report.as_ref()?.duration_ms_before?;
-                        Some(before_ms as f64 / 1000.0)
-                    });
-                if trim_report.as_ref().is_some_and(|report| report.trimmed) {
-                    // El trim cambia bytes y duración: la instantánea previa
-                    // ya no describe el fichero final. El gate hará una única
-                    // inspección nueva y worker/ledger la reutilizarán.
-                    download_result.physical_audio = None;
-                }
+                    .and_then(|physical| physical.duration_secs);
+                // ADR-0030: solo si el usuario lo pidió. Con las etiquetas ya
+                // escritas y antes del gate y del ledger, que miden el fichero
+                // que se queda.
+                let edge_trim = crate::services::silence_trimmer::trim_new_download(
+                    &self.db,
+                    std::path::Path::new(&file_path),
+                )
+                .await;
+                download_result.edge_trim = Some(edge_trim);
                 // D05: el silencio recortado es una diferencia legítima frente
                 // a la duración del catálogo; el gate lo descuenta en vez de
                 // fallar un fichero correcto.
-                let trimmed_silence_secs = trim_report
-                    .as_ref()
-                    .filter(|report| report.trimmed)
-                    .and_then(|report| {
-                        report
-                            .duration_ms_before
-                            .zip(report.duration_ms_after)
-                            .map(|(before, after)| before.saturating_sub(after) as f64 / 1000.0)
-                    })
-                    .unwrap_or(0.0);
+                let trimmed_silence_secs = (edge_trim.start_ms + edge_trim.end_ms) as f64 / 1000.0;
+                if trimmed_silence_secs > 0.0 {
+                    download_result.physical_audio = None;
+                }
 
                 // ReplayGain de descargas: antes del gate, para que verifique
                 // el fichero definitivo. Nunca falla la descarga.

@@ -3,7 +3,7 @@
 #![allow(dead_code)] // Cada binario usa una parte.
 
 pub const SAMPLE_RATE: u32 = 44_100;
-const BLOCK_SIZE: u32 = 4_096;
+pub const BLOCK_SIZE: u32 = 4_096;
 
 fn crc8(data: &[u8]) -> u8 {
     let mut crc = 0u8;
@@ -35,9 +35,10 @@ fn crc16(data: &[u8]) -> u16 {
     crc
 }
 
-/// Un frame FLAC fijo y válido: cabecera con CRC-8, un subframe verbatim con
-/// `samples` (PCM real) y CRC-16 de frame.
-fn flac_frame(frame_number: u32, samples: &[i16]) -> Vec<u8> {
+/// Un frame FLAC fijo y válido: cabecera con CRC-8, un subframe con `samples`
+/// (constante si todo es silencio, como cualquier codificador; si no, verbatim)
+/// y CRC-16 de frame.
+fn flac_frame(frame_number: u32, samples: &[i16], constant_silence: bool) -> Vec<u8> {
     let block_size = samples.len() as u32;
     assert!(frame_number < 128, "número de frame en un byte UTF-8");
     assert!(block_size > 0 && block_size <= 65_535);
@@ -50,10 +51,15 @@ fn flac_frame(frame_number: u32, samples: &[i16]) -> Vec<u8> {
     frame.extend_from_slice(&((block_size - 1) as u16).to_be_bytes());
     frame.push(crc8(&frame));
 
-    // Subframe verbatim: cero de relleno, tipo 000001, sin bits desperdiciados.
-    frame.push(0x02);
-    for sample in samples {
-        frame.extend_from_slice(&sample.to_be_bytes());
+    // Cero de relleno, tipo 000000 (constante) o 000001 (verbatim), sin bits
+    // desperdiciados.
+    if constant_silence && samples.iter().all(|sample| *sample == 0) {
+        frame.extend_from_slice(&[0x00, 0x00, 0x00]);
+    } else {
+        frame.push(0x02);
+        for sample in samples {
+            frame.extend_from_slice(&sample.to_be_bytes());
+        }
     }
 
     let frame_crc = crc16(&frame);
@@ -88,7 +94,13 @@ fn streaminfo(
 
 /// FLAC en silencio: STREAMINFO con la duración del catálogo y todos sus frames.
 pub fn build_flac(total_samples: u64) -> Vec<u8> {
-    encode_flac(&vec![0; total_samples as usize])
+    encode_flac(&vec![0; total_samples as usize], 0, false)
+}
+
+/// FLAC que conserva la numeración de tramas del original al que se le quitaron
+/// las `missing_frames` primeras: lo que dejaba el recorte anterior a ADR-0030.
+pub fn build_flac_missing_its_start(total_samples: u64, missing_frames: u32) -> Vec<u8> {
+    encode_flac(&vec![0; total_samples as usize], missing_frames, false)
 }
 
 /// FLAC que suena `audible_samples` y termina en `silent_samples` de silencio
@@ -98,15 +110,15 @@ pub fn build_flac_with_silent_tail(audible_samples: u64, silent_samples: u64) ->
         .map(|i| if (i / 50) % 2 == 0 { 8_000 } else { -8_000 })
         .collect();
     samples.resize((audible_samples + silent_samples) as usize, 0);
-    encode_flac(&samples)
+    encode_flac(&samples, 0, true)
 }
 
-fn encode_flac(samples: &[i16]) -> Vec<u8> {
+fn encode_flac(samples: &[i16], first_frame: u32, constant_silence: bool) -> Vec<u8> {
     let total_samples = samples.len() as u64;
     let frames: Vec<Vec<u8>> = samples
         .chunks(BLOCK_SIZE as usize)
         .enumerate()
-        .map(|(number, block)| flac_frame(number as u32, block))
+        .map(|(number, block)| flac_frame(first_frame + number as u32, block, constant_silence))
         .collect();
 
     let min_block = total_samples.min(BLOCK_SIZE as u64) as u16;
