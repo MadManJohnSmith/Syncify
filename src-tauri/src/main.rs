@@ -1771,6 +1771,7 @@ fn main() {
             commands::get_tracks_needing_metadata,
             commands::fetch_missing_cover_art,
             commands::get_tidal_repair_dry_run,
+            commands::apply_tidal_repair_plan,
             commands::get_repair_history,
             commands::audit_catalog_identity,
             commands::plan_catalog_identity_repair,

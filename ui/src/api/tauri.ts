@@ -334,6 +334,8 @@ export const TauriEvents = {
     MIGRATION_PREVIEW_PROGRESS: 'migration-preview-progress',
     /** #885: progreso por elemento al planear o aplicar reparaciones de desambiguación. */
     DISAMBIGUATION_REPAIR_PROGRESS: 'disambiguation-repair-progress',
+    /** Progress per track while applying a confirmed Tidal metadata & path repair plan. */
+    TIDAL_REPAIR_PROGRESS: 'tidal-repair-progress',
     /** #888: pistas buscadas al preparar el envío de una playlist. */
     PLAYLIST_SEND_PROGRESS: 'playlist-send-progress',
     NOTIFICATION: 'syncify:notification',

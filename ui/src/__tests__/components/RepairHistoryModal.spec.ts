@@ -1,6 +1,6 @@
 /**
  * RepairHistoryModal.spec.ts
- * Comprehensive unit tests for S163: Applied Repairs History Modal UI (Append-Only Audit Trail)
+ * Comprehensive unit tests for Applied Repairs History Modal UI
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -34,7 +34,7 @@ describe('RepairHistoryModal', () => {
       'audio_payload_invariance_verified',
       'moved_audio',
       'database_updated',
-      'ghost_cleanup: track_id 19495'
+      'ghost_cleanup: track_id 19495',
     ],
     rollback_state: null,
     provenance: 'tidal_pipeline.re_enrich',
@@ -76,7 +76,8 @@ describe('RepairHistoryModal', () => {
       return null;
     });
 
-    const wrapper = mount(RepairHistoryModal, { global: { stubs: { teleport: true } },
+    const wrapper = mount(RepairHistoryModal, {
+      global: { stubs: { teleport: true } },
       props: {
         modelValue: true,
       },
@@ -93,8 +94,43 @@ describe('RepairHistoryModal', () => {
     await retryBtn.trigger('click');
     await flushPromises();
 
-    expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
+    expect(wrapper.text()).toContain('01 - Airbag');
     expect(wrapper.text().toLowerCase()).toContain('success');
+    // Plain-language footer replaces cryptographic audit version jargon
+    expect(wrapper.text()).not.toContain('Syncify Cryptographic Repair Audit v1.0');
+  });
+
+  it('hides raw hashes, IDs, and audit codes until Technical details is expanded', async () => {
+    mockInvoke((cmd) => {
+      if (cmd === 'get_repair_history') {
+        return [sampleRecordSuccess];
+      }
+      return null;
+    });
+
+    const wrapper = mount(RepairHistoryModal, {
+      global: { stubs: { teleport: true } },
+      props: { modelValue: true },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('01 - Airbag');
+    expect(wrapper.text()).not.toContain('rep_dl_918_1724123456000');
+    expect(wrapper.text()).not.toContain('a8f9c2d1e0b3456789');
+    expect(wrapper.text()).not.toContain('Audio Payload (Frames)');
+    expect(wrapper.text()).not.toContain('tidal_pipeline.re_enrich');
+
+    const toggle = wrapper.get('[data-testid="repair-history-details-toggle"]');
+    expect(toggle.attributes('aria-expanded')).toBe('false');
+    await toggle.trigger('click');
+    expect(toggle.attributes('aria-expanded')).toBe('true');
+
+    const details = wrapper.get('[data-testid="repair-history-details"]');
+    expect(details.text()).toContain('rep_dl_918_1724123456000');
+    expect(details.text()).toContain('Download #918');
+    expect(details.text()).toContain('a8f9c2d1e0b3456789abcdef0123456789abcdef0123456789abcdef01234567');
+    expect(details.text()).toContain('Audio Payload (Frames)');
+    expect(details.text()).toContain('tidal_pipeline.re_enrich');
   });
 
   it('filters records by search query and result dropdown', async () => {
@@ -105,7 +141,8 @@ describe('RepairHistoryModal', () => {
       return null;
     });
 
-    const wrapper = mount(RepairHistoryModal, { global: { stubs: { teleport: true } },
+    const wrapper = mount(RepairHistoryModal, {
+      global: { stubs: { teleport: true } },
       props: {
         modelValue: true,
       },
@@ -113,10 +150,8 @@ describe('RepairHistoryModal', () => {
 
     await flushPromises();
 
-    // Las filas visibles se identifican por su repair_id, no por texto suelto
-    // del contenedor entero.
     const visibleRepairIds = () =>
-      wrapper.findAll('.repair-history-card').map(card => card.text().match(/rep_dl_\d+_\d+/)?.[0]);
+      wrapper.findAll('.repair-history-card').map((card) => card.attributes('data-repair-id'));
 
     // Filter by Result: success
     const select = wrapper.find('select');
@@ -132,5 +167,34 @@ describe('RepairHistoryModal', () => {
     const searchInput = wrapper.find('input[type="text"]');
     await searchInput.setValue('Airbag');
     expect(visibleRepairIds()).toEqual(['rep_dl_918_1724123456000']);
+  });
+
+  it('shows filtered empty state with Clear filters button when filterResult has no matches and search is empty', async () => {
+    mockInvoke((cmd) => {
+      if (cmd === 'get_repair_history') {
+        return [sampleRecordSuccess];
+      }
+      return null;
+    });
+
+    const wrapper = mount(RepairHistoryModal, {
+      global: { stubs: { teleport: true } },
+      props: { modelValue: true },
+    });
+    await flushPromises();
+
+    const select = wrapper.find('select');
+    await select.setValue('failed');
+
+    expect(wrapper.findAll('.repair-history-card')).toHaveLength(0);
+    expect(wrapper.text()).toContain('No Matching Repairs Found');
+    expect(wrapper.text()).not.toContain('No repairs have been executed yet');
+
+    const clearBtn = wrapper.findAll('button').find((b) => b.text().trim() === 'Clear filters');
+    expect(clearBtn).toBeDefined();
+    await clearBtn!.trigger('click');
+
+    expect((select.element as HTMLSelectElement).value).toBe('all');
+    expect(wrapper.findAll('.repair-history-card')).toHaveLength(1);
   });
 });

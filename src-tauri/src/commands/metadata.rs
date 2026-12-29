@@ -953,6 +953,25 @@ pub async fn get_tidal_repair_dry_run(
     crate::services::tidal_pipeline::compute_download_repair_dry_run(&state.db).await
 }
 
+/// Apply a confirmed Tidal metadata & path repair plan with baseline verification,
+/// append-only repair history logging, and live progress events.
+#[tauri::command]
+pub async fn apply_tidal_repair_plan(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    plan: Vec<crate::services::tidal_pipeline::DownloadRepairDryRunItem>,
+    confirmed: bool,
+) -> Result<crate::services::tidal_pipeline::TidalRepairApplyReport, String> {
+    if !confirmed {
+        return Err(
+            "apply_tidal_repair_plan: execution requires explicit confirmation (confirmed: true)"
+                .to_string(),
+        );
+    }
+    crate::services::tidal_pipeline::apply_tidal_repair_plan_with_app(&state.db, &plan, Some(&app))
+        .await
+}
+
 /// S163: Query persistent, append-only historical audit records of applied repairs (read-only).
 #[tauri::command]
 pub async fn get_repair_history(

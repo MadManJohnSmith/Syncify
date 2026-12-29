@@ -29,6 +29,8 @@ import type {
     RecoveryAuditSummary,
     ConcurrencyStatsSummary,
     RepairHistoryRecord,
+    DownloadRepairDryRunItem,
+    TidalRepairApplyReport,
 } from './types';
 import {
     createConcurrencyGuard,
@@ -638,9 +640,45 @@ export async function applyCountryTagRepair(trackId: number): Promise<CountryTag
 /**
  * S158: Compute rich dry-run repair audit items for corrupt Tidal downloads (read-only)
  */
-export async function getTidalRepairDryRun(): Promise<import('./types').DownloadRepairDryRunItem[]> {
+export async function getTidalRepairDryRun(): Promise<DownloadRepairDryRunItem[]> {
     const raw = await invokeCommand<unknown>('get_tidal_repair_dry_run');
-    return asArray<import('./types').DownloadRepairDryRunItem>(raw);
+    return asArray<DownloadRepairDryRunItem>(raw);
+}
+
+/**
+ * Apply a confirmed Tidal metadata & path repair plan with baseline verification
+ * and per-item rollback safety.
+ */
+export async function applyTidalRepairPlan(
+    plan: DownloadRepairDryRunItem[],
+    confirmed: boolean,
+): Promise<TidalRepairApplyReport> {
+    const raw = await invokeCommand<unknown>('apply_tidal_repair_plan', {
+        plan,
+        confirmed,
+    });
+    const rec = asRecord(raw) ?? {};
+    const results = asArray<unknown>(pick(rec, ['results'])).map((item) => {
+        const itemRec = asRecord(item) ?? {};
+        return {
+            download_id: pickNumber(itemRec, ['download_id', 'downloadId']),
+            title: asString(pick(itemRec, ['title']), ''),
+            success: Boolean(pick(itemRec, ['success'])),
+            old_path: asString(pick(itemRec, ['old_path', 'oldPath']), ''),
+            new_path: asString(pick(itemRec, ['new_path', 'newPath']), ''),
+            moved: Boolean(pick(itemRec, ['moved'])),
+            tags_applied: Boolean(pick(itemRec, ['tags_applied', 'tagsApplied'])),
+            error: optionalString(pick(itemRec, ['error'])),
+        };
+    });
+    const errors = asArray<string>(pick(rec, ['errors'])).map((e) => asString(e, '')).filter(Boolean);
+    const total = pickNumber(rec, ['total'], results.length);
+    const applied = pickNumber(rec, ['applied']);
+    const failed = pickNumber(rec, ['failed'], errors.length);
+    if (applied > 0) {
+        invalidateLibraryPages('metadata');
+    }
+    return { total, applied, failed, results, errors };
 }
 
 /**
@@ -1201,6 +1239,7 @@ export const metadataApi = {
     getMetadataStats,
     getTracksNeedingMetadata,
     getTidalRepairDryRun,
+    applyTidalRepairPlan,
     getRepairHistory,
     auditCatalogIdentity,
     planCatalogIdentityRepair,

@@ -16,19 +16,16 @@ use crate::download::resolver::ReleaseKind;
 use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
-#[cfg(any(test, feature = "test-helpers"))]
-use crate::services::mp4_writer::apply_and_verify_mp4_tags;
-use crate::services::mp4_writer::Mp4Metadata;
+use crate::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::events::{PipelineProgressEvent, PipelineStepStatus, ResolvedTrackInfo};
 use syncify_core_domain::manifest::TrackManifestEntry;
 use syncify_core_domain::quality::{provider_lossy_floor_kbps, QualityPolicy};
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 
-use crate::services::repair_guardrail::compute_repair_baseline;
-#[cfg(any(test, feature = "test-helpers"))]
 use crate::services::repair_guardrail::{
-    compute_bytes_sha256, extract_audio_content_hash_from_bytes, validate_repair_baseline,
+    compute_bytes_sha256, compute_repair_baseline, extract_audio_content_hash_from_bytes,
+    validate_repair_baseline,
 };
 pub use syncify_core_domain::metadata::TidalTrack;
 pub use syncify_flac_writer::{audit_flac_stage, FlacMetadata};
@@ -4463,7 +4460,6 @@ pub async fn compute_download_repair_dry_run(
     Ok(items)
 }
 
-#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReEnrichResult {
     pub success: bool,
@@ -4693,7 +4689,6 @@ pub async fn reenrich_download_file(
 }
 
 /// Re-enrich and repair an existing downloaded audio file, strictly validating against a pre-recorded dry-run baseline.
-#[cfg(any(test, feature = "test-helpers"))]
 pub async fn reenrich_download_file_with_baseline(
     db: &DbPool,
     download_id_or_track_id: i64,
@@ -5510,6 +5505,213 @@ pub async fn reenrich_download_file_with_baseline(
         rollback_state: None,
         output_hashes,
         error: None,
+    })
+}
+
+/// Progress payload emitted on `"tidal-repair-progress"` while applying a Tidal repair plan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TidalRepairProgressPayload {
+    pub current: usize,
+    pub total: usize,
+    pub download_id: Option<i64>,
+    pub title: Option<String>,
+}
+
+/// Per-item execution outcome returned by `apply_tidal_repair_plan`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TidalRepairApplyItemResult {
+    pub download_id: i64,
+    pub title: String,
+    pub success: bool,
+    pub old_path: String,
+    pub new_path: String,
+    pub moved: bool,
+    pub tags_applied: bool,
+    pub error: Option<String>,
+}
+
+/// Aggregate execution report returned by `apply_tidal_repair_plan`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TidalRepairApplyReport {
+    pub total: usize,
+    pub applied: usize,
+    pub failed: usize,
+    pub results: Vec<TidalRepairApplyItemResult>,
+    pub errors: Vec<String>,
+}
+
+/// Apply a confirmed Tidal repair dry-run plan item-by-item, validating each item
+/// against its dry-run baseline, emitting progress events, and continuing if an item fails.
+pub async fn apply_tidal_repair_plan_with_app(
+    db: &DbPool,
+    plan: &[DownloadRepairDryRunItem],
+    app: Option<&tauri::AppHandle>,
+) -> Result<TidalRepairApplyReport, String> {
+    use tauri::Emitter;
+
+    let total = plan.len();
+    let mut applied = 0usize;
+    let mut failed = 0usize;
+    let mut results = Vec::with_capacity(total);
+    let mut errors = Vec::new();
+
+    for (idx, item) in plan.iter().enumerate() {
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "tidal-repair-progress",
+                TidalRepairProgressPayload {
+                    current: idx,
+                    total,
+                    download_id: Some(item.download_id),
+                    title: Some(item.new_title.clone()),
+                },
+            );
+        }
+
+        let Some(ref baseline) = item.baseline else {
+            let err_msg =
+                "MissingBaseline: Dry-run baseline is required before applying repair".to_string();
+            let repair_id = format!(
+                "rep_dl_{}_{}",
+                item.download_id,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            let input_hash = item.old_hash.as_deref().unwrap_or("");
+            if let Err(rec_err) = crate::services::repair_history::record_applied_repair(
+                db,
+                &repair_id,
+                Some(item.download_id),
+                Some(item.old_track_id),
+                Some(item.new_track_id),
+                &item.old_path,
+                &item.new_path,
+                input_hash,
+                None,
+                None,
+                None,
+                "missing_baseline",
+                &[],
+                Some(&err_msg),
+                "tidal_pipeline.re_enrich",
+                "failed",
+                None,
+            )
+            .await
+            {
+                warn!(error = %rec_err, "Failed to record missing-baseline repair failure");
+            }
+            failed += 1;
+            errors.push(format!("{}: {}", item.new_title, err_msg));
+            results.push(TidalRepairApplyItemResult {
+                download_id: item.download_id,
+                title: item.new_title.clone(),
+                success: false,
+                old_path: item.old_path.clone(),
+                new_path: item.new_path.clone(),
+                moved: false,
+                tags_applied: false,
+                error: Some(err_msg),
+            });
+            continue;
+        };
+
+        match reenrich_download_file_with_baseline(db, item.download_id, false, Some(baseline))
+            .await
+        {
+            Ok(res) => {
+                applied += 1;
+                results.push(TidalRepairApplyItemResult {
+                    download_id: res.download_id,
+                    title: res.title,
+                    success: true,
+                    old_path: res.old_path,
+                    new_path: res.new_path,
+                    moved: res.moved,
+                    tags_applied: res.tags_applied,
+                    error: None,
+                });
+            }
+            Err(err_msg) => {
+                // DB transaction rollbacks already append a failed record inside
+                // `reenrich_download_file_with_baseline`; pre-flight/tagging failures
+                // are logged here so every attempted repair leaves an audit trace.
+                if !err_msg.starts_with("RollbackExecuted:") {
+                    let baseline_validation = if err_msg.starts_with("RepairInputChanged:") {
+                        "repair_input_changed"
+                    } else if err_msg.starts_with("FileNotFound:") {
+                        "file_not_found"
+                    } else {
+                        "valid"
+                    };
+                    let repair_id = format!(
+                        "rep_dl_{}_{}",
+                        item.download_id,
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0)
+                    );
+                    if let Err(rec_err) = crate::services::repair_history::record_applied_repair(
+                        db,
+                        &repair_id,
+                        Some(item.download_id),
+                        Some(item.old_track_id),
+                        Some(item.new_track_id),
+                        &item.old_path,
+                        &item.new_path,
+                        &baseline.input_sha256,
+                        None,
+                        baseline.audio_content_hash.as_deref(),
+                        None,
+                        baseline_validation,
+                        &[],
+                        Some(&err_msg),
+                        "tidal_pipeline.re_enrich",
+                        "failed",
+                        None,
+                    )
+                    .await
+                    {
+                        warn!(error = %rec_err, "Failed to record repair failure in audit log");
+                    }
+                }
+                failed += 1;
+                errors.push(format!("{}: {}", item.new_title, err_msg));
+                results.push(TidalRepairApplyItemResult {
+                    download_id: item.download_id,
+                    title: item.new_title.clone(),
+                    success: false,
+                    old_path: item.old_path.clone(),
+                    new_path: item.new_path.clone(),
+                    moved: false,
+                    tags_applied: false,
+                    error: Some(err_msg),
+                });
+            }
+        }
+    }
+
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "tidal-repair-progress",
+            TidalRepairProgressPayload {
+                current: total,
+                total,
+                download_id: None,
+                title: None,
+            },
+        );
+    }
+
+    Ok(TidalRepairApplyReport {
+        total,
+        applied,
+        failed,
+        results,
+        errors,
     })
 }
 

@@ -53,16 +53,6 @@
         <template #trailing>
           <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
 
-          <!-- S158: Tidal Repair Dry-Run Review Button -->
-          <button @click="showTidalRepairModal = true" class="btn btn--icon btn--secondary text-info" title="Review Tidal Repair Dry-Run Plan" aria-label="Review Tidal Repair Dry-Run Plan">
-            <span class="material-symbols-outlined text-[20px]">build_circle</span>
-          </button>
-
-          <!-- S163: Applied Repairs History Button -->
-          <button @click="showRepairHistoryModal = true" class="btn btn--icon btn--secondary text-accent-ink" title="View Applied Repairs History" aria-label="View Applied Repairs History">
-            <span class="material-symbols-outlined text-[20px]">history_edu</span>
-          </button>
-
           <!-- 80c (#437): contradicciones de metadatos pendientes de decisión -->
           <button
             @click="openMetadataReviews"
@@ -1374,16 +1364,6 @@
       @saved="onTrackSaved"
     />
 
-    <!-- S158: Tidal Repair Dry-Run Review Modal -->
-    <TidalRepairReviewModal
-      v-model="showTidalRepairModal"
-    />
-
-    <!-- S163: Applied Repairs History Modal -->
-    <RepairHistoryModal
-      v-model="showRepairHistoryModal"
-    />
-
     <!-- 80c (#437): revisión de contradicciones de metadatos -->
     <BaseModal
       :open="showMetadataReviews"
@@ -1596,14 +1576,10 @@ import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
 import type { MetadataIssueFilter } from '@/api/types/library'
 import MetadataEditModal from '@/components/MetadataEditModal.vue'
 import MusicBrainzMatchModal from '@/components/MusicBrainzMatchModal.vue'
-import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
-import RepairHistoryModal from '@/components/RepairHistoryModal.vue'
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
-const showTidalRepairModal = ref(false)
-const showRepairHistoryModal = ref(false)
 
 // ==============================================
 // TYPES
