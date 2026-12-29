@@ -98,6 +98,9 @@ describe('PlaylistView', () => {
                     { id: 303, title: 'T3', duration_ms: 3000, download_status: 'queued' }
                 ]);
             }
+            if (cmd === 'get_playlist_missing_download_track_ids') {
+                return [302, 303];
+            }
             if (cmd === 'enqueue_downloads') {
                 return { jobId: 1, selected: 2, enqueued: 2, deduplicated: 0, skipped: 0 };
             }
@@ -118,6 +121,7 @@ describe('PlaylistView', () => {
         modeB!.click();
         await flushPromises();
 
+        expect(invokeCalls.filter(c => c.cmd === 'get_playlist_missing_download_track_ids')).toHaveLength(1);
         const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(batchCall).toBeDefined();
         expect(batchCall?.args).toEqual({

@@ -731,6 +731,36 @@ describe('DashboardView.vue — WP-24', () => {
     }
   })
 
+  it('passes includeDuplicates: false to query_library_counts on loadProviders and figuresRefresh', async () => {
+    vi.useFakeTimers()
+    try {
+      const countQueries: Array<Record<string, unknown>> = []
+      const base = baseHandler()
+      mockInvoke((cmd: string, args?: unknown) => {
+        if (cmd === 'query_library_counts' && args && typeof args === 'object' && 'query' in args) {
+          countQueries.push((args as { query: Record<string, unknown> }).query)
+        }
+        return base(cmd, args)
+      })
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+
+      expect(countQueries.length).toBeGreaterThanOrEqual(1)
+      expect(countQueries.every(q => q.includeDuplicates === false)).toBe(true)
+
+      const initialCalls = countQueries.length
+      emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'completed', terminal: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+
+      expect(countQueries.length).toBeGreaterThan(initialCalls)
+      expect(countQueries.every(q => q.includeDuplicates === false)).toBe(true)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('L-06: a background refresh keeps the random picks until Shuffle', async () => {
     vi.useFakeTimers()
     try {

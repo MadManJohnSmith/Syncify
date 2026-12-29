@@ -1302,20 +1302,23 @@ pub async fn compute_lyrics_quality_report(db: &SqlitePool) -> Result<LyricsQual
     use std::collections::BTreeSet;
 
     let not_embedded_rows: Vec<(i64,)> = sqlx::query_as(
-        "SELECT DISTINCT c.track_id \
+        "SELECT c.track_id \
          FROM ( \
              SELECT track_id, embedded_in_file FROM lyrics_versions \
              UNION ALL \
-             SELECT track_id, COALESCE(embedded_in_file, 0) AS embedded_in_file FROM lyrics \
+             SELECT track_id, COALESCE(embedded_in_file, 0) AS embedded_in_file \
+             FROM lyrics \
+             WHERE track_id IS NOT NULL \
          ) c \
          INNER JOIN tracks t ON t.id = c.track_id \
-         WHERE c.embedded_in_file = 0 \
-           AND EXISTS ( \
+         WHERE EXISTS ( \
                SELECT 1 FROM downloads d \
                WHERE d.track_id = t.id \
                  AND d.file_path IS NOT NULL \
                  AND d.missing_since IS NULL \
            ) \
+         GROUP BY c.track_id \
+         HAVING MAX(CASE WHEN c.embedded_in_file = 1 THEN 1 ELSE 0 END) = 0 \
          ORDER BY c.track_id",
     )
     .fetch_all(db)
@@ -1334,7 +1337,8 @@ pub async fn compute_lyrics_quality_report(db: &SqlitePool) -> Result<LyricsQual
          UNION ALL \
          SELECT track_id, COALESCE(content, '') AS content \
          FROM lyrics \
-         WHERE LOWER(TRIM(format)) = 'lrc'",
+         WHERE track_id IS NOT NULL \
+           AND LOWER(TRIM(format)) = 'lrc'",
     )
     .fetch(db);
 

@@ -2039,19 +2039,39 @@ const DETAILS_PAGE = 100
 const detailsLimit = ref(DETAILS_PAGE)
 // Collapsed sections render no rows, so they have nothing to "show more" of.
 const detailsHidden = computed(() => [
-  showFailedTracks.value ? failedTracksCount.value : 0,
-  showSkippedTracks.value ? skippedTracksCount.value : 0,
-  pendingMatchesCount.value,
-  migrationJournal.value.length,
+  showFailedTracks.value
+    ? {
+        total: failedTracksCount.value,
+        loaded: migration.selectedJobFailedHasMore.value
+          ? Math.min(detailsLimit.value, failedTracks.value.length)
+          : detailsLimit.value,
+      }
+    : { total: 0, loaded: 0 },
+  showSkippedTracks.value
+    ? {
+        total: skippedTracksCount.value,
+        loaded: migration.selectedJobSkippedHasMore.value
+          ? Math.min(detailsLimit.value, skippedTracks.value.length)
+          : detailsLimit.value,
+      }
+    : { total: 0, loaded: 0 },
+  {
+    total: pendingMatchesCount.value,
+    loaded: migration.selectedJobManualMatchedHasMore.value
+      ? Math.min(detailsLimit.value, pendingMatches.value.length)
+      : detailsLimit.value,
+  },
+  { total: migrationJournal.value.length, loaded: detailsLimit.value },
 ]
-  .reduce((hidden, total) => hidden + Math.max(0, total - detailsLimit.value), 0)
+  .reduce((hidden, { total, loaded }) => hidden + Math.max(0, total - loaded), 0)
 )
 
 function toggleFailedTracks(): void {
   showFailedTracks.value = !showFailedTracks.value
   const jobId = selectedMigration.value?.id
   if (showFailedTracks.value && jobId && !migration.selectedJobFailedLoaded.value) {
-    void migration.loadJobDetailsSection(String(jobId), 'failed', DETAILS_PAGE, 0, false)
+    const pageLimit = Math.min(Math.max(detailsLimit.value, DETAILS_PAGE), 500)
+    void migration.loadJobDetailsSection(String(jobId), 'failed', pageLimit, 0, false)
   }
 }
 
@@ -2059,7 +2079,8 @@ function toggleSkippedTracks(): void {
   showSkippedTracks.value = !showSkippedTracks.value
   const jobId = selectedMigration.value?.id
   if (showSkippedTracks.value && jobId && !migration.selectedJobSkippedLoaded.value) {
-    void migration.loadJobDetailsSection(String(jobId), 'skipped', DETAILS_PAGE, 0, false)
+    const pageLimit = Math.min(Math.max(detailsLimit.value, DETAILS_PAGE), 500)
+    void migration.loadJobDetailsSection(String(jobId), 'skipped', pageLimit, 0, false)
   }
 }
 
@@ -2069,13 +2090,16 @@ async function showMoreDetails(): Promise<void> {
   if (!jobId) return
   const fetches: Promise<void>[] = []
   if (showFailedTracks.value && failedTracks.value.length < Math.min(failedTracksCount.value, detailsLimit.value) && migration.selectedJobFailedHasMore.value) {
-    fetches.push(migration.loadJobDetailsSection(String(jobId), 'failed', DETAILS_PAGE, failedTracks.value.length, true))
+    const fetchLimit = Math.min(Math.max(Math.min(failedTracksCount.value, detailsLimit.value) - failedTracks.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'failed', fetchLimit, failedTracks.value.length, true))
   }
   if (showSkippedTracks.value && skippedTracks.value.length < Math.min(skippedTracksCount.value, detailsLimit.value) && migration.selectedJobSkippedHasMore.value) {
-    fetches.push(migration.loadJobDetailsSection(String(jobId), 'skipped', DETAILS_PAGE, skippedTracks.value.length, true))
+    const fetchLimit = Math.min(Math.max(Math.min(skippedTracksCount.value, detailsLimit.value) - skippedTracks.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'skipped', fetchLimit, skippedTracks.value.length, true))
   }
   if (pendingMatches.value.length < Math.min(pendingMatchesCount.value, detailsLimit.value) && migration.selectedJobManualMatchedHasMore.value) {
-    fetches.push(migration.loadJobDetailsSection(String(jobId), 'manual_matched', DETAILS_PAGE, pendingMatches.value.length, true))
+    const fetchLimit = Math.min(Math.max(Math.min(pendingMatchesCount.value, detailsLimit.value) - pendingMatches.value.length, DETAILS_PAGE), 500)
+    fetches.push(migration.loadJobDetailsSection(String(jobId), 'manual_matched', fetchLimit, pendingMatches.value.length, true))
   }
   if (fetches.length > 0) {
     await Promise.all(fetches)
@@ -2839,6 +2863,7 @@ async function selectReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfou
   try {
     const page = await getMigrationItemsPage(job.id, mapReviewFilter(filter), REVIEW_PAGE_SIZE, 0)
     if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = null
     reviewItems.value = page.items
     reviewTotal.value = page.total
     reviewHasMore.value = page.has_more
@@ -2854,9 +2879,11 @@ async function selectReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfou
 }
 
 async function showMoreReviewItems(): Promise<void> {
-  visibleReviewCount.value += REVIEW_PAGE_SIZE
+  const prevVisible = visibleReviewCount.value
+  const nextVisible = prevVisible + REVIEW_PAGE_SIZE
+  visibleReviewCount.value = nextVisible
   const job = reviewJob.value
-  if (!job || !reviewHasMore.value || reviewItems.value.length >= Math.min(reviewTotal.value, visibleReviewCount.value)) {
+  if (!job || !reviewHasMore.value || reviewItems.value.length >= Math.min(reviewTotal.value, nextVisible)) {
     return
   }
   const seq = reviewItemsLoadSeq
@@ -2868,12 +2895,14 @@ async function showMoreReviewItems(): Promise<void> {
       reviewItems.value.length,
     )
     if (seq !== reviewItemsLoadSeq) return
+    reviewItemsError.value = null
     const seen = new Set(reviewItems.value.map(item => item.id))
     reviewItems.value = [...reviewItems.value, ...page.items.filter(item => !seen.has(item.id))]
     reviewTotal.value = page.total
     reviewHasMore.value = page.has_more
   } catch (e) {
     if (seq !== reviewItemsLoadSeq) return
+    visibleReviewCount.value = prevVisible
     reviewItemsError.value = reportActionError({
       title: 'Could not load migration review items',
       error: e,

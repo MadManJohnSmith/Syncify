@@ -69,31 +69,14 @@ describe('ArtistDetailView', () => {
         ]
     };
 
-    // #336: Download All encola TODA la colección viva del artista, no la
-    // primera página de `top_tracks` que muestra la cabecera parcial.
+    // #336: Download All encola TODA la colección viva del artista en UNA sola consulta de IDs.
     it('Download All encola todas las pistas vivas del artista, no solo top_tracks', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 7 };
             if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 7, enqueued: 7, deduplicated: 0, skipped: 0 };
-            if (cmd === 'query_library_artist_tracks') {
-                const query = args?.query as { offset: number; limit: number };
-                // Servidor: 7 pistas vivas, de una en una página de 2.
-                const pageSize = 2;
-                const ids = [101, 102, 103, 104, 105, 106, 107];
-                const slice = ids.slice(query.offset, query.offset + pageSize);
-                return {
-                    tracks: slice.map(id => ({
-                        id, title: `Track ${id}`, album: 'Abbey Road', albumId: 10,
-                        durationMs: 200000, collaborators: [], sources: [],
-                    })),
-                    total: ids.length,
-                    offset: query.offset,
-                    limit: query.limit,
-                    hasMore: query.offset + slice.length < ids.length,
-                };
-            }
+            if (cmd === 'get_artist_track_ids') return [101, 102, 103, 104, 105, 106, 107];
             return null;
         });
 
@@ -114,33 +97,31 @@ describe('ArtistDetailView', () => {
                 qualityPreference: 'hires',
             },
         });
-        // La enumeración completa pagina el MISMO query del detalle y no
-        // toca la lista virtualizada (sigue con las 2 de `top_tracks`).
-        const pages = invokeCalls.filter(c => c.cmd === 'query_library_artist_tracks');
-        expect(pages.map(c => (c.args.query as { offset: number }).offset)).toEqual([0, 2, 4, 6]);
-        // Bloque lleno: el máximo que acepta el servidor (ARTIST_TRACK_PAGE_SIZE_MAX).
-        expect(pages.map(c => (c.args.query as { limit: number }).limit)).toEqual([200, 200, 200, 200]);
+        // Single ID query with zero paginated loops.
+        expect(invokeCalls.filter(c => c.cmd === 'get_artist_track_ids')).toHaveLength(1);
+        expect(invokeCalls.filter(c => c.cmd === 'query_library_artist_tracks')).toHaveLength(0);
         expect(wrapper.findAll('[data-testid="artist-track-row"]')).toHaveLength(0);
     });
 
-    // #336: Shuffle Play reproduce la misma colección completa.
+    // #336: Shuffle Play reproduce la misma colección completa en UNA consulta de cola.
     it('Shuffle Play reproduce todas las pistas vivas del artista', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
             if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 4 };
-            if (cmd === 'query_library_artist_tracks') {
-                const query = args?.query as { offset: number };
-                const ids = [101, 102, 103, 104];
-                const slice = ids.slice(query.offset, query.offset + 200);
-                return {
-                    tracks: slice.map(id => ({
-                        id, title: `Track ${id}`, album: 'Abbey Road', albumId: 10,
-                        durationMs: 200000, collaborators: [], sources: [],
-                    })),
-                    total: ids.length,
-                    offset: query.offset,
-                    limit: 200,
-                    hasMore: query.offset + slice.length < ids.length,
-                };
+            if (cmd === 'get_artist_queue_tracks') {
+                return [101, 102, 103, 104].map(id => ({
+                    id,
+                    title: `Track ${id}`,
+                    artist_name: 'The Beatles',
+                    artist_id: 42,
+                    album_name: 'Abbey Road',
+                    album_id: 10,
+                    cover_art_url: null,
+                    duration_ms: 200000,
+                    quality: 'FLAC',
+                    explicit: false,
+                }));
             }
             return null;
         });
@@ -151,13 +132,15 @@ describe('ArtistDetailView', () => {
         await wrapper.find('[data-testid="artist-shuffle-play"]').trigger('click');
         await flushPromises();
 
+        expect(invokeCalls.filter(c => c.cmd === 'get_artist_queue_tracks')).toHaveLength(1);
+        expect(invokeCalls.filter(c => c.cmd === 'query_library_artist_tracks')).toHaveLength(0);
         expect(mockReplaceQueueAndPlay).toHaveBeenCalledTimes(1);
         const queued = mockReplaceQueueAndPlay.mock.calls[0][0] as { id: number }[];
         // Barajado: el conjunto es el de las 4 pistas vivas.
         expect(queued.map(t => t.id).sort((a, b) => a - b)).toEqual([101, 102, 103, 104]);
     });
 
-    // #336: si la enumeración completa falla, la acción no encola nada y lo
+    // #336: si la consulta completa falla, la acción no encola nada y lo
     // avisa; no se encola la página parcial que sí estaba en pantalla.
     it('no encola una colección parcial si la enumeración completa falla', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
@@ -165,15 +148,15 @@ describe('ArtistDetailView', () => {
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 7 };
-            if (cmd === 'query_library_artist_tracks') {
-                // La primera página queda PENDIENTE a propósito: mientras la
-                // enumeración está en vuelo los dos botones deben estar
-                // deshabilitados (si se borra `:disabled`, esto falla).
+            if (cmd === 'get_artist_track_ids') {
                 if (!enumeration.reject) {
                     return new Promise((_resolve, reject) => {
                         enumeration.reject = reject;
                     });
                 }
+                return Promise.reject(new Error('network down'));
+            }
+            if (cmd === 'get_artist_queue_tracks') {
                 return Promise.reject(new Error('network down'));
             }
             return null;
