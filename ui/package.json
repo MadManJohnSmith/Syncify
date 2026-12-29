@@ -26,7 +26,6 @@
     "@vitejs/plugin-vue": "^5.0.0",
     "@vitest/coverage-v8": "^4.1.11",
     "@vue/test-utils": "^2.4.6",
-    "autoprefixer": "^10.4.23",
     "axe-core": "4.10.3",
     "eslint": "^9.39.5",
     "eslint-plugin-vue": "^10.13.0",
@@ -41,7 +40,6 @@
   },
   "overrides": {
     "brace-expansion": "^2.1.4",
-    "browserslist": "^4.28.9",
     "esbuild": "^0.25.0",
     "glob": "^14.0.9",
     "js-cookie": "^3.0.8",
