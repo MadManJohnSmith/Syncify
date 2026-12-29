@@ -3534,7 +3534,7 @@ impl AlbumTransferGateway for DestinationClients {
                 ids.extend(
                     page.items
                         .into_iter()
-                        .map(|item| item.item.tidal_id.to_string()),
+                        .filter_map(|item| item.item.id.map(|id| id.to_string())),
                 );
                 if !crate::services::tidal::should_continue_tidal_pagination(
                     fetched,
@@ -3786,7 +3786,11 @@ impl ArtistTransferGateway for DestinationClients {
                     .await
                     .map_err(|e| format!("Failed to read Tidal favorite artists: {}", e))?;
                 let fetched = page.items.len();
-                ids.extend(page.items.into_iter().map(|item| item.item.id.to_string()));
+                ids.extend(
+                    page.items
+                        .into_iter()
+                        .filter_map(|item| item.item.id.map(|id| id.to_string())),
+                );
                 if !crate::services::tidal::should_continue_tidal_pagination(
                     fetched,
                     ids.len() as u64,

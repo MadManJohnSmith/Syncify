@@ -1952,7 +1952,8 @@ pub async fn perform_sync_favorites(
                         let track = item.item;
                         let track_id_str = track.id.to_string();
                         let title = track.title.clone();
-                        let duration_ms = (track.duration > 0).then(|| track.duration * 1000);
+                        let duration_ms =
+                            (track.duration > 0).then(|| i64::from(track.duration) * 1000);
                         if track.duration <= 0
                             && crate::services::import_pagination::is_placeholder_title(&title)
                         {
@@ -2052,7 +2053,10 @@ pub async fn perform_sync_favorites(
                         serde_json::from_value(item)
                             .map_err(|e| format!("Tidal album decode error: {}", e))?;
                     let album = item.item;
-                    let album_id_str = album.tidal_id.to_string();
+                    let Some(album_id) = album.id else {
+                        continue;
+                    };
+                    let album_id_str = album_id.to_string();
                     let title = album.title.clone();
                     let artist_name = album
                         .artist
@@ -2125,7 +2129,10 @@ pub async fn perform_sync_favorites(
                         serde_json::from_value(item)
                             .map_err(|e| format!("Tidal artist decode error: {}", e))?;
                     let artist = item.item;
-                    let artist_id_str = artist.id.to_string();
+                    let Some(artist_id) = artist.id else {
+                        continue;
+                    };
+                    let artist_id_str = artist_id.to_string();
                     let name = artist.name.clone();
                     let image_url: Option<String> = None;
                     let favorited_at: Option<String> = None;
