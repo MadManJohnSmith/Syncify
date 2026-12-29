@@ -266,3 +266,50 @@ describe('redesigned screens', () => {
     }
   })
 })
+
+describe('shared transitions and scrollbars', () => {
+  const TRANSITIONS = readFileSync(join(SRC, 'styles/transitions.css'), 'utf8')
+
+  it('main.css imports transitions.css with token-driven fade, expand, and custom-scrollbar rules', () => {
+    expect(MAIN).toMatch(/@import\s+['"]\.\/transitions\.css['"]/)
+    expect(TRANSITIONS).toMatch(/\.fade-enter-active[\s\S]*var\(--motion-fast\)[\s\S]*var\(--motion-ease\)/)
+    expect(TRANSITIONS).toMatch(/\.expand-enter-active[\s\S]*var\(--motion-fade\)[\s\S]*var\(--motion-ease\)/)
+    expect(TRANSITIONS).toMatch(/\.expand-enter-to[\s\S]*var\(--expand-max-height,\s*600px\)/)
+    expect(TRANSITIONS).toMatch(/\.custom-scrollbar::-webkit-scrollbar-track\s*\{[^}]*background:\s*transparent/)
+    expect(TRANSITIONS).toMatch(/\.custom-scrollbar::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*var\(--surface-2\)/)
+    expect(TRANSITIONS).toMatch(/\.custom-scrollbar::-webkit-scrollbar-thumb:hover\s*\{[^}]*background:\s*var\(--accent\)/)
+  })
+
+  it('no Vue SFC redefines .fade-enter-active, .expand-enter-active, or .custom-scrollbar::-webkit-scrollbar in <style scoped>', () => {
+    const forbidden: Array<{ label: string; pattern: RegExp }> = [
+      { label: '.fade-enter-active', pattern: /\.fade-enter-active\b/ },
+      { label: '.expand-enter-active', pattern: /\.expand-enter-active\b/ },
+      { label: '.custom-scrollbar::-webkit-scrollbar', pattern: /\.custom-scrollbar::-webkit-scrollbar\b/ },
+    ]
+    const violations: string[] = []
+
+    for (const file of vueFiles('.')) {
+      const content = readFileSync(file, 'utf8')
+      const rel = relative(SRC, file).replace(/\\/g, '/')
+      for (const match of content.matchAll(/<style\b[^>]*\bscoped\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+        const css = match[1].replace(/\/\*[\s\S]*?\*\//g, '')
+        for (const { label, pattern } of forbidden) {
+          if (pattern.test(css)) {
+            violations.push(`${rel}: scoped redefinition of ${label}`)
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([])
+  })
+
+  it('App.vue does not carry standalone .fade-enter-active rules', () => {
+    const appVue = readFileSync(join(SRC, 'App.vue'), 'utf8')
+    const styles = [...appVue.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)]
+      .map((m) => m[1].replace(/\/\*[\s\S]*?\*\//g, ''))
+      .join('\n')
+    expect(styles).not.toMatch(/\.fade-enter-active\b/)
+  })
+})
+

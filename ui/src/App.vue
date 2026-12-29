@@ -644,16 +644,6 @@ defineExpose({
 </script>
 
 <style>
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity var(--motion-fast) var(--motion-ease);
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
 /* Cambio de vista: fundido rápido, y la que entra sube unos píxeles (con
    movimiento reducido el token deja solo el fundido). */
 .view-enter-active,
