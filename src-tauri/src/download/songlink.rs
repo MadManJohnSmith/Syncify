@@ -1,7 +1,8 @@
 // SongLink/Odesli - cross-platform track matching
 
-use crate::download::http_client::{create_http_client, SONGLINK_LIMITER};
+use crate::download::http_client::create_http_client;
 use crate::download::progress::DownloadRequest;
+use crate::services::rate_limiter::GLOBAL_RATE_LIMITER;
 use anyhow::{anyhow, Result};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -176,7 +177,7 @@ impl SongLinkClient {
         spotify_id: &str,
         _isrc: Option<&str>,
     ) -> Result<TrackAvailability> {
-        SONGLINK_LIMITER.wait("songlink").await;
+        GLOBAL_RATE_LIMITER.acquire("songlink").await;
 
         let url = format!(
             "{}/v1-alpha.1/links?url=https://open.spotify.com/track/{}",
@@ -213,7 +214,7 @@ impl SongLinkClient {
 
     /// Check availability from track URL across any platform
     pub async fn check_from_url(&self, track_url: &str) -> Result<TrackAvailability> {
-        SONGLINK_LIMITER.wait("songlink").await;
+        GLOBAL_RATE_LIMITER.acquire("songlink").await;
 
         let encoded_url = urlencoding::encode(track_url);
         let url = format!("{}/v1-alpha.1/links?url={}", self.base_url, encoded_url);
@@ -235,7 +236,7 @@ impl SongLinkClient {
 
     /// Check availability from Deezer ID
     pub async fn check_from_deezer(&self, deezer_id: &str) -> Result<TrackAvailability> {
-        SONGLINK_LIMITER.wait("songlink").await;
+        GLOBAL_RATE_LIMITER.acquire("songlink").await;
 
         let url = format!(
             "{}/v1-alpha.1/links?url=https://www.deezer.com/track/{}",
