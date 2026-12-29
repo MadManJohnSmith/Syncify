@@ -519,7 +519,9 @@ async function playAllTracks(shuffle: boolean): Promise<void> {
   if (playingAllTracks.value) return
   playingAllTracks.value = true
   try {
+    const mark = favoriteMark()
     const queueRows = await getFavoriteQueueTracks(serviceArg(), searchArg(), sortArg())
+    seedFavorites('track', queueRows.map(track => track.id), mark)
     const rows = queueRows
       .filter((track) => favoriteState('track', track.id) !== false)
       .map((track) => buildPlayerTrack({
@@ -1098,7 +1100,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
 
         <template v-else>
           <div
-            :class="viewMode === 'list' ? 'rounded-xl bg-surface border border-line overflow-hidden' : undefined"
+            :class="viewMode === 'list' ? 'rounded-xl bg-surface border border-line' : undefined"
           >
             <div :style="{ height: `${albumsTotalHeight}px`, position: 'relative', width: '100%' }">
               <div
@@ -1116,9 +1118,9 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                     ? { height: `${albumRowHeight - GRID_ROW_GAP_PX}px` }
                     : { height: `${albumRowHeight}px` }"
                   :class="viewMode === 'grid'
-                    ? 'relative group cursor-pointer flex flex-col justify-between box-border overflow-hidden rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
+                    ? 'relative group cursor-pointer flex flex-col justify-between box-border rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
                     : [
-                      'relative group cursor-pointer px-4 flex items-center justify-between gap-3 box-border overflow-hidden hover:bg-elevated transition-colors',
+                      'relative group cursor-pointer px-4 flex items-center justify-between gap-3 box-border hover:bg-elevated transition-colors',
                       density === 'compact' ? 'py-1' : 'py-3',
                     ]"
                   @click="openAlbum(album.id, $event)"

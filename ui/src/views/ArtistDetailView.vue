@@ -733,6 +733,7 @@ async function playArtist(shuffle: boolean) {
     return
   }
   const artistName = artist.value.name
+  const collectionArtistId = artistId.value
   collectionLoading.value = true
   let collection: QueueTrack[]
   try {
@@ -759,7 +760,7 @@ async function playArtist(shuffle: boolean) {
 
   const toPlayerTrack = (t: QueueTrack) => buildPlayerTrack(t, {
     artist: artistName,
-    artistId: artistId.value,
+    artistId: collectionArtistId,
     coverUrl: coverForAlbum(t.album_id, t.album_name ?? null),
   })
 

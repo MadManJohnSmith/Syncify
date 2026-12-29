@@ -438,7 +438,9 @@ def scan_directory(directory: str, recursive: bool = True, limit: int | None = N
 
                     audio_files.append((Path(entry.path), file_size))
         except OSError as e:
-            errors.append({"file": str(current_dir), "error": str(e)})
+            # Undecodable bytes in a name would break the UTF-8 envelope.
+            shown = str(current_dir).encode("utf-8", "backslashreplace").decode("utf-8")
+            errors.append({"file": shown, "error": str(e)})
             continue
 
     # Apply limit

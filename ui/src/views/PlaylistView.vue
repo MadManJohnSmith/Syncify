@@ -1499,6 +1499,7 @@
 </template>
 
 <script setup lang="ts">
+import { getFavoriteQueueTracks } from '@/api/favorites'
 import { formatActionError } from '@/composables/useActionError'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
@@ -2147,7 +2148,7 @@ async function loadPlaylistTracks() {
 
 async function loadMorePlaylistTracks() {
   const playlist = selectedPlaylist.value
-  if (!playlist || isLoading.value || isLoadingMore.value || tracksError.value || !hasMoreTracks.value) return
+  if (!playlist || isLoading.value || isLoadingMore.value || isReorderingTracks.value || tracksError.value || !hasMoreTracks.value) return
 
   const seq = playlistLoadSeq
   isLoadingMore.value = true
@@ -3289,7 +3290,9 @@ async function selectedPlaylistRows(): Promise<any[]> {
   if (!hasMoreTracks.value) return playlistTracks.value
   const playlistId = selectedPlaylist.value?.id
   if (typeof playlistId !== 'number') return playlistTracks.value
-  const tracks = await libraryApi.getPlaylistQueueTracks(playlistId)
+  const tracks = playlistId === FAVORITES_PLAYLIST_ID
+    ? await getFavoriteQueueTracks()
+    : await libraryApi.getPlaylistQueueTracks(playlistId)
   return tracks.map((track, index) => ({
     ...track,
     position: index,
@@ -4019,6 +4022,9 @@ async function reorderPlaylistTrack(
   focusMode?: 'row' | ReorderDirection,
 ) {
   if (!canMutateSelectedPlaylist.value || isReorderingTracks.value) return
+  // The last loaded row can move into a page that is not loaded yet.
+  if (newIndex === playlistTracks.value.length && hasMoreTracks.value) await loadMorePlaylistTracks()
+  if (isLoadingMore.value || isReorderingTracks.value) return
   if (oldIndex < 0 || oldIndex >= playlistTracks.value.length) return
   if (newIndex < 0 || newIndex >= playlistTracks.value.length || oldIndex === newIndex) return
   if (!(await ensureConflictModeBeforeEdit())) return

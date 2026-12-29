@@ -995,12 +995,55 @@ pub async fn move_playlist_track_core(
         .await
         .map_err(|e| format!("Failed to start transaction: {}", e))?;
 
-    let (total,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?")
+    let (total, min_position, max_position): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(MIN(position), 0), COALESCE(MAX(position), 0) \
+         FROM playlist_tracks WHERE playlist_id = ?",
+    )
+    .bind(playlist_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to count playlist occurrences: {}", e))?;
+
+    // Catalog repair and cascading deletes can leave holes in `position`. The
+    // caller sends stored positions, so map them to ordinals and close the holes
+    // before shifting.
+    let (mut from_position, mut to_position) = (from_position, to_position);
+    if total > 0 && (min_position != 0 || max_position != total - 1) {
+        for position in [&mut from_position, &mut to_position] {
+            let (before, at): (i64, i64) = sqlx::query_as(
+                "SELECT COALESCE(SUM(position < ?1), 0), COALESCE(SUM(position = ?1), 0) \
+                 FROM playlist_tracks WHERE playlist_id = ?2",
+            )
+            .bind(*position)
             .bind(playlist_id)
             .fetch_one(&mut *tx)
             .await
-            .map_err(|e| format!("Failed to count playlist occurrences: {}", e))?;
+            .map_err(|e| format!("Failed to resolve playlist position: {}", e))?;
+            if at == 0 {
+                return Err(format!(
+                    "No track occurrence at position {} in playlist {}",
+                    position, playlist_id
+                ));
+            }
+            *position = before;
+        }
+
+        sqlx::query(
+            "UPDATE playlist_tracks SET position = -ranked.ordinal \
+             FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS ordinal \
+                   FROM playlist_tracks WHERE playlist_id = ?) AS ranked \
+             WHERE playlist_tracks.id = ranked.id",
+        )
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to stage position compaction: {}", e))?;
+        sqlx::query("UPDATE playlist_tracks SET position = -position - 1 WHERE playlist_id = ?")
+            .bind(playlist_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to apply position compaction: {}", e))?;
+    }
 
     if total == 0 || from_position >= total || to_position >= total {
         return Err(format!(

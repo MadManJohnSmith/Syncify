@@ -28,17 +28,36 @@ async fn with_computed_columns(db: &sqlx::SqlitePool, sql: &str) -> String {
 /// so a later page refresh observes files removed or restored since the previous call.
 /// `pub(crate)`: la comparte `query_library` (commands/library_query.rs, L01).
 pub(crate) async fn verify_page_files(tracks: &mut [LibraryTrack]) -> Result<(), String> {
-    use futures::stream::{self, StreamExt};
-    use std::collections::HashMap;
-    use std::io::ErrorKind;
-
-    let mut paths = tracks
+    let paths = tracks
         .iter()
         .filter(|track| track.download_status.as_deref() == Some("downloaded"))
         .filter_map(|track| track.file_path.as_ref())
         .filter(|path| !path.trim().is_empty())
         .cloned()
         .collect::<Vec<_>>();
+    let present = files_present(paths).await?;
+    for track in tracks {
+        if track.download_status.as_deref() == Some("downloaded")
+            && !track
+                .file_path
+                .as_ref()
+                .and_then(|path| present.get(path))
+                .copied()
+                .unwrap_or(false)
+        {
+            track.download_status = Some("not_downloaded".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Which of these paths are regular files on disk right now.
+async fn files_present(
+    mut paths: Vec<String>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    use futures::stream::{self, StreamExt};
+    use std::io::ErrorKind;
+
     paths.sort_unstable();
     paths.dedup();
     let checks = stream::iter(paths.into_iter().map(|path| async move {
@@ -57,20 +76,7 @@ pub(crate) async fn verify_page_files(tracks: &mut [LibraryTrack]) -> Result<(),
     .buffer_unordered(16)
     .collect::<Vec<_>>()
     .await;
-    let present: HashMap<String, bool> = checks.into_iter().collect::<Result<_, _>>()?;
-    for track in tracks {
-        if track.download_status.as_deref() == Some("downloaded")
-            && !track
-                .file_path
-                .as_ref()
-                .and_then(|path| present.get(path))
-                .copied()
-                .unwrap_or(false)
-        {
-            track.download_status = Some("not_downloaded".to_owned());
-        }
-    }
-    Ok(())
+    checks.into_iter().collect::<Result<_, _>>()
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -1695,13 +1701,64 @@ pub async fn query_playlist_missing_download_track_ids(
     Ok(ids)
 }
 
+/// Database answer plus a disk check: a file deleted outside the app keeps
+/// `missing_since IS NULL`, and it has to be offered for download again.
+pub async fn query_playlist_missing_download_track_ids_verified(
+    db: &DbPool,
+    playlist_id: i64,
+) -> Result<Vec<i64>, String> {
+    let unrecorded: std::collections::HashSet<i64> =
+        query_playlist_missing_download_track_ids(db, playlist_id)
+            .await?
+            .into_iter()
+            .collect();
+
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT pt.track_id, d.file_path
+        FROM playlist_tracks pt
+        LEFT JOIN downloads d ON d.track_id = pt.track_id AND d.missing_since IS NULL
+        WHERE pt.playlist_id = ?
+        ORDER BY pt.position ASC, pt.id ASC
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+
+    let present = files_present(
+        rows.iter()
+            .filter(|(track_id, _)| !unrecorded.contains(track_id))
+            .filter_map(|(_, path)| path.clone())
+            .filter(|path| !path.trim().is_empty())
+            .collect(),
+    )
+    .await?;
+    let on_disk: std::collections::HashSet<i64> = rows
+        .iter()
+        .filter(|(_, path)| {
+            path.as_ref()
+                .is_some_and(|path| present.get(path) == Some(&true))
+        })
+        .map(|(track_id, _)| *track_id)
+        .collect();
+
+    let mut seen = std::collections::HashSet::new();
+    Ok(rows
+        .into_iter()
+        .map(|(track_id, _)| track_id)
+        .filter(|track_id| !on_disk.contains(track_id) && seen.insert(*track_id))
+        .collect())
+}
+
 /// Return missing-download track IDs for a playlist in a single query.
 #[tauri::command]
 pub async fn get_playlist_missing_download_track_ids(
     state: State<'_, AppState>,
     playlist_id: i64,
 ) -> Result<Vec<i64>, String> {
-    query_playlist_missing_download_track_ids(&state.db, playlist_id).await
+    query_playlist_missing_download_track_ids_verified(&state.db, playlist_id).await
 }
 
 /// Single-query lightweight playback queue projection for a playlist.

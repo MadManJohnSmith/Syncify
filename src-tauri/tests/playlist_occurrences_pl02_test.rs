@@ -484,3 +484,68 @@ async fn move_playlist_track_rejects_out_of_range_positions_without_mutating() {
         "rejected moves must leave playlist untouched"
     );
 }
+
+#[tokio::test]
+async fn move_playlist_track_accepts_gapped_positions_and_closes_them() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Gaps").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    let track_c = seed_track(&pool, "Track C").await;
+    let track_d = seed_track(&pool, "Track D").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b, track_c, track_d]).await;
+    let initial = occurrences(&pool, playlist_id).await;
+    // Catalog repair deletes rows without recompacting: positions [0, 2, 3].
+    sqlx::query("DELETE FROM playlist_tracks WHERE id = ?")
+        .bind(initial[1].0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    syncify_tauri_lib::commands::move_playlist_track_core(&pool, playlist_id, 3, 0)
+        .await
+        .expect("moving the last row of a gapped playlist must succeed");
+
+    assert_eq!(
+        occurrences(&pool, playlist_id).await,
+        vec![
+            (initial[3].0, track_d, 0),
+            (initial[0].0, track_a, 1),
+            (initial[2].0, track_c, 2),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn missing_download_ids_include_files_deleted_outside_the_app() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Deleted files").await;
+    let kept = seed_track(&pool, "Kept").await;
+    let deleted = seed_track(&pool, "Deleted").await;
+    seed_occurrences(&pool, playlist_id, &[kept, deleted]).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let kept_path = dir.path().join("kept.flac");
+    std::fs::write(&kept_path, b"audio").unwrap();
+    for (track_id, path) in [(kept, kept_path), (deleted, dir.path().join("gone.flac"))] {
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, ?, 'FLAC')",
+        )
+        .bind(track_id)
+        .bind(path.to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let missing = syncify_tauri_lib::commands::query_playlist_missing_download_track_ids_verified(
+        &pool,
+        playlist_id,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(missing, vec![deleted]);
+}

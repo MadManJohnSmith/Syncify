@@ -148,6 +148,40 @@ describe('PlaylistView Player Integration', () => {
         expect(queuedIds).toEqual(tracks.map(track => track.id));
     });
 
+    it('playAll() on paged Favorites queues every favorite, not the synthetic playlist id', async () => {
+        const favorites = Array.from({ length: 150 }, (_, index) => ({
+            ...mockTracks[0],
+            id: index + 1,
+            title: `Favorite ${index + 1}`,
+        }));
+        const queueCommands: string[] = [];
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_favorite_tracks') {
+                return { tracks: favorites.slice(0, 100), total: 150, offset: 0, limit: 100, has_more: true };
+            }
+            if (cmd === 'get_favorite_queue_tracks') {
+                queueCommands.push(cmd);
+                return favorites;
+            }
+            if (cmd === 'get_playlist_queue_tracks') {
+                queueCommands.push(cmd);
+                return [];
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        await wrapper.findAll('.playlist-item').find(el => el.text().includes('Favorites'))!.trigger('click');
+        await flushPromises();
+        await wrapper.findAll('button').find(b => b.text().includes('Play All'))!.trigger('click');
+        await flushPromises();
+
+        expect(queueCommands).toEqual(['get_favorite_queue_tracks']);
+        expect(mockPlayerReplaceQueue.mock.calls[0][0]).toHaveLength(150);
+    });
+
     it('ignores stale Play All work after changing playlist and deduplicates repeated clicks', async () => {
         let resolveOldQueue!: (value: any) => void;
         const calls: { cmd: string; args: any }[] = [];
