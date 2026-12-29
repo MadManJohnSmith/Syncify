@@ -340,14 +340,27 @@ fn watcher_key(directory: &str) -> String {
         .unwrap_or_else(|_| directory.to_string())
 }
 
-/// Firma barata del árbol de audio de un directorio: FNV-1a de
-/// (ruta, tamaño, mtime) de cada archivo de audio + conteo. Detecta
-/// añadidos, borrados, renombres y modificaciones sin leer contenido.
-fn audio_tree_signature(dir: &std::path::Path, recursive: bool) -> (u64, u64) {
+type AudioTreeSnapshot = std::collections::HashMap<std::path::PathBuf, (u64, u64)>;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AudioTreeDiff {
+    changed_paths: Vec<std::path::PathBuf>,
+    removed_paths: Vec<std::path::PathBuf>,
+}
+
+impl AudioTreeDiff {
+    fn is_empty(&self) -> bool {
+        self.changed_paths.is_empty() && self.removed_paths.is_empty()
+    }
+}
+
+/// Instantánea barata del árbol de audio: mapa `ruta -> (tamaño, mtime_ns)`.
+/// Detecta añadidos, borrados, renombres y modificaciones sin leer contenido.
+fn audio_tree_snapshot(dir: &std::path::Path, recursive: bool) -> AudioTreeSnapshot {
     // Directorios que nunca forman parte de una biblioteca musical.
     const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target"];
 
-    fn walk(dir: &std::path::Path, recursive: bool, state: &mut (u64, u64)) {
+    fn walk(dir: &std::path::Path, recursive: bool, snapshot: &mut AudioTreeSnapshot) {
         let Ok(read) = std::fs::read_dir(dir) else {
             return;
         };
@@ -359,7 +372,7 @@ fn audio_tree_signature(dir: &std::path::Path, recursive: bool) -> (u64, u64) {
             if file_type.is_dir() {
                 let name = path.file_name().and_then(|n| n.to_str());
                 if recursive && !name.is_some_and(|n| SKIP_DIRS.contains(&n)) {
-                    walk(&path, recursive, state);
+                    walk(&path, recursive, snapshot);
                 }
                 continue;
             }
@@ -383,23 +396,79 @@ fn audio_tree_signature(dir: &std::path::Path, recursive: bool) -> (u64, u64) {
                 .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(0);
-            let rel = path.to_string_lossy();
-            let mut h = 0xcbf2_9ce4_8422_2325u64;
-            for byte in rel.as_bytes() {
-                h ^= *byte as u64;
-                h = h.wrapping_mul(0x100_0000_01b3);
-            }
-            h ^= meta.len();
-            h = h.wrapping_mul(0x100_0000_01b3);
-            h ^= mtime;
-            h = h.wrapping_mul(0x100_0000_01b3);
-            state.0 ^= h;
-            state.1 += 1;
+            snapshot.insert(path, (meta.len(), mtime));
         }
     }
 
+    let mut snapshot = AudioTreeSnapshot::new();
+    walk(dir, recursive, &mut snapshot);
+    snapshot
+}
+
+fn diff_audio_tree_snapshots(prev: &AudioTreeSnapshot, curr: &AudioTreeSnapshot) -> AudioTreeDiff {
+    let mut changed_paths: Vec<std::path::PathBuf> = curr
+        .iter()
+        .filter_map(|(path, meta)| {
+            if prev.get(path) != Some(meta) {
+                Some(path.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut removed_paths: Vec<std::path::PathBuf> = prev
+        .keys()
+        .filter(|path| !curr.contains_key(*path))
+        .cloned()
+        .collect();
+
+    changed_paths.sort();
+    removed_paths.sort();
+
+    AudioTreeDiff {
+        changed_paths,
+        removed_paths,
+    }
+}
+
+fn count_eligible_audio_files(snapshot: &AudioTreeSnapshot, min_size_bytes: Option<i64>) -> u64 {
+    match min_size_bytes.filter(|&v| v > 0) {
+        Some(min_bytes) => snapshot
+            .values()
+            .filter(|(size, _)| *size >= min_bytes as u64)
+            .count() as u64,
+        None => snapshot.len() as u64,
+    }
+}
+
+fn format_changed_paths_stdin(paths: &[std::path::PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Firma barata del árbol de audio de un directorio: FNV-1a de
+/// (ruta, tamaño, mtime) de cada archivo de audio + conteo.
+#[cfg(test)]
+fn audio_tree_signature(dir: &std::path::Path, recursive: bool) -> (u64, u64) {
+    let snapshot = audio_tree_snapshot(dir, recursive);
     let mut state = (0u64, 0u64);
-    walk(dir, recursive, &mut state);
+    for (path, (size, mtime)) in snapshot {
+        let rel = path.to_string_lossy();
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for byte in rel.as_bytes() {
+            h ^= *byte as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        h ^= size;
+        h = h.wrapping_mul(0x100_0000_01b3);
+        h ^= mtime;
+        h = h.wrapping_mul(0x100_0000_01b3);
+        state.0 ^= h;
+        state.1 += 1;
+    }
     state
 }
 
@@ -440,32 +509,52 @@ fn spawn_library_watcher(
     }
 
     let handle = tokio::spawn(async move {
-        let mut last_sig = tokio::task::spawn_blocking({
+        let mut last_snapshot = tokio::task::spawn_blocking({
             let dir = directory.clone();
-            move || audio_tree_signature(std::path::Path::new(&dir), recursive)
+            move || audio_tree_snapshot(std::path::Path::new(&dir), recursive)
         })
         .await
-        .unwrap_or((0, 0));
+        .unwrap_or_default();
 
         loop {
             tokio::time::sleep(LIBRARY_WATCH_POLL_INTERVAL).await;
 
-            let sig = tokio::task::spawn_blocking({
+            let curr_snapshot = tokio::task::spawn_blocking({
                 let dir = directory.clone();
-                move || audio_tree_signature(std::path::Path::new(&dir), recursive)
+                move || audio_tree_snapshot(std::path::Path::new(&dir), recursive)
             })
             .await;
-            let Ok(sig) = sig else {
+            let Ok(curr_snapshot) = curr_snapshot else {
                 break; // watcher cancelado o runtime en apagado
             };
-            if sig == last_sig {
+            let diff = diff_audio_tree_snapshots(&last_snapshot, &curr_snapshot);
+            if diff.is_empty() {
                 continue;
             }
-            last_sig = sig;
+            last_snapshot = curr_snapshot;
+            let eligible_total = count_eligible_audio_files(&last_snapshot, min_size_bytes);
 
-            // El árbol cambió: re-scan real con los mismos filtros del scan original.
+            let scan_id = uuid::Uuid::new_v4().to_string();
+            emit_progress(&app_handle, ProgressEvent::new("scan", &scan_id));
+
+            if diff.changed_paths.is_empty() {
+                tracing::info!(
+                    "library watcher: detected {} removed file(s) in {}; total {} files",
+                    diff.removed_paths.len(),
+                    directory,
+                    eligible_total
+                );
+                emit_progress(
+                    &app_handle,
+                    ProgressEvent::new("scan", &scan_id)
+                        .completed(&format!("Auto-rescan: {} files", eligible_total)),
+                );
+                continue;
+            }
+
+            // Incremental summary-only scan of only the added/modified paths.
             let min_size_str = min_size_bytes.map(|v| v.to_string());
-            let mut args = vec!["scan"];
+            let mut args = vec!["scan", "--summary-only", "--paths-stdin"];
             if !recursive {
                 args.push("--no-recursive");
             }
@@ -476,26 +565,31 @@ fn spawn_library_watcher(
             args.push("--");
             args.push(directory.as_str());
 
-            let scan_id = uuid::Uuid::new_v4().to_string();
-            emit_progress(&app_handle, ProgressEvent::new("scan", &scan_id));
-            let result = run_bridge::<serde_json::Value>("scanner_bridge.py", &args).await;
+            let stdin_payload = format_changed_paths_stdin(&diff.changed_paths);
+            let result = crate::bridges::BridgeClient::call::<serde_json::Value>(
+                "scanner_bridge.py",
+                &args,
+                crate::bridges::CallOptions {
+                    timeout: crate::cmd_utils::DEFAULT_BRIDGE_TIMEOUT,
+                    stdin: Some(stdin_payload.as_bytes()),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string());
+
             match &result {
                 Ok(r) if r.success => {
-                    let total = r
-                        .data
-                        .as_ref()
-                        .and_then(|d| d.get("total_files"))
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
                     tracing::info!(
-                        "library watcher: auto-rescan of {} found {} files",
+                        "library watcher: incremental auto-rescan of {} ({} changed, {} removed) -> {} files",
                         directory,
-                        total
+                        diff.changed_paths.len(),
+                        diff.removed_paths.len(),
+                        eligible_total
                     );
                     emit_progress(
                         &app_handle,
                         ProgressEvent::new("scan", &scan_id)
-                            .completed(&format!("Auto-rescan: {} files", total)),
+                            .completed(&format!("Auto-rescan: {} files", eligible_total)),
                     );
                 }
                 Ok(r) => {
@@ -546,8 +640,8 @@ pub async fn scan_local_library_with_progress(
     // Emit start event
     emit_progress(&app_handle, ProgressEvent::new("scan", &scan_id));
 
-    // Run the actual scan
-    let mut args = vec!["scan"];
+    // Run the actual scan in streaming summary-only mode for count-only UI callers.
+    let mut args = vec!["scan", "--summary-only", "--stream"];
     if recursive == Some(false) {
         args.push("--no-recursive");
     }
@@ -566,7 +660,27 @@ pub async fn scan_local_library_with_progress(
     args.push("--");
     args.push(&directory);
 
-    let result = run_bridge::<serde_json::Value>("scanner_bridge.py", &args).await;
+    let result = crate::bridges::BridgeClient::call_stream(
+        "scanner_bridge.py",
+        &args,
+        crate::bridges::CallOptions::with_timeout(crate::cmd_utils::DEFAULT_BRIDGE_TIMEOUT),
+        |frame| {
+            if let crate::bridges::BridgeStreamFrame::Progress {
+                current,
+                total,
+                message,
+            } = frame
+            {
+                let msg = message.as_deref().unwrap_or("Scanning library...");
+                emit_progress(
+                    &app_handle,
+                    ProgressEvent::new("scan", &scan_id).progress(*current, *total, msg),
+                );
+            }
+        },
+    )
+    .await
+    .map_err(|e| e.to_string());
 
     // Emit completion event
     match &result {
@@ -1839,6 +1953,54 @@ mod library_watch_tests {
         std::fs::write(sub.join("deep.ogg"), b"data").unwrap();
         assert_eq!(audio_tree_signature(&dir, false), renamed);
         assert_ne!(audio_tree_signature(&dir, true), renamed);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_audio_tree_snapshot_diff_detects_add_modify_rename_delete() {
+        let dir = std::env::temp_dir().join(format!(
+            "syncify_watch_diff_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let track_a = dir.join("a.mp3");
+        let track_b = dir.join("b.flac");
+        std::fs::write(&track_a, vec![0u8; 512]).unwrap();
+        std::fs::write(&track_b, vec![0u8; 2048]).unwrap();
+
+        let snap1 = audio_tree_snapshot(&dir, true);
+        assert_eq!(snap1.len(), 2);
+        assert_eq!(count_eligible_audio_files(&snap1, None), 2);
+        assert_eq!(count_eligible_audio_files(&snap1, Some(1024)), 1);
+
+        // No changes -> empty diff.
+        let diff_none = diff_audio_tree_snapshots(&snap1, &audio_tree_snapshot(&dir, true));
+        assert!(diff_none.is_empty());
+
+        // Modify a.mp3 (size changes), add c.m4a, delete b.flac.
+        std::fs::write(&track_a, vec![1u8; 4096]).unwrap();
+        let track_c = dir.join("c.m4a");
+        std::fs::write(&track_c, vec![2u8; 2048]).unwrap();
+        std::fs::remove_file(&track_b).unwrap();
+
+        let snap2 = audio_tree_snapshot(&dir, true);
+        let diff = diff_audio_tree_snapshots(&snap1, &snap2);
+        assert_eq!(diff.changed_paths, vec![track_a.clone(), track_c.clone()]);
+        assert_eq!(diff.removed_paths, vec![track_b.clone()]);
+        assert_eq!(count_eligible_audio_files(&snap2, Some(1024)), 2);
+
+        // Pure deletion -> changed_paths empty, removed_paths non-empty.
+        std::fs::remove_file(&track_c).unwrap();
+        let snap3 = audio_tree_snapshot(&dir, true);
+        let diff_del = diff_audio_tree_snapshots(&snap2, &snap3);
+        assert!(diff_del.changed_paths.is_empty());
+        assert_eq!(diff_del.removed_paths, vec![track_c]);
+        assert_eq!(count_eligible_audio_files(&snap3, Some(1024)), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
