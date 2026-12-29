@@ -45,9 +45,9 @@
             >
               <option value="">System Default</option>
               <option
-                v-if="disconnectedSavedDeviceId"
-                :value="disconnectedSavedDeviceId"
-              >{{ disconnectedSavedDeviceId }} (Disconnected)</option>
+                v-if="disconnectedSavedDevice"
+                :value="disconnectedSavedDevice.id"
+              >{{ disconnectedSavedDevice.label }}</option>
               <option
                 v-for="device in audioOutput.devices"
                 :key="device.id"
@@ -439,8 +439,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { useAudioOutputDevices } from '@/composables/useAudioOutputDevices'
+import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import {
   CROSSFADE_MAX_SECONDS,
   EQ_MAX_BANDS,
@@ -482,26 +484,15 @@ const getEventValue = (e: any) => e.target?.value || ''
 const DEFAULT_CROSSFADE_SECONDS = 6
 
 const downloadSettings = useDownloadSettings()
+const audioOutputDevices = useAudioOutputDevices()
 const audioProcessing = computed(() => downloadSettings.audioProcessingSettings)
-const audioOutput = computed(() => downloadSettings.audioOutputState)
-const isLoadingOutputDevices = computed(() => downloadSettings.isLoadingOutputDevices.value)
-const isSwitchingOutputDevice = computed(() => downloadSettings.isSwitchingOutputDevice.value)
-const outputDeviceError = computed(() => downloadSettings.outputDeviceError.value)
+const audioOutput = computed(() => audioOutputDevices.audioOutputState)
+const isLoadingOutputDevices = computed(() => audioOutputDevices.isLoadingOutputDevices.value)
+const isSwitchingOutputDevice = computed(() => audioOutputDevices.isSwitchingOutputDevice.value)
+const outputDeviceError = computed(() => audioOutputDevices.outputDeviceError.value)
 const selectedOutputDeviceValue = computed(() => audioOutput.value.selected_device_id ?? '')
-const disconnectedSavedDeviceId = computed(() => {
-  const saved = audioOutput.value.selected_device_id
-  if (!saved) return null
-  const exists = audioOutput.value.devices.some((d) => d.id === saved || d.name === saved)
-  return exists ? null : saved
-})
-const activeOutputLabel = computed(() => {
-  if (isSwitchingOutputDevice.value) return 'Switching…'
-  const name = audioOutput.value.active_device_name
-  if (name) {
-    return audioOutput.value.using_default ? `${name} (System Default)` : name
-  }
-  return audioOutput.value.using_default ? 'System Default' : 'Unavailable'
-})
+const disconnectedSavedDevice = audioOutputDevices.disconnectedSavedDevice
+const activeOutputLabel = audioOutputDevices.activeOutputLabel
 const crossfadeSeconds = computed(() => downloadSettings.crossfadeSettings.seconds)
 const playbackGain = computed(() => downloadSettings.playbackGainSettings)
 const eqBands = computed(() => downloadSettings.playerEqSettings.bands)
@@ -521,7 +512,7 @@ const eqStateLabel = computed(() => {
 
 async function refreshOutputDevices() {
   try {
-    await downloadSettings.refreshAudioOutputDevices()
+    await audioOutputDevices.refreshAudioOutputDevices()
   } catch {
     // Error is already surfaced via outputDeviceError.
   }
@@ -529,11 +520,17 @@ async function refreshOutputDevices() {
 
 async function onSelectOutputDevice(value: string) {
   try {
-    await downloadSettings.setAudioOutputDevice(value || null)
+    await audioOutputDevices.setAudioOutputDevice(value || null)
   } catch {
     // Selection rolled back and error surfaced via outputDeviceError.
   }
 }
+
+useRefreshOnReactivate(refreshOutputDevices)
+
+onMounted(() => {
+  void refreshOutputDevices()
+})
 
 async function toggleEmbedLyrics() {
   downloadSettings.audioProcessingSettings.embed_lyrics = !downloadSettings.audioProcessingSettings.embed_lyrics

@@ -173,15 +173,32 @@ pub struct AudioOutputDeviceDto {
 pub struct AudioOutputDevicesStateDto {
     pub devices: Vec<AudioOutputDeviceDto>,
     pub selected_device_id: Option<String>,
+    pub selected_device_name: Option<String>,
     pub active_device_id: Option<String>,
     pub active_device_name: Option<String>,
     pub using_default: bool,
     pub fallback_reason: Option<String>,
 }
 
+fn resolve_selected_device_name(
+    selected_device_id: Option<&str>,
+    devices: &[syncify_player::OutputDeviceInfo],
+    fallback_name: Option<String>,
+) -> Option<String> {
+    let selected_id = selected_device_id?;
+    if let Some(matched) = devices
+        .iter()
+        .find(|d| d.id == selected_id || d.name == selected_id)
+    {
+        return Some(matched.name.clone());
+    }
+    fallback_name
+}
+
 fn build_output_devices_state_dto(
     devices: Vec<syncify_player::OutputDeviceInfo>,
     selected_device_id: Option<String>,
+    selected_device_name: Option<String>,
     status: syncify_player::OutputDeviceStatus,
 ) -> AudioOutputDevicesStateDto {
     AudioOutputDevicesStateDto {
@@ -194,6 +211,7 @@ fn build_output_devices_state_dto(
             })
             .collect(),
         selected_device_id,
+        selected_device_name,
         active_device_id: status.active_id,
         active_device_name: status.active_name,
         using_default: status.using_default,
@@ -209,8 +227,9 @@ pub async fn player_list_output_devices(
     state: State<'_, PlayerState>,
     app_state: State<'_, crate::AppState>,
 ) -> Result<AudioOutputDevicesStateDto, String> {
-    let selected_device_id =
-        crate::commands::settings::perform_get_player_output_device(&app_state.db).await?;
+    let (selected_device_id, stored_device_name) =
+        crate::commands::settings::perform_get_player_output_device_selection(&app_state.db)
+            .await?;
 
     let devices = tauri::async_runtime::spawn_blocking(syncify_player::list_output_devices)
         .await
@@ -219,6 +238,29 @@ pub async fn player_list_output_devices(
             tracing::warn!("player: failed to enumerate audio output devices: {err}");
             Vec::new()
         });
+
+    let selected_device_name = resolve_selected_device_name(
+        selected_device_id.as_deref(),
+        &devices,
+        stored_device_name.clone(),
+    );
+
+    if let (Some(sel_id), Some(resolved_name)) = (
+        selected_device_id.as_deref(),
+        selected_device_name.as_deref(),
+    ) {
+        if stored_device_name.as_deref() != Some(resolved_name) {
+            if let Err(err) = crate::commands::settings::perform_set_player_output_device_with_name(
+                &app_state.db,
+                Some(sel_id),
+                Some(resolved_name),
+            )
+            .await
+            {
+                tracing::warn!("player: failed to backfill persisted output device name: {err}");
+            }
+        }
+    }
 
     let (engine_running, runtime_status) = state.output_device_runtime_state()?;
     let status = if engine_running && runtime_status.requested_id == selected_device_id {
@@ -243,6 +285,7 @@ pub async fn player_list_output_devices(
     Ok(build_output_devices_state_dto(
         devices,
         selected_device_id,
+        selected_device_name,
         status,
     ))
 }
@@ -257,14 +300,18 @@ pub async fn player_set_output_device<R: tauri::Runtime>(
     app_state: State<'_, crate::AppState>,
     device_id: Option<String>,
 ) -> Result<AudioOutputDevicesStateDto, String> {
-    let saved_id = crate::commands::settings::perform_set_player_output_device(
-        &app_state.db,
-        device_id.as_deref(),
-    )
-    .await?;
+    let normalized_id = device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+
+    let (previous_id, previous_name) =
+        crate::commands::settings::perform_get_player_output_device_selection(&app_state.db)
+            .await?;
 
     let (engine_running, _) = state.output_device_runtime_state()?;
-    let target_for_worker = saved_id.clone();
+    let target_for_worker = normalized_id.clone();
 
     let (devices, opened) = tauri::async_runtime::spawn_blocking(move || {
         let devices = syncify_player::list_output_devices().unwrap_or_else(|err| {
@@ -289,6 +336,22 @@ pub async fn player_set_output_device<R: tauri::Runtime>(
         None => None,
     };
 
+    let preserved_name = if previous_id == normalized_id {
+        previous_name
+    } else {
+        None
+    };
+    let resolved_name =
+        resolve_selected_device_name(normalized_id.as_deref(), &devices, preserved_name);
+
+    let (saved_id, saved_name) =
+        crate::commands::settings::perform_set_player_output_device_with_name(
+            &app_state.db,
+            normalized_id.as_deref(),
+            resolved_name.as_deref(),
+        )
+        .await?;
+
     let probed_status = syncify_player::resolve_output_device_status(saved_id.as_deref(), &devices);
     let (active_status, prefetch_seq) =
         state.apply_output_device(saved_id.clone(), opened_backend, probed_status)?;
@@ -300,6 +363,7 @@ pub async fn player_set_output_device<R: tauri::Runtime>(
     Ok(build_output_devices_state_dto(
         devices,
         saved_id,
+        saved_name,
         active_status,
     ))
 }

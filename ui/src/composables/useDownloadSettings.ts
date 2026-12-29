@@ -15,14 +15,13 @@ import {
     normalizeFallbackAction,
     normalizeServiceQuality
 } from '@/api/settings'
-import { playerListOutputDevices, playerSetOutputDevice } from '@/api/player'
-import { formatActionError } from '@/composables/useActionError'
+import { playerListOutputDevices } from '@/api/player'
+import { useAudioOutputDevices } from '@/composables/useAudioOutputDevices'
 import { useEventBus } from '@/composables/useEventBus'
 import type {
     QualityPreference,
     FolderSettings,
     AudioProcessingSettings,
-    AudioOutputDevicesState,
     CrossfadeSettings,
     PlaybackGainSettings,
     PlayerEqBand,
@@ -93,27 +92,16 @@ const playerEqSettings = reactive<PlayerEqSettings>({
     bands: [],
 })
 
-// Audio output device state (shared-mode sink selection + fallback status).
-const audioOutputState = reactive<AudioOutputDevicesState>({
-    devices: [],
-    selected_device_id: null,
-    active_device_id: null,
-    active_device_name: null,
-    using_default: true,
-    fallback_reason: null,
-})
-const isLoadingOutputDevices = ref(false)
-const isSwitchingOutputDevice = ref(false)
-const outputDeviceError = ref<string | null>(null)
-
-function applyAudioOutputState(next: AudioOutputDevicesState) {
-    audioOutputState.devices = Array.isArray(next.devices) ? next.devices.map((d) => ({ ...d })) : []
-    audioOutputState.selected_device_id = next.selected_device_id ?? null
-    audioOutputState.active_device_id = next.active_device_id ?? null
-    audioOutputState.active_device_name = next.active_device_name ?? null
-    audioOutputState.using_default = Boolean(next.using_default)
-    audioOutputState.fallback_reason = next.fallback_reason ?? null
-}
+// Audio output device state delegated to the shared composable.
+const {
+    audioOutputState,
+    isLoadingOutputDevices,
+    isSwitchingOutputDevice,
+    outputDeviceError,
+    applyAudioOutputState,
+    refreshAudioOutputDevices,
+    setAudioOutputDevice,
+} = useAudioOutputDevices()
 
 // General download KV settings (singleton)
 // Note: retryCount/retryDelay were retired (#261) — the worker's retry budget
@@ -755,42 +743,6 @@ async function setPlayerEqSettings(next: PlayerEqBand[]) {
         throw e
     } finally {
         eqSavesInFlight -= 1
-    }
-}
-
-async function refreshAudioOutputDevices() {
-    isLoadingOutputDevices.value = true
-    outputDeviceError.value = null
-    try {
-        const state = await playerListOutputDevices()
-        if (state) applyAudioOutputState(state)
-        return state
-    } catch (e) {
-        outputDeviceError.value = formatActionError(e)
-        console.error('Failed to refresh audio output devices:', e)
-        throw e
-    } finally {
-        isLoadingOutputDevices.value = false
-    }
-}
-
-async function setAudioOutputDevice(deviceId: string | null) {
-    const previous = audioOutputState.selected_device_id
-    const normalized = deviceId && deviceId.trim() ? deviceId.trim() : null
-    audioOutputState.selected_device_id = normalized
-    isSwitchingOutputDevice.value = true
-    outputDeviceError.value = null
-    try {
-        const updated = await playerSetOutputDevice(normalized)
-        if (updated) applyAudioOutputState(updated)
-        return updated
-    } catch (e) {
-        audioOutputState.selected_device_id = previous
-        outputDeviceError.value = formatActionError(e)
-        console.error('Failed to switch audio output device:', e)
-        throw e
-    } finally {
-        isSwitchingOutputDevice.value = false
     }
 }
 
