@@ -372,16 +372,25 @@ fn resolve_track_sidecars(
             }
         }
     }
+    if animated_path.is_none() {
+        if let Some(fp) = file_path.filter(|p| p.to_ascii_lowercase().ends_with(".flac")) {
+            if let Some(pic) = crate::services::flac_picture::extract_cover_picture(fp) {
+                if pic.cover_type == CoverType::AnimatedWebp {
+                    if let Some(cached) = materialize_embedded_cover_cache(&pic.data, "webp") {
+                        animated_path = Some(cached);
+                    }
+                }
+            }
+        }
+    }
 
+    // ADR-0032: `hd_cover_path` must always point to a STATIC image, never an
+    // animated WebP. Prefer static sidecars (`cover.jpg`/`cover.png`/`folder.jpg`),
+    // then static-only `.webp`, then an embedded static FLAC PICTURE block
+    // (either static `CoverFront` or secondary static picture in `both_embedded` mode).
     let mut hd_cover_path: Option<String> = None;
     for dir in &dirs {
-        for name in [
-            "cover.jpg",
-            "cover.png",
-            "folder.jpg",
-            "folder.webp",
-            "cover.webp",
-        ] {
+        for name in ["cover.jpg", "cover.png", "folder.jpg"] {
             let candidate = dir.join(name);
             if candidate.is_file() {
                 hd_cover_path = Some(candidate.to_string_lossy().into_owned());
@@ -391,9 +400,56 @@ fn resolve_track_sidecars(
         if hd_cover_path.is_some() {
             break;
         }
+        for name in ["folder.webp", "cover.webp"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                if let Ok(bytes) = std::fs::read(&candidate) {
+                    if WebpByteValidator::detect_cover_type(&bytes) != CoverType::AnimatedWebp {
+                        hd_cover_path = Some(candidate.to_string_lossy().into_owned());
+                        break;
+                    }
+                }
+            }
+        }
+        if hd_cover_path.is_some() {
+            break;
+        }
+    }
+    if hd_cover_path.is_none() {
+        if let Some(fp) = file_path.filter(|p| p.to_ascii_lowercase().ends_with(".flac")) {
+            if let Some(static_pic) =
+                crate::services::flac_picture::extract_static_cover_picture(fp)
+            {
+                let ext = if static_pic.cover_type == CoverType::StaticPng
+                    || static_pic.mime_type.to_ascii_lowercase().contains("png")
+                {
+                    "png"
+                } else {
+                    "jpg"
+                };
+                if let Some(cached) = materialize_embedded_cover_cache(&static_pic.data, ext) {
+                    hd_cover_path = Some(cached);
+                }
+            }
+        }
     }
 
     (booklet_path, animated_path, hd_cover_path)
+}
+
+fn materialize_embedded_cover_cache(bytes: &[u8], ext: &str) -> Option<String> {
+    use sha2::Digest;
+    if bytes.is_empty() {
+        return None;
+    }
+    let cache_dir = std::env::temp_dir().join("syncify-embedded-covers");
+    std::fs::create_dir_all(&cache_dir).ok()?;
+    let hash = format!("{:x}", sha2::Sha256::digest(bytes));
+    let dest = cache_dir.join(format!("{}.{}", &hash[..24], ext));
+    if !crate::services::flac_picture::is_valid_sidecar(&dest) {
+        crate::download::promotion::write_bytes_atomic_blocking(&dest, bytes).ok()?;
+    }
+    Some(dest.to_string_lossy().into_owned())
 }
 
 /// #670: el alcance estático de `asset:` no incluye las carpetas de música
@@ -2338,6 +2394,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "sync_runs",
     "operation_recovery_audit",
     "operation_journal",
+    "animated_cover_pending",
     // Reproducción ligada a pistas
     "player_queue_entries",
     "playback_listens",
@@ -2641,7 +2698,7 @@ pub async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, 
 
 /// Núcleo testeable de `get_playlists`.
 pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, String> {
-    let playlists = sqlx::query_as::<_, Playlist>(&format!(
+    let mut playlists = sqlx::query_as::<_, Playlist>(&format!(
         r#"
         SELECT
             p.id,
@@ -2703,6 +2760,11 @@ pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, 
     .fetch_all(db)
     .await
     .map_err(|e| format!("Database error: {}", e))?;
+
+    for playlist in &mut playlists {
+        playlist.name =
+            syncify_core_domain::playlist_display_name(Some(&playlist.name)).to_string();
+    }
 
     Ok(playlists)
 }
@@ -9318,5 +9380,52 @@ mod local_library_tests {
             !report.success,
             "success must not be claimed when the scan produced errors"
         );
+    }
+
+    #[test]
+    fn resolve_track_sidecars_picks_static_and_animated_correctly_in_both_coexistence_modes() {
+        let dir = TempDir::new().unwrap();
+        let flac_path = dir.path().join("01 - Track.flac");
+        create_dummy_flac_with_tags(&flac_path, "Song", "Artist", "Album", None);
+
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        jpg.extend_from_slice(&16u16.to_be_bytes());
+        jpg.extend_from_slice(&16u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x0f\0\0\x0f\0\0".to_vec();
+        webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        webp.extend_from_slice(b"ANMF\x18\0\0\0");
+        webp.extend_from_slice(&[0u8; 16]);
+        webp.extend_from_slice(b"VP8L\0\0\0\0");
+        let riff = (webp.len() as u32 - 8).to_le_bytes();
+        webp[4..8].copy_from_slice(&riff);
+
+        // Mode 1 (`animated_in_static_out`): cover.webp + cover.jpg sidecars, animated only in FLAC.
+        std::fs::write(dir.path().join("cover.webp"), &webp).unwrap();
+        std::fs::write(dir.path().join("cover.jpg"), &jpg).unwrap();
+        let (_, animated, hd) = resolve_track_sidecars(Some(flac_path.to_str().unwrap()), None);
+        assert!(animated.as_deref().unwrap().ends_with("cover.webp"));
+        assert!(hd.as_deref().unwrap().ends_with("cover.jpg"));
+
+        // Mode 2 (`both_embedded` with no cover.jpg on disk): hd_cover_path must NOT
+        // return the animated cover.webp; it extracts the secondary static JPEG from FLAC.
+        std::fs::remove_file(dir.path().join("cover.jpg")).unwrap();
+        let mut tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
+        tag.push_block(metaflac::Block::Picture(
+            syncify_flac_writer::prepare_flac_picture_with_options(&webp, true).unwrap(),
+        ));
+        tag.push_block(metaflac::Block::Picture(
+            syncify_flac_writer::prepare_secondary_static_picture(&jpg).unwrap(),
+        ));
+        tag.save().unwrap();
+
+        let (_, animated2, hd2) = resolve_track_sidecars(Some(flac_path.to_str().unwrap()), None);
+        assert!(animated2.as_deref().unwrap().ends_with("cover.webp"));
+        let hd2 = hd2.expect("must materialize secondary static cover from FLAC");
+        assert!(
+            hd2.ends_with(".jpg"),
+            "hd_cover_path must be a static JPEG, not animated webp: {hd2}"
+        );
+        assert!(std::path::Path::new(&hd2).is_file());
     }
 }

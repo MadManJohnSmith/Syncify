@@ -137,7 +137,7 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
 - **`MATRIZ_PARIDAD_IMPORTACION.md`**: matriz viva de compatibilidad por
   servicio. Es la referencia de lo que cada proveedor puede entregar de
   verdad; léela antes de creerte cualquier promesa de importación global.
-- **`LYRICS_PROVIDER_MATRIX.md`**: catálogo de las 12 fuentes de letras
+- **`LYRICS_PROVIDER_MATRIX.md`**: catálogo de las 13 fuentes de letras
   configurables por usuario y su capa de prioridad (antes
   `LYRICS_16_PROVIDER_MATRIX.md`: la cascada fija de 16 estrategias que
   describe ya no existe).

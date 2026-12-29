@@ -140,7 +140,8 @@ impl ReviewRow {
         PlaylistConflictReviewEntry {
             id: self.id,
             playlist_id: self.playlist_id,
-            playlist_name: self.playlist_name,
+            playlist_name: syncify_core_domain::playlist_display_name(Some(&self.playlist_name))
+                .to_string(),
             service_name: self.service_name,
             conflict_kind: self.conflict_kind,
             local_value: self.local_value,

@@ -34,6 +34,8 @@ mod cover_correct_per_track_test;
 mod credit_artists_carriage_return_purge_test;
 #[path = "../disambiguation_repair_test.rs"]
 mod disambiguation_repair_test;
+#[path = "../download_tags_parity_test.rs"]
+mod download_tags_parity_test;
 #[path = "../enriched_file_tags_test.rs"]
 mod enriched_file_tags_test;
 #[path = "../enrichment_incremental_test.rs"]
