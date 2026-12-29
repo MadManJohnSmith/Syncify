@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::services::track_duplicates::{
     dismiss_duplicates, list_clusters, list_dismissals, undo_dismissal, DismissalGroup,
@@ -74,11 +74,9 @@ fn group(ids: &[i64], reason: &str, key: &str) -> DismissalGroup {
 async fn upgraded_database_dismisses_and_restores_strong_key_clusters() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = SqlitePoolOptions::new()
-        .connect_with(
-            SqliteConnectOptions::new()
-                .filename(dir.path().join("upgrade.db"))
-                .create_if_missing(true),
-        )
+        .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(
+            &dir.path().join("upgrade.db"),
+        ))
         .await
         .expect("pool");
     migrator_through(164).run(&pool).await.expect("0164");

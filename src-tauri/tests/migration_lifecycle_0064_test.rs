@@ -65,11 +65,12 @@ async fn test_migration_0064_on_real_user_db_copy() {
 async fn test_migration_0064_upgrade_stepwise_with_existing_data() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("migration_0064_upgrade.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
-        .connect(&db_url)
+        .connect_with(syncify_tauri_lib::db::test_fast_file_connect_options(
+            &db_path,
+        ))
         .await
         .expect("Failed to connect to test DB");
 

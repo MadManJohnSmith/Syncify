@@ -4,8 +4,6 @@
 //! forma independiente sobre el esquema real migrado, y que la fila resultante es
 //! la que lee el worker.
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use std::str::FromStr;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::settings::{
     get_audio_processing_settings, update_audio_processing_settings,
@@ -27,21 +25,7 @@ use tauri::Manager;
 /// que de verdad tiene `audio_processing_settings` en producción.
 async fn migrated_db(temp: &tempfile::TempDir) -> sqlx::SqlitePool {
     let db_path = temp.path().join("syncify_embed_guard.db");
-    let db_url = format!("sqlite://{}?mode=rwc", db_path.to_string_lossy());
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            SqliteConnectOptions::from_str(&db_url)
-                .expect("url valida")
-                .create_if_missing(true),
-        )
-        .await
-        .expect("BD en disco");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("todas las migraciones deben aplicar");
-    pool
+    syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await
 }
 
 /// El test unitario de `worker.rs:2243` cubre el lector privado del worker

@@ -26,7 +26,6 @@
 
 use std::path::Path;
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::quality::{
     classify_audio_tier, is_below_provider_floor, provider_lossy_floor_kbps, AudioTier,
     QualityPolicy,
@@ -39,15 +38,7 @@ use tempfile::TempDir;
 
 async fn migrated_pool(dir: &TempDir, name: &str) -> sqlx::SqlitePool {
     let db_path = dir.path().join(name);
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("connect test db");
-    let migrator = sqlx::migrate!("./migrations");
-    migrator.run(&pool).await.expect("migrations");
-    pool
+    syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await
 }
 
 /// FLAC sintético completo: STREAMINFO con duración exacta, tags correctos y

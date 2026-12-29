@@ -6,7 +6,6 @@
 //! 3. The post-download quality gate rejects the 'hires' label for 16/44.1 streams and downgrades them to 'lossless'.
 //! 4. Full SQLite database reconciliation correctly updates tracks, downloads, and decisions.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -231,17 +230,7 @@ async fn test_orchestrator_reconciliation_and_post_download_gate() {
 async fn test_sqlite_db_reconciliation_and_python_script_execution() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("syncify_test_task109.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Failed to connect to test SQLite DB");
-
-    // Apply all repository migrations
-    let migrator = sqlx::migrate!("./migrations");
-    migrator.run(&pool).await.expect("Migrations must succeed");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     // Get service IDs
     let qobuz_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE LOWER(name) = 'qobuz'")
@@ -368,16 +357,7 @@ async fn test_worker_post_download_gate_downgrades_to_lossless() {
 
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("syncify_worker_test.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Failed to connect to test SQLite DB");
-
-    let migrator = sqlx::migrate!("./migrations");
-    migrator.run(&pool).await.expect("Migrations must succeed");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     // Track 201: Claimed Hi-Res in catalog
     sqlx::query("INSERT INTO tracks (id, title, audio_quality) VALUES (201, 'Claimed Hi-Res Song', 'hires')")

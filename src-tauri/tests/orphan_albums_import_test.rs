@@ -167,13 +167,7 @@ use syncify_tauri_lib::services::orphan_albums::{
 
 async fn file_pool(dir: &tempfile::TempDir) -> SqlitePool {
     let path = dir.path().join("syncify.db");
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&format!("sqlite://{}?mode=rwc", path.display()))
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-    pool
+    syncify_tauri_lib::db::test_migrated_file_pool(&path).await
 }
 
 async fn seed_cleanup_cases(pool: &SqlitePool) {

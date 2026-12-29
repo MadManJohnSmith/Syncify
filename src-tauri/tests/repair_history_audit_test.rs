@@ -8,7 +8,6 @@
 //! 5. hash & provenance integrity (sanitization, no secrets, no streaming URLs)
 //! 6. historical 918/919 import if verifiable (only when verified downloads exist, otherwise no unverified records)
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::services::repair_history::{
     fetch_repair_history, record_applied_repair, sanitize_audit_text,
 };
@@ -20,18 +19,7 @@ async fn create_test_db() -> (sqlx::Pool<sqlx::Sqlite>, TempDir) {
 
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("test_repair_history.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Failed to connect to test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await;
 
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (3, 'tidal', 1, 'hires')")
         .execute(&pool)

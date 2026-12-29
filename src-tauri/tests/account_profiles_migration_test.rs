@@ -270,20 +270,22 @@ async fn eliminar_cuenta_borra_su_perfil_sin_bloquearse_a_si_mismo() {
     let _ = test_key();
     let base = temp_base("delete-lock");
     std::fs::create_dir_all(&base).expect("base temporal");
-    let options =
-        SqliteConnectOptions::from_str(&format!("sqlite://{}", base.join("syncify.db").display()))
-            .expect("opciones")
-            .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(3));
+    let db_path = base.join("syncify.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("BD migrada desde plantilla");
+    let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", db_path.display()))
+        .expect("opciones")
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(3));
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(10))
         .connect_with(options)
         .await
         .expect("BD en fichero");
-    MIGRATOR.run(&pool).await.expect("BD migrada desde cero");
 
     let (service_id, account_id) = seed_account(&pool).await;
     let profile_dir = fake_webview_profile(&base, "sess-del", "del");

@@ -11,7 +11,6 @@
 //!    cuenta principal se persiste para que el orden de fallback no la vuelva a
 //!    poner delante en la siguiente pista del mismo servicio.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::queue;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::DownloadResult;
@@ -20,15 +19,7 @@ use tempfile::TempDir;
 
 async fn migrated_pool(dir: &TempDir, name: &str) -> sqlx::SqlitePool {
     let db_path = dir.path().join(name);
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("connect test db");
-    let migrator = sqlx::migrate!("./migrations");
-    migrator.run(&pool).await.expect("migrations");
-    pool
+    syncify_tauri_lib::db::test_migrated_file_pool(&db_path).await
 }
 
 async fn status_of(pool: &sqlx::SqlitePool, queue_id: i64) -> String {
