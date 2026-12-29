@@ -183,10 +183,7 @@ export async function getTracksNeedingMetadata(limit: number = 100): Promise<Lib
     return asArray<LibraryTrack>(raw);
 }
 
-/**
- * Update metadata for a specific track
- */
-export async function updateTrackMetadata(trackId: number, metadata: Partial<{
+export type TrackMetadataUpdatePayload = Partial<{
     title: string;
     albumName: string;
     artistName: string;
@@ -204,7 +201,31 @@ export async function updateTrackMetadata(trackId: number, metadata: Partial<{
     coverArtUrl: string;
     /** PL-18: campos que el usuario vació a propósito (se ponen a NULL). */
     clear: string[];
-}>): Promise<LibraryTrack> {
+}>;
+
+export interface BatchTrackMetadataUpdate {
+    trackId: number;
+    metadata: TrackMetadataUpdatePayload;
+}
+
+export interface BatchTrackMetadataError {
+    trackId: number;
+    error: string;
+}
+
+export interface BatchMetadataUpdateResult {
+    updated: number;
+    failed: number;
+    errors: BatchTrackMetadataError[];
+}
+
+/**
+ * Update metadata for a specific track
+ */
+export async function updateTrackMetadata(
+    trackId: number,
+    metadata: TrackMetadataUpdatePayload,
+): Promise<LibraryTrack> {
     const updated = await invokeCommand<LibraryTrack>('update_track_metadata', {
         trackId,
         metadata
@@ -212,6 +233,35 @@ export async function updateTrackMetadata(trackId: number, metadata: Partial<{
     // L13 (#110): una edición de metadatos cambia la fila y los contadores.
     invalidateLibraryPages('metadata');
     return updated;
+}
+
+/**
+ * Update metadata for multiple tracks in a single SQLite transaction.
+ * Invalidates library pages at most once, only when at least one track updated.
+ */
+export async function batchUpdateTrackMetadata(
+    items: BatchTrackMetadataUpdate[],
+): Promise<BatchMetadataUpdateResult> {
+    if (items.length === 0) {
+        return { updated: 0, failed: 0, errors: [] };
+    }
+    const raw = await invokeCommand<unknown>('batch_update_track_metadata', {
+        items,
+    });
+    const rec = asRecord(raw) ?? {};
+    const errors = asArray<unknown>(pick(rec, ['errors'])).map((item) => {
+        const errRec = asRecord(item) ?? {};
+        return {
+            trackId: pickNumber(errRec, ['trackId', 'track_id']),
+            error: asString(pick(errRec, ['error']), ''),
+        };
+    });
+    const updated = pickNumber(rec, ['updated']);
+    const failed = pickNumber(rec, ['failed'], errors.length);
+    if (updated > 0) {
+        invalidateLibraryPages('metadata');
+    }
+    return { updated, failed, errors };
 }
 
 // ==============================================
@@ -1143,6 +1193,7 @@ export const metadataApi = {
     batchIdentifyAudio,
     findAudioDuplicates,
     updateTrackMetadata,
+    batchUpdateTrackMetadata,
     writeTrackTags,
     readTrackTags,
     planCountryTagRepair,

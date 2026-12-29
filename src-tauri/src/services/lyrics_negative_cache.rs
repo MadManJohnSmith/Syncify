@@ -160,6 +160,38 @@ pub async fn clear_for_track(db: &SqlitePool, track_id: i64) -> Result<(), Strin
     Ok(())
 }
 
+/// Olvida la evidencia negativa de varias pistas en bloque (chunked para
+/// respetar el límite de parámetros de SQLite y en una sola consulta para
+/// lotes de hasta 500 pistas).
+pub async fn clear_for_tracks(db: &SqlitePool, track_ids: &[i64]) -> Result<(), String> {
+    if track_ids.is_empty() {
+        return Ok(());
+    }
+    let unique_ids: Vec<i64> = {
+        let mut seen = HashSet::with_capacity(track_ids.len());
+        track_ids
+            .iter()
+            .copied()
+            .filter(|id| seen.insert(*id))
+            .collect()
+    };
+    for chunk in unique_ids.chunks(500) {
+        let mut qb = sqlx::QueryBuilder::<Sqlite>::new(
+            "DELETE FROM lyrics_resolution_failures WHERE track_id IN (",
+        );
+        let mut separated = qb.separated(", ");
+        for track_id in chunk {
+            separated.push_bind(*track_id);
+        }
+        separated.push_unseparated(")");
+        qb.build()
+            .execute(db)
+            .await
+            .map_err(|e| format!("lyrics negative cache clear failed: {e}"))?;
+    }
+    Ok(())
+}
+
 async fn record_outcome(
     db: &SqlitePool,
     track_id: i64,
@@ -440,5 +472,42 @@ mod tests {
             remaining, 0,
             "a failure gathered before clear_all must not pollute the new generation"
         );
+    }
+
+    #[tokio::test]
+    async fn clear_for_tracks_deletes_only_targeted_tracks() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'A'), (2, 'B'), (3, 'C')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO lyrics_resolution_failures \
+                 (track_id, provider_id, reason, detail, expires_at) \
+             VALUES \
+                 (1, 'lrclib_synced', 'not_found', 'stale', datetime('now', '+1 day')), \
+                 (2, 'lrclib_synced', 'not_found', 'stale', datetime('now', '+1 day')), \
+                 (3, 'lrclib_synced', 'not_found', 'keep', datetime('now', '+1 day'))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Empty slice is a no-op.
+        clear_for_tracks(&pool, &[]).await.unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM lyrics_resolution_failures")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(before, 3);
+
+        // Deduplicates IDs and deletes only tracks 1 and 2.
+        clear_for_tracks(&pool, &[1, 2, 1]).await.unwrap();
+        let remaining: Vec<i64> =
+            sqlx::query_scalar("SELECT track_id FROM lyrics_resolution_failures ORDER BY track_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, vec![3]);
     }
 }

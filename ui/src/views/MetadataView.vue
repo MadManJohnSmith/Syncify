@@ -2920,19 +2920,14 @@ async function confirmCommonFixes() {
   if (planned.length === 0 || isFixingCommon.value) return
   fixPreview.value = null
   isFixingCommon.value = true
-  let changed = 0
-  let failed = 0
   try {
-    for (const fix of planned) {
-      try {
-        await metadataApi.updateTrackMetadata(fix.id, fix.updates)
-        changed++
-      } catch {
-        failed++
-      }
-    }
+    const items = planned.map(fix => ({ trackId: fix.id, metadata: fix.updates }))
+    const { updated: changed, failed } = await metadataApi.batchUpdateTrackMetadata(items)
     if (changed > 0) await loadTracks(true)
     showToast(`Common fixes: ${changed} track(s) fixed${failed ? `, ${failed} errors` : ''}`, changed > 0 ? 'success' : 'info')
+  } catch (error) {
+    console.error('Common fixes failed:', error)
+    showToast(`Common fixes: 0 track(s) fixed, ${planned.length} errors`, 'info')
   } finally {
     isFixingCommon.value = false
   }
@@ -3607,31 +3602,28 @@ async function saveBatchEdits() {
   if (selectedTracks.value.length < 2) return
 
   isBatchSaving.value = true
-  let successCount = 0
-  let failCount = 0
 
   try {
-    for (const trackId of selectedTracks.value) {
-      const updates: Record<string, unknown> = {}
+    const updates: Parameters<typeof metadataApi.updateTrackMetadata>[1] = {}
 
-      if (batchFields.album && batchEditForm.album) {
-        updates.albumName = batchEditForm.album
-      }
-      if (batchFields.year && batchEditForm.year) {
-        updates.year = batchEditForm.year
-      }
-      if (batchFields.genre && batchEditForm.genre) {
-        updates.genre = batchEditForm.genre
-      }
+    if (batchFields.album && batchEditForm.album) {
+      updates.albumName = batchEditForm.album
+    }
+    if (batchFields.year && batchEditForm.year) {
+      updates.year = batchEditForm.year
+    }
+    if (batchFields.genre && batchEditForm.genre) {
+      updates.genre = batchEditForm.genre
+    }
 
-      if (Object.keys(updates).length > 0) {
-        try {
-          await metadataApi.updateTrackMetadata(trackId, updates as Parameters<typeof metadataApi.updateTrackMetadata>[1])
-          successCount++
-        } catch {
-          failCount++
-        }
-      }
+    let successCount = 0
+    let failCount = 0
+
+    if (Object.keys(updates).length > 0) {
+      const items = selectedTracks.value.map(trackId => ({ trackId, metadata: updates }))
+      const result = await metadataApi.batchUpdateTrackMetadata(items)
+      successCount = result.updated
+      failCount = result.failed
     }
 
     if (successCount > 0) {
