@@ -127,6 +127,7 @@ async fn app_con(pool: SqlitePool) -> tauri::App<tauri::test::MockRuntime> {
         concurrency_manager: std::sync::Arc::new(
             syncify_tauri_lib::services::ConcurrencyManager::new(),
         ),
+        identity_duplicates_cache: Default::default(),
     });
     app
 }
