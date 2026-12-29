@@ -14,16 +14,37 @@ y la semilla sobrevive a migraciones que añaden columnas obligatorias.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import re
+import shutil
 import sqlite3
 import subprocess
+import tempfile
+import threading
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 MIGRATIONS = "src-tauri/migrations"
 _NAME = re.compile(r"^(\d+)_(.+)\.sql$")
+
+_TEMPLATE_LOCK = threading.Lock()
+_TEMPLATE_DIR: tempfile.TemporaryDirectory[str] | None = None
+_TEMPLATE_CACHE: dict[tuple[tuple[int, str, bytes], ...], Path] = {}
+
+
+def _cleanup_template_cache() -> None:
+    global _TEMPLATE_DIR
+    with _TEMPLATE_LOCK:
+        _TEMPLATE_CACHE.clear()
+        if _TEMPLATE_DIR is not None:
+            _TEMPLATE_DIR.cleanup()
+            _TEMPLATE_DIR = None
+
+
+atexit.register(_cleanup_template_cache)
 
 
 @dataclass(frozen=True)
@@ -56,32 +77,74 @@ def migrations_at(ref: str | None, repo: Path = REPO) -> list[Migration]:
     return sorted(out, key=lambda m: m.version)
 
 
-def build_db(path: Path, ref: str | None = None, repo: Path = REPO) -> list[Migration]:
+def _template_filename(key: tuple[tuple[int, str, bytes], ...]) -> str:
+    h = hashlib.sha256()
+    for version, description, digest in key:
+        h.update(f"{version}:{description}:".encode())
+        h.update(digest)
+        h.update(b"\0")
+    return f"template-{h.hexdigest()[:24]}.db"
+
+
+def _template_for(applied: list[Migration]) -> Path:
+    entries = [(m, hashlib.sha384(m.sql).digest()) for m in applied]
+    key = tuple((m.version, m.description, digest) for m, digest in entries)
+    with _TEMPLATE_LOCK:
+        cached = _TEMPLATE_CACHE.get(key)
+        if cached is not None and cached.is_file():
+            return cached
+
+        global _TEMPLATE_DIR
+        if _TEMPLATE_DIR is None:
+            _TEMPLATE_DIR = tempfile.TemporaryDirectory(prefix="syncify-e2e-db-templates-")
+
+        template_path = Path(_TEMPLATE_DIR.name) / _template_filename(key)
+        template_path.unlink(missing_ok=True)
+        try:
+            with closing(sqlite3.connect(":memory:")) as mem:
+                mem.executescript(
+                    """CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                        version BIGINT PRIMARY KEY,
+                        description TEXT NOT NULL,
+                        installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        success BOOLEAN NOT NULL,
+                        checksum BLOB NOT NULL,
+                        execution_time BIGINT NOT NULL
+                    );"""
+                )
+                for m, digest in entries:
+                    mem.executescript(m.sql.decode("utf-8"))
+                    mem.execute(
+                        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)"
+                        " VALUES (?, ?, 1, ?, 0)",
+                        (m.version, m.description, digest),
+                    )
+                mem.commit()
+                with closing(sqlite3.connect(template_path)) as dst:
+                    mem.backup(dst)
+        except Exception:
+            template_path.unlink(missing_ok=True)
+            raise
+
+        _TEMPLATE_CACHE[key] = template_path
+        return template_path
+
+
+def build_db(
+    path: Path,
+    ref: str | None = None,
+    repo: Path = REPO,
+    max_version: int | None = None,
+) -> list[Migration]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
+    Path(f"{path}-wal").unlink(missing_ok=True)
+    Path(f"{path}-shm").unlink(missing_ok=True)
     applied = migrations_at(ref, repo)
-    conn = sqlite3.connect(path)
-    try:
-        conn.executescript(
-            """CREATE TABLE IF NOT EXISTS _sqlx_migrations (
-                version BIGINT PRIMARY KEY,
-                description TEXT NOT NULL,
-                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                success BOOLEAN NOT NULL,
-                checksum BLOB NOT NULL,
-                execution_time BIGINT NOT NULL
-            );"""
-        )
-        for m in applied:
-            conn.executescript(m.sql.decode("utf-8"))
-            conn.execute(
-                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)"
-                " VALUES (?, ?, 1, ?, 0)",
-                (m.version, m.description, hashlib.sha384(m.sql).digest()),
-            )
-        conn.commit()
-    finally:
-        conn.close()
+    if max_version is not None:
+        applied = [m for m in applied if m.version <= max_version]
+    template = _template_for(applied)
+    shutil.copyfile(template, path)
     return applied
 
 
