@@ -294,6 +294,7 @@ async fn test_result_update_hits_only_its_own_row_when_external_ids_repeat() {
         title: "Dup Song".to_string(),
         artist: "Dup Artist".to_string(),
         album: None,
+        duration_ms: None,
         playlist_id: Some("pl-1".to_string()),
         playlist_name: Some("Playlist One".to_string()),
     };

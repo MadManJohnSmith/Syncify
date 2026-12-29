@@ -686,10 +686,19 @@ pub async fn preview_migration<R: tauri::Runtime>(
                 .as_ref()
                 .is_some_and(PreviewRegistration::cancelled)
         },
-        |isrc, title, artist| clients.remembered_match(isrc, title, artist),
+        |isrc, title, artist| {
+            clients
+                .remembered_match(isrc, title, artist)
+                .map(crate::services::migration_review::TrackMatchOutcome::into_tuple)
+        },
         |isrc, title, artist| {
             let clients = &clients;
-            async move { clients.search_match(isrc.as_deref(), &title, &artist).await }
+            async move {
+                clients
+                    .search_match(isrc.as_deref(), &title, &artist)
+                    .await
+                    .into_tuple()
+            }
         },
         |compared, total| {
             let _ = app.emit(
@@ -729,9 +738,9 @@ async fn resolve_preview_tracks<Cancel, Rem, Search, Fut, OnProgress>(
 ) -> Result<MigrationPreviewResult, String>
 where
     Cancel: Fn() -> bool + Sync,
-    Rem: Fn(Option<&str>, &str, &str) -> Option<TrackMatch>,
+    Rem: Fn(Option<&str>, &str, &str) -> Option<crate::commands::migration_batch::TrackMatch>,
     Search: Fn(Option<String>, String, String) -> Fut,
-    Fut: std::future::Future<Output = TrackMatch>,
+    Fut: std::future::Future<Output = crate::commands::migration_batch::TrackMatch>,
     OnProgress: FnMut(i64, i64),
 {
     use futures_util::StreamExt;
@@ -1235,6 +1244,7 @@ pub struct MigrationSourceTrack {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
+    pub duration_ms: Option<i64>,
     pub playlist_id: Option<String>,
     pub playlist_name: Option<String>,
 }
@@ -1316,6 +1326,7 @@ pub async fn fetch_migration_source_tracks_page(
     let page = if playlist_scoped {
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             r#"SELECT DISTINCT ts.service_track_id AS external_id, li.title, li.artist, li.album,
+                          li.duration_ms,
                           COALESCE(p.external_id, CAST(p.id AS TEXT)) AS playlist_id,
                           p.name AS playlist_name
                    FROM library_items li
@@ -1341,7 +1352,7 @@ pub async fn fetch_migration_source_tracks_page(
             // Ordering by every selected column gives the pages a total
             // order, so no row is read twice or skipped across page bounds.
             .push(
-                " ORDER BY external_id, title, artist, album, playlist_id, playlist_name
+                " ORDER BY external_id, title, artist, album, duration_ms, playlist_id, playlist_name
                       LIMIT ",
             )
             .push_bind(limit)
@@ -1353,6 +1364,7 @@ pub async fn fetch_migration_source_tracks_page(
             String,
             String,
             Option<String>,
+            Option<i64>,
             Option<String>,
             Option<String>,
         )> = query
@@ -1363,12 +1375,13 @@ pub async fn fetch_migration_source_tracks_page(
 
         rows.into_iter()
             .map(
-                |(external_id, title, artist, album, playlist_id, playlist_name)| {
+                |(external_id, title, artist, album, duration_ms, playlist_id, playlist_name)| {
                     MigrationSourceTrack {
                         external_id,
                         title,
                         artist,
                         album,
+                        duration_ms: duration_ms.filter(|&d| d > 0),
                         playlist_id,
                         playlist_name,
                     }
@@ -1377,7 +1390,7 @@ pub async fn fetch_migration_source_tracks_page(
             .collect::<Vec<_>>()
     } else {
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            r#"SELECT ts.service_track_id, li.title, li.artist, li.album
+            r#"SELECT ts.service_track_id, li.title, li.artist, li.album, li.duration_ms
                    FROM library_items li
                    JOIN track_sources ts ON ts.track_id = li.id
                    JOIN services s ON s.id = ts.service_id
@@ -1401,21 +1414,24 @@ pub async fn fetch_migration_source_tracks_page(
             .push(" OFFSET ")
             .push_bind(offset);
 
-        let rows: Vec<(String, String, String, Option<String>)> = query
+        let rows: Vec<(String, String, String, Option<String>, Option<i64>)> = query
             .build_query_as()
             .fetch_all(db)
             .await
             .map_err(|e| format!("Failed to load migration tracks: {}", e))?;
 
         rows.into_iter()
-            .map(|(external_id, title, artist, album)| MigrationSourceTrack {
-                external_id,
-                title,
-                artist,
-                album,
-                playlist_id: None,
-                playlist_name: None,
-            })
+            .map(
+                |(external_id, title, artist, album, duration_ms)| MigrationSourceTrack {
+                    external_id,
+                    title,
+                    artist,
+                    album,
+                    duration_ms: duration_ms.filter(|&d| d > 0),
+                    playlist_id: None,
+                    playlist_name: None,
+                },
+            )
             .collect::<Vec<_>>()
     };
 
@@ -2085,8 +2101,112 @@ fn verified_isrc_hit(
     }
 }
 
-/// `(confidence, method, destination_track_id, error)` of one match search.
-pub(crate) type TrackMatch = (f64, &'static str, Option<String>, Option<String>);
+/// Complete result of one match search, including destination candidate metadata.
+pub(crate) type TrackMatch = crate::services::migration_review::TrackMatchOutcome;
+
+fn format_qobuz_quality(bit_depth: Option<i32>, sample_rate: Option<f64>) -> Option<String> {
+    if let Some(depth) = bit_depth.filter(|&d| d > 0) {
+        Some(format!("{depth}-bit FLAC"))
+    } else {
+        sample_rate.filter(|&s| s > 0.0).map(|s| {
+            if s >= 1000.0 {
+                format!("{:.1}kHz", s / 1000.0)
+            } else {
+                format!("{s:.1}kHz")
+            }
+        })
+    }
+}
+
+fn qobuz_candidate(
+    r: crate::services::qobuz::QobuzSearchResult,
+    confidence: f64,
+) -> DestinationTrackMatch {
+    DestinationTrackMatch {
+        track_id: r.track_id,
+        title: r.title,
+        artist: r.artist,
+        album: r.album.filter(|a| !a.trim().is_empty()),
+        duration_ms: r.duration_ms.max(0),
+        quality: format_qobuz_quality(r.bit_depth, r.sample_rate),
+        confidence,
+    }
+}
+
+fn tidal_candidate(
+    r: crate::services::tidal::TidalSearchResult,
+    confidence: f64,
+) -> DestinationTrackMatch {
+    DestinationTrackMatch {
+        track_id: r.track_id,
+        title: r.title,
+        artist: r.artist,
+        album: r.album.filter(|a| !a.trim().is_empty()),
+        duration_ms: r.duration_ms.max(0),
+        quality: r.quality.filter(|q| !q.trim().is_empty()),
+        confidence,
+    }
+}
+
+fn spotify_candidate(
+    r: crate::services::spotify::SpotifySearchResult,
+    confidence: f64,
+) -> DestinationTrackMatch {
+    DestinationTrackMatch {
+        track_id: r.track_id,
+        title: r.title,
+        artist: r.artist,
+        album: r.album.filter(|a| !a.trim().is_empty()),
+        duration_ms: r.duration_ms.max(0),
+        quality: None,
+        confidence,
+    }
+}
+
+fn deezer_candidate(
+    r: crate::services::deezer::DeezerSearchResult,
+    confidence: f64,
+) -> DestinationTrackMatch {
+    DestinationTrackMatch {
+        track_id: r.track_id,
+        title: r.title,
+        artist: r.artist,
+        album: r.album.filter(|a| !a.trim().is_empty()),
+        duration_ms: r.duration_ms.max(0),
+        quality: None,
+        confidence,
+    }
+}
+
+fn soundcloud_candidate(
+    r: crate::services::soundcloud::SoundCloudSearchResult,
+    confidence: f64,
+) -> DestinationTrackMatch {
+    DestinationTrackMatch {
+        track_id: r.track_id,
+        title: r.title,
+        artist: r.artist,
+        album: None,
+        duration_ms: r.duration_ms.max(0),
+        quality: None,
+        confidence,
+    }
+}
+
+fn apple_music_candidate(
+    r: crate::services::apple_music::AppleMusicSearchResult,
+    confidence: f64,
+) -> DestinationTrackMatch {
+    DestinationTrackMatch {
+        track_id: r.track_id,
+        title: r.title,
+        artist: r.artist,
+        album: r.album.filter(|a| !a.trim().is_empty()),
+        duration_ms: r.duration_ms.max(0),
+        quality: None,
+        confidence,
+    }
+}
 /// Destination account, ISRC, title and artist.
 type MatchKey = (i64, Option<String>, String, String);
 const MATCH_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
@@ -2440,7 +2560,7 @@ impl DestinationClients {
             return known;
         }
         let found = self.search_remote(isrc, title, artist).await;
-        if found.3.is_none() {
+        if found.error.is_none() {
             if let (Some(key), Ok(mut cache)) =
                 (self.match_key(isrc, title, artist), MATCH_CACHE.lock())
             {
@@ -2455,8 +2575,8 @@ impl DestinationClients {
     /// ISRC-first / metadata-fallback strategy. No side effects: nothing is
     /// written to the destination, so the preview can count real matches.
     ///
-    /// Returns `(confidence, method, destination_track_id, error)` exactly as
-    /// the matching arms of start_migration used to produce them.
+    /// Returns a [`TrackMatch`] retaining the destination candidate metadata
+    /// already fetched by the provider search.
     async fn search_remote(&self, isrc: Option<&str>, title: &str, artist: &str) -> TrackMatch {
         if let Some(ref client) = self.qobuz {
             // Real Qobuz matching
@@ -2465,34 +2585,37 @@ impl DestinationClients {
                 match client.search_by_isrc(track_isrc).await.map(|hit| {
                     hit.and_then(|r| {
                         verified_isrc_hit(title, artist, &r.title, &r.artist)
-                            .map(|confidence| (confidence, r.track_id))
+                            .map(|confidence| (confidence, qobuz_candidate(r, confidence)))
                     })
                 }) {
-                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
+                    Ok(Some((confidence, candidate))) => {
+                        TrackMatch::matched(confidence, "isrc", candidate)
+                    }
                     Ok(None) => {
                         // ISRC not found, try metadata
                         match client.match_by_metadata(title, artist).await {
-                            Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                            Ok(None) => (0.0, "none", None, None),
-                            Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                            Ok(Some(result)) => {
+                                TrackMatch::matched(0.85, "metadata", qobuz_candidate(result, 0.85))
+                            }
+                            Ok(None) => TrackMatch::unmatched(),
+                            Err(e) => {
+                                TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e))
+                            }
                         }
                     }
                     Err(e) => {
                         tracing::warn!("ISRC search failed: {}", e);
-                        (
-                            0.0,
-                            "none",
-                            None,
-                            Some(format!("ISRC search failed: {}", e)),
-                        )
+                        TrackMatch::with_error(0.0, "none", format!("ISRC search failed: {}", e))
                     }
                 }
             } else {
                 // No ISRC, try metadata matching
                 match client.match_by_metadata(title, artist).await {
-                    Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    Ok(None) => (0.0, "none", None, None),
-                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                    Ok(Some(result)) => {
+                        TrackMatch::matched(0.80, "metadata", qobuz_candidate(result, 0.80))
+                    }
+                    Ok(None) => TrackMatch::unmatched(),
+                    Err(e) => TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e)),
                 }
             }
         } else if let Some(ref client) = self.tidal {
@@ -2501,30 +2624,33 @@ impl DestinationClients {
                 match client.search_by_isrc(track_isrc).await.map(|hit| {
                     hit.and_then(|r| {
                         verified_isrc_hit(title, artist, &r.title, &r.artist)
-                            .map(|confidence| (confidence, r.track_id))
+                            .map(|confidence| (confidence, tidal_candidate(r, confidence)))
                     })
                 }) {
-                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
+                    Ok(Some((confidence, candidate))) => {
+                        TrackMatch::matched(confidence, "isrc", candidate)
+                    }
                     Ok(None) => match client.match_by_metadata(title, artist).await {
-                        Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        Ok(None) => (0.0, "none", None, None),
-                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                        Ok(Some(result)) => {
+                            TrackMatch::matched(0.85, "metadata", tidal_candidate(result, 0.85))
+                        }
+                        Ok(None) => TrackMatch::unmatched(),
+                        Err(e) => {
+                            TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e))
+                        }
                     },
                     Err(e) => {
                         tracing::warn!("Tidal ISRC search failed: {}", e);
-                        (
-                            0.0,
-                            "none",
-                            None,
-                            Some(format!("ISRC search failed: {}", e)),
-                        )
+                        TrackMatch::with_error(0.0, "none", format!("ISRC search failed: {}", e))
                     }
                 }
             } else {
                 match client.match_by_metadata(title, artist).await {
-                    Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    Ok(None) => (0.0, "none", None, None),
-                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                    Ok(Some(result)) => {
+                        TrackMatch::matched(0.80, "metadata", tidal_candidate(result, 0.80))
+                    }
+                    Ok(None) => TrackMatch::unmatched(),
+                    Err(e) => TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e)),
                 }
             }
         } else if let Some(ref client) = self.spotify {
@@ -2533,30 +2659,33 @@ impl DestinationClients {
                 match client.search_by_isrc(track_isrc).await.map(|hit| {
                     hit.and_then(|r| {
                         verified_isrc_hit(title, artist, &r.title, &r.artist)
-                            .map(|confidence| (confidence, r.track_id))
+                            .map(|confidence| (confidence, spotify_candidate(r, confidence)))
                     })
                 }) {
-                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
+                    Ok(Some((confidence, candidate))) => {
+                        TrackMatch::matched(confidence, "isrc", candidate)
+                    }
                     Ok(None) => match client.match_by_metadata(title, artist).await {
-                        Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        Ok(None) => (0.0, "none", None, None),
-                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                        Ok(Some(result)) => {
+                            TrackMatch::matched(0.85, "metadata", spotify_candidate(result, 0.85))
+                        }
+                        Ok(None) => TrackMatch::unmatched(),
+                        Err(e) => {
+                            TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e))
+                        }
                     },
                     Err(e) => {
                         tracing::warn!("Spotify ISRC search failed: {}", e);
-                        (
-                            0.0,
-                            "none",
-                            None,
-                            Some(format!("ISRC search failed: {}", e)),
-                        )
+                        TrackMatch::with_error(0.0, "none", format!("ISRC search failed: {}", e))
                     }
                 }
             } else {
                 match client.match_by_metadata(title, artist).await {
-                    Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    Ok(None) => (0.0, "none", None, None),
-                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                    Ok(Some(result)) => {
+                        TrackMatch::matched(0.80, "metadata", spotify_candidate(result, 0.80))
+                    }
+                    Ok(None) => TrackMatch::unmatched(),
+                    Err(e) => TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e)),
                 }
             }
         } else if let Some(ref client) = self.deezer {
@@ -2565,38 +2694,43 @@ impl DestinationClients {
                 match client.search_by_isrc(track_isrc).await.map(|hit| {
                     hit.and_then(|r| {
                         verified_isrc_hit(title, artist, &r.title, &r.artist)
-                            .map(|confidence| (confidence, r.track_id))
+                            .map(|confidence| (confidence, deezer_candidate(r, confidence)))
                     })
                 }) {
-                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
+                    Ok(Some((confidence, candidate))) => {
+                        TrackMatch::matched(confidence, "isrc", candidate)
+                    }
                     Ok(None) => match client.match_by_metadata(title, artist).await {
-                        Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        Ok(None) => (0.0, "none", None, None),
-                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                        Ok(Some(result)) => {
+                            TrackMatch::matched(0.85, "metadata", deezer_candidate(result, 0.85))
+                        }
+                        Ok(None) => TrackMatch::unmatched(),
+                        Err(e) => {
+                            TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e))
+                        }
                     },
                     Err(e) => {
                         tracing::warn!("Deezer ISRC search failed: {}", e);
-                        (
-                            0.0,
-                            "none",
-                            None,
-                            Some(format!("ISRC search failed: {}", e)),
-                        )
+                        TrackMatch::with_error(0.0, "none", format!("ISRC search failed: {}", e))
                     }
                 }
             } else {
                 match client.match_by_metadata(title, artist).await {
-                    Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    Ok(None) => (0.0, "none", None, None),
-                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                    Ok(Some(result)) => {
+                        TrackMatch::matched(0.80, "metadata", deezer_candidate(result, 0.80))
+                    }
+                    Ok(None) => TrackMatch::unmatched(),
+                    Err(e) => TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e)),
                 }
             }
         } else if let Some(ref client) = self.soundcloud {
             // Real SoundCloud matching (no ISRC support)
             match client.match_by_metadata(title, artist).await {
-                Ok(Some(result)) => (0.75, "metadata", Some(result.track_id), None),
-                Ok(None) => (0.0, "none", None, None),
-                Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                Ok(Some(result)) => {
+                    TrackMatch::matched(0.75, "metadata", soundcloud_candidate(result, 0.75))
+                }
+                Ok(None) => TrackMatch::unmatched(),
+                Err(e) => TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e)),
             }
         } else if let Some(ref client) = self.apple_music {
             // Real Apple Music matching (ISRC-first, text search fallback)
@@ -2604,42 +2738,46 @@ impl DestinationClients {
                 match client.search_by_isrc(track_isrc).await.map(|hit| {
                     hit.and_then(|r| {
                         verified_isrc_hit(title, artist, &r.title, &r.artist)
-                            .map(|confidence| (confidence, r.track_id))
+                            .map(|confidence| (confidence, apple_music_candidate(r, confidence)))
                     })
                 }) {
-                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
+                    Ok(Some((confidence, candidate))) => {
+                        TrackMatch::matched(confidence, "isrc", candidate)
+                    }
                     Ok(None) => match client.match_by_metadata(title, artist).await {
-                        Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        Ok(None) => (0.0, "none", None, None),
-                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                        Ok(Some(result)) => TrackMatch::matched(
+                            0.85,
+                            "metadata",
+                            apple_music_candidate(result, 0.85),
+                        ),
+                        Ok(None) => TrackMatch::unmatched(),
+                        Err(e) => {
+                            TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e))
+                        }
                     },
                     Err(e) => {
                         tracing::warn!("Apple Music ISRC search failed: {}", e);
-                        (
-                            0.0,
-                            "none",
-                            None,
-                            Some(format!("ISRC search failed: {}", e)),
-                        )
+                        TrackMatch::with_error(0.0, "none", format!("ISRC search failed: {}", e))
                     }
                 }
             } else {
                 match client.match_by_metadata(title, artist).await {
-                    Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    Ok(None) => (0.0, "none", None, None),
-                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
+                    Ok(Some(result)) => {
+                        TrackMatch::matched(0.80, "metadata", apple_music_candidate(result, 0.80))
+                    }
+                    Ok(None) => TrackMatch::unmatched(),
+                    Err(e) => TrackMatch::with_error(0.0, "none", format!("Search failed: {}", e)),
                 }
             }
         } else {
             // No destination client available, use simulated matching
-            (
+            TrackMatch::with_error(
                 0.85,
                 "simulated",
-                None,
-                Some(format!(
+                format!(
                     "Destination client unavailable for {}; the track could not be transferred",
                     format_destination_account_phrase(None, self.account_id)
-                )),
+                ),
             )
         }
     }
@@ -3132,7 +3270,7 @@ impl crate::services::migration_review::TrackMatchGateway for DestinationClients
         isrc: Option<&str>,
         title: &str,
         artist: &str,
-    ) -> (f64, &'static str, Option<String>, Option<String>) {
+    ) -> crate::services::migration_review::TrackMatchOutcome {
         self.search_match(isrc, title, artist).await
     }
 }
@@ -3319,7 +3457,7 @@ impl TrackTransferGateway for DestinationClients {
         title: &str,
         artist: &str,
     ) -> (f64, &'static str, Option<String>, Option<String>) {
-        self.search_match(isrc, title, artist).await
+        self.search_match(isrc, title, artist).await.into_tuple()
     }
 
     async fn write_track(&self, dest_track_id: &str) -> Result<(), String> {
@@ -5670,6 +5808,7 @@ async fn fetch_standalone_source_playlists(
             title,
             artist,
             album,
+            duration_ms: None,
             playlist_id: Some(playlist_source_id),
             playlist_name: Some(name),
         });
@@ -5756,12 +5895,15 @@ pub async fn resolve_standalone_job_playlists<
                             (Some(dest_id.clone()), None)
                         } else {
                             let (confidence, _method, dest_id, error) =
-                                retry_track_match(retry, || {
-                                    gateway.match_track(
-                                        isrc_map.get(&track.external_id).map(String::as_str),
-                                        &track.title,
-                                        &track.artist,
-                                    )
+                                retry_track_match(retry, || async {
+                                    gateway
+                                        .match_track(
+                                            isrc_map.get(&track.external_id).map(String::as_str),
+                                            &track.title,
+                                            &track.artist,
+                                        )
+                                        .await
+                                        .into_tuple()
                                 })
                                 .await;
                             if confidence >= options.match_threshold {
@@ -7378,6 +7520,7 @@ async fn resume_migration_job_inner<
                     title: item.source_track_title.clone(),
                     artist: item.source_track_artist.clone(),
                     album: item.source_track_album.clone(),
+                    duration_ms: None,
                     playlist_id: item.source_playlist_id.clone(),
                     playlist_name: item.source_playlist_name.clone(),
                 });
@@ -8406,26 +8549,134 @@ mod migration_tests {
     #[tokio::test]
     async fn search_match_does_not_trust_an_isrc_that_returns_another_recording() {
         let clients = tidal_destination(spawn_duplicate_isrc_tidal().await);
-        let (confidence, method, dest, _error) = clients
+        let outcome = clients
             .search_match(Some("GB53R1200006"), "After Dark", "Mang Dynasty")
             .await;
 
-        assert!(dest.is_none(), "the wrong recording must not be accepted");
         assert!(
-            confidence < 0.80,
-            "got confidence {confidence} via {method}"
+            outcome.destination_track_id.is_none(),
+            "the wrong recording must not be accepted"
+        );
+        assert!(outcome.suggested_destination.is_none());
+        assert!(
+            outcome.confidence < 0.80,
+            "got confidence {} via {}",
+            outcome.confidence,
+            outcome.method
         );
     }
 
     #[tokio::test]
     async fn search_match_still_gives_full_confidence_to_the_recording_that_agrees() {
         let clients = tidal_destination(spawn_duplicate_isrc_tidal().await);
-        let (confidence, method, dest, _error) = clients
+        let outcome = clients
             .search_match(Some("GB53R1200006"), "Run River", "Mozez")
             .await;
 
-        assert_eq!((confidence, method), (1.0, "isrc"));
-        assert_eq!(dest.as_deref(), Some("111"));
+        assert_eq!((outcome.confidence, outcome.method), (1.0, "isrc"));
+        assert_eq!(outcome.destination_track_id.as_deref(), Some("111"));
+        let suggested = outcome
+            .suggested_destination
+            .expect("matched candidate metadata must be retained");
+        assert_eq!(suggested.track_id, "111");
+        assert_eq!(suggested.title, "Run River");
+        assert_eq!(suggested.artist, "Mozez");
+    }
+
+    #[test]
+    fn provider_candidate_converters_preserve_metadata_and_omit_missing_fields() {
+        let qobuz = qobuz_candidate(
+            crate::services::qobuz::QobuzSearchResult {
+                release_type: None,
+                release_artist: None,
+                track_id: "qb-1".to_string(),
+                title: "Everything In Its Right Place".to_string(),
+                artist: "Radiohead".to_string(),
+                album: Some("Kid A Mnesia".to_string()),
+                isrc: None,
+                duration_ms: 251_000,
+                bit_depth: Some(24),
+                sample_rate: Some(96.0),
+                version: None,
+            },
+            0.82,
+        );
+        assert_eq!(qobuz.quality.as_deref(), Some("24-bit FLAC"));
+        assert_eq!(qobuz.album.as_deref(), Some("Kid A Mnesia"));
+        assert_eq!(qobuz.duration_ms, 251_000);
+
+        let tidal = tidal_candidate(
+            crate::services::tidal::TidalSearchResult {
+                track_id: "td-1".to_string(),
+                title: "Breathe".to_string(),
+                artist: "Pink Floyd".to_string(),
+                album: Some("The Dark Side of the Moon".to_string()),
+                isrc: None,
+                duration_ms: 169_000,
+                quality: Some("LOSSLESS".to_string()),
+                track_number: None,
+                hires: false,
+                version: None,
+                album_id: None,
+                release_type: None,
+                release_artist: None,
+            },
+            0.85,
+        );
+        assert_eq!(tidal.quality.as_deref(), Some("LOSSLESS"));
+
+        let spotify = spotify_candidate(
+            crate::services::spotify::SpotifySearchResult {
+                track_id: "sp-1".to_string(),
+                title: "Time".to_string(),
+                artist: "Pink Floyd".to_string(),
+                album: Some("The Dark Side of the Moon".to_string()),
+                isrc: None,
+                duration_ms: 413_000,
+            },
+            0.80,
+        );
+        assert!(spotify.quality.is_none());
+
+        let deezer = deezer_candidate(
+            crate::services::deezer::DeezerSearchResult {
+                track_id: "dz-1".to_string(),
+                title: "Time".to_string(),
+                artist: "Pink Floyd".to_string(),
+                album: Some("The Dark Side of the Moon".to_string()),
+                isrc: None,
+                duration_ms: 413_000,
+            },
+            0.80,
+        );
+        assert!(deezer.quality.is_none());
+
+        let soundcloud = soundcloud_candidate(
+            crate::services::soundcloud::SoundCloudSearchResult {
+                track_id: "sc-1".to_string(),
+                title: "Demo".to_string(),
+                artist: "Indie Artist".to_string(),
+                duration_ms: 185_000,
+                permalink_url: None,
+            },
+            0.75,
+        );
+        assert!(soundcloud.album.is_none());
+        assert!(soundcloud.quality.is_none());
+
+        let apple = apple_music_candidate(
+            crate::services::apple_music::AppleMusicSearchResult {
+                track_id: "am-1".to_string(),
+                title: "Time".to_string(),
+                artist: "Pink Floyd".to_string(),
+                album: Some("The Dark Side of the Moon".to_string()),
+                isrc: None,
+                duration_ms: 413_000,
+            },
+            0.80,
+        );
+        assert_eq!(apple.album.as_deref(), Some("The Dark Side of the Moon"));
+        assert!(apple.quality.is_none());
     }
 
     // ===== M-15: one search per track across preview, review and job =====
@@ -9025,6 +9276,7 @@ mod migration_tests {
             title: title.to_string(),
             artist: artist.to_string(),
             album: None,
+            duration_ms: None,
             playlist_id: playlist.map(|(id, _)| id.to_string()),
             playlist_name: playlist.map(|(_, name)| name.to_string()),
         }
@@ -10510,6 +10762,7 @@ mod migration_tests {
                 title: "Shared Track".to_string(),
                 artist: "Artist".to_string(),
                 album: Some("Album".to_string()),
+                duration_ms: None,
                 playlist_id: None,
                 playlist_name: None,
             },
@@ -10518,6 +10771,7 @@ mod migration_tests {
                 title: "Shared Track".to_string(),
                 artist: "Artist".to_string(),
                 album: Some("Album".to_string()),
+                duration_ms: None,
                 playlist_id: Some("pl-a".to_string()),
                 playlist_name: Some("Playlist A".to_string()),
             },
@@ -10526,6 +10780,7 @@ mod migration_tests {
                 title: "Shared Track".to_string(),
                 artist: "Artist".to_string(),
                 album: Some("Album".to_string()),
+                duration_ms: None,
                 playlist_id: Some("pl-b".to_string()),
                 playlist_name: Some("Playlist B".to_string()),
             },
