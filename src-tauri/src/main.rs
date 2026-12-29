@@ -652,7 +652,8 @@ fn main() {
                 // El runtime empaquetado (AppImage/DEB/instalador NSIS) y el
                 // Python del sistema no fallan igual: al primero no le sirve
                 // de nada un `pip install` en la máquina del usuario.
-                let bundled_python = crate::cmd_utils::packaged_python_candidates(
+                let bundled_python = crate::cmd_utils::bundled_python_candidates(
+                    &project_root,
                     &crate::cmd_utils::find_scripts_dir(&project_root),
                 )
                 .iter()
