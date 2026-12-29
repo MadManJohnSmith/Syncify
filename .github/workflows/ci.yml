@@ -136,13 +136,32 @@ jobs:
       uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
       with:
         python-version: '3.11'
-    - name: Descargar y colocar herramientas pineadas (ffmpeg, ffprobe, fpcalc, flac)
+    - id: extbin-cache
+      name: Restaurar caché de binarios externos (bin/)
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: bin
+        key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
+    - name: Descargar y colocar herramientas pineadas (ffmpeg, ffprobe, fpcalc)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       working-directory: ${{ github.workspace }}
       shell: bash
-      run: |
-        python scripts/dependency_manager.py place-external --triple x86_64-pc-windows-msvc
-        python scripts/dependency_manager.py install flac
+      run: python scripts/dependency_manager.py place-external --triple x86_64-pc-windows-msvc
+    - name: Guardar caché de binarios externos (solo main)
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows' && github.ref == 'refs/heads/main' && steps.extbin-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: bin
+        key: extbin-v1-${{ runner.os }}-${{ hashFiles('scripts/dependency_manager.py') }}
+    # flac es solo de test y no se empaqueta en releases (dependency_manager.py;
+    # assemble_portable.ps1 copia todo bin/): se instala después de guardar la
+    # caché compartida extbin-v1-Windows-* para no contaminarla.
+    - name: Instalar herramienta de test flac (fuera de la caché compartida)
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
+      working-directory: ${{ github.workspace }}
+      shell: bash
+      run: python scripts/dependency_manager.py install flac
     # El overlay de empaquetado de Windows (tauri.windows.conf.json) declara
     # el runtime Python embebido como recurso (../python/**/*); el build.rs de
     # tauri aborta si el glob no matchea nada. La familia de verificacion no
