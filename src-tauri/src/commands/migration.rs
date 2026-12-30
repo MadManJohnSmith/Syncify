@@ -6867,16 +6867,18 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     }
 
     // Close the job with the status it really ended in: a job the user
+    // Cortada por la cuenta, o con trabajo sin hacer aunque ya haya vuelto.
     if options.create_playlists
         && clients.supports_playlist_creation()
-        && crate::services::session_verdict::destination_unusable(
+        && (crate::services::session_verdict::destination_unusable(
             db,
             &destination_service,
             effective_destination,
         )
         .await
+            || matches!(migration_stop_reason(db, &job_id).await, Ok(Some(_))))
     {
-        if let Err(error) = keep_unfinished_playlists(db, &job_id, &clients, &options).await {
+        if let Err(error) = keep_unfinished_playlists(db, &job_id).await {
             tracing::warn!(
                 "Migration {}: could not keep the unfinished playlists: {}",
                 job_id,
@@ -7078,14 +7080,13 @@ async fn fetch_job_playlist_source_ids(
 }
 
 /// Una playlist que el corte dejó sin hacer: queda `pending`, con la playlist
-/// remota y cuántas pistas entraron si iba a medias (`match_confidence`).
+/// remota si llegó a haberla. Lo que ya entró no se anota: se lee del destino.
 async fn record_pending_playlist(
     db: &sqlx::SqlitePool,
     job_id: &str,
     source_id: &str,
     name: &str,
     destination_playlist_id: Option<&str>,
-    added: usize,
 ) {
     let recorded = record_playlist_item(
         db,
@@ -7099,20 +7100,7 @@ async fn record_pending_playlist(
     .await;
     if let Err(error) = recorded {
         tracing::warn!(job_id, %error, "Could not record an unfinished playlist");
-        return;
     }
-    crate::db::write_or_log(
-        "migration_pending_playlist_progress",
-        sqlx::query(
-            "UPDATE migration_items SET match_confidence = ? WHERE job_id = ? AND kind = 'playlist' \
-             AND status = 'pending' AND source_track_title = ?",
-        )
-        .bind(added as f64)
-        .bind(job_id)
-        .bind(name)
-        .execute(db),
-    )
-    .await;
 }
 
 /// Las playlists que el job debe reflejar en el destino.
@@ -7172,14 +7160,10 @@ async fn load_migration_job(db: &sqlx::SqlitePool, job_id: &str) -> Result<Migra
         .ok_or_else(|| format!("Migration job {} not found", job_id))
 }
 
-/// Deja `pending` cada playlist del job de la que no quedó constancia.
-async fn keep_unfinished_playlists(
-    db: &sqlx::SqlitePool,
-    job_id: &str,
-    clients: &DestinationClients,
-    options: &MigrationOptions,
-) -> Result<(), String> {
-    let job = load_migration_job(db, job_id).await?;
+/// Deja `pending` cada playlist del job de la que no quedó constancia. Se
+/// anota la playlist de origen aunque no se haya podido transferir ninguna de
+/// sus pistas, y sin preguntar nada al destino, que puede no responder.
+async fn keep_unfinished_playlists(db: &sqlx::SqlitePool, job_id: &str) -> Result<(), String> {
     let recorded: Vec<String> = sqlx::query_scalar(
         "SELECT source_track_title FROM migration_items WHERE job_id = ? AND kind = 'playlist'",
     )
@@ -7187,16 +7171,24 @@ async fn keep_unfinished_playlists(
     .fetch_all(db)
     .await
     .map_err(|e| format!("Failed to read migration items: {}", e))?;
-    for playlist in job_playlists_for(db, &job, clients, options).await? {
-        if !playlist.dest_ids.is_empty() && !recorded.contains(&playlist.name) {
-            record_pending_playlist(db, job_id, &playlist.source_id, &playlist.name, None, 0).await;
+    for (name, source_id) in fetch_job_playlist_source_ids(db, job_id).await? {
+        if !recorded.contains(&name) {
+            record_pending_playlist(db, job_id, &source_id, &name, None).await;
         }
     }
     Ok(())
 }
 
-/// Continúa las playlists que un corte dejó pendientes, sin repetir lo que ya
-/// aceptó el destino. Devuelve cuántas retomó.
+/// Una fila `pending` de playlist.
+struct PendingPlaylist {
+    item_id: i64,
+    name: String,
+    remote_id: Option<String>,
+}
+
+/// Continúa las playlists que un corte dejó pendientes: lee lo que el destino
+/// tiene de verdad y añade lo que falta. Una fila pendiente no se borra hasta
+/// que otra con su resultado está guardada. Devuelve cuántas retomó.
 async fn continue_pending_playlists<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     db: &sqlx::SqlitePool,
@@ -7205,15 +7197,31 @@ async fn continue_pending_playlists<R: tauri::Runtime>(
 ) -> Result<i64, String> {
     let lock = migration_runner_lock(job_id);
     let _guard = lock.lock().await;
-    let pending: Vec<(String, Option<String>, Option<f64>)> = sqlx::query_as(
-        "SELECT source_track_title, destination_track_id, match_confidence FROM migration_items \
-         WHERE job_id = ? AND kind = 'playlist' AND status = 'pending'",
+    let pending: Vec<PendingPlaylist> = sqlx::query_as::<_, (i64, String, Option<String>)>(
+        "SELECT id, source_track_title, destination_track_id FROM migration_items \
+             WHERE job_id = ? AND kind = 'playlist' AND status = 'pending'",
     )
     .bind(job_id)
     .fetch_all(db)
     .await
-    .map_err(|e| format!("Failed to read unfinished playlists: {}", e))?;
-    if pending.is_empty() {
+    .map_err(|e| format!("Failed to read unfinished playlists: {}", e))?
+    .into_iter()
+    .map(|(item_id, name, remote_id)| PendingPlaylist {
+        item_id,
+        name,
+        remote_id,
+    })
+    .collect();
+    let unfinished_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND kind != 'playlist' \
+         AND status IN ('pending', 'matched')",
+    )
+    .bind(job_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("Failed to read migration items: {}", e))?;
+    // Con pistas aún por hacer las playlists saldrían incompletas.
+    if pending.is_empty() || unfinished_items > 0 {
         return Ok(0);
     }
     let job = load_migration_job(db, job_id).await?;
@@ -7224,13 +7232,7 @@ async fn continue_pending_playlists<R: tauri::Runtime>(
         .playlist_provider_name()
         .ok_or("The destination account cannot write playlists")?;
     let playlists = job_playlists_for(db, &job, clients, &options).await?;
-    sqlx::query(
-        "DELETE FROM migration_items WHERE job_id = ? AND kind = 'playlist' AND status = 'pending'",
-    )
-    .bind(job_id)
-    .execute(db)
-    .await
-    .map_err(|e| format!("Failed to reopen unfinished playlists: {}", e))?;
+    let directory = clients.playlist_directory().await?;
     sqlx::query(
         "UPDATE migration_jobs SET status = 'running', completed_at = NULL, error_message = NULL \
          WHERE id = ?",
@@ -7240,53 +7242,24 @@ async fn continue_pending_playlists<R: tauri::Runtime>(
     .await
     .map_err(|e| format!("Failed to mark migration retry running: {}", e))?;
 
-    let provider = DestinationPlaylistProvider::new(clients, service_name);
     let started_at = std::time::Instant::now();
-    let mut counters = MigrationCounters::default();
-    let mut resumed = 0;
-    for playlist in playlists {
-        let Some((_, remote, added)) = pending.iter().find(|(name, ..)| *name == playlist.name)
-        else {
-            continue;
-        };
-        resumed += 1;
-        let mut options = options.clone();
-        let (directory, present) = match remote {
-            Some(remote) => {
-                options.merge_existing = true;
-                let added = added.unwrap_or(0.0) as usize;
-                let present: std::collections::HashSet<String> =
-                    playlist.dest_ids.iter().take(added).cloned().collect();
-                (
-                    vec![ExistingPlaylist {
-                        playlist_id: remote.clone(),
-                        name: playlist.name.clone(),
-                    }],
-                    Some(std::collections::HashMap::from([(remote.clone(), present)])),
-                )
-            }
-            None if options.merge_existing => (clients.playlist_directory().await?, None),
-            None => (Vec::new(), None),
-        };
-        run_playlist_phase_with_existing_tracks(
-            db,
-            app,
-            PlaylistPhaseJob {
-                job_id,
-                destination_service: &job.destination_service,
-                destination_account_id: job.destination_account_id,
-                total_items: job.total_items,
-                started_at,
-            },
-            &provider,
-            directory,
-            vec![playlist],
-            present.as_ref(),
-            &options,
-            &mut counters,
-        )
-        .await;
-    }
+    let phase = PlaylistContinuation {
+        app,
+        db,
+        job: &job,
+        clients,
+        service_name,
+        options: &options,
+        directory,
+        started_at,
+    };
+    let resumed = match phase.run(pending, playlists).await {
+        Ok(resumed) => resumed,
+        Err(error) => {
+            fail_migration_job(db, job_id, &error).await;
+            return Err(error);
+        }
+    };
     let items: Vec<MigrationItem> =
         sqlx::query_as("SELECT * FROM migration_items WHERE job_id = ? ORDER BY id")
             .bind(job_id)
@@ -7294,8 +7267,130 @@ async fn continue_pending_playlists<R: tauri::Runtime>(
             .await
             .map_err(|e| format!("Failed to load durable migration items: {}", e))?;
     let counters = migration_status_counters(&items)?;
-    close_migration_job(db, job_id, "completed", items.len() as i64, &counters).await?;
+    let total_items = items.len() as i64;
+    let final_status = close_migration_job(db, job_id, "completed", total_items, &counters).await?;
+    let mut final_progress = build_migration_progress(
+        started_at.elapsed().as_secs_f64(),
+        job_id,
+        counters.processed(),
+        total_items,
+        final_status.clone(),
+        final_status.clone(),
+        &final_status,
+        counters.completed,
+        counters.failed,
+        counters.skipped,
+    );
+    final_progress.preexisting_count = Some(counters.preexisting);
+    let _ = app.emit("migration-progress", final_progress);
     Ok(resumed)
+}
+
+struct PlaylistContinuation<'a, R: tauri::Runtime> {
+    app: &'a tauri::AppHandle<R>,
+    db: &'a sqlx::SqlitePool,
+    job: &'a MigrationJob,
+    clients: &'a DestinationClients,
+    service_name: &'static str,
+    options: &'a MigrationOptions,
+    directory: Vec<ExistingPlaylist>,
+    started_at: std::time::Instant,
+}
+
+impl<R: tauri::Runtime> PlaylistContinuation<'_, R> {
+    async fn run(
+        self,
+        pending: Vec<PendingPlaylist>,
+        playlists: Vec<JobPlaylist>,
+    ) -> Result<i64, String> {
+        let provider = DestinationPlaylistProvider::new(self.clients, self.service_name);
+        let mut counters = MigrationCounters::default();
+        let mut resumed = 0;
+        for row in pending {
+            let Some(playlist) = playlists
+                .iter()
+                .find(|playlist| playlist.name == row.name && !playlist.dest_ids.is_empty())
+            else {
+                // Todo está transferido y no hay nada que poner en ella.
+                self.drop_pending(row.item_id).await?;
+                continue;
+            };
+            resumed += 1;
+            let mut options = self.options.clone();
+            // La remota de la vez anterior, si sigue existiendo; si no, la
+            // regla de siempre.
+            let remote = row.remote_id.as_ref().filter(|remote| {
+                self.directory
+                    .iter()
+                    .any(|existing| &existing.playlist_id == *remote)
+            });
+            let directory: Vec<ExistingPlaylist> = match remote {
+                Some(remote) => {
+                    options.merge_existing = true;
+                    vec![ExistingPlaylist {
+                        playlist_id: remote.clone(),
+                        name: row.name.clone(),
+                    }]
+                }
+                None if options.merge_existing => self
+                    .directory
+                    .iter()
+                    .filter(|existing| existing.name.trim().eq_ignore_ascii_case(row.name.trim()))
+                    .cloned()
+                    .collect(),
+                None => Vec::new(),
+            };
+            let mut present = std::collections::HashMap::new();
+            for existing in &directory {
+                present.insert(
+                    existing.playlist_id.clone(),
+                    self.clients
+                        .playlist_track_ids(&existing.playlist_id)
+                        .await?,
+                );
+            }
+            run_playlist_phase_with_existing_tracks(
+                self.db,
+                self.app,
+                PlaylistPhaseJob {
+                    job_id: &self.job.id,
+                    destination_service: &self.job.destination_service,
+                    destination_account_id: self.job.destination_account_id,
+                    total_items: self.job.total_items,
+                    started_at: self.started_at,
+                },
+                &provider,
+                directory,
+                vec![playlist.clone()],
+                (!present.is_empty()).then_some(&present),
+                &options,
+                &mut counters,
+            )
+            .await;
+            // La fila vieja solo sobra si ya hay otra con lo que ha pasado.
+            sqlx::query(
+                "DELETE FROM migration_items WHERE id = ?1 AND EXISTS (SELECT 1 FROM migration_items \
+                 newer WHERE newer.job_id = ?2 AND newer.kind = 'playlist' \
+                 AND newer.source_track_title = ?3 AND newer.id > ?1)",
+            )
+            .bind(row.item_id)
+            .bind(&self.job.id)
+            .bind(&row.name)
+            .execute(self.db)
+            .await
+            .map_err(|e| format!("Failed to replace an unfinished playlist: {}", e))?;
+        }
+        Ok(resumed)
+    }
+
+    async fn drop_pending(&self, item_id: i64) -> Result<(), String> {
+        sqlx::query("DELETE FROM migration_items WHERE id = ?")
+            .bind(item_id)
+            .execute(self.db)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("Failed to close an unfinished playlist: {}", e))
+    }
 }
 
 /// Record one mirrored playlist as a terminal `kind = 'playlist'` item (#873).
@@ -7538,7 +7633,6 @@ async fn run_playlist_phase_with_existing_tracks<P: PlaylistWriteProvider, R: ta
                 &playlist.source_id,
                 &playlist.name,
                 report.playlist_id.as_deref(),
-                report.added_tracks,
             )
             .await;
             break;
@@ -7986,7 +8080,13 @@ async fn resume_migration_job_inner<
     }
 
     let processed = counters.processed();
-    if !cancelled && processed < total_items {
+    // Las playlists pendientes las retoma quien continúa después; el cierre ya
+    // no da el job por completado mientras queden.
+    let pending_playlists = items
+        .iter()
+        .filter(|item| item.kind == "playlist" && item.status == "pending")
+        .count() as i64;
+    if !cancelled && processed + pending_playlists < total_items {
         return Err(format!(
             "Migration job {} still has {} non-terminal items",
             job_id,

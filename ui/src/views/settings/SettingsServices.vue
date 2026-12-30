@@ -531,8 +531,9 @@ function isServiceAutoImportEnabled(serviceName: string): boolean {
   return pref ? pref.auto_import_enabled : true
 }
 
+// El spinner es solo el de la primera carga (`loadingAccounts` nace en true):
+// al recargar desmontaría el panel de login y lo que se esté escribiendo en él.
 async function loadServicesAndAccounts() {
-  loadingAccounts.value = true;
   try {
     const [servicesData, accountsData, statusesData, preferredData] = await Promise.all([
       getServices().catch(() => []),
