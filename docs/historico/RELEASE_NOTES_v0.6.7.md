@@ -1,6 +1,8 @@
 > Notas de la versión 0.6.7 (tag `v0.6.7`, 2026-12-29). Histórico; las
 > limitaciones vigentes del proyecto se declaran en `README.md`
-> §"Verification and limitations".
+> §"Verification and limitations". **Retirada el mismo 2026-12-29** por decisión
+> del dueño: ante una cuenta rechazada por el servicio, la app seguía pidiendo
+> cada canción de la cola.
 
 Syncify v0.6.7 — descargas completas y letras con todas las voces
 

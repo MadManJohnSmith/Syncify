@@ -444,16 +444,17 @@ print(json.dumps({"type": "summary", "success": True, "data": {"directory": "/tm
     async fn call_stream_resets_inactivity_timeout_on_each_line_and_times_out_on_stall() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // Active stream: 4 frames spaced 120ms apart (~480ms total) with a 350ms inactivity timeout.
+        // Active stream: 4 frames spaced 500ms apart (~2s total) with a 1.5s inactivity timeout.
+        // The first wait also covers starting the interpreter, slow on a loaded Windows runner.
         // Would fail a wall-clock timeout, but succeeds with a per-line inactivity timeout.
         let active_path = write_script(
             dir.path(),
             "stream_active.py",
             r#"import json, time
 for i in range(1, 4):
-    time.sleep(0.12)
+    time.sleep(0.5)
     print(json.dumps({"type": "progress", "current": i, "total": 3, "message": f"{i}/3"}), flush=True)
-time.sleep(0.12)
+time.sleep(0.5)
 print(json.dumps({"type": "summary", "success": True, "data": {"total_files": 3, "tracks": []}}), flush=True)
 "#,
         );
@@ -462,7 +463,7 @@ print(json.dumps({"type": "summary", "success": True, "data": {"total_files": 3,
         let env = BridgeClient::call_stream(
             &active_path,
             &[],
-            CallOptions::with_timeout(Duration::from_millis(350)),
+            CallOptions::with_timeout(Duration::from_millis(1500)),
             |frame| {
                 if matches!(frame, BridgeStreamFrame::Progress { .. }) {
                     seen += 1;

@@ -325,6 +325,10 @@ pub async fn prepare_playlist_send<P: PlaylistSendProvider>(
                 }
             }
             Ok(None) => unmatched.push(UnmatchedTrack { track, error: None }),
+            // Un rechazo de cuenta no dice nada de la canción.
+            Err(error) if crate::services::session_verdict::stopped_service(error).is_some() => {
+                return Err(error.clone());
+            }
             Err(error) => unmatched.push(UnmatchedTrack {
                 track,
                 error: Some(error.clone()),

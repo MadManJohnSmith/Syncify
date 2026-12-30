@@ -3556,6 +3556,22 @@ fn s197_is_missing_session_error(err: &str) -> bool {
     err.contains("account not connected") || err.starts_with("RequiresAuth")
 }
 
+/// Un 401 de una búsqueda es un veredicto sobre la cuenta: se comprueba y,
+/// confirmado, la cuenta queda marcada y las búsquedas siguientes ni salen.
+async fn session_expired_on_search(db: &crate::DbPool, service: &str, error: &str) -> bool {
+    use crate::services::session_verdict;
+    if !session_verdict::mentions_unauthorized(error)
+        && !session_verdict::is_blocked_response(error)
+    {
+        return false;
+    }
+    let transport = crate::commands::account_refresh::ProductionRefreshTransport::default();
+    matches!(
+        session_verdict::verify(db, service, None, &transport).await,
+        session_verdict::Verdict::Expired | session_verdict::Verdict::Blocked
+    )
+}
+
 /// S197: the identity rule `download::edition_gate` orders catalogue hits with.
 /// Pure selector over same-ISRC provider hits. Never picks a hit whose
 /// provider metadata contradicts the canonical track on BOTH title and
@@ -3888,6 +3904,10 @@ async fn search_qobuz_catalog(
     catalog_isrc: Option<&str>,
 ) -> Result<Vec<CatalogSource>, String> {
     use crate::download::edition_gate::{coverage_of, CatalogEdition};
+    // Con una cuenta bloqueada no se busca con otra del mismo servicio.
+    if crate::services::session_verdict::is_provider_blocked(db, "qobuz").await {
+        return Err("RequiresAuth: Qobuz blocked this account".to_string());
+    }
     // Client acquisition copied verbatim from import_qobuz_library / sync paths:
     // load_service_credentials → app_id/secret (env fallback) → shared S186 token
     // resolver → QobuzClient::new_with_token.
@@ -4085,10 +4105,14 @@ async fn resolve_catalog_source_with_services_skipping(
                 Ok(hits) => hits,
                 Err(e) if s197_is_missing_session_error(&e) => {
                     tracing::debug!("[S197] {} skipped (no active session): {}", service_name, e);
+                    session_expired_on_search(db, service_name, &e).await;
                     break;
                 }
                 Err(e) => {
                     tracing::warn!("[S197] {} catalogue search failed: {}", service_name, e);
+                    if session_expired_on_search(db, service_name, &e).await {
+                        break;
+                    }
                     continue;
                 }
             };
@@ -4195,10 +4219,14 @@ pub(crate) async fn resolve_original_release_source(
             Ok(hits) => hits,
             Err(e) if s197_is_missing_session_error(&e) => {
                 tracing::debug!("[S197] {} skipped (no active session): {}", service_name, e);
+                session_expired_on_search(db, &service_name, &e).await;
                 return None;
             }
             Err(e) => {
                 tracing::warn!("[S197] {} catalogue search failed: {}", service_name, e);
+                if session_expired_on_search(db, &service_name, &e).await {
+                    return None;
+                }
                 continue;
             }
         };
@@ -4660,9 +4688,64 @@ pub async fn annotate_blocked_rows(
     .await
     .map_err(|e| e.to_string())?;
 
+    let can_cross: std::collections::HashSet<i64> = sqlx::query_scalar(
+        "SELECT id FROM download_queue WHERE allow_fallback = 1 AND status IN ('queued', 'failed')",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .into_iter()
+    .collect();
+
+    let provider_blocked: Vec<String> = sqlx::query_scalar(
+        "SELECT LOWER(s.name) FROM services s JOIN accounts a ON a.service_id = s.id \
+         WHERE a.state = 'enabled' AND a.invalid_reason = 'account_blocked'",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
     for item in items.iter_mut().filter(|item| waiting(item)) {
         let service = item.service_name.as_deref().unwrap_or("").to_lowercase();
-        item.blocked_reason = if auth_paused.contains(&service) {
+        let marked = item
+            .failure_class
+            .as_deref()
+            .and_then(|class| class.strip_prefix("waiting_reconnect:"))
+            .is_some_and(|services| {
+                // Si lo parado es otro servicio, la fila conserva el mensaje
+                // del worker, que lo nombra.
+                services.split(',').any(|waited| waited == service)
+                    && services
+                        .split(',')
+                        .all(|service| auth_paused.iter().any(|paused| paused == service))
+            });
+        // Con `allow_fallback` la fila aún puede salir por otro servicio: no
+        // está detenida hasta que el worker lo comprueba y la marca.
+        let blocked = provider_blocked.contains(&service)
+            || item
+                .failure_class
+                .as_deref()
+                .and_then(|class| class.strip_prefix("waiting_reconnect:"))
+                .is_some_and(|services| {
+                    services
+                        .split(',')
+                        .any(|service| provider_blocked.iter().any(|b| b == service))
+                });
+        let paused = crate::services::session_verdict::is_paused(&service)
+            || item
+                .failure_class
+                .as_deref()
+                .and_then(|class| class.strip_prefix("waiting_reconnect:"))
+                .is_some_and(|services| {
+                    services
+                        .split(',')
+                        .any(crate::services::session_verdict::is_paused)
+                });
+        item.blocked_reason = if paused {
+            Some("provider_down".to_string())
+        } else if blocked {
+            Some("account_blocked".to_string())
+        } else if marked || (!can_cross.contains(&item.id) && auth_paused.contains(&service)) {
             Some("auth".to_string())
         } else if open_providers.contains(&service) {
             Some("provider_down".to_string())

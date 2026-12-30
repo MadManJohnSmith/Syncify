@@ -202,6 +202,25 @@ pub fn packaged_python_candidates(scripts_dir: &Path) -> Vec<PathBuf> {
     candidates
 }
 
+/// Every place a packaged build keeps its own Python, in lookup order: beside
+/// the project root (`<root>/python`, `<root>/resources/python`; the AppImage
+/// resolves its root to `<appdir>/resources`) and beside `scripts/`. The
+/// lookup and the startup check share this list, so an interpreter the app
+/// runs is never taken for the system one.
+pub fn bundled_python_candidates(project_root: &Path, scripts_dir: &Path) -> Vec<PathBuf> {
+    let interpreter = if cfg!(windows) {
+        Path::new("python").join("python.exe")
+    } else {
+        Path::new("python").join("bin").join("python")
+    };
+    let mut candidates = vec![
+        project_root.join(&interpreter),
+        project_root.join("resources").join(&interpreter),
+    ];
+    candidates.extend(packaged_python_candidates(scripts_dir));
+    candidates
+}
+
 /// Startup policy for checking optional Python dependencies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PythonStartupCheckMode {

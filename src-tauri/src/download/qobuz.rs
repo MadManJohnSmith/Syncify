@@ -29,6 +29,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
+use syncify_core_domain::account_http::{self, Provider, SendError};
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::layout::sanitize_filename;
@@ -357,7 +358,35 @@ fn is_account_rejection(error: &anyhow::Error) -> bool {
 
 /// ¿El fallo del stream oficial es la sesión caducada o rechazada?
 fn rejects_the_session(error: &str) -> bool {
-    error.contains("RequiresAuth") || crate::download::resolver::mentions_auth_status(error)
+    crate::services::session_verdict::is_blocked_response(error)
+        || crate::services::session_verdict::stopped_service(error).is_some()
+        || error.contains("RequiresAuth")
+        || crate::download::resolver::mentions_auth_status(error)
+}
+
+/// Con sesión, la petición sale por el punto único de las cuentas.
+async fn send_as(
+    token: Option<&str>,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response> {
+    Ok(match token.filter(|token| !token.trim().is_empty()) {
+        Some(token) => account_http::send(Provider::Qobuz, token, request).await?,
+        None => request.send().await?,
+    })
+}
+
+/// Una búsqueda de recuperación que falla se descarta, salvo que diga que la
+/// cuenta no puede usarse: eso corta el intento.
+fn unless_account_stopped<T>(found: Result<T>) -> Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(error)
+            if crate::services::session_verdict::stopped_service(&error.to_string()).is_some() =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 /// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
@@ -375,6 +404,10 @@ fn record_candidate_failure(last_error: &mut Option<anyhow::Error>, error: anyho
 /// Quita las cuentas marcadas `credentials_invalid` mientras quede una sana. Si
 /// todas están marcadas (o no se pudo leer la marca) la lista no cambia.
 async fn without_rejected_accounts(pool: &sqlx::SqlitePool, ids: Vec<i64>) -> Vec<i64> {
+    // Cambiar de cuenta ante un bloqueo sería esquivarlo.
+    if crate::services::session_verdict::is_provider_blocked(pool, "qobuz").await {
+        return Vec::new();
+    }
     let rejected: Vec<i64> = match sqlx::query_scalar(
         "SELECT id FROM accounts WHERE IFNULL(credentials_invalid, 0) <> 0",
     )
@@ -480,6 +513,11 @@ impl QobuzDownloader {
         pool: &sqlx::SqlitePool,
         account_id: Option<i64>,
     ) -> Result<String, QobuzAuthStatus> {
+        if crate::services::session_verdict::is_provider_blocked(pool, "qobuz").await {
+            return Err(QobuzAuthStatus::RequiresAuth(
+                crate::services::session_verdict::blocked_error("qobuz"),
+            ));
+        }
         // Query Qobuz account from SQLite
         let account: Result<(i64, String), _> = if let Some(aid) = account_id {
             sqlx::query_as(
@@ -670,13 +708,12 @@ impl QobuzDownloader {
                 format_id, track_id_str
             );
 
-            let response = self
-                .client
-                .get(&get_url)
-                .header("X-App-Id", &self.app_id)
-                .header("X-User-Auth-Token", user_auth_token)
-                .send()
-                .await;
+            let response = account_http::send(
+                Provider::Qobuz,
+                user_auth_token,
+                self.client.get(&get_url).header("X-App-Id", &self.app_id),
+            )
+            .await;
 
             match response {
                 Ok(resp) => {
@@ -740,6 +777,8 @@ impl QobuzDownloader {
                         last_error = format!("HTTP {} - {}", status, error_body);
                     }
                 }
+                // El portero niega la cuenta: ningún otro formato cambia eso.
+                Err(SendError::Refused(reason)) => return Err(anyhow!(reason)),
                 Err(e) => {
                     last_error = e.to_string();
                 }
@@ -881,23 +920,18 @@ impl QobuzDownloader {
 
         debug!("[Qobuz] Searching by ISRC: {}", isrc);
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
+        let response = send_as(user_auth_token, req).await?;
 
-        let response = req.send().await?;
-
-        if !response.status().is_success() {
-            return Err(anyhow!("Qobuz search failed: HTTP {}", response.status()));
+        let status = response.status();
+        if !status.is_success() {
+            return Err(anyhow!("Qobuz search failed: HTTP {}", status));
         }
 
         let result = decode_search(response.json().await?)?;
@@ -911,7 +945,7 @@ impl QobuzDownloader {
                 continue;
             }
             if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
-                if self.get_track_by_id(track.id, Some(tok)).await.is_err() {
+                if !self.is_live(track.id, tok).await? {
                     debug!(
                         "[Qobuz] Skipping dead ISRC search candidate {} (404 on track/get)",
                         track.id
@@ -1064,7 +1098,7 @@ impl QobuzDownloader {
                 continue;
             }
             if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
-                if self.get_track_by_id(track.id, Some(tok)).await.is_err() {
+                if !self.is_live(track.id, tok).await? {
                     debug!(
                         "[Qobuz] Skipping dead broad-ISRC candidate {} (404 on track/get)",
                         track.id
@@ -1162,7 +1196,7 @@ impl QobuzDownloader {
                     token,
                     Some(isrc),
                 )
-                .await
+                .await?
             {
                 return Ok(track);
             }
@@ -1173,7 +1207,7 @@ impl QobuzDownloader {
             .await?;
         let coverage = coverage_of(tracks.len(), SEARCH_PAGE);
         self.pick_edition(expected, CatalogProof::Text, tracks, coverage, token, isrc)
-            .await
+            .await?
             .ok_or_else(|| {
                 anyhow!(
                     "SourceIdentityMissing: no Qobuz edition of '{} - {}' can be proven",
@@ -1194,7 +1228,7 @@ impl QobuzDownloader {
         coverage: DiscoveryCoverage,
         token: Option<&str>,
         catalog_isrc: Option<&str>,
-    ) -> Option<QobuzTrack> {
+    ) -> Result<Option<QobuzTrack>> {
         let editions: Vec<CatalogEdition> = tracks
             .iter()
             .map(|track| {
@@ -1226,7 +1260,7 @@ impl QobuzDownloader {
                         reason
                     );
                 }
-                return None;
+                return Ok(None);
             }
         };
         let ranked = match proof {
@@ -1240,7 +1274,7 @@ impl QobuzDownloader {
         for index in ranked {
             let track = &tracks[index];
             if let Some(tok) = token {
-                if self.get_track_by_id(track.id, Some(tok)).await.is_err() {
+                if !self.is_live(track.id, tok).await? {
                     debug!("[Qobuz] Skipping dead candidate {}", track.id);
                     continue;
                 }
@@ -1251,9 +1285,9 @@ impl QobuzDownloader {
                 track.id,
                 proof
             );
-            return Some(track.clone());
+            return Ok(Some(track.clone()));
         }
-        None
+        Ok(None)
     }
 
     /// What the API itself says about the release of `track`.
@@ -1373,7 +1407,7 @@ impl QobuzDownloader {
         let mut live_matches = Vec::new();
         if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
             for cand in matches {
-                if self.get_track_by_id(cand.id, Some(tok)).await.is_ok() {
+                if self.is_live(cand.id, tok).await? {
                     live_matches.push(cand);
                 } else {
                     debug!(
@@ -1414,7 +1448,7 @@ impl QobuzDownloader {
                     let extra_matches = filter_strict(extra);
                     if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
                         for cand in extra_matches {
-                            if self.get_track_by_id(cand.id, Some(tok)).await.is_ok() {
+                            if self.is_live(cand.id, tok).await? {
                                 live_matches.push(cand);
                             }
                         }
@@ -1480,6 +1514,20 @@ impl QobuzDownloader {
         ))
     }
 
+    /// ¿El candidato del buscador existe? Un rechazo de la cuenta no es un
+    /// candidato muerto y sale tal cual.
+    async fn is_live(&self, track_id: i64, token: &str) -> Result<bool> {
+        match self.get_track_by_id(track_id, Some(token)).await {
+            Ok(_) => Ok(true),
+            Err(error)
+                if crate::services::session_verdict::refusal_of(&error.to_string()).is_some() =>
+            {
+                Err(error)
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Fetch raw Qobuz metadata-search candidates (signed API, identical
     /// params for the loose and strict matchers).
     async fn fetch_metadata_candidates(
@@ -1510,23 +1558,18 @@ impl QobuzDownloader {
             artist_name, track_name
         );
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
+        let response = send_as(user_auth_token, req).await?;
 
-        let response = req.send().await?;
-
-        if !response.status().is_success() {
-            return Err(anyhow!("Qobuz search failed: HTTP {}", response.status()));
+        let status = response.status();
+        if !status.is_success() {
+            return Err(anyhow!("Qobuz search failed: HTTP {}", status));
         }
 
         let result = decode_search(response.json().await?)?;
@@ -1554,26 +1597,21 @@ impl QobuzDownloader {
 
         debug!("[Qobuz] Fetching track entity directly by ID: {}", track_id);
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
+        let response = send_as(user_auth_token, req).await?;
 
-        let response = req.send().await?;
-
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
             return Err(anyhow!(
                 "Qobuz track/get failed for ID {}: HTTP {}",
                 track_id,
-                response.status()
+                status
             ));
         }
 
@@ -1666,45 +1704,45 @@ impl QobuzDownloader {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if let Ok(track) = self
-                .search_by_isrc_verified(
+            if let Some(track) = unless_account_stopped(
+                self.search_by_isrc_verified(
                     isrc,
                     &request.track_name,
                     &request.artist_name,
                     duration_sec,
                     user_auth_token,
                 )
-                .await
-            {
+                .await,
+            )? {
                 if let Some(verified) = Self::verified_replacement(request, track) {
                     return Ok(verified);
                 }
             }
-            if let Ok(track) = self
-                .search_by_isrc_broad(
+            if let Some(track) = unless_account_stopped(
+                self.search_by_isrc_broad(
                     isrc,
                     &request.track_name,
                     &request.artist_name,
                     duration_sec,
                     user_auth_token,
                 )
-                .await
-            {
+                .await,
+            )? {
                 if let Some(verified) = Self::verified_replacement(request, track) {
                     return Ok(verified);
                 }
             }
         }
 
-        if let Ok(track) = self
-            .search_by_metadata_strict(
+        if let Some(track) = unless_account_stopped(
+            self.search_by_metadata_strict(
                 &request.track_name,
                 &request.artist_name,
                 duration_sec,
                 user_auth_token,
             )
-            .await
-        {
+            .await,
+        )? {
             if let Some(verified) = Self::verified_replacement(request, track) {
                 return Ok(verified);
             }
@@ -1738,26 +1776,21 @@ impl QobuzDownloader {
 
         debug!("[Qobuz] Fetching album entity directly by ID: {}", album_id);
 
-        let mut req = self
+        let req = self
             .client
             .get(&url)
             .header("User-Agent", get_user_agent())
             .header("X-App-Id", &self.app_id)
             .query(&params);
 
-        if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                req = req.header("X-User-Auth-Token", token);
-            }
-        }
+        let response = send_as(user_auth_token, req).await?;
 
-        let response = req.send().await?;
-
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
             return Err(anyhow!(
                 "Qobuz album/get failed for ID {}: HTTP {}",
                 album_id,
-                response.status()
+                status
             ));
         }
 
@@ -2354,6 +2387,11 @@ impl QobuzDownloader {
                                 Ok(t) => t,
                                 Err(e) => {
                                     warn!(account_id = cand_account_id, error = %e, "Qobuz get_track_by_id failed with candidate account");
+                                    if crate::services::session_verdict::is_blocked_response(
+                                        &e.to_string(),
+                                    ) {
+                                        return Err(e);
+                                    }
                                     record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
@@ -2369,6 +2407,11 @@ impl QobuzDownloader {
                                         error = %e,
                                         "Qobuz locked-source identity verification failed"
                                     );
+                                    if crate::services::session_verdict::is_blocked_response(
+                                        &e.to_string(),
+                                    ) {
+                                        return Err(e);
+                                    }
                                     record_candidate_failure(&mut last_error, e);
                                     continue;
                                 }
@@ -2396,6 +2439,11 @@ impl QobuzDownloader {
                             Ok(t) => t,
                             Err(e) => {
                                 warn!(account_id = cand_account_id, error = %e, "Qobuz edition discovery failed with candidate account");
+                                if crate::services::session_verdict::is_blocked_response(
+                                    &e.to_string(),
+                                ) {
+                                    return Err(e);
+                                }
                                 record_candidate_failure(&mut last_error, e);
                                 continue;
                             }
@@ -2421,6 +2469,10 @@ impl QobuzDownloader {
                             );
                             if is_account_scoped_payload_failure(&e) {
                                 record_delivery(pool, cand_account_id, track.id, true).await;
+                            }
+                            if crate::services::session_verdict::is_blocked_response(&e.to_string())
+                            {
+                                return Err(e);
                             }
                             record_candidate_failure(&mut last_error, e);
                             continue;
@@ -2471,6 +2523,10 @@ impl QobuzDownloader {
                                 "Qobuz candidate account served a preview/short payload; checking sibling account"
                             );
                             record_delivery(pool, cand_account_id, track.id, true).await;
+                            if crate::services::session_verdict::is_blocked_response(&e.to_string())
+                            {
+                                return Err(e);
+                            }
                             record_candidate_failure(&mut last_error, e);
                             continue;
                         }
@@ -4335,6 +4391,7 @@ mod tests {
                 None,
             )
             .await
+            .expect("no account refusal")
             .expect("a copy without the isrc hint");
         assert_eq!(by_album.id, 1, "without an ISRC the album decides");
 
@@ -4348,6 +4405,7 @@ mod tests {
                 Some("USEP41429003"),
             )
             .await
+            .expect("no account refusal")
             .expect("a copy with the isrc hint");
         assert_eq!(
             by_isrc.id, 2,

@@ -188,7 +188,8 @@ async fn invalidate_rejected_account(
     sqlx::query(
         "UPDATE accounts SET credentials_invalid = 1, invalid_reason = 'token_expired', \
          last_auth_error = 'Provider rejected credentials', last_auth_error_at = ? \
-         WHERE id = ? AND service_id IN (SELECT id FROM services WHERE LOWER(name) = LOWER(?))",
+         WHERE id = ? AND service_id IN (SELECT id FROM services WHERE LOWER(name) = LOWER(?)) \
+           AND IFNULL(invalid_reason, '') <> 'account_blocked'",
     )
     .bind(at)
     .bind(account_id)
@@ -775,7 +776,8 @@ async fn resolve_plan_with_catalog_source(
     track_id: i64,
     meta: &TrackMeta,
     intent: &crate::download::DownloadIntent,
-    retry: &DeliveryRetry,
+    exclusions: &crate::download::ResolutionExclusions,
+    rejected: &[(String, String)],
 ) -> Option<Result<crate::download::DownloadPlan, crate::download::ResolutionError>> {
     let expected = crate::download::identity::IdentityCandidate::new(
         meta.title.clone().unwrap_or_default(),
@@ -790,7 +792,7 @@ async fn resolve_plan_with_catalog_source(
         meta.isrc.as_deref(),
         &expected,
         None,
-        &retry.rejected,
+        rejected,
     )
     .await?;
 
@@ -806,7 +808,7 @@ async fn resolve_plan_with_catalog_source(
     }
     let service = hit.service_name;
 
-    match crate::download::resolve_download_plan(db, &intent, &retry.exclusions).await {
+    match crate::download::resolve_download_plan(db, &intent, exclusions).await {
         Ok(plan) => {
             tracing::info!(
                 track_id,
@@ -825,6 +827,43 @@ async fn resolve_plan_with_catalog_source(
             Some(Err(e))
         }
     }
+}
+
+/// El servicio del que depende una fila (`download_queue dq`): sin fallback,
+/// el destino de su job manda sobre el de la fuente.
+const USABLE_SERVICE: &str = "CASE WHEN IFNULL(dq.allow_fallback, 0) = 0 THEN COALESCE( \
+    (SELECT NULLIF(TRIM(uj.destination_service), '') FROM download_jobs uj WHERE uj.id = dq.job_id), \
+    dq.service_name) ELSE dq.service_name END";
+
+/// `exclusions` más las cuentas de los servicios desconectados, para que el
+/// resolver no los proponga.
+async fn exclude_services(
+    db: &SqlitePool,
+    exclusions: &crate::download::ResolutionExclusions,
+    track_id: i64,
+    services: &[String],
+) -> crate::download::ResolutionExclusions {
+    let mut excluded = exclusions.clone();
+    for service in services {
+        let accounts: Result<Vec<(i64, i64)>, sqlx::Error> = sqlx::query_as(
+            "SELECT s.id, a.id FROM accounts a JOIN services s ON s.id = a.service_id \
+             WHERE LOWER(s.name) = LOWER(?)",
+        )
+        .bind(service)
+        .fetch_all(db)
+        .await;
+        match accounts {
+            Ok(accounts) => excluded.excluded_accounts.extend(
+                accounts
+                    .into_iter()
+                    .map(|(service_id, account_id)| (track_id, service_id, account_id)),
+            ),
+            Err(error) => {
+                tracing::warn!(%error, service, "Could not exclude a disconnected service")
+            }
+        }
+    }
+    excluded
 }
 
 /// Motivo con el que una fila se omite por no tener destino utilizable. La
@@ -1368,7 +1407,24 @@ impl DownloadWorker {
     /// #891: tampoco se reclama una pista que ya se está descargando en otra
     /// fila; las dos escribirían el mismo fichero a la vez.
     pub async fn claim_next_item(&self) -> Option<(i64, i64, String, String)> {
-        let open = self.breaker.open_services(std::time::Instant::now());
+        let mut open = self.breaker.open_services(std::time::Instant::now());
+        // Ni lo que se está comprobando ni lo que está en pausa se reclama.
+        open.extend(crate::services::session_verdict::held_services());
+        open.extend(crate::services::session_verdict::paused_services());
+        // Una fila en espera sale cuando vuelve cualquiera de sus servicios.
+        let stopped = crate::services::session_verdict::stopped_services(&self.db).await;
+        let released = ["qobuz", "tidal"]
+            .into_iter()
+            .filter(|service| !stopped.iter().any(|s| s == service))
+            .map(|service| {
+                format!("instr(',' || substr(dq.failure_class, 19) || ',', ',{service},') > 0")
+            })
+            .collect::<Vec<_>>();
+        let released = if released.is_empty() {
+            "0".to_string()
+        } else {
+            released.join(" OR ")
+        };
         let exclusion = if open.is_empty() {
             String::new()
         } else {
@@ -1376,24 +1432,39 @@ impl DownloadWorker {
                 .take(open.len())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!(r#" AND LOWER(COALESCE(dq.service_name, '')) NOT IN ({placeholders})"#)
+            format!(r#" AND LOWER(COALESCE({USABLE_SERVICE}, '')) NOT IN ({placeholders})"#)
         };
-        let auth_paused = r#"
+        // Con `allow_fallback` la fila puede salir por otro servicio: se
+        // reclama y, si ninguno la puede servir, queda marcada a la espera
+        // (`waiting_reconnect:<servicios>`) hasta que uno vuelva.
+        // Con una cuenta bloqueada por el proveedor la cola de ese servicio
+        // se para entera: ni otra cuenta ni el otro servicio.
+        let auth_paused = format!(
+            r#"
+            AND NOT EXISTS (
+                SELECT 1 FROM accounts ba
+                JOIN services bs ON bs.id = ba.service_id
+                WHERE LOWER(bs.name) = LOWER(dq.service_name)
+                  AND ba.state = 'enabled'
+                  AND ba.invalid_reason = 'account_blocked'
+            )
             AND NOT (
-                EXISTS (
+                IFNULL(dq.allow_fallback, 0) = 0
+                AND EXISTS (
                     SELECT 1 FROM accounts pa
                     JOIN services ps ON ps.id = pa.service_id
-                    WHERE LOWER(ps.name) = LOWER(dq.service_name)
+                    WHERE LOWER(ps.name) = LOWER({USABLE_SERVICE})
                       AND pa.state = 'enabled'
                 )
                 AND NOT EXISTS (
                     SELECT 1 FROM accounts va
                     JOIN services vs ON vs.id = va.service_id
-                    WHERE LOWER(vs.name) = LOWER(dq.service_name)
+                    WHERE LOWER(vs.name) = LOWER({USABLE_SERVICE})
                       AND va.state = 'enabled'
                       AND IFNULL(va.credentials_invalid, 0) = 0
                 )
-            )"#;
+            )"#
+        );
         let sql = format!(
             r#"
             SELECT dq.id, dq.track_id,
@@ -1414,6 +1485,7 @@ impl DownloadWorker {
                 WHERE live.track_id = dq.track_id AND live.status = 'downloading'
             )
             {exclusion}{auth_paused}
+            AND (COALESCE(dq.failure_class, '') NOT LIKE 'waiting_reconnect:%' OR {released})
             ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC
             LIMIT 1
             "#
@@ -1426,7 +1498,11 @@ impl DownloadWorker {
 
         if let Some((qid, tid, title, artist)) = item {
             let res = sqlx::query(
-                "UPDATE download_queue SET status = 'downloading', started_at = CURRENT_TIMESTAMP WHERE id = ? AND (status = 'queued' OR status = 'failed')"
+                "UPDATE download_queue SET status = 'downloading', started_at = CURRENT_TIMESTAMP, \
+                 error_message = CASE WHEN failure_class LIKE 'waiting_reconnect:%' THEN NULL ELSE error_message END, \
+                 last_error = CASE WHEN failure_class LIKE 'waiting_reconnect:%' THEN NULL ELSE last_error END, \
+                 failure_class = CASE WHEN failure_class LIKE 'waiting_reconnect:%' THEN NULL ELSE failure_class END \
+                 WHERE id = ? AND (status = 'queued' OR status = 'failed')"
             )
             .bind(qid)
             .execute(&self.db)
@@ -2934,6 +3010,104 @@ impl DownloadWorker {
         }
     }
 
+    /// La fila no puede salir sin reconectar una cuenta: vuelve a la cola sin
+    /// gastar un intento ni quedar como fallo, y el claim la suelta sola en
+    /// cuanto alguno de `services` vuelva a tener una sesión válida.
+    async fn wait_for_reconnect(&self, queue_id: i64, track_id: i64, services: &[String]) {
+        // Si la fila admite otro servicio, también espera a los demás parados.
+        let allow_fallback: Option<i64> =
+            sqlx::query_scalar("SELECT allow_fallback FROM download_queue WHERE id = ?")
+                .bind(queue_id)
+                .fetch_optional(&self.db)
+                .await
+                .unwrap_or_default();
+        let mut services = services.to_vec();
+        if allow_fallback == Some(1) {
+            for stopped in crate::services::session_verdict::stopped_services(&self.db).await {
+                if !services.contains(&stopped) {
+                    services.push(stopped);
+                }
+            }
+        }
+        let services = &services[..];
+        let names: Vec<&str> = services
+            .iter()
+            .map(|service| {
+                if service.eq_ignore_ascii_case("tidal") {
+                    "Tidal"
+                } else {
+                    "Qobuz"
+                }
+            })
+            .collect();
+        let mut blocked = false;
+        for service in services {
+            blocked |=
+                crate::services::session_verdict::is_provider_blocked(&self.db, service).await;
+        }
+        let paused = services
+            .iter()
+            .all(|service| crate::services::session_verdict::is_paused(service));
+        let message = if paused {
+            format!(
+                "Waiting: {} is not answering. Retries on its own",
+                names.join(" or ")
+            )
+        } else if blocked {
+            format!(
+                "Stopped: {} blocked your account. Contact their support",
+                names.join(" or ")
+            )
+        } else {
+            format!(
+                "Waiting for you to reconnect your {} account in Accounts",
+                names.join(" or ")
+            )
+        };
+        let marker = format!("waiting_reconnect:{}", services.join(",").to_lowercase());
+        let updated = crate::db::write_or_log(
+            "worker_wait_for_reconnect",
+            sqlx::query(
+                "UPDATE download_queue SET status = 'queued', started_at = NULL, progress_percent = 0, \
+                 failure_class = ?, failure_detail = NULL, error_message = ?, last_error = ?, \
+                 next_attempt_at = NULL WHERE id = ? AND status = 'downloading'",
+            )
+            .bind(&marker)
+            .bind(&message)
+            .bind(&message)
+            .bind(queue_id)
+            .execute(&self.db),
+        )
+        .await;
+        let Some(updated) = updated else {
+            // Sin escribir la fila se quedaría `downloading` sin nadie.
+            self.requeue_row_for_db_lock(queue_id).await;
+            return;
+        };
+        // Cero filas: la cancelaron mientras tanto.
+        if updated.rows_affected() == 0 {
+            return;
+        }
+        let (title, artist) = (String::new(), String::new());
+        self.emit_progress(DownloadProgressEvent {
+            queue_id,
+            track_id,
+            title,
+            artist,
+            status: "queued".to_string(),
+            progress_percent: 0.0,
+            message: Some(message),
+            bytes_downloaded: 0,
+            total_bytes: None,
+            percent: None,
+            instant_kbps: 0.0,
+            average_kbps: 0.0,
+            phase: "queued".to_string(),
+            terminal: false,
+            phase_timings: None,
+        });
+    }
+
     /// Mark item as permanently failed (non-retryable: requires auth, rejected quality, ambiguous source, identity conflict)
     pub async fn mark_permanent_failure(&self, queue_id: i64, status: &str, error: &str) {
         self.persist_permanent_failure(queue_id, status, error, &Default::default(), None)
@@ -3672,13 +3846,13 @@ impl DownloadWorker {
         // #860: la fuente es el lanzamiento original de una pista de compilación;
         // la verificación de la entrega la juzga contra ese ítem.
         let mut refined_original: Option<(String, String)> = None;
+        // Un servicio sin ninguna sesión válida no entra en el plan.
+        let disconnected = crate::services::session_verdict::stopped_services(&self.db).await;
+        let exclusions =
+            exclude_services(&self.db, &retry.exclusions, track_id, &disconnected).await;
         let (quality, resolution_plan, live_dispatch_identity) =
-            match crate::download::resolve_download_plan(
-                &self.db,
-                &resolver_intent,
-                &retry.exclusions,
-            )
-            .await
+            match crate::download::resolve_download_plan(&self.db, &resolver_intent, &exclusions)
+                .await
             {
                 Ok(plan) => {
                     // #829/#830: el plan lee solo `track_sources`. Salvo que el
@@ -3796,7 +3970,8 @@ impl DownloadWorker {
                                     track_id,
                                     meta,
                                     &resolver_intent,
-                                    retry,
+                                    &exclusions,
+                                    &retry.rejected,
                                 )
                                 .await
                             }
@@ -3822,6 +3997,35 @@ impl DownloadWorker {
                             retry,
                         )
                         .await;
+                        return AttemptOutcome::Finished;
+                    }
+
+                    // Sin destino entre lo consultado, pero hay un servicio que
+                    // no se pudo consultar: la fila espera, no se da por
+                    // perdida.
+                    // Cuentan los que estaban parados al resolver, aunque ya se
+                    // hayan recuperado (la fila vuelve a resolverse entera), y
+                    // los que se hayan parado mientras se buscaba.
+                    let mut unasked = disconnected.clone();
+                    for service in
+                        crate::services::session_verdict::stopped_services(&self.db).await
+                    {
+                        if !unasked.contains(&service) {
+                            unasked.push(service);
+                        }
+                    }
+                    // Sin fallback el trabajo solo puede usar un servicio: el
+                    // destino del job manda sobre el de la fuente.
+                    let only = destination_service
+                        .as_deref()
+                        .filter(|service| !is_allowed_fallback && !service.trim().is_empty())
+                        .or(resolver_intent.requested_service.as_deref())
+                        .filter(|service| !service.trim().is_empty());
+                    unasked.retain(|service| {
+                        only.is_none_or(|only| only.eq_ignore_ascii_case(service))
+                    });
+                    if live_plan.is_none() && !unasked.is_empty() {
+                        self.wait_for_reconnect(queue_id, track_id, &unasked).await;
                         return AttemptOutcome::Finished;
                     }
 
@@ -4741,6 +4945,15 @@ impl DownloadWorker {
                             phase_timings: None,
                         });
                     }
+                    if let Some(ref j) = journal {
+                        j.fail(&error, false).await;
+                    }
+                    return AttemptOutcome::Finished;
+                }
+
+                if let Some(service) = crate::services::session_verdict::stopped_service(&error) {
+                    self.wait_for_reconnect(queue_id, track_id, &[service.to_string()])
+                        .await;
                     if let Some(ref j) = journal {
                         j.fail(&error, false).await;
                     }

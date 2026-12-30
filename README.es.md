@@ -164,7 +164,7 @@ npm run build   # build de producción para tu SO
 ### Verificación y limitaciones
 
 <!-- BETA-TAG:START -->
-Última versión etiquetada: [v0.6.7](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.7) (2026-12-29); notas en [`docs/historico/RELEASE_NOTES_v0.6.7.md`](docs/historico/RELEASE_NOTES_v0.6.7.md).
+Última versión etiquetada: [v0.6.6](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.6) (2026-12-21); notas en [`docs/historico/RELEASE_NOTES_v0.6.6.md`](docs/historico/RELEASE_NOTES_v0.6.6.md).
 <!-- BETA-TAG:END -->
 
 La puerta de release solo etiqueta commits con CI en verde. Lo que ni una release ni la CI demuestran:

@@ -271,6 +271,8 @@ pub(crate) struct MbGate {
     consecutive_busy: u32,
     cooldown_epoch: u64,
     warned_cooldown_epoch: u64,
+    /// Duración de la última ventana anunciada.
+    announced: Duration,
 }
 
 pub(crate) const MB_MIN_INTERVAL: Duration = Duration::from_millis(1100);
@@ -288,6 +290,7 @@ impl MbGate {
             consecutive_busy: 0,
             cooldown_epoch: 0,
             warned_cooldown_epoch: 0,
+            announced: Duration::ZERO,
         }
     }
 
@@ -302,8 +305,9 @@ impl MbGate {
         }
     }
 
-    /// Returns the remaining cooldown duration at most once per cooldown window
-    /// so callers log a single warning instead of spamming per track.
+    /// Returns the remaining cooldown duration at most once per announced
+    /// window, so callers log a single warning instead of one per track. A
+    /// window is announced when it starts a busy episode or lengthens it.
     pub(crate) fn take_cooldown_warning(&mut self, now: std::time::Instant) -> Option<Duration> {
         let remaining = self.cooldown_remaining(now)?;
         if self.warned_cooldown_epoch == self.cooldown_epoch {
@@ -353,7 +357,10 @@ impl MbGate {
         self.consecutive_busy = self.consecutive_busy.saturating_add(1);
         self.cooldown_until = Some(now + cooldown);
         self.next_slot = self.next_slot.max(now + cooldown);
-        if starting_new_window {
+        // Con `Retry-After: 1` cada pausa cierra su ventana: seguir ocupado sin
+        // esperar más que antes es el mismo episodio y no se vuelve a avisar.
+        if starting_new_window && (self.consecutive_busy == 1 || cooldown > self.announced) {
+            self.announced = cooldown;
             self.cooldown_epoch = self.cooldown_epoch.wrapping_add(1);
         }
     }
@@ -2824,6 +2831,24 @@ mod mb_gate_tests {
         gate.observe(true, t1);
         assert_eq!(gate.take_cooldown_warning(t1), Some(MB_BASE_COOLDOWN * 2));
         assert_eq!(gate.take_cooldown_warning(t1), None);
+    }
+
+    #[test]
+    fn repeated_one_second_pauses_warn_once_until_a_good_answer() {
+        let mut now = Instant::now();
+        let mut gate = MbGate::new(now);
+        let second = Duration::from_secs(1);
+        let mut warnings = 0;
+        for _ in 0..5 {
+            gate.observe_with_retry_after(true, Some(second), now);
+            warnings += usize::from(gate.take_cooldown_warning(now).is_some());
+            now += second;
+        }
+        assert_eq!(warnings, 1);
+
+        gate.observe(false, now);
+        gate.observe_with_retry_after(true, Some(second), now);
+        assert_eq!(gate.take_cooldown_warning(now), Some(second));
     }
 
     #[test]

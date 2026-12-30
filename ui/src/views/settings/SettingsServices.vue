@@ -88,7 +88,7 @@
                      <div class="flex min-w-0 items-center gap-2">
                        <span class="truncate font-medium text-ink">{{ formatAccountLabel(acct) }}</span>
                        <span v-if="acct.is_active" class="shrink-0 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide">Active</span>
-                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">Reauth</span>
+                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">{{ isAccountBlocked(acct) ? 'Blocked' : isAccountChecking(acct) ? 'Checking' : 'Reauth' }}</span>
                      </div>
                      <div v-if="accountRowEmail(acct)" class="truncate text-ink-2">{{ accountRowEmail(acct) }}</div>
                      <!-- Masked stored-credential state (kind + booleans from the
@@ -103,7 +103,7 @@
                      </div>
                      <!-- LAST_AUTH_ERROR is never rendered here: raw provider strings can
                           carry credentials/cookies, so only the classification is shown. -->
-                     <div v-if="acct.credentials_invalid" class="text-error">Reconnect required</div>
+                     <div v-if="acct.credentials_invalid" class="text-error">{{ isAccountBlocked(acct) ? 'Account blocked. Contact the provider\'s support.' : isAccountChecking(acct) ? 'Checking account' : 'Reconnect required' }}</div>
                    </div>
                    <div class="flex shrink-0 items-center gap-0.5">
                      <button
@@ -249,7 +249,8 @@
 </template>
 
 <script setup lang="ts">
-import { serviceConnectionLabel } from '@/utils/serviceConnection'
+import { useEventBus, TauriEvents } from '@/composables/useEventBus'
+import { isAccountBlocked, isAccountChecking, serviceConnectionLabel } from '@/utils/serviceConnection'
 import {
   formatServiceName,
   getServiceMaterialIcon,
@@ -339,6 +340,7 @@ const soundcloudDownloadText = computed(() => {
       return "Download status unknown: SoundCloud didn't respond."
   }
 })
+const eventBus = useEventBus()
 
 async function loadSoundCloudDownloadStatus() {
   if (!getCurrentAccount('soundcloud')) {
@@ -447,7 +449,7 @@ function getServiceStatusText(serviceName: string): string {
   // C-28: el vocabulario común (Connected / Reconnect required / Not connected).
   if (status) return serviceConnectionLabel(status)
   const acct = getCurrentAccount(norm)
-  return serviceConnectionLabel(acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid } : null)
+  return serviceConnectionLabel(acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid, invalid_reason: acct.invalid_reason } : null)
 }
 
 function getServiceStatusType(serviceName: string): 'success' | 'warning' | 'error' {
@@ -529,8 +531,9 @@ function isServiceAutoImportEnabled(serviceName: string): boolean {
   return pref ? pref.auto_import_enabled : true
 }
 
+// El spinner es solo el de la primera carga (`loadingAccounts` nace en true):
+// al recargar desmontaría el panel de login y lo que se esté escribiendo en él.
 async function loadServicesAndAccounts() {
-  loadingAccounts.value = true;
   try {
     const [servicesData, accountsData, statusesData, preferredData] = await Promise.all([
       getServices().catch(() => []),
@@ -780,6 +783,8 @@ async function handleServiceConnected() {
 useRefreshOnReactivate(loadServicesAndAccounts)
 
 onMounted(async () => {
+  // La comprobación en segundo plano cambia el estado sin que nadie pulse nada.
+  void eventBus.on(TauriEvents.AUTH_STATE_UPDATED, () => loadServicesAndAccounts())
   await loadServicesAndAccounts()
   if (syncSettings.servicePreferences.value.length === 0) {
     await syncSettings.loadSettings()

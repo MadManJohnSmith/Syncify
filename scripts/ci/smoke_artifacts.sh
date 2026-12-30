@@ -152,6 +152,11 @@ fi
 if ! grep -q "Syncify starting" "$LOG"; then
   fail "la app no llego al arranque: falta 'Syncify starting' en el log (arriba)"
 fi
+# El interprete esta en el paquete (smoke de arriba); aqui se exige que la app
+# tambien lo reconozca como suyo al arrancar.
+if grep -qE "without bundled Python runtime|usando Python del sistema" "$LOG"; then
+  fail "la app no reconoce el Python incluido en el AppImage"
+fi
 if [[ $code -ne 124 ]]; then
   fail "la app salio con codigo $code en vez de seguir viva (log arriba)"
 fi

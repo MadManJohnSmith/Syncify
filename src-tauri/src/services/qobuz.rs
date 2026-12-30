@@ -6,6 +6,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::time::Duration;
+use syncify_core_domain::account_http::{self, Provider, SendError};
 use tauri::{AppHandle, Emitter};
 
 /// Credenciales PÚBLICAS del bundle de la API de Qobuz: son los identificadores
@@ -304,23 +305,27 @@ impl QobuzClient {
             request = request.header("User-Agent", crate::download::http_client::get_user_agent());
             request = request.header("X-App-Id", &self.app_id);
 
-            if let Some(token) = &self.user_auth_token {
-                if !token.trim().is_empty() {
-                    request = request.header("X-User-Auth-Token", token);
-                } else if require_auth {
-                    return Err("Authentication required".to_string());
+            let token = self
+                .user_auth_token
+                .as_deref()
+                .filter(|token| !token.trim().is_empty());
+            let sent = match token {
+                Some(token) => account_http::send(Provider::Qobuz, token, request).await,
+                None if require_auth => return Err("Authentication required".to_string()),
+                None => {
+                    if method == "user/login" {
+                        crate::services::session_verdict::admit_login().await?;
+                    }
+                    request.send().await.map_err(SendError::Transport)
                 }
-            } else if require_auth {
-                return Err("Authentication required".to_string());
-            }
-
-            let response = request.send().await.map_err(|e| {
-                if method == "user/login" {
+            };
+            let response = sent.map_err(|e| {
+                if method == "user/login" && matches!(e, SendError::Transport(_)) {
                     // reqwest errors can embed the request URL, including the
                     // email and password passed as query parameters above.
                     "Qobuz login request failed; check your connection and reconnect.".to_string()
                 } else {
-                    format!("Request failed: {}", e)
+                    e.into_message("Request failed")
                 }
             })?;
 
@@ -387,6 +392,9 @@ impl QobuzClient {
                     status,
                     safe_body
                 );
+                if crate::services::session_verdict::is_blocked_response(&safe_body) {
+                    return Err(crate::services::session_verdict::blocked_error("qobuz"));
+                }
                 return Err(format!("Qobuz API error ({}): {}", status, safe_body));
             }
 
@@ -1265,15 +1273,16 @@ impl QobuzClient {
 
         let url = format!("{}/track/search", self.base_url);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("X-User-Auth-Token", token)
-            .header("X-App-Id", &self.app_id)
-            .query(&[("query", query), ("limit", &limit.to_string())])
-            .send()
-            .await
-            .map_err(|e| format!("Search request failed: {}", e))?;
+        let response = account_http::send(
+            Provider::Qobuz,
+            &token,
+            self.client
+                .get(&url)
+                .header("X-App-Id", &self.app_id)
+                .query(&[("query", query), ("limit", &limit.to_string())]),
+        )
+        .await
+        .map_err(|e| e.into_message("Search request failed"))?;
 
         let status = response.status();
         let text = response
@@ -1376,12 +1385,14 @@ impl QobuzClient {
         };
 
         crate::services::http_retry::send_with_retry(&options, || {
-            self.client
-                .get(&url)
-                .header("X-User-Auth-Token", token)
-                .header("X-App-Id", &self.app_id)
-                .query(&[("track_ids", track_id)])
-                .send()
+            account_http::send(
+                Provider::Qobuz,
+                &token,
+                self.client
+                    .get(&url)
+                    .header("X-App-Id", &self.app_id)
+                    .query(&[("track_ids", track_id)]),
+            )
         })
         .await?;
 
@@ -1687,7 +1698,7 @@ fn gunzip_bounded(bytes: &[u8], max_bytes: u64) -> Result<Vec<u8>, std::io::Erro
     Ok(out)
 }
 
-fn decode_qobuz_response_text(
+pub(crate) fn decode_qobuz_response_text(
     bytes: &[u8],
     content_encoding: Option<&str>,
 ) -> Result<String, String> {
@@ -1725,7 +1736,7 @@ fn is_printable_text(text: &str) -> bool {
             .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
 }
 
-fn format_qobuz_error_body(
+pub(crate) fn format_qobuz_error_body(
     bytes: &[u8],
     content_encoding: Option<&str>,
     content_type: Option<&str>,

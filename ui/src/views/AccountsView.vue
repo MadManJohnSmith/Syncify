@@ -186,7 +186,7 @@
                     :tone="service.status === 'connected' ? 'ok' : service.status === 'expiring' ? 'warn' : service.status === 'invalid' ? 'error' : 'neutral'"
                     :icon="service.status === 'connected' ? ICONS.status.success : service.status === 'expiring' ? ICONS.status.warning : service.status === 'invalid' ? ICONS.status.error : null"
                   >
-                    {{ service.status === 'connected' ? 'Connected' : service.status === 'expiring' ? 'Session Expiring' : service.status === 'invalid' ? 'Reconnect Required' : 'Not Connected' }}
+                    {{ service.status === 'connected' ? 'Connected' : service.status === 'expiring' ? 'Session Expiring' : service.status === 'invalid' ? (heldAccountNotice(service, service.name)?.badge ?? 'Reconnect Required') : 'Not Connected' }}
                   </AppBadge>
                 </div>
               </div>
@@ -254,12 +254,12 @@
                 <div class="flex items-start gap-2">
                   <span class="material-symbols-outlined text-[16px] text-error shrink-0 mt-0.5">error</span>
                   <div class="min-w-0">
-                    <p class="text-xs text-error font-medium">{{ service.name }} needs reauthentication</p>
+                    <p class="text-xs text-error font-medium">{{ heldAccountNotice(service, service.name)?.title ?? `${service.name} needs reauthentication` }}</p>
                     <!-- LAST_AUTH_ERROR is intentionally NOT rendered in full: the backend
                          stores raw provider strings that may embed credentials or cookies.
                          Only a safe classification plus the reconnect CTA is shown here. -->
-                    <p class="text-xs text-ink-2 mt-1">The linked account can no longer access {{ service.name }}. Reconnect to keep syncing.</p>
-                    <div class="mt-2 relative z-10">
+                    <p class="text-xs text-ink-2 mt-1">{{ heldAccountNotice(service, service.name)?.detail ?? `The linked account can no longer access ${service.name}. Reconnect to keep syncing.` }}</p>
+                    <div v-if="!heldAccountNotice(service, service.name)" class="mt-2 relative z-10">
                       <button
                         type="button"
                         @click.stop="reconnectService(service.id)"
@@ -347,7 +347,7 @@
                   <AppBadge
                     v-if="account.credentials_invalid"
                     tone="error"
-                  >Reauth</AppBadge>
+                  >{{ isAccountBlocked(account) ? 'Blocked' : isAccountChecking(account) ? 'Checking' : 'Reauth' }}</AppBadge>
                   <button
                     type="button"
                     class="relative z-10 flex min-h-8 items-center gap-1 rounded px-2 py-1 text-xs text-ink-2 hover:bg-elevated hover:text-accent transition-colors"
@@ -872,7 +872,7 @@
                             <span class="font-medium text-ink truncate">
                               <AccountEmail :text="formatAccountLabel(acct)" :account="acct" />
                               <span v-if="acct.is_active" class="ml-1 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide align-middle">Active</span>
-                              <span v-else-if="acct.credentials_invalid" class="ml-1 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide align-middle">Reauth</span>
+                              <span v-else-if="acct.credentials_invalid" class="ml-1 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide align-middle">{{ isAccountBlocked(acct) ? 'Blocked' : isAccountChecking(acct) ? 'Checking' : 'Reauth' }}</span>
                             </span>
                             <span v-if="accountRowEmail(acct)" class="text-ink-2 truncate"><AccountEmail :text="accountRowEmail(acct) ?? ''" :account="acct" /></span>
                             <!-- Masked stored-credential state: what is on file, never its value. -->
@@ -883,7 +883,7 @@
                               <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(acct) }}</span>
                               <span class="truncate">{{ describeCredentialState(acct) }}</span>
                             </span>
-                            <span v-if="acct.credentials_invalid" class="text-error text-[10px]">Reconnect required to use this account</span>
+                            <span v-if="acct.credentials_invalid" class="text-error text-[10px]">{{ isAccountBlocked(acct) ? 'The provider blocked this account. Contact their support; reconnecting will not fix it.' : isAccountChecking(acct) ? 'Syncify could not check this account yet and will retry on its own.' : 'Reconnect required to use this account' }}</span>
                           </div>
                           <div class="flex flex-wrap items-center gap-2 w-full min-w-0 pt-2 border-t border-line" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
 <span v-if="isAccountBusy(acct.id)" class="text-xs text-ink-2 animate-pulse" role="status" :data-testid="`account-busy-${acct.id}`">Working…</span>
@@ -1604,6 +1604,7 @@ const sessionActivity = sessionRef<ActivityItem[]>([])
 
 <script setup lang="ts">
 import { parseSqliteUtc, formatRelativeTime } from '@/utils/statusTelemetry'
+import { heldAccountNotice, isAccountBlocked, isAccountChecking } from '@/utils/serviceConnection'
 import AccountEmail from '@/components/AccountEmail.vue'
 import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -2235,11 +2236,14 @@ function accountStatusIndicator(account: {
   id: number
   state?: AccountLifecycleState
   credentials_invalid?: boolean | null
+  invalid_reason?: string | null
   streaming_entitled?: boolean | null
 }): { icon: string; tone: 'ok' | 'warning' | 'error' | 'muted'; label: string } {
   const state = accountState(account)
   if (state === 'archived') return { icon: 'inventory_2', tone: 'muted', label: 'Archived' }
   if (state === 'disabled') return { icon: 'pause_circle', tone: 'muted', label: 'Disabled' }
+  if (isAccountBlocked(account)) return { icon: 'block', tone: 'error', label: 'Account blocked' }
+  if (isAccountChecking(account)) return { icon: 'hourglass_top', tone: 'warning', label: 'Checking account' }
   if (account.credentials_invalid) return { icon: 'error', tone: 'error', label: 'Reconnect required' }
   const subscription = subscriptionDisplay(account.id)
   if (subscription?.expired) return { icon: 'warning', tone: 'error', label: 'Subscription expired' }
@@ -2288,6 +2292,17 @@ function accountPauseNotice(accountId: number): {
 } | null {
   const pause = accountPauseFor(accountId)
   if (!pause) return null
+  const account = rawAccounts.value.find(item => item?.id === accountId)
+  const held = heldAccountNotice(account, 'The provider')
+  if (held) {
+    return {
+      tone: isAccountBlocked(account) ? 'error' : 'warning',
+      icon: isAccountBlocked(account) ? 'block' : 'hourglass_top',
+      title: held.badge,
+      detail: held.detail,
+      retryAt: '',
+    }
+  }
   if (pause.reason === 'invalid_credentials' || (pause.paused && pause.failure === 'auth_expired')) {
     return {
       tone: 'error',

@@ -508,6 +508,13 @@ fn main() {
                 }
             }
 
+            // El portero de las cuentas, antes de lanzar ninguna tarea: sin él
+            // no sale ninguna petición con credencial. Necesita la base y el
+            // cifrado.
+            rt.block_on(syncify_tauri_lib::services::session_verdict::install(
+                &db_pool,
+            ));
+
             // ═══════════════════════════════════════════════════════
             // CONFIGURE PATH FOR BUNDLED BINARIES (FFmpeg, fpcalc)
             // ═══════════════════════════════════════════════════════
@@ -652,7 +659,8 @@ fn main() {
                 // El runtime empaquetado (AppImage/DEB/instalador NSIS) y el
                 // Python del sistema no fallan igual: al primero no le sirve
                 // de nada un `pip install` en la máquina del usuario.
-                let bundled_python = crate::cmd_utils::packaged_python_candidates(
+                let bundled_python = crate::cmd_utils::bundled_python_candidates(
+                    &project_root,
                     &crate::cmd_utils::find_scripts_dir(&project_root),
                 )
                 .iter()
@@ -1004,7 +1012,8 @@ fn main() {
                                     r#"UPDATE accounts
                                        SET credentials_json = ?, credentials_invalid = 0, invalid_reason = NULL, last_auth_error = NULL
                                        WHERE service_id = (SELECT id FROM services WHERE name = 'qobuz')
-                                         AND (credentials_invalid = 1 OR credentials_json IS NULL OR credentials_json NOT LIKE '%user_auth_token%')"#
+                                         AND (credentials_invalid = 1 OR credentials_json IS NULL OR credentials_json NOT LIKE '%user_auth_token%')
+                                         AND IFNULL(invalid_reason, '') <> 'account_blocked'"#
                                 )
                                 .bind(&encrypted)
                                 .execute(&db_for_migration),

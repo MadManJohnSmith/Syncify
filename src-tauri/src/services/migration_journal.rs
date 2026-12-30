@@ -454,6 +454,16 @@ pub async fn execute_undo<G: UndoGateway>(
                     report.undone += 1;
                     (JournalState::Undone, None)
                 }
+                // Un rechazo de cuenta corta el deshacer; lo que falta se
+                // queda como estaba para repetirlo.
+                Err(error)
+                    if crate::services::session_verdict::stopped_service(&error).is_some() =>
+                {
+                    return Err(format!(
+                        "Undo stopped after {} items; the rest is unchanged. {error}",
+                        report.undone
+                    ));
+                }
                 Err(error) => {
                     tracing::warn!(
                         "Undo of migration job {}: could not remove {:?} '{}': {}",

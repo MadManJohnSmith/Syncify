@@ -195,6 +195,9 @@ struct AccountCredentials {
     /// `Err` = credencial presente pero indescifrable o no JSON (decisión 10:
     /// reautenticar); `Ok(None)` = sin credencial almacenada.
     credentials: Result<Option<Value>, String>,
+    /// El texto cifrado leído: lo que se decida de él solo se escribe si sigue
+    /// guardado.
+    stored: Option<String>,
 }
 
 async fn load_account_credentials(
@@ -219,6 +222,7 @@ async fn load_account_credentials(
         ));
     };
 
+    let stored = json_opt.clone();
     let credentials = match json_opt.filter(|j| !j.trim().is_empty()) {
         None => Ok(None),
         Some(encrypted) => crate::crypto::decrypt(&encrypted)
@@ -234,7 +238,18 @@ async fn load_account_credentials(
     Ok(AccountCredentials {
         credentials_invalid: invalid.unwrap_or(0) != 0,
         credentials,
+        stored,
     })
+}
+
+/// ¿La cuenta sigue guardando esta credencial? Si no se puede leer, no.
+pub async fn still_stored(db: &sqlx::SqlitePool, account_id: i64, credential: &str) -> bool {
+    let stored: Result<Option<String>, sqlx::Error> =
+        sqlx::query_scalar("SELECT credentials_json FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_one(db)
+            .await;
+    stored.is_ok_and(|stored| stored.as_deref() == Some(credential))
 }
 
 /// Persistir el artefacto refrescado en la MISMA fila (nunca INSERT: el
@@ -245,21 +260,36 @@ pub async fn apply_refreshed_credentials(
     account_id: i64,
     payload: &Value,
 ) -> Result<(), String> {
+    store_credentials(db, account_id, payload, None)
+        .await
+        .map(|_| ())
+}
+
+/// Con `replacing`, solo si la cuenta sigue guardando esa credencial: una
+/// reconexión durante la renovación no se pisa.
+async fn store_credentials(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    payload: &Value,
+    replacing: Option<&str>,
+) -> Result<u64, String> {
     let serialized = serde_json::to_string(payload)
         .map_err(|e| format!("Failed to serialize refreshed credentials: {e}"))?;
     let encrypted = crate::crypto::encrypt(&serialized)?;
-    sqlx::query(
-        "UPDATE accounts SET credentials_json = ?, credentials_invalid = 0, \
-         invalid_reason = NULL, last_auth_error = NULL WHERE id = ?",
+    let written = sqlx::query(
+        "UPDATE accounts SET credentials_json = ?1, credentials_invalid = 0, \
+         invalid_reason = NULL, last_auth_error = NULL \
+         WHERE id = ?2 AND (?3 IS NULL OR credentials_json = ?3)",
     )
     .bind(&encrypted)
     .bind(account_id)
+    .bind(replacing)
     .execute(db)
     .await
     .map_err(|e| {
         format!("Failed to persist refreshed credentials for account {account_id}: {e}")
     })?;
-    Ok(())
+    Ok(written.rows_affected())
 }
 
 async fn mark_refresh_failure(
@@ -267,11 +297,12 @@ async fn mark_refresh_failure(
     service: &str,
     account_id: i64,
     reason: &str,
+    probed: Option<&str>,
 ) -> Result<(), String> {
     // El motivo pasa por la frontera de persistencia de
     // `mark_account_credentials_invalid`, que lo sanea (tokens, cookies,
     // contraseñas) antes de escribirlo en `last_auth_error`.
-    super::accounts::mark_account_credentials_invalid(db, service, reason, Some(account_id))
+    super::accounts::mark_credentials_invalid_if(db, service, reason, Some(account_id), probed)
         .await
         .map(|_| ())
 }
@@ -290,11 +321,14 @@ async fn attempt_refresh(
     service: &str,
     account_id: i64,
     creds: &Value,
+    stored: Option<&str>,
     transport: &dyn CredentialRefreshTransport,
 ) -> Result<Attempt, String> {
     match transport.refresh(db, service, account_id, creds).await {
         Ok(new_payload) => {
-            apply_refreshed_credentials(db, account_id, &new_payload).await?;
+            if store_credentials(db, account_id, &new_payload, stored).await? == 0 {
+                return Ok(Attempt::TransientFailure);
+            }
             tracing::info!(
                 service,
                 account_id,
@@ -313,7 +347,13 @@ async fn attempt_refresh(
         }
         Err(err @ (RefreshError::ProviderRejected(_) | RefreshError::NotRefreshable(_))) => {
             let reason = err.to_string();
-            mark_refresh_failure(db, service, account_id, &reason).await?;
+            mark_refresh_failure(db, service, account_id, &reason, stored).await?;
+            // Otra credencial mientras tanto: el rechazo era de la anterior.
+            if let Some(stored) = stored {
+                if !still_stored(db, account_id, stored).await {
+                    return Ok(Attempt::TransientFailure);
+                }
+            }
             tracing::warn!(
                 service,
                 account_id,
@@ -350,7 +390,8 @@ pub async fn refresh_account_credential(
         Err(reason) => {
             // Decisión 10: credencial indescifrable pide reautenticar; no se
             // inventan credenciales.
-            mark_refresh_failure(db, service, account_id, &reason).await?;
+            let stored = account.stored.as_deref();
+            mark_refresh_failure(db, service, account_id, &reason, stored).await?;
             return Ok(RefreshOutcome::MarkedForReauth);
         }
     };
@@ -361,7 +402,8 @@ pub async fn refresh_account_credential(
         return Ok(RefreshOutcome::NotNeeded);
     }
 
-    match attempt_refresh(db, service, account_id, &creds, transport).await? {
+    let stored = account.stored.as_deref();
+    match attempt_refresh(db, service, account_id, &creds, stored, transport).await? {
         Attempt::Refreshed => Ok(RefreshOutcome::Refreshed),
         Attempt::TransientFailure => Ok(RefreshOutcome::RetryLater),
         Attempt::Rejected => Ok(RefreshOutcome::MarkedForReauth),
@@ -390,7 +432,45 @@ pub async fn handle_credential_rejection(
         return Ok(RejectionOutcome::NotCredentialRejection);
     }
 
+    reject(db, service, account_id, status, None, transport, reason).await
+}
+
+/// [`handle_credential_rejection`] tras preguntar con `probed`: el rechazo solo
+/// se aplica si esa sigue siendo la credencial guardada.
+pub async fn handle_probed_rejection(
+    db: &sqlx::SqlitePool,
+    service: &str,
+    account_id: i64,
+    probed: &str,
+    transport: &dyn CredentialRefreshTransport,
+    reason: &str,
+) -> Result<RejectionOutcome, String> {
+    reject(
+        db,
+        service,
+        account_id,
+        401,
+        Some(probed),
+        transport,
+        reason,
+    )
+    .await
+}
+
+async fn reject(
+    db: &sqlx::SqlitePool,
+    service: &str,
+    account_id: i64,
+    status: u16,
+    probed: Option<&str>,
+    transport: &dyn CredentialRefreshTransport,
+    reason: &str,
+) -> Result<RejectionOutcome, String> {
     let account = load_account_credentials(db, service, account_id).await?;
+    if probed.is_some() && account.stored.as_deref() != probed {
+        return Ok(RejectionOutcome::RetryLater);
+    }
+    let probed = account.stored.as_deref();
 
     if account.credentials_invalid {
         // Segunda (o enésima) llamada tras una marca: nada se intenta y no se
@@ -403,11 +483,11 @@ pub async fn handle_credential_rejection(
         Ok(None) => {
             // Un 401 sin credencial almacenada es una cuenta sin sesión:
             // no hay nada que refrescar, procede reautenticar.
-            mark_refresh_failure(db, service, account_id, "no credentials stored").await?;
+            mark_refresh_failure(db, service, account_id, "no credentials stored", probed).await?;
             return Ok(RejectionOutcome::MarkedForReauth);
         }
         Err(reason) => {
-            mark_refresh_failure(db, service, account_id, &reason).await?;
+            mark_refresh_failure(db, service, account_id, &reason, probed).await?;
             return Ok(RejectionOutcome::MarkedForReauth);
         }
     };
@@ -415,12 +495,12 @@ pub async fn handle_credential_rejection(
     if published_expiry_secs(Some(&creds)).is_some() {
         let reason =
             format!("credential rejected with HTTP {status} despite a published expiry: {reason}");
-        mark_refresh_failure(db, service, account_id, &reason).await?;
+        mark_refresh_failure(db, service, account_id, &reason, probed).await?;
         return Ok(RejectionOutcome::MarkedForReauth);
     }
 
     // Sin vencimiento conocido: UN intento de refresco en el PRIMER rechazo.
-    match attempt_refresh(db, service, account_id, &creds, transport).await? {
+    match attempt_refresh(db, service, account_id, &creds, probed, transport).await? {
         Attempt::Refreshed => Ok(RejectionOutcome::Refreshed),
         Attempt::TransientFailure => Ok(RejectionOutcome::RetryLater),
         Attempt::Rejected => Ok(RejectionOutcome::MarkedForReauth),
@@ -515,13 +595,24 @@ impl CredentialRefreshTransport for ProductionRefreshTransport {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, RefreshError>> + Send + 'a>>
     {
         Box::pin(async move {
-            match service.to_lowercase().as_str() {
-                "spotify" => self.refresh_spotify(db, account_id, creds).await,
-                "tidal" => self.refresh_tidal(creds).await,
-                other => Err(RefreshError::NotRefreshable(format!(
-                    "no programmatic refresh for service '{other}'; reauthentication required"
-                ))),
-            }
+            // El límite va aquí para quien venga después, sea cual sea el
+            // cliente con el que se renueve.
+            let renewal = async move {
+                match service.to_lowercase().as_str() {
+                    "spotify" => self.refresh_spotify(db, account_id, creds).await,
+                    "tidal" => self.refresh_tidal(creds).await,
+                    other => Err(RefreshError::NotRefreshable(format!(
+                        "no programmatic refresh for service '{other}'; reauthentication required"
+                    ))),
+                }
+            };
+            crate::services::session_verdict::bounded(renewal)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(RefreshError::Transient(
+                        "Refresh request timed out".to_string(),
+                    ))
+                })
         })
     }
 }

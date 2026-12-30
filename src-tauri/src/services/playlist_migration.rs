@@ -144,6 +144,12 @@ fn normalized_playlist_name(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
+/// La regla de fusión: quien busque una playlist por su nombre la comparte. Una
+/// comparación solo ASCII no reconocería «Corazón» en «CORAZÓN» y crearía otra.
+pub(crate) fn same_playlist_name(a: &str, b: &str) -> bool {
+    normalized_playlist_name(a) == normalized_playlist_name(b)
+}
+
 fn merge_target<'a>(
     existing: &'a [ExistingPlaylist],
     name: &str,

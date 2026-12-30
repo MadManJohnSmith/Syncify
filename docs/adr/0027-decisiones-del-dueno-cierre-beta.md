@@ -291,3 +291,32 @@ envío están en la enmienda de `docs/adr/0012-playlists-entidad-y-escritura.md`
   decisiones → #1008 → #1009/ediciones → corazones y UPC → auditoría QA
   (WP-9..25) → instalador Linux → limpieza de ramas remotas al final, solo con
   aprobación explícita del dueño.
+
+## Sesión caducada y cuenta bloqueada (2026-12-29)
+
+- Un 401 es un veredicto sobre la cuenta: se comprueba una vez en el endpoint
+  de usuario y, confirmado, no sale ninguna petición más con esa sesión, ni
+  las de descargas ya en vuelo. Las filas prueban otro servicio si
+  `allow_fallback` lo permite o esperan la reconexión sin gastar reintentos.
+- `USER_BLOCKED` de Qobuz es un veredicto propio: reconectar no lo arregla. No
+  se envía nada más con esa cuenta, no se rota a otra del mismo servicio y la
+  cola de Qobuz se para entera (tampoco se vuelca a Tidal). Solo se vuelve a
+  comprobar cuando la persona lo pide.
+- Al reconectar no se re-encola nada sin que la comprobación de la cuenta haya
+  salido bien.
+- Un 403 sin ese código sigue siendo ambiguo: no marca la cuenta ni corta el
+  paso al otro servicio.
+- Nada de esto sube los límites de ritmo ni añade comportamiento pensado para
+  pasar desapercibido.
+- Toda petición con la credencial de una cuenta de Qobuz o Tidal sale por un
+  único punto (`syncify_core_domain::account_http::send`), que se niega antes de
+  enviar y juzga la respuesta. Ningún otro código escribe esa cabecera.
+- Tres 401 seguidos sin ningún éxito pausan el servicio aunque el endpoint de
+  usuario responda bien. Una comprobación no concluyente (red, 5xx, 429, 403)
+  también lo pausa. La espera crece hasta un tope y se reanuda sola.
+- Un login que no se pudo comprobar deja la cuenta en espera («Checking
+  account») y se reintenta solo. Si la cuenta estaba bloqueada, sigue
+  bloqueada: solo la libera una comprobación con éxito pedida por la persona,
+  sin reintentos automáticos ni uso de otra cuenta.
+- Un lote (migración, deshacer, envío de playlist) se corta en el primer
+  rechazo y lo que falta queda pendiente, no fallido.

@@ -69,11 +69,17 @@ impl DownloadProvider for QobuzProvider {
     ) -> Pin<Box<dyn Future<Output = Result<ProviderDelivery, ProviderError>> + Send + 'a>> {
         Box::pin(async move {
             ensure_not_cancelled(cancel_token)?;
+            if let Some(stopped) =
+                crate::services::session_verdict::stopped_error(self.db.as_ref(), "qobuz").await
+            {
+                return Err(ProviderError::classify("qobuz", &stopped));
+            }
             let mut result = self
                 .engine
                 .download(&request.request, self.db.as_ref(), cancel_token)
                 .await
                 .map_err(|err| ProviderError::classify("qobuz", &format!("{err:#}")))?;
+            crate::services::session_verdict::delivered("qobuz");
             apply_routing(&mut result, request, "qobuz");
             reconcile_physical_audio_quality(&mut result, &request.request).await;
             Ok(ProviderDelivery::from_result(result, request.account_id).await)

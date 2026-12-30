@@ -503,35 +503,8 @@ pub fn get_python_executable() -> String {
     let project_root = get_project_root();
 
     // Method 0: Check for bundled/embedded Python
-    let bundled_python = if cfg!(windows) {
-        project_root.join("python").join("python.exe")
-    } else {
-        project_root.join("python").join("bin").join("python")
-    };
-    if bundled_python.exists() {
-        return bundled_python.to_string_lossy().to_string();
-    }
-    let res_python = if cfg!(windows) {
-        project_root
-            .join("resources")
-            .join("python")
-            .join("python.exe")
-    } else {
-        project_root
-            .join("resources")
-            .join("python")
-            .join("bin")
-            .join("python")
-    };
-    if res_python.exists() {
-        return res_python.to_string_lossy().to_string();
-    }
-
-    // Layouts empaquetados de Linux: un CPython autónomo con las
-    // dependencias instaladas, junto al `scripts/` que find_scripts_dir
-    // resuelve (`<_up_>/python` en AppImage/DEB, `<raíz>/python` en el
-    // tarball crudo). Es el mirror del `python/python.exe` de Windows.
-    for candidate in crate::cmd_utils::packaged_python_candidates(
+    for candidate in crate::cmd_utils::bundled_python_candidates(
+        &project_root,
         &crate::cmd_utils::find_scripts_dir(&project_root),
     ) {
         if candidate.exists() {

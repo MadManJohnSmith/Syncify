@@ -2,8 +2,9 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 use syncify_tauri_lib::cmd_utils::{
-    bundled_tool_candidates, create_python_std_command, find_scripts_dir, is_executable_file,
-    packaged_python_candidates, run_command_with_timeout, scripts_dir_from, tool_candidates_from,
+    bundled_python_candidates, bundled_tool_candidates, create_python_std_command,
+    find_scripts_dir, is_executable_file, packaged_python_candidates, run_command_with_timeout,
+    scripts_dir_from, tool_candidates_from,
 };
 
 #[test]
@@ -66,6 +67,26 @@ fn test_find_scripts_dir_falls_back_to_project_root() {
     // preservar el comportamiento histórico: <project_root>/scripts.
     let root = std::env::temp_dir();
     assert_eq!(find_scripts_dir(&root), root.join("scripts"));
+}
+
+#[test]
+fn the_appimage_python_counts_as_bundled() {
+    // En el AppImage el intérprete está en `<AppDir>/resources/python`, pero
+    // `scripts/` se resuelve en `usr/lib/Syncify/_up_`: buscar solo junto a
+    // `scripts/` lo daba por ausente y el arranque no lo verificaba.
+    let root = Path::new("/mnt/AppDir/resources");
+    let scripts = Path::new("/mnt/AppDir/usr/lib/Syncify/_up_/scripts");
+    let interpreter = if cfg!(windows) {
+        "python/python.exe"
+    } else {
+        "python/bin/python"
+    };
+
+    let candidates = bundled_python_candidates(root, scripts);
+
+    assert_eq!(candidates[0], root.join(interpreter));
+    // DEB e instalador de Windows: junto a `scripts/`.
+    assert!(candidates.contains(&scripts.parent().unwrap().join(interpreter)));
 }
 
 #[test]

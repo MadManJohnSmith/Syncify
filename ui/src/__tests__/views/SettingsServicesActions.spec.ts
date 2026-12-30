@@ -8,6 +8,9 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { useEventBus } from '@/composables/useEventBus'
 import { mockInvoke, resetMocks } from '../setup'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import SettingsServices from '@/views/settings/SettingsServices.vue'
@@ -84,6 +87,22 @@ describe('SettingsServices — account actions', () => {
     for (const row of rows) {
       expect(row.find('input[type="checkbox"]').exists()).toBe(false)
     }
+  })
+
+  it('refreshing in the background keeps what is on screen mounted', async () => {
+    const wrapper = await mountView()
+    const row = () => wrapper.get('[data-testid="settings-account-row-10"]').element
+    const before = row()
+    const loads = () => vi.mocked(invoke).mock.calls.filter(([c]) => c === 'get_accounts').length
+    const loadsBefore = loads()
+
+    void useEventBus().emit('auth-state-updated', { service: 'qobuz', status: 'connected' })
+    await nextTick()
+
+    expect(loads()).toBeGreaterThan(loadsBefore)
+    // La misma fila: ningún spinner de carga ha desmontado la pantalla.
+    expect(row()).toBe(before)
+    await flushPromises()
   })
 })
 

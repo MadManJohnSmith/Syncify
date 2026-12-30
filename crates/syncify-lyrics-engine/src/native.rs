@@ -77,13 +77,19 @@ pub async fn fetch_tidal_native_lyrics(
         access.base_url.trim_end_matches('/'),
         access.track_id
     );
-    let response = http
-        .get(&url)
-        .bearer_auth(&access.access_token)
-        .query(&[("countryCode", access.country_code.as_str())])
-        .send()
-        .await
-        .map_err(|e| anyhow!("Tidal native lyrics request failed: {}", e.without_url()))?;
+    let response = syncify_core_domain::account_http::send(
+        syncify_core_domain::account_http::Provider::Tidal,
+        &access.access_token,
+        http.get(&url)
+            .query(&[("countryCode", access.country_code.as_str())]),
+    )
+    .await
+    .map_err(|e| match e {
+        syncify_core_domain::account_http::SendError::Transport(e) => {
+            anyhow!("Tidal native lyrics request failed: {}", e.without_url())
+        }
+        refused => anyhow!("{refused}"),
+    })?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);

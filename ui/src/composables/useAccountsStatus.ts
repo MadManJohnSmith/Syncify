@@ -90,6 +90,7 @@ export interface AccountIdentityInput {
   is_active?: boolean | null
   id?: number | null
   credentials_invalid?: boolean | null
+  invalid_reason?: string | null
   /** Masked stored-credential state. Never a credential value. */
   credential_state?: StoredCredentialState | null
 }

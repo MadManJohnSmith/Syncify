@@ -64,6 +64,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+use syncify_core_domain::account_http::SendFailure as _;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -121,14 +122,15 @@ struct CatalogFetchOptions<'a> {
 /// Aplica el limitador compartido (`GLOBAL_RATE_LIMITER`), respeta `Retry-After` en 429,
 /// clasifica 401/403 (invocando `on_auth_expired`) y estados transitorios antes de leer
 /// el cuerpo, y reintenta lecturas truncadas del cuerpo dentro del mismo presupuesto.
-async fn fetch_with_retry<F, Fut, OnAuth, OnAuthFut>(
+async fn fetch_with_retry<F, Fut, E, OnAuth, OnAuthFut>(
     opts: &CatalogFetchOptions<'_>,
     mut on_auth_expired: OnAuth,
     mut send_request: F,
 ) -> Result<String, CatalogSearchError>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    Fut: Future<Output = Result<reqwest::Response, E>>,
+    E: syncify_core_domain::account_http::SendFailure,
     OnAuth: FnMut() -> OnAuthFut,
     OnAuthFut: Future<Output = ()>,
 {
@@ -140,6 +142,10 @@ where
         let response = match send_request().await {
             Ok(response) => response,
             Err(error) => {
+                // El portero no deja usar la cuenta: repetir no cambia nada.
+                if let Some(reason) = error.refusal() {
+                    return Err(CatalogSearchError::auth_expired(reason.to_string()));
+                }
                 if attempt + 1 < search_attempts() {
                     let delay = retry_delay(opts.retry_base_delay, attempt);
                     attempt += 1;
@@ -238,6 +244,10 @@ where
         let body = match response.text().await {
             Ok(body) => body,
             Err(error) => {
+                // El portero no deja usar la cuenta: repetir no cambia nada.
+                if let Some(reason) = error.refusal() {
+                    return Err(CatalogSearchError::auth_expired(reason.to_string()));
+                }
                 if attempt + 1 < search_attempts() {
                     let delay = retry_delay(opts.retry_base_delay, attempt);
                     attempt += 1;
@@ -1006,13 +1016,15 @@ impl QobuzCatalogProvider {
             &opts,
             || self.forget_token(),
             || {
-                self.client
-                    .get(&url)
-                    .header("X-App-Id", &self.app_id)
-                    .header("X-User-Auth-Token", token)
-                    .header("User-Agent", crate::download::http_client::get_user_agent())
-                    .query(params)
-                    .send()
+                syncify_core_domain::account_http::send(
+                    syncify_core_domain::account_http::Provider::Qobuz,
+                    &token,
+                    self.client
+                        .get(&url)
+                        .header("X-App-Id", &self.app_id)
+                        .header("User-Agent", crate::download::http_client::get_user_agent())
+                        .query(params),
+                )
             },
         )
         .await
@@ -1726,11 +1738,11 @@ impl TidalCatalogProvider {
             &opts,
             || self.forget_credentials(),
             || {
-                self.client
-                    .get(&url)
-                    .bearer_auth(&credentials.access_token)
-                    .query(&query)
-                    .send()
+                syncify_core_domain::account_http::send(
+                    syncify_core_domain::account_http::Provider::Tidal,
+                    &credentials.access_token,
+                    self.client.get(&url).query(&query),
+                )
             },
         )
         .await

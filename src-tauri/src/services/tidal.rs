@@ -555,11 +555,18 @@ pub struct TidalClient {
 impl TidalClient {
     pub fn new(access_token: String) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| Client::new()),
             access_token,
             user_id: None,
             country_code: "MX".into(), // Default, will be updated
-            base_url: TIDAL_API_BASE.to_string(),
+            // Costura de pruebas, como `SYNCIFY_QOBUZ_API_BASE`.
+            base_url: std::env::var("SYNCIFY_TIDAL_API_BASE")
+                .ok()
+                .filter(|base| !base.trim().is_empty())
+                .unwrap_or_else(|| TIDAL_API_BASE.to_string()),
         }
     }
 
@@ -711,14 +718,15 @@ impl TidalClient {
 
         let url = format!("{}/users/{}", self.base_url, user_id);
 
-        let response = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", self.country_code.as_str())])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .get(&url)
+                .query(&[("countryCode", self.country_code.as_str())]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -766,14 +774,13 @@ impl TidalClient {
         let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut attempt = 0u32;
         loop {
-            let response = self
-                .client
-                .get(url)
-                .bearer_auth(&self.access_token)
-                .query(query)
-                .send()
-                .await
-                .map_err(|e| format!("Request failed: {}", e))?;
+            let response = syncify_core_domain::account_http::send(
+                syncify_core_domain::account_http::Provider::Tidal,
+                &self.access_token,
+                self.client.get(url).query(query),
+            )
+            .await
+            .map_err(|e| e.into_message("Request failed"))?;
 
             let status = response.status();
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt + 1 < max_attempts {
@@ -907,17 +914,16 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
         let url = format!("{}/users/{}/favorites/tracks", self.base_url, user_id);
 
-        let response = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.access_token)
-            .form(&[
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.post(&url).form(&[
                 ("trackId", &track_id.to_string()),
                 ("countryCode", &self.country_code),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+            ]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if response.status().is_success() {
             Ok(())
@@ -936,14 +942,15 @@ impl TidalClient {
             self.base_url, user_id, track_id
         );
 
-        let response = self
-            .client
-            .delete(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", &self.country_code)])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .delete(&url)
+                .query(&[("countryCode", &self.country_code)]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if response.status().is_success() {
             Ok(())
@@ -959,17 +966,16 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
         let url = format!("{}/users/{}/favorites/albums", self.base_url, user_id);
 
-        let response = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.access_token)
-            .form(&[
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.post(&url).form(&[
                 ("albumId", &album_id.to_string()),
                 ("countryCode", &self.country_code),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+            ]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if response.status().is_success() {
             Ok(())
@@ -988,14 +994,15 @@ impl TidalClient {
             self.base_url, user_id, album_id
         );
 
-        let response = self
-            .client
-            .delete(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", &self.country_code)])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .delete(&url)
+                .query(&[("countryCode", &self.country_code)]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if response.status().is_success() {
             Ok(())
@@ -1011,17 +1018,16 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
         let url = format!("{}/users/{}/favorites/artists", self.base_url, user_id);
 
-        let response = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.access_token)
-            .form(&[
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.post(&url).form(&[
                 ("artistId", &artist_id.to_string()),
                 ("countryCode", &self.country_code),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+            ]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if response.status().is_success() {
             Ok(())
@@ -1040,14 +1046,15 @@ impl TidalClient {
             self.base_url, user_id, artist_id
         );
 
-        let response = self
-            .client
-            .delete(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", &self.country_code)])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .delete(&url)
+                .query(&[("countryCode", &self.country_code)]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if response.status().is_success() {
             Ok(())
@@ -1094,18 +1101,17 @@ impl TidalClient {
     ) -> Result<TidalPlaylistTracksResponse, String> {
         let url = format!("{}/playlists/{}/items", self.base_url, playlist_id);
 
-        let response = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.get(&url).query(&[
                 ("countryCode", self.country_code.as_str()),
                 ("offset", &offset.to_string()),
                 ("limit", &limit.to_string()),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+            ]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1129,15 +1135,16 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
         let url = format!("{}/users/{}/playlists", self.base_url, user_id);
 
-        let response = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", self.country_code.as_str())])
-            .form(&[("title", name), ("description", description)])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .post(&url)
+                .query(&[("countryCode", self.country_code.as_str())])
+                .form(&[("title", name), ("description", description)]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1166,14 +1173,15 @@ impl TidalClient {
         playlist_id: &str,
     ) -> Result<(TidalPlaylist, Option<String>), String> {
         let url = format!("{}/playlists/{}", self.base_url, playlist_id);
-        let response = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", self.country_code.as_str())])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .get(&url)
+                .query(&[("countryCode", self.country_code.as_str())]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -1200,18 +1208,17 @@ impl TidalClient {
         limit: i32,
     ) -> Result<(Vec<String>, i32), String> {
         let url = format!("{}/playlists/{}/items", self.base_url, playlist_id);
-        let response = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.get(&url).query(&[
                 ("countryCode", self.country_code.as_str()),
                 ("offset", &offset.to_string()),
                 ("limit", &limit.to_string()),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+            ]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -1257,7 +1264,6 @@ impl TidalClient {
         let mut request = self
             .client
             .post(&url)
-            .bearer_auth(&self.access_token)
             .query(&[("countryCode", self.country_code.as_str())])
             .form(&[
                 ("trackIds", joined.as_str()),
@@ -1267,10 +1273,13 @@ impl TidalClient {
         if let Some(etag) = etag {
             request = request.header(reqwest::header::IF_NONE_MATCH, etag);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            request,
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if response.status().is_success() {
             Ok(())
@@ -1284,14 +1293,15 @@ impl TidalClient {
     /// Metadatos de un ítem concreto, sin materializarlo en biblioteca.
     pub async fn get_track(&self, track_id: i64) -> Result<TidalTrack, String> {
         let url = format!("{}/tracks/{}", self.base_url, track_id);
-        let response = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", self.country_code.as_str())])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .get(&url)
+                .query(&[("countryCode", self.country_code.as_str())]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -1307,14 +1317,15 @@ impl TidalClient {
     /// El release completo: la búsqueda de pistas no dice si es recopilación.
     pub async fn get_album(&self, album_id: i64) -> Result<TidalAlbum, String> {
         let url = format!("{}/albums/{}", self.base_url, album_id);
-        let response = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[("countryCode", self.country_code.as_str())])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client
+                .get(&url)
+                .query(&[("countryCode", self.country_code.as_str())]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -1336,18 +1347,17 @@ impl TidalClient {
     ) -> Result<TidalAlbumTracksResponse, String> {
         let url = format!("{}/albums/{}/tracks", self.base_url, album_id);
 
-        let response = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.get(&url).query(&[
                 ("countryCode", self.country_code.as_str()),
                 ("offset", &offset.to_string()),
                 ("limit", &limit.to_string()),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
+            ]),
+        )
+        .await
+        .map_err(|e| e.into_message("Request failed"))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1370,19 +1380,36 @@ impl TidalClient {
     ) -> Result<TidalAlbumExpansionResult, String> {
         let url = format!("{}/albums/{}/tracks", self.base_url, album_id);
 
-        let response = match self
-            .client
-            .get(&url)
-            .bearer_auth(&self.access_token)
-            .query(&[
+        let response = match syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.get(&url).query(&[
                 ("countryCode", self.country_code.as_str()),
                 ("offset", &offset.to_string()),
                 ("limit", &limit.to_string()),
-            ])
-            .send()
-            .await
+            ]),
+        )
+        .await
         {
             Ok(resp) => resp,
+            // La cuenta no puede usarse: no es un fallo pasajero del álbum.
+            Err(syncify_core_domain::account_http::SendError::Refused(reason))
+                if matches!(
+                    crate::services::session_verdict::refusal_of(&reason),
+                    Some(
+                        crate::services::session_verdict::Refusal::Expired(_)
+                            | crate::services::session_verdict::Refusal::Blocked(_)
+                    )
+                ) =>
+            {
+                return Ok(TidalAlbumExpansionResult {
+                    status: TidalAlbumExpansionStatus::AuthFailed,
+                    http_status: None,
+                    sub_status: None,
+                    reason: Some(reason),
+                    tracks: Vec::new(),
+                });
+            }
             Err(e) => {
                 return Ok(TidalAlbumExpansionResult {
                     status: TidalAlbumExpansionStatus::TemporarilyFailed,
@@ -3066,18 +3093,16 @@ impl TidalClient {
         what: &str,
     ) -> Result<Vec<TidalSearchResult>, String> {
         let limit = limit.to_string();
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(&self.access_token)
-            .query(params)
-            .query(&[
+        let response = syncify_core_domain::account_http::send(
+            syncify_core_domain::account_http::Provider::Tidal,
+            &self.access_token,
+            self.client.get(url).query(params).query(&[
                 ("limit", limit.as_str()),
                 ("countryCode", &self.country_code),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("{what} request failed: {e}"))?;
+            ]),
+        )
+        .await
+        .map_err(|e| e.into_message(&format!("{what} request failed")))?;
 
         let status = response.status();
         let text = response
@@ -3173,12 +3198,14 @@ impl TidalClient {
         };
 
         crate::services::http_retry::send_with_retry(&options, || {
-            self.client
-                .post(&url)
-                .bearer_auth(&self.access_token)
-                .query(&[("countryCode", &self.country_code)])
-                .form(&[("trackIds", track_id)])
-                .send()
+            syncify_core_domain::account_http::send(
+                syncify_core_domain::account_http::Provider::Tidal,
+                &self.access_token,
+                self.client
+                    .post(&url)
+                    .query(&[("countryCode", &self.country_code)])
+                    .form(&[("trackIds", track_id)]),
+            )
         })
         .await?;
 
