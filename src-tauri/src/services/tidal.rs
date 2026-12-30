@@ -559,8 +559,8 @@ impl TidalClient {
             access_token,
             user_id: None,
             country_code: "MX".into(), // Default, will be updated
-            // La misma costura que el descargador: redirige a un servidor simulado.
-            base_url: std::env::var("TIDAL_API_BASE_URL")
+            // Costura de pruebas, como `SYNCIFY_QOBUZ_API_BASE`.
+            base_url: std::env::var("SYNCIFY_TIDAL_API_BASE")
                 .ok()
                 .filter(|base| !base.trim().is_empty())
                 .unwrap_or_else(|| TIDAL_API_BASE.to_string()),

@@ -353,6 +353,10 @@ impl App {
         std::env::set_var(QOBUZ_API_BASE_ENV, format!("{}/qobuz", providers.base));
         std::env::set_var("TIDAL_API_BASE_URL", format!("{}/tidal", providers.base));
         std::env::set_var(
+            "SYNCIFY_TIDAL_API_BASE",
+            format!("{}/tidal", providers.base),
+        );
+        std::env::set_var(
             "SYNCIFY_S197_TIDAL_BASE_URL",
             format!("{}/tidal", providers.base),
         );
