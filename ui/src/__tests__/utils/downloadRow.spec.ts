@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { formatBytes, formatSizeMb, formatSpeed, rowStatus, scheduledRetryAt, toDownloadRow } from '@/utils/downloadRow'
-import { serviceConnectionLabel, serviceConnectionState } from '@/utils/serviceConnection'
+import { heldAccountNotice, serviceConnectionLabel, serviceConnectionState } from '@/utils/serviceConnection'
 import { formatSpeed as formatPhaseSpeed } from '@/utils/downloadPhase'
 import type { EnrichedQueueItem } from '@/utils/downloadRow'
 
@@ -138,6 +138,15 @@ describe('a provider-blocked account', () => {
     it('a check that could not be made is not shown as a reconnect request', () => {
         const status = { credentials_invalid: true, invalid_reason: 'check_pending' }
         expect(serviceConnectionState(status)).toBe('checking')
+    })
+
+    it('offers no reconnect notice for states reconnecting does not solve', () => {
+        for (const invalid_reason of ['account_blocked', 'check_pending']) {
+            const notice = heldAccountNotice({ invalid_reason }, 'Qobuz')
+            expect(notice).not.toBeNull()
+            expect(`${notice?.badge} ${notice?.title}`).not.toMatch(/reconnect|reauth/i)
+        }
+        expect(heldAccountNotice({ invalid_reason: 'token_expired' }, 'Qobuz')).toBeNull()
     })
 
     it('stops the queued row and points to the provider, with no reconnect cause', () => {

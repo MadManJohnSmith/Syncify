@@ -12,6 +12,34 @@
 //! veredicto: reconectar no lo arregla. No se le envía ninguna petición más
 //! con ese token, no se rota a otra cuenta del mismo servicio y la cola del
 //! servicio se para hasta que la persona pida volver a comprobarlo.
+//!
+//! ## Máquina de estados de una cuenta
+//!
+//! `tests/session_expiry_test.rs` tiene un caso por celda
+//! (`TRANSITIONS`, `RECONNECT_OUTCOMES`). «—» = no sale ninguna petición y no
+//! cambia nada.
+//!
+//! | evento \ estado | sana | caducada | bloqueada | pendiente | pausada |
+//! |---|---|---|---|---|---|
+//! | éxito | sana | — | — | sana | sana |
+//! | 401 | caducada | — | — | caducada | pausada |
+//! | 403 | sana | — | — | pendiente | sana |
+//! | `USER_BLOCKED` | bloqueada | — | — | bloqueada | bloqueada |
+//! | 5xx | sana | — | — | pendiente | sana |
+//! | red | sana | — | — | pendiente | sana |
+//! | reinicio | sana | caducada | bloqueada | se comprueba | sana |
+//! | reconexión buena | sana | sana | sana | sana | sana |
+//!
+//! En pendiente el evento es lo que recibe su comprobación; en pausada, la
+//! primera petición al vencer la pausa (ese 401 es uno que `user/get` no
+//! confirma). Mientras dura la pausa no sale nada.
+//!
+//! Sana: un 401 que `user/get` no confirma no cambia la cuenta; tres canciones
+//! distintas rechazadas en un mismo endpoint pausan el servicio. Una
+//! comprobación no concluyente (red, 5xx, 429, 403) también lo pausa.
+//!
+//! Reconexión que no sale bien: 401 → caducada; `USER_BLOCKED` → bloqueada;
+//! 403, 5xx o red → pendiente.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
