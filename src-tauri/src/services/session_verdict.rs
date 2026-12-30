@@ -672,6 +672,24 @@ pub async fn is_stopped(db: &SqlitePool, service: &str) -> bool {
         .any(|stopped| stopped.eq_ignore_ascii_case(service))
 }
 
+/// ¿Un lote que escribe en esta cuenta tiene que parar? El servicio está
+/// parado o la cuenta elegida está marcada.
+pub async fn destination_unusable(db: &SqlitePool, service: &str, account_id: Option<i64>) -> bool {
+    let Some(service) = service_key(service) else {
+        return false;
+    };
+    if is_stopped(db, service).await {
+        return true;
+    }
+    let Some(account_id) = account_id else {
+        return false;
+    };
+    accounts_of(db, service)
+        .await
+        .iter()
+        .any(|account| account.id == account_id && account.invalid)
+}
+
 /// ¿Alguna cuenta habilitada del servicio está bloqueada por el proveedor?
 pub async fn is_provider_blocked(db: &SqlitePool, service: &str) -> bool {
     let blocked: Result<i64, sqlx::Error> = sqlx::query_scalar(

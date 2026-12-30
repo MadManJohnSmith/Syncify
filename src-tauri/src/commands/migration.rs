@@ -677,7 +677,7 @@ pub async fn preview_migration<R: tauri::Runtime>(
         review_skips: &review_skips,
         match_threshold: options.match_threshold,
     };
-    resolve_preview_tracks(
+    let previewed = resolve_preview_tracks(
         &tracks,
         &lookups,
         &policy,
@@ -707,7 +707,23 @@ pub async fn preview_migration<R: tauri::Runtime>(
             );
         },
     )
-    .await
+    .await;
+    // Un rechazo de cuenta a mitad no es «sin coincidencia».
+    ensure_destination_works(&state.db, &destination_service, effective_destination).await?;
+    previewed
+}
+
+async fn ensure_destination_works(
+    db: &sqlx::SqlitePool,
+    service: &str,
+    account_id: Option<i64>,
+) -> Result<(), String> {
+    if crate::services::session_verdict::destination_unusable(db, service, account_id).await {
+        return Err(format!(
+            "The {service} account cannot be used right now. Check it in Accounts."
+        ));
+    }
+    Ok(())
 }
 
 /// Local/pre-fetched lookup tables used to resolve preview tracks before hitting
@@ -4561,6 +4577,18 @@ async fn process_track_item<G: TrackTransferGateway>(
         "failed"
     };
 
+    // Lo que un rechazo de cuenta dejó sin hacer queda pendiente, no fallido.
+    if matches!(status, "failed" | "skipped")
+        && crate::services::session_verdict::destination_unusable(
+            context.db,
+            context.destination_service,
+            context.destination_account_id,
+        )
+        .await
+    {
+        return Ok(None);
+    }
+
     let error_message = if status == "failed" {
         Some(match match_error {
             Some(error) => format!(
@@ -4782,6 +4810,15 @@ async fn run_track_collection_inner<G: TrackTransferGateway, R: tauri::Runtime>(
     let batch_total = policy.total_batches(tracks.len());
     let mut cancelled = false;
     for (batch_position, range) in policy.batches(tracks.len()).enumerate() {
+        if crate::services::session_verdict::destination_unusable(
+            db,
+            destination_service,
+            destination_account_id,
+        )
+        .await
+        {
+            break;
+        }
         // M06: cancellation is observed at the batch boundary. The batch that
         // already started runs to completion; everything after stays `pending`
         // and is resumable.
@@ -4960,6 +4997,18 @@ async fn process_album_item<G: AlbumTransferGateway>(
     } else {
         "failed"
     };
+
+    // Lo que un rechazo de cuenta dejó sin hacer queda pendiente, no fallido.
+    if matches!(status, "failed" | "skipped")
+        && crate::services::session_verdict::destination_unusable(
+            context.db,
+            context.destination_service,
+            context.destination_account_id,
+        )
+        .await
+    {
+        return Ok(None);
+    }
 
     let error_message = if status == "failed" {
         Some(match match_error {
@@ -5166,6 +5215,15 @@ async fn run_album_collection_inner<G: AlbumTransferGateway, R: tauri::Runtime>(
     let batch_total = policy.total_batches(albums.len());
     let mut cancelled = false;
     for (batch_position, range) in policy.batches(albums.len()).enumerate() {
+        if crate::services::session_verdict::destination_unusable(
+            db,
+            destination_service,
+            destination_account_id,
+        )
+        .await
+        {
+            break;
+        }
         // M06: cancellation is observed at the batch boundary. The batch that
         // already started runs to completion; everything after stays `pending`
         // and is resumable.
@@ -5340,6 +5398,18 @@ async fn process_artist_item<G: ArtistTransferGateway>(
     } else {
         "failed"
     };
+
+    // Lo que un rechazo de cuenta dejó sin hacer queda pendiente, no fallido.
+    if matches!(status, "failed" | "skipped")
+        && crate::services::session_verdict::destination_unusable(
+            context.db,
+            context.destination_service,
+            context.destination_account_id,
+        )
+        .await
+    {
+        return Ok(None);
+    }
 
     let error_message = if status == "failed" {
         Some(match match_error {
@@ -5547,6 +5617,15 @@ async fn run_artist_collection_inner<G: ArtistTransferGateway, R: tauri::Runtime
     let batch_total = policy.total_batches(artists.len());
     let mut cancelled = false;
     for (batch_position, range) in policy.batches(artists.len()).enumerate() {
+        if crate::services::session_verdict::destination_unusable(
+            db,
+            destination_service,
+            destination_account_id,
+        )
+        .await
+        {
+            break;
+        }
         // M06: cancellation is observed at the batch boundary. The batch that
         // already started runs to completion; everything after stays `pending`
         // and is resumable.
@@ -6268,6 +6347,17 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     resolve_migration_account(db, &source_service, source_account_id).await?;
     let effective_destination =
         resolve_migration_account(db, &destination_service, destination_account_id).await?;
+    if crate::services::session_verdict::destination_unusable(
+        db,
+        &destination_service,
+        effective_destination,
+    )
+    .await
+    {
+        return Err(format!(
+            "The {destination_service} account cannot be used right now. Check it in Accounts."
+        ));
+    }
     // M03a: schema, stored credentials and capabilities are checked before the
     // first INSERT. A failure leaves no job row behind and returns the readable
     // reason. The legacy no-account path keeps running in its simulated mode
@@ -6832,6 +6922,8 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
         close_migration_job(db, &job_id, requested_status, closing_total, &counters).await?;
     let final_message = if final_status == "cancelled" {
         "Migration cancelled"
+    } else if final_status == "failed" {
+        "Migration stopped"
     } else {
         "Migration complete"
     };
@@ -7090,6 +7182,15 @@ async fn run_playlist_phase_with_existing_tracks<P: PlaylistWriteProvider, R: ta
         if playlist.dest_ids.is_empty() {
             continue;
         }
+        if crate::services::session_verdict::destination_unusable(
+            db,
+            destination_service,
+            destination_account_id,
+        )
+        .await
+        {
+            break;
+        }
         let playlist_name = playlist.name.clone();
         let action = if options.merge_existing {
             "Merging"
@@ -7182,6 +7283,17 @@ async fn run_playlist_phase_with_existing_tracks<P: PlaylistWriteProvider, R: ta
                     name: playlist_name.clone(),
                 });
             }
+        }
+
+        if report.status == PlaylistMirrorStatus::Failed
+            && crate::services::session_verdict::destination_unusable(
+                db,
+                destination_service,
+                destination_account_id,
+            )
+            .await
+        {
+            break;
         }
 
         let remote_id = report.playlist_id.as_deref().unwrap_or("?");
@@ -7295,6 +7407,36 @@ async fn fail_migration_job(db: &sqlx::SqlitePool, job_id: &str, error: &str) {
     .await;
 }
 
+/// Por qué un job con trabajo sin hacer no puede darse por completado: su
+/// cuenta de destino dejó de servir a mitad.
+async fn migration_stop_reason(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<Option<String>, String> {
+    let job: Option<(String, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT j.destination_service, j.destination_account_id, \
+                (SELECT COUNT(*) FROM migration_items i WHERE i.job_id = j.id \
+                   AND i.status IN ('pending', 'matched')) \
+                + (IFNULL(j.collections, '') LIKE '%playlists%') \
+         FROM migration_jobs j WHERE j.id = ?",
+    )
+    .bind(job_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
+    let Some((service, account_id, unfinished)) = job else {
+        return Ok(None);
+    };
+    let unusable =
+        crate::services::session_verdict::destination_unusable(db, &service, account_id).await;
+    Ok((unusable && unfinished > 0).then(|| {
+        format!(
+            "Stopped: the {service} account stopped working. What is left stays pending; \
+             retry the job once the account works."
+        )
+    }))
+}
+
 /// Close a running job without overwriting a cancellation that landed after
 /// the runner's last poll. Returns the status that actually won the race.
 async fn close_migration_job(
@@ -7304,6 +7446,12 @@ async fn close_migration_job(
     total_items: i64,
     counters: &MigrationCounters,
 ) -> Result<String, String> {
+    if requested_status == "completed" {
+        if let Some(reason) = migration_stop_reason(db, job_id).await? {
+            fail_migration_job(db, job_id, &reason).await;
+            return Ok("failed".to_string());
+        }
+    }
     let result = sqlx::query(
         "UPDATE migration_jobs SET status = ?, total_items = ?, completed_items = ?, failed_items = ?, skipped_items = ?, error_message = NULL, completed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'",
     )
@@ -8306,13 +8454,15 @@ pub async fn review_migration_candidates(
         scope: MigrationReviewScope::new(
             source_service,
             source_account_id,
-            destination_service,
+            destination_service.clone(),
             effective_destination,
         ),
         playlist_ids,
         threshold: options.match_threshold,
     };
-    collect_review_page(&state.db, &request, &clients, offset.unwrap_or(0), limit).await
+    let page = collect_review_page(&state.db, &request, &clients, offset.unwrap_or(0), limit).await;
+    ensure_destination_works(&state.db, &destination_service, effective_destination).await?;
+    page
 }
 
 /// M04 (#169): acepta (`match`), omite (`skip`) o borra (`clear`) la decisión
