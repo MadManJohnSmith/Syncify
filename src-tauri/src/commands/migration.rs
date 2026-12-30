@@ -3115,7 +3115,7 @@ impl UndoGateway for DestinationUndoGateway {
 /// Resolve the job's destination account and execute the best-effort undo over
 /// its real client. Guards run before any destination write: an unknown,
 /// unfinished or account-less job never builds a gateway.
-async fn run_migration_undo(db: &sqlx::SqlitePool, job_id: &str) -> Result<UndoReport, String> {
+pub async fn run_migration_undo(db: &sqlx::SqlitePool, job_id: &str) -> Result<UndoReport, String> {
     // M-11: Undo solo sobre un job terminado y con el cerrojo del ejecutor, para
     // no competir con un escritor que sigue añadiendo filas al diario.
     let lock = migration_runner_lock(job_id);
@@ -8269,6 +8269,16 @@ pub async fn search_destination_track(
     query: String,
     account_id: Option<i64>,
 ) -> Result<Vec<DestinationTrackMatch>, String> {
+    perform_search_destination_track(&state.db, service, query, account_id).await
+}
+
+/// Núcleo testeable de `search_destination_track`.
+pub async fn perform_search_destination_track(
+    db: &sqlx::SqlitePool,
+    service: String,
+    query: String,
+    account_id: Option<i64>,
+) -> Result<Vec<DestinationTrackMatch>, String> {
     // X-14: kept so a failed provider search is never reported as "no results".
     let mut provider_failure: Option<String> = None;
     // If destination is Qobuz, try real API search first
@@ -8279,7 +8289,7 @@ pub async fn search_destination_track(
                 "SELECT a.credentials_json FROM accounts a JOIN services s ON s.id = a.service_id WHERE a.id = ? AND s.name = 'qobuz'",
             )
             .bind(id)
-            .fetch_optional(&state.db)
+            .fetch_optional(db)
             .await
             .ok()
             .flatten()
@@ -8287,7 +8297,7 @@ pub async fn search_destination_track(
             sqlx::query_as(
                 "SELECT a.credentials_json FROM accounts a JOIN services s ON s.id = a.service_id WHERE s.name = 'qobuz' AND a.is_active = 1 ORDER BY a.id DESC LIMIT 1",
             )
-            .fetch_optional(&state.db)
+            .fetch_optional(db)
             .await
             .ok()
             .flatten()
@@ -8366,7 +8376,7 @@ pub async fn search_destination_track(
         .bind(&service)
         .bind(format!("%{}%", query))
         .bind(format!("%{}%", query))
-        .fetch_all(&state.db)
+        .fetch_all(db)
         .await
         .map_err(|e| format!("Failed to search the local library: {}", e))?;
 

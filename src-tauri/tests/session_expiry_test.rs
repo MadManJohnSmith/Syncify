@@ -78,6 +78,9 @@ struct Catalog {
     sessions: BTreeMap<String, Session>,
     /// (ruta, token) de cada petición a Qobuz.
     requests: Vec<(String, String)>,
+    /// Tidal contesta 401 a todo.
+    tidal_dead: bool,
+    tidal_requests: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -161,8 +164,15 @@ impl Providers {
                     build_flac(SECONDS as u64 * SAMPLE_RATE as u64),
                 )
             }
-            "/tidal/sessions" => return json(200, serde_json::json!({"sessionId": "synthetic"})),
-            _ if path.starts_with("/tidal/") => return json(404, serde_json::json!({})),
+            _ if path.starts_with("/tidal/") => {
+                let mut catalog = self.catalog.lock().expect("catalog");
+                catalog.tidal_requests.push(path.to_string());
+                return match path {
+                    _ if catalog.tidal_dead => json(401, serde_json::json!({"status": 401})),
+                    "/tidal/sessions" => json(200, serde_json::json!({"sessionId": "synthetic"})),
+                    _ => json(404, serde_json::json!({})),
+                };
+            }
             _ => {}
         }
         let session = {
@@ -980,5 +990,387 @@ async fn catalogue_searches_stop_at_the_first_confirmed_rejection() {
         app.providers.requests().len() <= 5 + 1,
         "{} peticiones",
         app.providers.requests().len()
+    );
+}
+
+// ── Todos los puntos de entrada que usan una cuenta ──────────────────────────
+
+const ENTRY_POINTS: [&str; 13] = [
+    "cola",
+    "preflight de una pista",
+    "preflight en lote",
+    "búsqueda global",
+    "álbum completo",
+    "artista completo",
+    "streaming y precarga",
+    "sync de biblioteca",
+    "plantilla de migración",
+    "deshacer migración",
+    "búsqueda manual de destino",
+    "favoritos",
+    "envío de playlist (vista previa)",
+];
+
+/// Tope de peticiones por proveedor cuando el rechazo se descubre en marcha:
+/// lo que iba en paralelo (como mucho cinco) y la comprobación.
+const DISCOVERY_BOUND: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Variant {
+    Unauthorized,
+    Blocked,
+    AlreadyMarked,
+}
+
+struct Seeded {
+    qobuz: i64,
+}
+
+/// Biblioteca con algo que hacer en cada punto de entrada.
+async fn seed_everything(app: &App, tag: &str) -> Seeded {
+    let qobuz = app
+        .add_account("qobuz", EMAIL, &format!("sweep_qobuz_{tag}"), false)
+        .await;
+    let tidal = app
+        .add_account("tidal", EMAIL, &format!("sweep_tidal_{tag}"), false)
+        .await;
+    let tidal_credentials = serde_json::json!({
+        "access_token": format!("sweep_tidal_{tag}"),
+        "expires_at": 4_102_444_800.0f64,
+        "user_id": "77",
+        "country_code": "US",
+        "session_id": "synthetic-session",
+    });
+    sqlx::query("UPDATE accounts SET credentials_json = ? WHERE id = ?")
+        .bind(crypto::encrypt(&tidal_credentials.to_string()).expect("encrypt"))
+        .bind(tidal)
+        .execute(&app.db)
+        .await
+        .expect("tidal credentials");
+    for track in 1..=2 {
+        app.add_source("qobuz", track).await;
+        app.add_source("tidal", track).await;
+    }
+    sqlx::raw_sql(&format!(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id, format, available) \
+             SELECT 3, id, 'spotify-3', 'OGG', 1 FROM services WHERE name = 'spotify'; \
+         INSERT INTO playlists (id, name) VALUES (1, 'Sweep'); \
+         INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (1, 3, 0), (1, 4, 1); \
+         INSERT INTO migration_jobs (id, source_service, destination_service, destination_account_id, \
+             options, status) VALUES ('undo-job', 'spotify', 'qobuz', {qobuz}, '{{}}', 'completed'); \
+         INSERT INTO migration_journal (job_id, destination_service, destination_account_id, \
+             collection, destination_id, preexisting) VALUES ('undo-job', 'qobuz', {qobuz}, \
+             'tracks', '123', 0), ('undo-job', 'qobuz', {qobuz}, 'tracks', '124', 0);"
+    ))
+    .execute(&app.db)
+    .await
+    .expect("sweep library");
+    Seeded { qobuz }
+}
+
+async fn run_entry_point(app: &App, seeded: &Seeded, entry: &str) {
+    use syncify_tauri_lib::commands as cmd;
+    use syncify_tauri_lib::services::catalog_search::{CatalogPageRequest, CatalogSearchGateway};
+
+    let db = &app.db;
+    let gateway = || CatalogSearchGateway::new(db.clone());
+    let http = reqwest::Client::new();
+    // Cada punto de entrada informa a su manera; aquí solo importa lo que sale
+    // a la red.
+    match entry {
+        "cola" => {
+            let row = app.enqueue_existing(1).await;
+            app.start_worker();
+            app.until(row, |row| {
+                row.status == "failed" || row.failure_class.is_some()
+            })
+            .await;
+            app.worker.stop();
+        }
+        "preflight de una pista" => {
+            let _ = cmd::queue::evaluate_track_preflight(db, 3, None, None, false, true).await;
+        }
+        "preflight en lote" => {
+            let _ = perform_preflight_download_batch(db, vec![3, 4], None, None, None, Some(true))
+                .await;
+        }
+        "búsqueda global" => {
+            let page = CatalogPageRequest::new(0, 10);
+            let _ = cmd::catalog_search_commands::perform_catalog_search(
+                db,
+                &gateway(),
+                "Session Song",
+                page,
+            )
+            .await;
+        }
+        "álbum completo" => {
+            let _ = cmd::full_album::build_full_album_tracklist(
+                db,
+                &gateway(),
+                &Default::default(),
+                1,
+                true,
+            )
+            .await;
+            for provider in ["qobuz", "tidal"] {
+                let _ = cmd::catalog_search_commands::perform_catalog_album_tracks(
+                    &gateway(),
+                    provider,
+                    ALBUM,
+                    Some(ARTIST),
+                )
+                .await;
+            }
+        }
+        "artista completo" => {
+            let _ = cmd::full_artist::build_artist_discography(
+                db,
+                &gateway(),
+                &Default::default(),
+                1,
+                true,
+            )
+            .await;
+            for provider in ["qobuz", "tidal"] {
+                let _ = cmd::catalog_search_commands::perform_catalog_artist_albums(
+                    &gateway(),
+                    provider,
+                    ARTIST,
+                )
+                .await;
+            }
+        }
+        "streaming y precarga" => {
+            for track in [1, 2, 1] {
+                let _ = syncify_tauri_lib::services::streaming::resolve_stream_for_track(
+                    db, &http, track,
+                )
+                .await;
+            }
+        }
+        "sync de biblioteca" => {
+            for service in ["qobuz", "tidal"] {
+                let _ = cmd::service::perform_sync_service(db, service, None, None).await;
+            }
+        }
+        "plantilla de migración" => {
+            let template: i64 = sqlx::query_scalar(
+                "INSERT INTO migration_templates (name, source_service, destination_service, options) \
+                 VALUES ('sweep', 'spotify', 'qobuz', '{\"match_threshold\":0.85,\
+                 \"skip_unmatched\":true,\"create_playlists\":true,\"merge_existing\":false,\
+                 \"download_matched\":false}') RETURNING id",
+            )
+            .fetch_one(db)
+            .await
+            .expect("template");
+            sqlx::query(
+                "UPDATE playlists SET service_id = (SELECT id FROM services WHERE name = 'spotify'), \
+                 service_playlist_id = 'sp-1' WHERE id = 1",
+            )
+            .execute(db)
+            .await
+            .expect("source playlist");
+            let tauri_app = tauri::test::mock_app();
+            let _ =
+                cmd::migration::run_migration_template_on_demand(tauri_app.handle(), db, template)
+                    .await;
+        }
+        "deshacer migración" => {
+            let _ = cmd::migration::run_migration_undo(db, "undo-job").await;
+        }
+        "búsqueda manual de destino" => {
+            for service in ["qobuz", "tidal"] {
+                let _ = cmd::migration::perform_search_destination_track(
+                    db,
+                    service.to_string(),
+                    "Session Song".to_string(),
+                    None,
+                )
+                .await;
+            }
+        }
+        "favoritos" => {
+            for service in ["qobuz", "tidal"] {
+                let _ = cmd::favorites::perform_push_favorite_to_service(
+                    db, service, "track", "123", true,
+                )
+                .await;
+                let _ =
+                    cmd::favorites::perform_sync_favorites(db, service, Some("tracks"), None).await;
+            }
+        }
+        "envío de playlist (vista previa)" => {
+            let _ = cmd::playlist_send::preview_playlist_send_core(db, 1, seeded.qobuz).await;
+        }
+        other => panic!("punto de entrada desconocido: {other}"),
+    }
+}
+
+impl App {
+    /// Encola la pista 1, que ya tiene fuentes.
+    async fn enqueue_existing(&self, track: i64) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO download_queue \
+             (track_id, service_id, service_name, service_track_id, status, allow_fallback, \
+              position, requested_quality, quality_preference) \
+             SELECT ?, id, name, ?, 'queued', 1, 1, 'lossless', 'lossless' \
+             FROM services WHERE name = 'qobuz' RETURNING id",
+        )
+        .bind(track)
+        .bind((QOBUZ_ID + track).to_string())
+        .fetch_one(&self.db)
+        .await
+        .expect("queue row")
+    }
+}
+
+/// (peticiones a Qobuz, peticiones a Tidal) de un punto de entrada.
+async fn measure(index: usize, entry: &str, variant: Variant) -> (usize, usize) {
+    let app = App::new().await;
+    let tag = format!("{variant:?}_{index:02}");
+    let seeded = seed_everything(&app, &tag).await;
+    for service in ["qobuz", "tidal"] {
+        session_verdict::reset_breaker(service);
+    }
+    let qobuz_session = if variant == Variant::Blocked {
+        Session::Blocked
+    } else {
+        Session::Expired
+    };
+    app.providers
+        .set_session(&format!("sweep_qobuz_{tag}"), qobuz_session);
+    app.providers.catalog.lock().expect("catalog").tidal_dead = true;
+    if variant == Variant::AlreadyMarked {
+        sqlx::query(
+            "UPDATE accounts SET credentials_invalid = 1, invalid_reason = 'token_expired'",
+        )
+        .execute(&app.db)
+        .await
+        .expect("mark");
+        // Como en un arranque con la cuenta ya marcada.
+        session_verdict::install(&app.db).await;
+    }
+
+    run_entry_point(&app, &seeded, entry).await;
+    settle().await;
+
+    let catalog = app.providers.catalog.lock().expect("catalog");
+    (catalog.requests.len(), catalog.tidal_requests.len())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_entry_point_keeps_asking_a_rejected_account() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let mut table =
+        String::from("punto de entrada | 401 (Qobuz/Tidal) | USER_BLOCKED | ya marcada\n");
+    let mut broken = Vec::new();
+    for (index, entry) in ENTRY_POINTS.into_iter().enumerate() {
+        let mut cells = Vec::new();
+        for variant in [
+            Variant::Unauthorized,
+            Variant::Blocked,
+            Variant::AlreadyMarked,
+        ] {
+            let (qobuz, tidal) = measure(index, entry, variant).await;
+            cells.push(format!("{qobuz}/{tidal}"));
+            let within = match variant {
+                Variant::AlreadyMarked => qobuz + tidal == 0,
+                // Si no llega al servidor, la prueba no mide nada.
+                _ => qobuz + tidal > 0 && qobuz <= DISCOVERY_BOUND && tidal <= DISCOVERY_BOUND,
+            };
+            if !within {
+                broken.push(format!("{entry} {variant:?}: {qobuz}/{tidal}"));
+            }
+        }
+        table.push_str(&format!("{entry} | {}\n", cells.join(" | ")));
+    }
+    eprintln!("{table}");
+    assert!(broken.is_empty(), "{broken:#?}\n{table}");
+}
+
+// ── Nadie escribe la cabecera de la cuenta fuera del punto único ─────────────
+
+/// Menciones de `Bearer`/`Authorization` que no son de una cuenta de Tidal
+/// (Spotify, Apple Music, ListenBrainz, SoundCloud y redacción de logs). Subir
+/// un número exige comprobar que no es Qobuz ni Tidal.
+const OTHER_PROVIDERS: &[(&str, usize)] = &[
+    ("crates/syncify-flac-writer/src/lib.rs", 1),
+    ("crates/syncify-lyrics-engine/src/sources/apple_music.rs", 4),
+    ("crates/syncify-lyrics-engine/src/sources/spotify.rs", 4),
+    ("src-tauri/src/commands/auth.rs", 2),
+    ("src-tauri/src/download/soundcloud.rs", 1),
+    ("src-tauri/src/logs_history.rs", 1),
+    ("src-tauri/src/services/animated_cover.rs", 2),
+    ("src-tauri/src/services/apple_music.rs", 2),
+    ("src-tauri/src/services/catalog_search.rs", 5),
+    ("src-tauri/src/services/listenbrainz.rs", 2),
+    ("src-tauri/src/services/logging.rs", 3),
+    ("src-tauri/src/services/soundcloud.rs", 3),
+    ("src-tauri/src/services/spotify.rs", 19),
+    ("src-tauri/src/services/streaming.rs", 1),
+];
+const SINGLE_POINT: &str = "crates/syncify-core-domain/src/account_http.rs";
+
+fn rust_sources(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("source dir") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|name| name != "target" && name != "tests")
+            {
+                rust_sources(&path, found);
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn only_the_single_point_writes_an_account_credential_header() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root");
+    let mut sources = Vec::new();
+    rust_sources(&root.join("src-tauri/src"), &mut sources);
+    rust_sources(&root.join("crates"), &mut sources);
+    let mut broken = Vec::new();
+    for path in sources {
+        let name = path
+            .strip_prefix(root)
+            .expect("inside the repo")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if name == SINGLE_POINT {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("source");
+        if text.to_ascii_lowercase().contains("\"x-user-auth-token\"") {
+            broken.push(format!("{name}: escribe X-User-Auth-Token"));
+        }
+        let bearer: usize = [
+            "bearer_auth(",
+            "\"Bearer ",
+            "header::AUTHORIZATION",
+            "\"Authorization\"",
+        ]
+        .iter()
+        .map(|pattern| text.matches(pattern).count())
+        .sum();
+        let allowed = OTHER_PROVIDERS
+            .iter()
+            .find(|(file, _)| *file == name)
+            .map_or(0, |(_, count)| *count);
+        if bearer > allowed {
+            broken.push(format!(
+                "{name}: {bearer} cabeceras de autorización, {allowed} esperadas"
+            ));
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "Las peticiones de una cuenta de Qobuz o Tidal salen por account_http::send: {broken:#?}"
     );
 }
