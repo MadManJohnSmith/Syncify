@@ -2497,7 +2497,7 @@ impl DownloadOrchestrator {
                 let reason = if session_verdict::mentions_unauthorized(&err_msg)
                     && self.db.is_some()
                 {
-                    "NetworkError: Qobuz rejected this request with a working session; it will be retried"
+                    "Network error: Qobuz rejected this request although the session works. It will retry."
                 } else if entity_rejection {
                     "ProviderEntityFailure: Qobuz entity lookup was rejected"
                 } else {

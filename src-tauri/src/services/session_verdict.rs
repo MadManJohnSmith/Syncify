@@ -33,7 +33,7 @@ const BLOCKED_SENTENCE: &str = "blocked this account.";
 const PAUSED_SENTENCE: &str = "is not accepting requests. Syncify retries on its own.";
 /// Error temporal: no se pudo leer la cuenta. No dice nada de ella.
 const UNREADABLE: &str =
-    "NetworkError: Syncify could not read the account; the request was not sent and will be retried.";
+    "Network error: Syncify could not read the account, so nothing was sent. It will retry.";
 
 /// Servicios de descarga con sesión de usuario que se puede comprobar.
 const SERVICES: [&str; 2] = ["qobuz", "tidal"];
