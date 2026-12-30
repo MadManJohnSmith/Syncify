@@ -3549,22 +3549,18 @@ async fn a_service_recovering_mid_resolution_gets_its_row_asked_again() {
     .await
     .expect("row without source");
     app.start_worker();
-    let asked_tidal = || {
-        let catalog = app.providers.catalog.lock().expect("catalog");
-        catalog
-            .tidal_requests
-            .iter()
-            .any(|path| path.contains("search"))
-    };
+    // Una resolución hace dos búsquedas. La primera corrió sin Tidal, que se
+    // recuperó mientras tanto: la fila tiene que resolverse otra vez.
+    let searches = || app.providers.count("/qobuz/track/search");
     for _ in 0..200 {
-        if asked_tidal() {
+        if searches() > 2 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     app.worker.stop();
     session_verdict::set_backoff_base_for_test(Duration::from_secs(30));
-    assert!(asked_tidal(), "{:?}", app.row(row).await);
+    assert!(searches() > 2, "{:?}", app.row(row).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
