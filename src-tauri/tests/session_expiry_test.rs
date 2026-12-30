@@ -3737,6 +3737,42 @@ async fn a_job_rejected_before_any_track_still_creates_its_playlists_on_retry() 
     assert_eq!(destination_tracks(&app), [QOBUZ_ID + 1, QOBUZ_ID + 2]);
 }
 
+/// Una pausa puede dejar pistas sin hacer y acabar antes de las playlists. El
+/// disparador deja la segunda pista como la dejaría ese corte, con la cuenta ya
+/// en servicio.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playlist_is_not_done_while_its_tracks_are_pending() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let (app, account) = playlist_fixture("cut_tracks_token_01").await;
+    sqlx::query(
+        "CREATE TRIGGER cut AFTER UPDATE OF status ON migration_items \
+         WHEN NEW.status = 'transferred' AND NEW.kind = 'track' \
+              AND NEW.id = (SELECT MAX(id) FROM migration_items WHERE kind = 'track') \
+         BEGIN UPDATE migration_items SET status = 'pending' WHERE id = NEW.id; END",
+    )
+    .execute(&app.db)
+    .await
+    .expect("cut");
+    let tauri_app = tauri::test::mock_app();
+    let job = run_playlist_job(&app, tauri_app.handle(), account).await;
+
+    assert_eq!(playlist_statuses(&app, &job).await, ["pending"]);
+    assert_ne!(job_status(&app, &job).await, "completed");
+    assert!(destination_tracks(&app).is_empty());
+
+    sqlx::query("DROP TRIGGER cut")
+        .execute(&app.db)
+        .await
+        .expect("uncut");
+    retry_migration_core(tauri_app.handle(), &app.db, job.clone())
+        .await
+        .expect("retry");
+
+    assert_eq!(job_status(&app, &job).await, "completed");
+    assert_eq!(playlist_statuses(&app, &job).await, ["transferred"]);
+    assert_eq!(destination_tracks(&app), [QOBUZ_ID + 1, QOBUZ_ID + 2]);
+}
+
 /// La regla de fusión no distingue mayúsculas, tampoco con tilde: al reanudar no
 /// se crea otra playlist junto a la que la cuenta ya tenía.
 #[tokio::test(flavor = "multi_thread")]

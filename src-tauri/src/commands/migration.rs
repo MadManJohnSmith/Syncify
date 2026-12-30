@@ -6687,7 +6687,18 @@ pub async fn execute_migration_job<R: tauri::Runtime>(
     let mut closing_total = total_items;
     let mut playlist_cancelled = false;
     let mut scheduled_playlist_error: Option<String> = None;
-    if options.create_playlists && !cancelled && !album_cancelled && !artist_cancelled {
+    // Una pausa pudo dejar pistas sin hacer y acabar antes de llegar aquí: las
+    // playlists saldrían incompletas y constarían como hechas. Quedan
+    // pendientes y el reintento las crea cuando terminan las pistas.
+    let items_done = match count_unfinished_items(db, &job_id).await {
+        Ok(unfinished) => unfinished == 0,
+        Err(error) => {
+            tracing::warn!("Migration {}: playlists left pending: {}", job_id, error);
+            false
+        }
+    };
+    if options.create_playlists && items_done && !cancelled && !album_cancelled && !artist_cancelled
+    {
         if !clients.supports_playlist_creation() {
             tracing::info!(
                 "Migration {}: destination '{}' does not support remote playlist creation; skipping playlist mirror",
@@ -7179,6 +7190,18 @@ async fn keep_unfinished_playlists(db: &sqlx::SqlitePool, job_id: &str) -> Resul
     Ok(())
 }
 
+/// Pistas, álbumes y artistas del job que un corte dejó sin hacer.
+async fn count_unfinished_items(db: &sqlx::SqlitePool, job_id: &str) -> Result<i64, String> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND kind != 'playlist' \
+         AND status IN ('pending', 'matched')",
+    )
+    .bind(job_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("Failed to read migration items: {}", e))
+}
+
 /// Una fila `pending` de playlist.
 struct PendingPlaylist {
     item_id: i64,
@@ -7212,16 +7235,8 @@ async fn continue_pending_playlists<R: tauri::Runtime>(
         remote_id,
     })
     .collect();
-    let unfinished_items: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND kind != 'playlist' \
-         AND status IN ('pending', 'matched')",
-    )
-    .bind(job_id)
-    .fetch_one(db)
-    .await
-    .map_err(|e| format!("Failed to read migration items: {}", e))?;
     // Con pistas aún por hacer las playlists saldrían incompletas.
-    if pending.is_empty() || unfinished_items > 0 {
+    if pending.is_empty() || count_unfinished_items(db, job_id).await? > 0 {
         return Ok(0);
     }
     let job = load_migration_job(db, job_id).await?;
