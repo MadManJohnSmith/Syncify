@@ -264,7 +264,14 @@ async fn al_terminar_una_pista_suena_la_siguiente_sin_intervencion_de_la_ui() {
     // Cola: A suena, B pendiente.
     let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
     perform_set_current(&db, &ids[0], a).await.unwrap();
-    let seq_a = load_playing(&app, a).await;
+    // `state.open` (no el comando) evita la preparación asíncrona de B: si
+    // terminara antes que A, habría relevo sin hueco en vez de fin natural.
+    let cache = app.state::<StreamCacheState>();
+    let seq_a = state
+        .open(app.handle(), &cache, &db, a, true, 1.0)
+        .await
+        .expect("carga A")
+        .seq;
 
     // Fin natural de A: el ticker reporta `ended` con la generación de A.
     let out = tick_step(&state, &clock, 6.0);
