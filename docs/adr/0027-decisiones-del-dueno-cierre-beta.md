@@ -308,3 +308,13 @@ envío están en la enmienda de `docs/adr/0012-playlists-entidad-y-escritura.md`
   paso al otro servicio.
 - Nada de esto sube los límites de ritmo ni añade comportamiento pensado para
   pasar desapercibido.
+- Toda petición con la credencial de una cuenta de Qobuz o Tidal sale por un
+  único punto (`syncify_core_domain::account_http::send`), que se niega antes de
+  enviar y juzga la respuesta. Ningún otro código escribe esa cabecera.
+- Tres 401 seguidos sin ningún éxito pausan el servicio aunque el endpoint de
+  usuario responda bien. Una comprobación no concluyente (red, 5xx, 429, 403)
+  también lo pausa. La espera crece hasta un tope y se reanuda sola.
+- Un login que no se pudo comprobar deja la cuenta en espera («Checking
+  account») y se reintenta solo.
+- Un lote (migración, deshacer, envío de playlist) se corta en el primer
+  rechazo y lo que falta queda pendiente, no fallido.
