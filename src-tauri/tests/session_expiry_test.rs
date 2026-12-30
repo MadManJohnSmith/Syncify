@@ -1423,12 +1423,12 @@ async fn three_rejections_in_a_row_pause_the_service_even_if_the_user_endpoint_a
     app.concurrency(1).await;
     app.start_worker();
     app.waiting(rows[2]).await;
-    app.waiting(rows[3]).await;
     settle().await;
     app.worker.stop();
 
     assert!(session_verdict::is_paused("qobuz"));
     assert_eq!(app.providers.count("/qobuz/track/get"), 3);
+    assert_eq!(app.row(rows[3]).await.status, "queued");
     assert_eq!(app.providers.count("/qobuz/user/get"), 1);
     assert_eq!(app.mark(account).await.0, 0, "la sesión responde");
     for id in &rows[..2] {
@@ -1468,20 +1468,24 @@ async fn a_check_that_cannot_be_made_pauses_and_resumes_on_its_own() {
     reset_pauses();
     session_verdict::set_backoff_base_for_test(Duration::from_secs(3));
     let account = app
-        .add_account("qobuz", EMAIL, "down_token_01", false)
+        .add_account("qobuz", EMAIL, "check_down_qobuz_token_01", false)
         .await;
     app.providers
-        .set_session("down_token_01", Session::CheckDown);
+        .set_session("check_down_qobuz_token_01", Session::CheckDown);
     let rows = queued_rows(&app, 4).await;
     app.concurrency(1).await;
     app.start_worker();
-    for id in &rows {
-        app.waiting(*id).await;
-    }
+    app.waiting(rows[0]).await;
+    settle().await;
 
+    // Con el servicio en pausa las demás ni se reclaman.
+    for id in &rows[1..] {
+        assert_eq!(app.row(*id).await.status, "queued");
+    }
     assert_eq!(app.providers.requests().len(), 2, "no dos por fila");
     assert_eq!(app.mark(account).await.0, 0);
-    app.providers.set_session("down_token_01", Session::Healthy);
+    app.providers
+        .set_session("check_down_qobuz_token_01", Session::Healthy);
     for id in &rows {
         app.until(*id, |row| row.status == "complete").await;
     }
@@ -1580,7 +1584,10 @@ async fn a_migration_stops_at_the_rejection_and_leaves_the_rest_pending() {
     .expect("items");
     assert!(!statuses.is_empty());
     assert!(
-        statuses.iter().all(|(status, _)| status == "pending"),
+        // `matched` es pendiente de escribir: el reintento lo retoma.
+        statuses
+            .iter()
+            .all(|(status, _)| status == "pending" || status == "matched"),
         "{statuses:?}"
     );
     let job: String =
