@@ -3995,19 +3995,22 @@ impl DownloadWorker {
                     // Sin destino entre lo consultado, pero hay un servicio que
                     // no se pudo consultar: la fila espera, no se da por
                     // perdida.
-                    let unasked: Vec<String> = disconnected
-                        .iter()
-                        .filter(|service| {
-                            resolver_intent
-                                .requested_service
-                                .as_deref()
-                                .is_none_or(|requested| {
-                                    requested.trim().is_empty()
-                                        || requested.eq_ignore_ascii_case(service)
-                                })
-                        })
-                        .cloned()
-                        .collect();
+                    // Se vuelve a mirar: una pausa pudo abrirse mientras se
+                    // buscaba.
+                    let unasked: Vec<String> =
+                        crate::services::session_verdict::stopped_services(&self.db)
+                            .await
+                            .iter()
+                            .filter(|service| {
+                                resolver_intent.requested_service.as_deref().is_none_or(
+                                    |requested| {
+                                        requested.trim().is_empty()
+                                            || requested.eq_ignore_ascii_case(service)
+                                    },
+                                )
+                            })
+                            .cloned()
+                            .collect();
                     if live_plan.is_none() && !unasked.is_empty() {
                         self.wait_for_reconnect(queue_id, track_id, &unasked).await;
                         return AttemptOutcome::Finished;

@@ -1057,9 +1057,11 @@ async fn account_refusal(
         session_verdict::mark_blocked(db, account_id).await;
         session_verdict::Verdict::Blocked
     } else {
-        let transport = crate::commands::account_refresh::ProductionRefreshTransport::default();
-        session_verdict::verify(db, service, Some(account_id), &transport).await
+        session_verdict::probe_account(db, service, account_id).await
     };
+    if verdict == session_verdict::Verdict::Expired {
+        session_verdict::mark_rejected(db, account_id).await;
+    }
     let name = if service.eq_ignore_ascii_case("tidal") {
         "Tidal"
     } else {
@@ -1092,6 +1094,18 @@ fn has_provider_token(service: &str, credentials: &serde_json::Value) -> bool {
     }
 }
 
+fn still_blocked_message(service: &str) -> String {
+    let name = if service.eq_ignore_ascii_case("tidal") {
+        "Tidal"
+    } else {
+        "Qobuz"
+    };
+    format!(
+        "Syncify could not check whether {name} lifted the block, so the account stays blocked. \
+         You can try again."
+    )
+}
+
 async fn save_auth_result_inner(
     service: &str,
     data: serde_json::Value,
@@ -1102,7 +1116,7 @@ async fn save_auth_result_inner(
     let has_session =
         service.eq_ignore_ascii_case("qobuz") || service.eq_ignore_ascii_case("tidal");
     // Hasta comprobar la cuenta, la cola no usa el servicio.
-    let verifying = has_session.then(|| session_verdict::hold(service));
+    let _verifying = has_session.then(|| session_verdict::hold(service));
     let mut credentials_payload = data.clone();
 
     if service.eq_ignore_ascii_case("qobuz") {
@@ -1312,7 +1326,7 @@ async fn save_auth_result_inner(
         format!("{} User", service)
     });
 
-    let resolved = upsert_service_account_for(
+    let resolved = upsert_account(
         db,
         AccountLogin {
             service_id,
@@ -1327,6 +1341,7 @@ async fn save_auth_result_inner(
             },
             target_account_id,
         },
+        has_session,
     )
     .await?;
     let account_id = resolved.account_id;
@@ -1344,6 +1359,14 @@ async fn save_auth_result_inner(
     // re-encolado para que una cuenta que el proveedor da por caducada ya no
     // reciba las descargas que se re-encolan. Esa lectura es además la
     // comprobación de la cuenta: nada se da por reconectado sin ella.
+    // La cuenta recién guardada sigue retenida; si venía bloqueada, se nota.
+    let was_blocked: bool = has_session
+        && sqlx::query_scalar("SELECT IFNULL(invalid_reason, '') = ? FROM accounts WHERE id = ?")
+            .bind(session_verdict::ACCOUNT_BLOCKED_REASON)
+            .bind(account_id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| format!("Could not read the account state: {e}"))?;
     if has_session {
         session_verdict::forget_refusal(db, service, account_id).await;
     }
@@ -1365,29 +1388,42 @@ async fn save_auth_result_inner(
         }
         Ok(_) => None,
     };
-    if let Some(error) = check_error.as_deref().filter(|_| has_session) {
-        if let Some(refusal) = account_refusal(db, service, account_id, error).await {
-            return Ok(AuthResult {
+    if has_session {
+        let failed = |error: String| {
+            Ok(AuthResult {
                 success: false,
                 data: None,
-                error: Some(refusal),
-            });
+                error: Some(error),
+            })
+        };
+        let refusal = match check_error.as_deref() {
+            Some(error) => account_refusal(db, service, account_id, error).await,
+            None => None,
+        };
+        // Sin una respuesta del proveedor con su token, la cuenta no se da por
+        // comprobada.
+        let unchecked = check_error.is_some() || !has_provider_token(service, &credentials_payload);
+        if was_blocked && unchecked {
+            // Un bloqueo solo lo levanta una comprobación con éxito, pedida
+            // por la persona: nada se reintenta solo.
+            return match refusal {
+                Some(refusal) if refusal.contains("blocked") => failed(refusal),
+                _ => failed(still_blocked_message(service)),
+            };
         }
-    }
-    // Sin una respuesta del proveedor con su token, la cuenta no se da por
-    // comprobada: queda en espera y se vuelve a preguntar sola.
-    let unchecked = has_session
-        && (check_error.is_some() || !has_provider_token(service, &credentials_payload));
-    if unchecked {
-        if let Err(error) = session_verdict::mark_pending(db, service, account_id).await {
-            // Sin poder anotarlo, el servicio sigue retenido: la cuenta no se
-            // ha comprobado.
-            std::mem::forget(verifying);
-            return Err(format!("Could not save the account state: {error}"));
+        if let Some(refusal) = refusal {
+            return failed(refusal);
+        }
+        if unchecked {
+            session_verdict::retry_check(db, service, account_id);
+        } else {
+            session_verdict::release_checked(db, account_id)
+                .await
+                .map_err(|e| format!("Could not save the account state: {e}"))?;
         }
     }
     let checked = check_error.is_none()
-        && !unchecked
+        && (!has_session || has_provider_token(service, &credentials_payload))
         && !session_verdict::is_provider_blocked(db, service).await;
 
     // Re-queue de descargas: por SERVICIO, no por cuenta — download_queue no
@@ -1614,6 +1650,17 @@ pub async fn upsert_service_account_for(
     db: &sqlx::SqlitePool,
     login: AccountLogin<'_>,
 ) -> Result<AccountUpsert, String> {
+    upsert_account(db, login, false).await
+}
+
+/// `awaiting_check`: la cuenta aún no se ha comprobado con el proveedor y se
+/// guarda retenida en la misma transacción (`check_pending`, o conservando el
+/// bloqueo). Solo una comprobación con éxito la libera.
+async fn upsert_account(
+    db: &sqlx::SqlitePool,
+    login: AccountLogin<'_>,
+    awaiting_check: bool,
+) -> Result<AccountUpsert, String> {
     let AccountLogin {
         service_id,
         display_name,
@@ -1627,6 +1674,14 @@ pub async fn upsert_service_account_for(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Failed to begin account upsert: {}", e))?;
+    // Los bloqueos anteriores, antes de que el upsert limpie las marcas.
+    let blocked_before: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE service_id = ? AND invalid_reason = ?")
+            .bind(service_id)
+            .bind(session_verdict::ACCOUNT_BLOCKED_REASON)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to look up account: {}", e))?;
     // -1 = unknown, 1 = can stream, 0 = authenticated without streaming. A login
     // that says nothing about entitlement must NOT reset a known value, so `None`
     // writes -1 on INSERT and leaves the column untouched on UPDATE.
@@ -1920,6 +1975,25 @@ pub async fn upsert_service_account_for(
     .execute(&mut *tx)
     .await
     .map_err(|e| format!("Failed to deactivate sibling accounts: {}", e))?;
+
+    if awaiting_check {
+        let reason = if blocked_before.contains(&resolved_id) {
+            session_verdict::ACCOUNT_BLOCKED_REASON
+        } else {
+            session_verdict::ACCOUNT_PENDING_REASON
+        };
+        sqlx::query(
+            "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
+             last_auth_error = 'The account has not been checked yet', last_auth_error_at = ? \
+             WHERE id = ?",
+        )
+        .bind(reason)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(resolved_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to save the account state: {}", e))?;
+    }
 
     tx.commit()
         .await

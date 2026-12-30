@@ -37,7 +37,7 @@ export function heldAccountNotice(
         return {
             badge: SERVICE_CONNECTION_LABELS.blocked,
             title: `${serviceName} blocked this account`,
-            detail: `Contact ${serviceName} support. Reconnecting will not fix it.`,
+            detail: `Contact ${serviceName} support. Reconnecting does not lift a block; once they lift it, reconnect so Syncify can check again.`,
         }
     }
     if (isAccountChecking(account)) {

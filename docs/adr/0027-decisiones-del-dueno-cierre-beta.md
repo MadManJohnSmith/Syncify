@@ -315,6 +315,8 @@ envío están en la enmienda de `docs/adr/0012-playlists-entidad-y-escritura.md`
   usuario responda bien. Una comprobación no concluyente (red, 5xx, 429, 403)
   también lo pausa. La espera crece hasta un tope y se reanuda sola.
 - Un login que no se pudo comprobar deja la cuenta en espera («Checking
-  account») y se reintenta solo.
+  account») y se reintenta solo. Si la cuenta estaba bloqueada, sigue
+  bloqueada: solo la libera una comprobación con éxito pedida por la persona,
+  sin reintentos automáticos ni uso de otra cuenta.
 - Un lote (migración, deshacer, envío de playlist) se corta en el primer
   rechazo y lo que falta queda pendiente, no fallido.

@@ -660,6 +660,25 @@ impl DownloadOrchestrator {
         &self,
         request: &DownloadRequest,
     ) -> Result<FallbackMatch, String> {
+        let found = Box::pin(self.search_edition_identity(request)).await;
+        // Una búsqueda que la pausa o la sesión cortaron a mitad no dice que la
+        // pista no esté.
+        if let (Err(_), Some(db)) = (&found, self.db.as_ref()) {
+            let other = match request.service_name.as_deref() {
+                Some(name) if name.eq_ignore_ascii_case("tidal") => "qobuz",
+                _ => "tidal",
+            };
+            if session_verdict::is_stopped(db, other).await {
+                return Err(session_verdict::stop_error(db, other).await);
+            }
+        }
+        found
+    }
+
+    async fn search_edition_identity(
+        &self,
+        request: &DownloadRequest,
+    ) -> Result<FallbackMatch, String> {
         let duration_sec = (request.duration_ms / 1000) as i32;
 
         let primary_service = request

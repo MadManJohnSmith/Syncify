@@ -39,7 +39,9 @@
 //! comprobación no concluyente (red, 5xx, 429, 403) también lo pausa.
 //!
 //! Reconexión que no sale bien: 401 → caducada; `USER_BLOCKED` → bloqueada;
-//! 403, 5xx o red → pendiente.
+//! 403, 5xx o red → pendiente. Desde bloqueada, ninguna de ellas la libera:
+//! sigue bloqueada, sin comprobaciones automáticas, hasta que una comprobación
+//! pedida por la persona salga bien.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1027,6 +1029,14 @@ async fn probe_qobuz(db: &SqlitePool, account_id: i64, credentials: &Value) -> V
     }
 }
 
+/// La sonda de Tidal tal cual, para probar cómo lee una negativa del portero.
+#[cfg(any(test, feature = "test-helpers"))]
+pub async fn probe_tidal_for_test(credentials: &Value) -> Verdict {
+    PURPOSE
+        .scope(Purpose::Probe, probe_tidal(credentials))
+        .await
+}
+
 async fn probe_tidal(credentials: &Value) -> Verdict {
     let Some(token) = credentials["access_token"]
         .as_str()
@@ -1047,13 +1057,14 @@ async fn probe_tidal(credentials: &Value) -> Verdict {
         Ok(status) if status.as_u16() == 401 => Verdict::Expired,
         Ok(status) if status.is_server_error() || status.as_u16() == 429 => Verdict::Unreachable,
         Ok(_) => Verdict::NotChecked,
-        Err(account_http::SendError::Refused(reason)) => {
-            if blocked_service(&reason).is_some() {
-                Verdict::Blocked
-            } else {
-                Verdict::Expired
-            }
+        Err(account_http::SendError::Refused(reason)) if blocked_service(&reason).is_some() => {
+            Verdict::Blocked
         }
+        Err(account_http::SendError::Refused(reason)) if expired_service(&reason).is_some() => {
+            Verdict::Expired
+        }
+        // Pausa o cuenta ilegible: no dice nada de la sesión.
+        Err(account_http::SendError::Refused(_)) => Verdict::Unreachable,
         Err(account_http::SendError::Transport(_)) => Verdict::Unreachable,
     }
 }
@@ -1081,25 +1092,62 @@ pub async fn requeue_after_reconnect(db: &SqlitePool, service: &str) -> u64 {
     }
 }
 
-/// La cuenta no se pudo comprobar: queda en espera hasta que se pueda.
-pub async fn mark_pending(
-    db: &SqlitePool,
-    service: &str,
-    account_id: i64,
-) -> Result<(), sqlx::Error> {
+/// Una cuenta `check_pending` se vuelve a preguntar sola, con espera
+/// creciente.
+pub fn retry_check(db: &SqlitePool, service: &str, account_id: i64) {
+    schedule_check(db.clone(), service.to_ascii_lowercase(), account_id);
+}
+
+/// La comprobación que pidió la persona salió bien: la cuenta vuelve a servir,
+/// también si venía bloqueada.
+pub async fn release_checked(db: &SqlitePool, account_id: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
-         last_auth_error = 'The account could not be checked yet', last_auth_error_at = ? \
-         WHERE id = ? AND IFNULL(invalid_reason, '') <> ?",
+        "UPDATE accounts SET credentials_invalid = 0, invalid_reason = NULL, \
+         last_auth_error = NULL WHERE id = ?",
     )
-    .bind(ACCOUNT_PENDING_REASON)
-    .bind(chrono::Utc::now().to_rfc3339())
     .bind(account_id)
-    .bind(ACCOUNT_BLOCKED_REASON)
     .execute(db)
     .await?;
-    schedule_check(db.clone(), service.to_ascii_lowercase(), account_id);
     Ok(())
+}
+
+/// El proveedor rechazó la sesión recién guardada. No levanta un bloqueo.
+pub async fn mark_rejected(db: &SqlitePool, account_id: i64) {
+    crate::db::write_or_log(
+        "session_mark_rejected",
+        sqlx::query(
+            "UPDATE accounts SET credentials_invalid = 1, invalid_reason = 'token_expired', \
+             last_auth_error = 'Provider rejected credentials', last_auth_error_at = ? \
+             WHERE id = ? AND IFNULL(invalid_reason, '') <> ?",
+        )
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(account_id)
+        .bind(ACCOUNT_BLOCKED_REASON)
+        .execute(db),
+    )
+    .await;
+}
+
+/// Pregunta al endpoint de usuario por una cuenta que la persona está
+/// reconectando.
+pub async fn probe_account(db: &SqlitePool, service: &str, account_id: i64) -> Verdict {
+    let stored: Result<Option<String>, sqlx::Error> =
+        sqlx::query_scalar("SELECT credentials_json FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_one(db)
+            .await;
+    let credentials = stored
+        .ok()
+        .flatten()
+        .and_then(|encrypted| crate::crypto::decrypt(&encrypted).ok())
+        .and_then(|plain| serde_json::from_str::<Value>(&plain).ok());
+    match credentials {
+        Some(credentials) => {
+            let service = service.to_ascii_lowercase();
+            user_check(probe(db, &service, account_id, &credentials)).await
+        }
+        None => Verdict::NotChecked,
+    }
 }
 
 static CHECKING: LazyLock<Mutex<Vec<i64>>> = LazyLock::new(Default::default);

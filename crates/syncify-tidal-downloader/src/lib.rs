@@ -1310,7 +1310,7 @@ impl TidalDownloader {
                 country_code
             );
 
-            if let Ok(resp) = syncify_core_domain::account_http::send(
+            let sent = syncify_core_domain::account_http::send(
                 syncify_core_domain::account_http::Provider::Tidal,
                 token,
                 self.client.get(&url).header(
@@ -1318,8 +1318,12 @@ impl TidalDownloader {
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 ),
             )
-            .await
-            {
+            .await;
+            // Lo que el portero niega no es «sin resultados».
+            if let Err(syncify_core_domain::account_http::SendError::Refused(reason)) = &sent {
+                return Err(anyhow!(reason.clone()));
+            }
+            if let Ok(resp) = sent {
                 if resp.status().is_success() {
                     if let Ok(mut track) = resp.json::<TidalTrack>().await {
                         // If album lacks release date or cover, try to enrich album metadata
@@ -1429,6 +1433,9 @@ impl TidalDownloader {
                     ),
             )
             .await;
+            if let Err(syncify_core_domain::account_http::SendError::Refused(reason)) = &sent {
+                return Err(anyhow!(reason.clone()));
+            }
             match sent {
                 Ok(resp) if resp.status().is_success() => {
                     match resp.json::<serde_json::Value>().await {
@@ -1480,7 +1487,7 @@ impl TidalDownloader {
                 country_code
             );
 
-            if let Ok(resp) = syncify_core_domain::account_http::send(
+            let sent = syncify_core_domain::account_http::send(
                 syncify_core_domain::account_http::Provider::Tidal,
                 token,
                 self.client.get(&url).header(
@@ -1488,8 +1495,12 @@ impl TidalDownloader {
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 ),
             )
-            .await
-            {
+            .await;
+            // Lo que el portero niega no es «sin resultados».
+            if let Err(syncify_core_domain::account_http::SendError::Refused(reason)) = &sent {
+                return Err(anyhow!(reason.clone()));
+            }
+            if let Ok(resp) = sent {
                 if resp.status().is_success() {
                     if let Ok(album) = resp.json::<TidalAlbum>().await {
                         return Ok(album);
@@ -1550,7 +1561,7 @@ impl TidalDownloader {
             let official_urls = official_search_urls(query, &country);
 
             for official_url in &official_urls {
-                if let Ok(response) = syncify_core_domain::account_http::send(
+                let sent = syncify_core_domain::account_http::send(
                     syncify_core_domain::account_http::Provider::Tidal,
                     token,
                     self.client
@@ -1561,8 +1572,12 @@ impl TidalDownloader {
                             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                         ),
                 )
-                .await
-                {
+                .await;
+                // Lo que el portero niega no es «sin resultados».
+                if let Err(syncify_core_domain::account_http::SendError::Refused(reason)) = &sent {
+                    return Err(anyhow!(reason.clone()));
+                }
+                if let Ok(response) = sent {
                     if response.status().is_success() {
                         if let Ok(result) = response.json::<TidalSearchResponse>().await {
                             let items = result.into_items();

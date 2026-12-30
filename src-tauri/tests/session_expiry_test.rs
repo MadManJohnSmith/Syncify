@@ -89,6 +89,8 @@ enum Session {
     BlockedStream,
     /// La ficha no existe (404); `user/get` responde.
     Missing,
+    /// La búsqueda dice que la cuenta está bloqueada; lo demás responde.
+    BlockedSearch,
 }
 
 #[derive(Default)]
@@ -271,6 +273,9 @@ impl Providers {
                 return json(401, unauthorized)
             }
             Session::Forbidden => return json(403, serde_json::json!({"status": "error"})),
+            Session::BlockedSearch if path == "/qobuz/track/search" => {
+                return json(400, serde_json::json!({"error_code": "USER_BLOCKED"}))
+            }
             Session::Missing if path == "/qobuz/track/get" => {
                 return json(404, serde_json::json!({"status": "error"}))
             }
@@ -2320,6 +2325,20 @@ async fn every_transition_of_the_account_state_machine() {
         app.reconnect(&fresh).await;
         assert_eq!(state_of(&app, account).await, *expected, "{answer:?}");
     }
+    for (index, (answer, _)) in RECONNECT_OUTCOMES.iter().enumerate() {
+        let app = App::new().await;
+        let token = format!("machine_blocked_old_{index:04}");
+        let account = put_in(&app, State::Blocked, &token).await;
+        let fresh = format!("machine_blocked_new_{index:04}");
+        app.providers
+            .set_session(&fresh, answer_for(State::Blocked, *answer));
+        app.reconnect(&fresh).await;
+        assert_eq!(
+            state_of(&app, account).await,
+            State::Blocked,
+            "bloqueada + {answer:?}"
+        );
+    }
 }
 
 // ── C. El buscador también lee el bloqueo ────────────────────────────────────
@@ -2648,4 +2667,319 @@ async fn playlists_cut_by_a_rejection_are_finished_by_retrying_the_job() {
         assert_eq!(status, "completed", "{tag}: {playlists:?}");
         assert_eq!(playlists, ["transferred"], "{tag}");
     }
+}
+
+// ── Un bloqueo solo lo levanta una comprobación con éxito ────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_that_cannot_be_checked_keeps_the_account_blocked() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    session_verdict::set_backoff_base_for_test(Duration::from_millis(100));
+    app.add_account(
+        "qobuz",
+        "spare@example.invalid",
+        "still_spare_token_01",
+        false,
+    )
+    .await;
+    let account = app
+        .add_account("qobuz", EMAIL, "still_old_token_01", true)
+        .await;
+    sqlx::query("UPDATE accounts SET invalid_reason = ? WHERE id = ?")
+        .bind(session_verdict::ACCOUNT_BLOCKED_REASON)
+        .bind(account)
+        .execute(&app.db)
+        .await
+        .expect("block");
+    let row = app.enqueue(1, true).await;
+    let blocked = (1, Some(session_verdict::ACCOUNT_BLOCKED_REASON.to_string()));
+
+    for (index, answer) in [
+        Session::CheckDown,
+        Session::Forbidden,
+        Session::Dropped,
+        Session::Expired,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let token = format!("still_new_token_{index:02}");
+        app.providers.set_session(&token, answer);
+        let login = app.reconnect(&token).await;
+        assert!(!login.success, "{answer:?}");
+        assert!(
+            login
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("try again")),
+            "{answer:?}: {:?}",
+            login.error
+        );
+        assert_eq!(app.mark(account).await, blocked, "{answer:?}");
+        let asked = app.providers.requests().len();
+        session_verdict::install(&app.db).await;
+        app.start_worker();
+        settle().await;
+        app.worker.stop();
+        assert_eq!(app.providers.requests().len(), asked, "nada automático");
+    }
+    assert!(app
+        .providers
+        .requests()
+        .iter()
+        .all(|(_, token)| token != "still_spare_token_01"));
+    assert_eq!(app.row(row).await.status, "queued");
+
+    let login = app.reconnect("still_healthy_token_01").await;
+    assert!(login.success, "{:?}", login.error);
+    assert_eq!(app.mark(account).await, (0, None));
+}
+
+// ── Una negativa del portero que no es de sesión no la condena ───────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tidal_probe_the_gate_refuses_for_other_reasons_is_unreachable() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.add_account("tidal", EMAIL, "unreadable_tidal_token_01", false)
+        .await;
+    sqlx::query("ALTER TABLE accounts RENAME TO accounts_gone")
+        .execute(&app.db)
+        .await
+        .expect("unreadable");
+    let credentials = serde_json::json!({"access_token": "unreadable_tidal_token_01"});
+
+    assert_eq!(
+        session_verdict::probe_tidal_for_test(&credentials).await,
+        session_verdict::Verdict::Unreachable
+    );
+}
+
+// ── Una pausa no es «no disponible» ──────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tidal_lookup_the_gate_refuses_says_why_instead_of_finding_nothing() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    session_verdict::set_backoff_base_for_test(Duration::from_secs(30));
+    app.add_account("tidal", EMAIL, "paused_tidal_token_01", false)
+        .await;
+    let downloader = syncify_tidal_downloader::TidalDownloader::new();
+    downloader.set_user_token(Some("paused_tidal_token_01".to_string()));
+    session_verdict::pause("tidal");
+
+    for error in [
+        downloader
+            .get_track_with_country(TIDAL_ID + 1, "US")
+            .await
+            .map(|_| ())
+            .expect_err("track"),
+        downloader
+            .get_album_with_country(1, "US")
+            .await
+            .map(|_| ())
+            .expect_err("album"),
+        downloader
+            .search_candidates("Session Song")
+            .await
+            .map(|_| ())
+            .expect_err("search"),
+    ] {
+        assert_eq!(
+            session_verdict::paused_service(&error.to_string()),
+            Some("tidal"),
+            "{error}"
+        );
+    }
+    reset_pauses();
+}
+
+// ── Guardar el estado de la cuenta ───────────────────────────────────────────
+
+async fn fail_updates(app: &App, name: &str, condition: &str) {
+    sqlx::raw_sql(&format!(
+        "CREATE TRIGGER {name} BEFORE UPDATE ON accounts WHEN {condition} \
+         BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;"
+    ))
+    .execute(&app.db)
+    .await
+    .expect("trigger");
+}
+
+async fn try_reconnect(app: &App, token: &str) -> Result<bool, String> {
+    save_auth_result_with(
+        "qobuz",
+        serde_json::json!({"user_auth_token": token, "username": EMAIL}),
+        &app.db,
+        &ProductionSubscriptionReader,
+    )
+    .await
+    .map(|result| result.success)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_state_write_neither_blesses_the_account_nor_keeps_the_hold() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    session_verdict::set_backoff_base_for_test(Duration::from_millis(200));
+    let account = app
+        .add_account("qobuz", EMAIL, "write_old_token_01", true)
+        .await;
+
+    // No se puede guardar «pendiente»: no se guarda nada.
+    fail_updates(&app, "no_pending", "NEW.invalid_reason = 'check_pending'").await;
+    assert!(try_reconnect(&app, "write_new_token_01").await.is_err());
+    assert_eq!(app.mark(account).await.0, 1);
+    assert!(app.providers.requests().is_empty());
+    assert!(session_verdict::held_services().is_empty(), "sin retención");
+    sqlx::raw_sql("DROP TRIGGER no_pending")
+        .execute(&app.db)
+        .await
+        .expect("drop");
+
+    // La comprobación sale bien pero no se puede anotar: queda pendiente, y
+    // tras reiniciar se vuelve a comprobar antes de darla por sana.
+    fail_updates(&app, "no_release", "NEW.invalid_reason IS NULL AND OLD.invalid_reason = 'check_pending' AND NEW.credentials_invalid = 0").await;
+    assert!(try_reconnect(&app, "write_new_token_02").await.is_err());
+    assert_eq!(
+        app.mark(account).await,
+        (1, Some(session_verdict::ACCOUNT_PENDING_REASON.to_string()))
+    );
+    sqlx::raw_sql("DROP TRIGGER no_release")
+        .execute(&app.db)
+        .await
+        .expect("drop");
+    let asked = app.providers.requests().len();
+    session_verdict::install(&app.db).await;
+    for _ in 0..100 {
+        if app.mark(account).await == (0, None) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(app.mark(account).await, (0, None));
+    assert!(app.providers.requests().len() > asked, "se comprobó");
+
+    // La reconexión buena funciona.
+    assert_eq!(try_reconnect(&app, "write_new_token_03").await, Ok(true));
+}
+
+// ── Las frases que el código reconoce ────────────────────────────────────────
+
+#[test]
+fn the_three_sentences_the_code_recognises_are_fixed() {
+    assert_eq!(
+        session_verdict::expired_error("qobuz"),
+        "Qobuz session expired. Reconnect the account in Accounts."
+    );
+    assert_eq!(
+        session_verdict::blocked_error("qobuz"),
+        "Qobuz blocked this account. Contact Qobuz support; reconnecting will not fix it."
+    );
+    assert_eq!(
+        session_verdict::paused_error("tidal"),
+        "Tidal is not accepting requests. Syncify retries on its own."
+    );
+}
+
+// ── Menores de la revisión ───────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_verdict_never_marks_another_service_and_reports_the_change() {
+    use syncify_tauri_lib::commands::accounts::mark_account_credentials_invalid;
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    let qobuz = app
+        .add_account("qobuz", EMAIL, "verdict_qobuz_token_01", false)
+        .await;
+    let tidal = app
+        .add_account("tidal", EMAIL, "verdict_tidal_token_01", false)
+        .await;
+    let mark = |service: &'static str, account| {
+        mark_account_credentials_invalid(&app.db, service, "USER_BLOCKED", Some(account))
+    };
+
+    assert_eq!(mark("qobuz", tidal).await, Ok(0));
+    assert_eq!(app.mark(tidal).await, (0, None));
+    assert_eq!(mark("qobuz", qobuz).await, Ok(1));
+    assert_eq!(mark("qobuz", qobuz).await, Ok(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_waiting_on_another_service_does_not_claim_its_own_sign_in_expired() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.add_account("qobuz", EMAIL, "other_qobuz_token_01", false)
+        .await;
+    app.add_account("tidal", EMAIL, "other_tidal_token_01", true)
+        .await;
+    let row = app.enqueue(1, true).await;
+    sqlx::query("UPDATE download_queue SET failure_class = 'waiting_reconnect:tidal' WHERE id = ?")
+        .bind(row)
+        .execute(&app.db)
+        .await
+        .expect("marker");
+
+    let listed = app.listed().await;
+    let item = listed.iter().find(|item| item.id == row).expect("row");
+    assert_eq!(item.blocked_reason, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_is_not_left_downloading_when_the_wait_cannot_be_written() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.add_account("qobuz", EMAIL, "unwritten_token_01", true)
+        .await;
+    let row = app.enqueue(1, true).await;
+    sqlx::raw_sql(
+        "CREATE TRIGGER no_wait BEFORE UPDATE ON download_queue \
+         WHEN NEW.failure_class LIKE 'waiting%' \
+         BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;",
+    )
+    .execute(&app.db)
+    .await
+    .expect("trigger");
+    app.start_worker();
+    for _ in 0..200 {
+        let current = app.row(row).await;
+        if current.status == "queued" && current.error_message.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    app.worker.stop();
+    settle().await;
+    assert_eq!(app.row(row).await.status, "queued");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_met_while_recovering_an_edition_waits_instead_of_failing() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.add_account("qobuz", EMAIL, "recovery_token_01", false)
+        .await;
+    app.providers
+        .set_session("recovery_token_01", Session::BlockedSearch);
+    // La fuente guardada para la pista 1 resuelve a otra canción.
+    let row = app.enqueue(1, false).await;
+    for table in ["track_sources", "download_queue"] {
+        sqlx::query(&format!("UPDATE {table} SET service_track_id = ?"))
+            .bind((QOBUZ_ID + 3).to_string())
+            .execute(&app.db)
+            .await
+            .expect("wrong edition");
+    }
+    app.start_worker();
+    let waiting = app.waiting(row).await;
+    app.worker.stop();
+    assert_eq!(waiting.retry_count, 0);
 }
