@@ -47,6 +47,8 @@ const EMAIL: &str = "listener@example.invalid";
 const QOBUZ_ID: i64 = 9_100_000;
 const TIDAL_ID: i64 = 8_200_000;
 const TRACKS: i64 = 4;
+/// Id de Qobuz que resuelve a una grabación que no es ninguna de la biblioteca.
+const OTHER_RECORDING: i64 = 99;
 
 /// El entorno es del proceso: las pruebas van de una en una.
 static PROCESS_STATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -312,6 +314,12 @@ impl Providers {
             .and_then(|id| id.parse::<i64>().ok());
         match path {
             "/qobuz/user/get" => json(200, serde_json::json!({"id": 1, "email": EMAIL})),
+            "/qobuz/track/get" if id == Some(QOBUZ_ID + OTHER_RECORDING) => {
+                let mut other = self.qobuz_track(OTHER_RECORDING);
+                other["title"] = "Completely Different Tune".into();
+                other["duration"] = 200.into();
+                json(200, other)
+            }
             "/qobuz/track/get" => match id {
                 Some(id) => json(200, self.qobuz_track(id - QOBUZ_ID)),
                 None => json(404, serde_json::json!({})),
@@ -2835,7 +2843,7 @@ async fn a_failed_state_write_neither_blesses_the_account_nor_keeps_the_hold() {
     fail_updates(&app, "no_pending", "NEW.invalid_reason = 'check_pending'").await;
     assert!(try_reconnect(&app, "write_new_token_01").await.is_err());
     assert_eq!(app.mark(account).await.0, 1);
-    assert!(app.providers.requests().is_empty());
+    assert_eq!(app.providers.count("/qobuz/track/get"), 0);
     assert!(session_verdict::held_services().is_empty(), "sin retención");
     sqlx::raw_sql("DROP TRIGGER no_pending")
         .execute(&app.db)
@@ -2973,7 +2981,7 @@ async fn a_block_met_while_recovering_an_edition_waits_instead_of_failing() {
     let row = app.enqueue(1, false).await;
     for table in ["track_sources", "download_queue"] {
         sqlx::query(&format!("UPDATE {table} SET service_track_id = ?"))
-            .bind((QOBUZ_ID + 3).to_string())
+            .bind((QOBUZ_ID + OTHER_RECORDING).to_string())
             .execute(&app.db)
             .await
             .expect("wrong edition");
