@@ -131,6 +131,10 @@ struct Catalog {
 #[derive(Default)]
 struct PlaylistState {
     created: bool,
+    /// Llamadas a crear.
+    creations: usize,
+    /// El nombre en la cuenta; vacío, «Cut».
+    name: String,
     tracks: Vec<i64>,
 }
 
@@ -442,6 +446,7 @@ impl Providers {
         let body = match path {
             "/qobuz/playlist/create" => {
                 playlist.created = true;
+                playlist.creations += 1;
                 serde_json::json!({"id": 555})
             }
             "/qobuz/playlist/addTracks" => {
@@ -453,8 +458,12 @@ impl Providers {
             }
             "/qobuz/playlist/getUserPlaylists" => {
                 let first = parameter("offset=") == "0";
+                let name = match playlist.name.as_str() {
+                    "" => "Cut",
+                    name => name,
+                };
                 let items = if playlist.created && first {
-                    vec![serde_json::json!({"id": 555, "name": "Cut"})]
+                    vec![serde_json::json!({"id": 555, "name": name})]
                 } else {
                     Vec::new()
                 };
@@ -3726,6 +3735,50 @@ async fn a_job_rejected_before_any_track_still_creates_its_playlists_on_retry() 
 
     assert_eq!(job_status(&app, &job).await, "completed");
     assert_eq!(destination_tracks(&app), [QOBUZ_ID + 1, QOBUZ_ID + 2]);
+}
+
+/// La regla de fusión no distingue mayúsculas, tampoco con tilde: al reanudar no
+/// se crea otra playlist junto a la que la cuenta ya tenía.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_merges_into_the_accented_playlist_the_account_already_has() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let (app, account) = playlist_fixture("accented_name_token_01").await;
+    sqlx::query("UPDATE playlists SET name = 'Corazón' WHERE id = 10")
+        .execute(&app.db)
+        .await
+        .expect("source name");
+    {
+        let mut catalog = app.providers.catalog.lock().expect("catalog");
+        catalog.healthy_budget = Some(0);
+        let playlist = catalog.playlist.as_mut().expect("playlist");
+        playlist.created = true;
+        playlist.name = "CORAZÓN".to_string();
+    }
+    let tauri_app = tauri::test::mock_app();
+    let job = run_playlist_job(&app, tauri_app.handle(), account).await;
+    sqlx::query(
+        "UPDATE migration_jobs SET options = json_set(options, '$.merge_existing', json('true')) \
+         WHERE id = ?",
+    )
+    .bind(&job)
+    .execute(&app.db)
+    .await
+    .expect("merge option");
+
+    app.providers
+        .catalog
+        .lock()
+        .expect("catalog")
+        .healthy_budget = None;
+    app.mark_valid(account).await;
+    retry_migration_core(tauri_app.handle(), &app.db, job.clone())
+        .await
+        .expect("retry");
+
+    assert_eq!(job_status(&app, &job).await, "completed");
+    assert_eq!(destination_tracks(&app), [QOBUZ_ID + 1, QOBUZ_ID + 2]);
+    let catalog = app.providers.catalog.lock().expect("catalog");
+    assert_eq!(catalog.playlist.as_ref().expect("playlist").creations, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

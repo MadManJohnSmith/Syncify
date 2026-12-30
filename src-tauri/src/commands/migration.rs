@@ -7335,7 +7335,12 @@ impl<R: tauri::Runtime> PlaylistContinuation<'_, R> {
                 None if options.merge_existing => self
                     .directory
                     .iter()
-                    .filter(|existing| existing.name.trim().eq_ignore_ascii_case(row.name.trim()))
+                    .filter(|existing| {
+                        crate::services::playlist_migration::same_playlist_name(
+                            &existing.name,
+                            &row.name,
+                        )
+                    })
                     .cloned()
                     .collect(),
                 None => Vec::new(),
