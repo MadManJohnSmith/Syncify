@@ -4712,9 +4712,12 @@ pub async fn annotate_blocked_rows(
             .as_deref()
             .and_then(|class| class.strip_prefix("waiting_reconnect:"))
             .is_some_and(|services| {
-                services
-                    .split(',')
-                    .all(|service| auth_paused.iter().any(|paused| paused == service))
+                // Si lo parado es otro servicio, la fila conserva el mensaje
+                // del worker, que lo nombra.
+                services.split(',').any(|waited| waited == service)
+                    && services
+                        .split(',')
+                        .all(|service| auth_paused.iter().any(|paused| paused == service))
             });
         // Con `allow_fallback` la fila aún puede salir por otro servicio: no
         // está detenida hasta que el worker lo comprueba y la marca.

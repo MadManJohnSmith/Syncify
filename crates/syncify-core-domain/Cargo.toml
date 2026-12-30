@@ -6,6 +6,8 @@ description = "Pure domain contracts, quality policies, validators, manifest, an
 
 [features]
 reqwest-guard = ["dep:reqwest", "dep:tokio", "dep:tracing", "dep:http"]
+# Solo desde `dev-dependencies`: deja que las pruebas envíen sin portero.
+ungated-test-seam = ["reqwest-guard"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

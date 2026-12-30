@@ -508,6 +508,13 @@ fn main() {
                 }
             }
 
+            // El portero de las cuentas, antes de lanzar ninguna tarea: sin él
+            // no sale ninguna petición con credencial. Necesita la base y el
+            // cifrado.
+            rt.block_on(syncify_tauri_lib::services::session_verdict::install(
+                &db_pool,
+            ));
+
             // ═══════════════════════════════════════════════════════
             // CONFIGURE PATH FOR BUNDLED BINARIES (FFmpeg, fpcalc)
             // ═══════════════════════════════════════════════════════
@@ -1135,11 +1142,6 @@ fn main() {
                 app.handle().clone(),
                 db_pool_clone.clone(),
             );
-
-            // Los bloqueos que vean los clientes HTTP se anotan en esta base.
-            rt.block_on(syncify_tauri_lib::services::session_verdict::install(
-                &db_pool_clone,
-            ));
 
             // Start background download worker with supervisor
             let handle = app.handle().clone();

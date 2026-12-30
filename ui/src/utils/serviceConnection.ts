@@ -25,6 +25,31 @@ export function isAccountChecking(
     return (account?.invalid_reason ?? account?.invalidReason) === 'check_pending'
 }
 
+/**
+ * What to say instead of «Reconnect required» when reconnecting is not the way
+ * out; null when it is.
+ */
+export function heldAccountNotice(
+    account: { invalid_reason?: string | null; invalidReason?: string | null } | null | undefined,
+    serviceName: string
+): { badge: string; title: string; detail: string } | null {
+    if (isAccountBlocked(account)) {
+        return {
+            badge: SERVICE_CONNECTION_LABELS.blocked,
+            title: `${serviceName} blocked this account`,
+            detail: `Contact ${serviceName} support. Reconnecting will not fix it.`,
+        }
+    }
+    if (isAccountChecking(account)) {
+        return {
+            badge: SERVICE_CONNECTION_LABELS.checking,
+            title: `Checking your ${serviceName} account`,
+            detail: 'Syncify could not check it yet and will retry on its own.',
+        }
+    }
+    return null
+}
+
 export const SERVICE_CONNECTION_LABELS: Readonly<Record<ServiceConnectionState, string>> = {
     connected: 'Connected',
     reconnect: 'Reconnect required',

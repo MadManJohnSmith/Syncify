@@ -449,6 +449,17 @@ pub async fn preview_playlist_send_core(
     Ok(preview_from(&plan, String::new()))
 }
 
+/// Núcleo del envío real sin ventana: vista previa y envío seguidos.
+pub async fn send_playlist_core(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<PlaylistSendResult, String> {
+    let provider = AccountPlaylistProvider::connect(db, account_id).await?;
+    let plan = prepare_plan(db, &provider, playlist_id, account_id, |_, _| {}, || false).await?;
+    execute_playlist_send(db, &provider, &plan).await
+}
+
 /// Vista previa de un envío. No escribe nada en la cuenta.
 #[tauri::command]
 pub async fn preview_playlist_send(

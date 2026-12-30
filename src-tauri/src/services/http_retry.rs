@@ -34,7 +34,10 @@ pub fn is_transient_status(status: StatusCode) -> bool {
 /// standalone three-digit token, so an item id such as `401` in a message body
 /// does not masquerade as an auth rejection.
 pub fn is_transient_error_message(err: &str) -> bool {
-    if err.contains("RequiresAuth") || mentions_terminal_status(err) {
+    if err.contains("RequiresAuth")
+        || mentions_terminal_status(err)
+        || crate::services::session_verdict::stopped_service(err).is_some()
+    {
         return false;
     }
     true

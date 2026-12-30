@@ -375,6 +375,20 @@ async fn send_as(
     })
 }
 
+/// Una búsqueda de recuperación que falla se descarta, salvo que diga que la
+/// cuenta no puede usarse: eso corta el intento.
+fn unless_account_stopped<T>(found: Result<T>) -> Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(error)
+            if crate::services::session_verdict::stopped_service(&error.to_string()).is_some() =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 /// Guarda el fallo de una cuenta candidata. El rechazo de una cuenta no tapa lo
 /// que otra ya dijo de la pista: un 404 seguido de un 403 sigue siendo un 404.
 fn record_candidate_failure(last_error: &mut Option<anyhow::Error>, error: anyhow::Error) {
@@ -1676,45 +1690,45 @@ impl QobuzDownloader {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if let Ok(track) = self
-                .search_by_isrc_verified(
+            if let Some(track) = unless_account_stopped(
+                self.search_by_isrc_verified(
                     isrc,
                     &request.track_name,
                     &request.artist_name,
                     duration_sec,
                     user_auth_token,
                 )
-                .await
-            {
+                .await,
+            )? {
                 if let Some(verified) = Self::verified_replacement(request, track) {
                     return Ok(verified);
                 }
             }
-            if let Ok(track) = self
-                .search_by_isrc_broad(
+            if let Some(track) = unless_account_stopped(
+                self.search_by_isrc_broad(
                     isrc,
                     &request.track_name,
                     &request.artist_name,
                     duration_sec,
                     user_auth_token,
                 )
-                .await
-            {
+                .await,
+            )? {
                 if let Some(verified) = Self::verified_replacement(request, track) {
                     return Ok(verified);
                 }
             }
         }
 
-        if let Ok(track) = self
-            .search_by_metadata_strict(
+        if let Some(track) = unless_account_stopped(
+            self.search_by_metadata_strict(
                 &request.track_name,
                 &request.artist_name,
                 duration_sec,
                 user_auth_token,
             )
-            .await
-        {
+            .await,
+        )? {
             if let Some(verified) = Self::verified_replacement(request, track) {
                 return Ok(verified);
             }

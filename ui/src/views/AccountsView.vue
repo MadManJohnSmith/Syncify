@@ -186,7 +186,7 @@
                     :tone="service.status === 'connected' ? 'ok' : service.status === 'expiring' ? 'warn' : service.status === 'invalid' ? 'error' : 'neutral'"
                     :icon="service.status === 'connected' ? ICONS.status.success : service.status === 'expiring' ? ICONS.status.warning : service.status === 'invalid' ? ICONS.status.error : null"
                   >
-                    {{ service.status === 'connected' ? 'Connected' : service.status === 'expiring' ? 'Session Expiring' : service.status === 'invalid' ? 'Reconnect Required' : 'Not Connected' }}
+                    {{ service.status === 'connected' ? 'Connected' : service.status === 'expiring' ? 'Session Expiring' : service.status === 'invalid' ? (heldAccountNotice(service, service.name)?.badge ?? 'Reconnect Required') : 'Not Connected' }}
                   </AppBadge>
                 </div>
               </div>
@@ -254,12 +254,12 @@
                 <div class="flex items-start gap-2">
                   <span class="material-symbols-outlined text-[16px] text-error shrink-0 mt-0.5">error</span>
                   <div class="min-w-0">
-                    <p class="text-xs text-error font-medium">{{ service.name }} needs reauthentication</p>
+                    <p class="text-xs text-error font-medium">{{ heldAccountNotice(service, service.name)?.title ?? `${service.name} needs reauthentication` }}</p>
                     <!-- LAST_AUTH_ERROR is intentionally NOT rendered in full: the backend
                          stores raw provider strings that may embed credentials or cookies.
                          Only a safe classification plus the reconnect CTA is shown here. -->
-                    <p class="text-xs text-ink-2 mt-1">The linked account can no longer access {{ service.name }}. Reconnect to keep syncing.</p>
-                    <div class="mt-2 relative z-10">
+                    <p class="text-xs text-ink-2 mt-1">{{ heldAccountNotice(service, service.name)?.detail ?? `The linked account can no longer access ${service.name}. Reconnect to keep syncing.` }}</p>
+                    <div v-if="!heldAccountNotice(service, service.name)" class="mt-2 relative z-10">
                       <button
                         type="button"
                         @click.stop="reconnectService(service.id)"
@@ -1604,7 +1604,7 @@ const sessionActivity = sessionRef<ActivityItem[]>([])
 
 <script setup lang="ts">
 import { parseSqliteUtc, formatRelativeTime } from '@/utils/statusTelemetry'
-import { isAccountBlocked, isAccountChecking } from '@/utils/serviceConnection'
+import { heldAccountNotice, isAccountBlocked, isAccountChecking } from '@/utils/serviceConnection'
 import AccountEmail from '@/components/AccountEmail.vue'
 import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -2292,12 +2292,14 @@ function accountPauseNotice(accountId: number): {
 } | null {
   const pause = accountPauseFor(accountId)
   if (!pause) return null
-  if (isAccountBlocked(rawAccounts.value.find(item => item?.id === accountId))) {
+  const account = rawAccounts.value.find(item => item?.id === accountId)
+  const held = heldAccountNotice(account, 'The provider')
+  if (held) {
     return {
-      tone: 'error',
-      icon: 'block',
-      title: 'Account blocked',
-      detail: 'The provider blocked this account. Contact their support; reconnecting will not fix it.',
+      tone: isAccountBlocked(account) ? 'error' : 'warning',
+      icon: isAccountBlocked(account) ? 'block' : 'hourglass_top',
+      title: held.badge,
+      detail: held.detail,
       retryAt: '',
     }
   }

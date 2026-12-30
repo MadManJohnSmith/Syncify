@@ -242,7 +242,7 @@ Open Accounts to Sync
                     </span>
                     <span v-else class="text-error flex items-center gap-1">
                       <AppIcon name="close" size="xs" />
-                      {{ SERVICE_CONNECTION_LABELS.disconnected }}
+                      {{ SERVICE_CONNECTION_LABELS[service.state] }}
                     </span>
                   </div>
                 </div>

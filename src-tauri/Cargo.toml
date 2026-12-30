@@ -190,6 +190,8 @@ tauri = { version = "2", features = ["test"] }
 # unify dev-dependency features into normal dependency builds).
 syncify-lyrics-domain = { path = "../crates/syncify-lyrics-domain", features = ["test-fixtures"] }
 
+syncify-core-domain = { path = "../crates/syncify-core-domain", features = ["ungated-test-seam"] }
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]

@@ -249,6 +249,7 @@
 </template>
 
 <script setup lang="ts">
+import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { isAccountBlocked, isAccountChecking, serviceConnectionLabel } from '@/utils/serviceConnection'
 import {
   formatServiceName,
@@ -339,6 +340,7 @@ const soundcloudDownloadText = computed(() => {
       return "Download status unknown: SoundCloud didn't respond."
   }
 })
+const eventBus = useEventBus()
 
 async function loadSoundCloudDownloadStatus() {
   if (!getCurrentAccount('soundcloud')) {
@@ -780,6 +782,8 @@ async function handleServiceConnected() {
 useRefreshOnReactivate(loadServicesAndAccounts)
 
 onMounted(async () => {
+  // La comprobación en segundo plano cambia el estado sin que nadie pulse nada.
+  void eventBus.on(TauriEvents.AUTH_STATE_UPDATED, () => loadServicesAndAccounts())
   await loadServicesAndAccounts()
   if (syncSettings.servicePreferences.value.length === 0) {
     await syncSettings.loadSettings()

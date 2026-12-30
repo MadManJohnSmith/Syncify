@@ -3498,10 +3498,13 @@ pub async fn mark_account_credentials_invalid(
             Some(id) => Some(id),
             None => crate::services::session_verdict::default_account(db, service_name).await,
         };
-        if let Some(id) = account_id {
-            crate::services::session_verdict::mark_blocked(db, id).await;
-        }
-        return Ok(u64::from(account_id.is_some()));
+        // `try_mark_blocked` solo toca cuentas de Qobuz.
+        return match account_id.filter(|_| service_name.eq_ignore_ascii_case("qobuz")) {
+            Some(id) => crate::services::session_verdict::try_mark_blocked(db, id)
+                .await
+                .map_err(|e| format!("Failed to mark qobuz account {id} blocked: {e}")),
+            None => Ok(0),
+        };
     }
     let reason = sanitize_auth_error_reason(reason);
     let rows_affected = match account_id {
