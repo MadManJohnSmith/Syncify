@@ -83,6 +83,7 @@ impl DownloadProvider for TidalProvider {
                 .download(&request.request, self.db.as_ref(), cancel_token)
                 .await
                 .map_err(|err| ProviderError::classify("tidal", &format!("{err:#}")))?;
+            crate::services::session_verdict::delivered("tidal");
             apply_routing(&mut result, request, "tidal");
             reconcile_physical_audio_quality(&mut result, &request.request).await;
             Ok(ProviderDelivery::from_result(result, request.account_id).await)

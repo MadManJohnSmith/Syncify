@@ -38,19 +38,53 @@ pub trait AccountGate: Send + Sync {
         token: &'a str,
     ) -> GateFuture<'a, Result<(), String>>;
 
-    /// Cada respuesta correcta (`body` vacío) y cada 401/403. `Some` sustituye
-    /// la respuesta por ese rechazo.
-    fn judge<'a>(
-        &'a self,
-        provider: Provider,
-        token: &'a str,
-        status: u16,
-        headers: &'a HeaderMap,
-        body: &'a [u8],
-    ) -> GateFuture<'a, Option<String>>;
+    /// Antes de renovar un token, que no lleva la cabecera de la cuenta.
+    fn admit_refresh<'a>(&'a self, provider: Provider) -> GateFuture<'a, Result<(), String>>;
+
+    /// Cada respuesta: las correctas con `body` vacío, las demás con su cuerpo.
+    /// `Some` sustituye la respuesta por ese rechazo.
+    fn judge<'a>(&'a self, response: Judged<'a>) -> GateFuture<'a, Option<String>>;
 }
 
+/// Lo que el portero ve de una respuesta.
+pub struct Judged<'a> {
+    pub provider: Provider,
+    pub token: &'a str,
+    pub status: u16,
+    pub path: &'a str,
+    pub query: &'a str,
+    pub headers: &'a HeaderMap,
+    pub body: &'a [u8],
+}
+
+/// Lo que se lee del cuerpo de un error: sobra para un veredicto y no deja que
+/// un servidor llene la memoria.
+const ERROR_BODY_LIMIT: usize = 64 * 1024;
+
 static GATE: RwLock<Option<Arc<dyn AccountGate>>> = RwLock::new(None);
+
+/// Sin portero no sale nada. La única excepción es la costura de las pruebas,
+/// que solo activan las `dev-dependencies`.
+static REQUIRE_GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Para probar el comportamiento de producción dentro de las pruebas.
+#[cfg(feature = "ungated-test-seam")]
+pub fn require_gate_for_test(required: bool) {
+    REQUIRE_GATE.store(required, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "ungated-test-seam")]
+pub fn uninstall_for_test() {
+    if let Ok(mut slot) = GATE.write() {
+        *slot = None;
+    }
+}
+
+const NOT_INSTALLED: &str = "Syncify cannot check this account yet; nothing was sent.";
+
+fn may_send_ungated() -> bool {
+    cfg!(feature = "ungated-test-seam") && !REQUIRE_GATE.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 pub fn install(gate: Arc<dyn AccountGate>) {
     if let Ok(mut slot) = GATE.write() {
@@ -129,36 +163,77 @@ pub async fn send(
         Provider::Tidal => request.bearer_auth(token),
     };
     let Some(gate) = gate() else {
-        return request.send().await.map_err(SendError::Transport);
+        return ungated(request).await;
     };
     gate.admit(provider, token)
         .await
         .map_err(SendError::Refused)?;
-    let response = request.send().await.map_err(SendError::Transport)?;
-    let status = response.status();
-    if status.is_success() {
-        let empty = HeaderMap::new();
-        if let Some(refused) = gate
-            .judge(provider, token, status.as_u16(), &empty, &[])
-            .await
-        {
-            return Err(SendError::Refused(refused));
-        }
-        return Ok(response);
-    }
-    if !matches!(status.as_u16(), 401 | 403) {
-        return Ok(response);
-    }
-    // El veredicto necesita el cuerpo; quien llama lo sigue pudiendo leer.
-    let headers = response.headers().clone();
-    let body = response.bytes().await.map_err(SendError::Transport)?;
-    if let Some(refused) = gate
-        .judge(provider, token, status.as_u16(), &headers, &body)
+    judged(gate.as_ref(), provider, token, request).await
+}
+
+/// La renovación de un token: sin cabecera de cuenta, pero sujeta a las mismas
+/// pausas y bloqueos.
+pub async fn send_refresh(
+    provider: Provider,
+    request: RequestBuilder,
+) -> Result<Response, SendError> {
+    let Some(gate) = gate() else {
+        return ungated(request).await;
+    };
+    gate.admit_refresh(provider)
         .await
-    {
+        .map_err(SendError::Refused)?;
+    judged(gate.as_ref(), provider, "", request).await
+}
+
+async fn ungated(request: RequestBuilder) -> Result<Response, SendError> {
+    if !may_send_ungated() {
+        return Err(SendError::Refused(NOT_INSTALLED.to_string()));
+    }
+    request.send().await.map_err(SendError::Transport)
+}
+
+async fn judged(
+    gate: &dyn AccountGate,
+    provider: Provider,
+    token: &str,
+    request: RequestBuilder,
+) -> Result<Response, SendError> {
+    let mut response = request.send().await.map_err(SendError::Transport)?;
+    let status = response.status();
+    let path = response.url().path().to_string();
+    let query = response.url().query().unwrap_or_default().to_string();
+    let headers = response.headers().clone();
+    // El veredicto puede estar en el cuerpo de cualquier error.
+    let mut body = Vec::new();
+    if !status.is_success() {
+        while body.len() < ERROR_BODY_LIMIT {
+            match response.chunk().await.map_err(SendError::Transport)? {
+                Some(chunk) => body.extend_from_slice(&chunk),
+                None => break,
+            }
+        }
+        body.truncate(ERROR_BODY_LIMIT);
+    }
+    let verdict = gate
+        .judge(Judged {
+            provider,
+            token,
+            status: status.as_u16(),
+            path: &path,
+            query: &query,
+            headers: &headers,
+            body: &body,
+        })
+        .await;
+    if let Some(refused) = verdict {
         return Err(SendError::Refused(refused));
     }
-    let mut rebuilt = http::Response::new(body.to_vec());
+    if status.is_success() {
+        return Ok(response);
+    }
+    // Quien llama sigue pudiendo leer el cuerpo del error.
+    let mut rebuilt = http::Response::new(body);
     *rebuilt.status_mut() = status;
     *rebuilt.headers_mut() = headers;
     Ok(Response::from(rebuilt))

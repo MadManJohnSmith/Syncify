@@ -13,25 +13,31 @@
 //! con ese token, no se rota a otra cuenta del mismo servicio y la cola del
 //! servicio se para hasta que la persona pida volver a comprobarlo.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sqlx::SqlitePool;
-use syncify_core_domain::account_http::{self, AccountGate, GateFuture, Provider};
+use syncify_core_domain::account_http::{self, AccountGate, GateFuture, Judged, Provider};
 
 use crate::commands::account_refresh::{
     self, CredentialRefreshTransport, RefreshOutcome, RejectionOutcome,
 };
 
+/// Los errores de cuenta se escriben una sola vez y en inglés llano, tal cual
+/// los ve la persona; el resto del código los reconoce por la misma frase.
+const EXPIRED_SENTENCE: &str = "session expired. Reconnect the account in Accounts.";
+const BLOCKED_SENTENCE: &str = "blocked this account.";
+const PAUSED_SENTENCE: &str = "is not accepting requests. Syncify retries on its own.";
+/// Error temporal: no se pudo leer la cuenta. No dice nada de ella.
+const UNREADABLE: &str =
+    "NetworkError: Syncify could not read the account; the request was not sent and will be retried.";
+
 /// Servicios de descarga con sesión de usuario que se puede comprobar.
 const SERVICES: [&str; 2] = ["qobuz", "tidal"];
 
-const EXPIRED_MARKER: &str = "SessionExpired[";
-const BLOCKED_MARKER: &str = "AccountBlocked[";
-const PAUSED_MARKER: &str = "ServicePaused[";
 /// Código con el que Qobuz dice que ha bloqueado la cuenta.
 const PROVIDER_BLOCK_CODE: &str = "USER_BLOCKED";
 /// `accounts.invalid_reason` de una cuenta bloqueada por el proveedor.
@@ -84,7 +90,9 @@ static PAUSE_BASE_MS: AtomicU64 = AtomicU64::new(30_000);
 
 #[derive(Default)]
 struct Breaker {
-    rejections: u32,
+    /// Por endpoint, las canciones (u otros ítems) rechazadas desde su último
+    /// éxito.
+    rejected: HashMap<String, HashSet<String>>,
     level: u32,
     until: Option<Instant>,
 }
@@ -93,6 +101,30 @@ impl Breaker {
     fn paused(&self) -> bool {
         self.until.is_some_and(|until| Instant::now() < until)
     }
+}
+
+/// (endpoint, ítem) de una petición: los ids de la ruta se sustituyen y, con
+/// los de la consulta, identifican lo pedido.
+fn endpoint_and_item(path: &str, query: &str) -> (String, String) {
+    let is_id = |segment: &str| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit());
+    let endpoint = path
+        .split('/')
+        .map(|segment| if is_id(segment) { "{}" } else { segment })
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut item: Vec<&str> = path.split('/').filter(|segment| is_id(segment)).collect();
+    item.extend(
+        query
+            .split('&')
+            .filter(|pair| pair.starts_with("track_id=") || pair.starts_with("album_id=")),
+    );
+    (endpoint, item.join(" "))
+}
+
+/// Los endpoints heredados de Tidal responden 401 con sesiones sanas cuando no
+/// sirven la calidad pedida: no dicen nada de la cuenta.
+fn is_legacy_tidal_playback(endpoint: &str) -> bool {
+    endpoint.ends_with("/tracks/{}/streamUrl") || endpoint.ends_with("/tracks/{}/url")
 }
 
 static BREAKERS: LazyLock<Mutex<HashMap<&'static str, Breaker>>> = LazyLock::new(Default::default);
@@ -138,16 +170,44 @@ pub fn pause(service: &str) {
     tracing::warn!(service, "Requests to the service are paused for a while");
 }
 
-/// Anota un rechazo de credencial. `true`: ya son demasiados seguidos.
-fn count_rejection(service: &str) -> bool {
+/// Anota un rechazo de credencial. `true`: ya son demasiados en ese endpoint.
+fn count_rejection(service: &str, endpoint: &str, item: String) -> bool {
     with_breaker(service, |breaker| {
-        breaker.rejections += 1;
-        breaker.rejections >= REJECTIONS_BEFORE_PAUSE
+        let items = breaker.rejected.entry(endpoint.to_string()).or_default();
+        // Sin ítem que distinguir, cada rechazo cuenta.
+        let item = if item.is_empty() {
+            format!("#{}", items.len())
+        } else {
+            item
+        };
+        items.insert(item);
+        items.len() >= REJECTIONS_BEFORE_PAUSE as usize
     })
     .unwrap_or(false)
 }
 
-/// Una respuesta correcta o un login nuevo: se empieza de cero.
+/// Ese endpoint ha respondido bien.
+fn endpoint_succeeded(service: &str, endpoint: &str) {
+    with_breaker(service, |breaker| {
+        if breaker.rejected.remove(endpoint).is_some() && breaker.rejected.is_empty() {
+            breaker.level = 0;
+            breaker.until = None;
+        }
+    });
+}
+
+/// Una canción entregada entera: la sesión sirve para todo lo que hizo falta.
+/// Una pausa ya abierta no la levanta una descarga que venía de antes.
+pub fn delivered(service: &str) {
+    with_breaker(service, |breaker| {
+        breaker.rejected.clear();
+        if !breaker.paused() {
+            breaker.level = 0;
+        }
+    });
+}
+
+/// Un login nuevo: se empieza de cero.
 pub fn reset_breaker(service: &str) {
     with_breaker(service, |breaker| *breaker = Breaker::default());
 }
@@ -198,58 +258,47 @@ fn display_name(service: &str) -> &'static str {
 /// Error con el que una descarga dice «espera a que se reconecte `service`».
 /// Sin cifras: el worker no lo puede confundir con un status HTTP.
 pub fn expired_error(service: &str) -> String {
-    format!(
-        "{EXPIRED_MARKER}{}]: {} session expired. Reconnect the account in Accounts.",
-        service.to_ascii_lowercase(),
-        display_name(service)
-    )
+    format!("{} {EXPIRED_SENTENCE}", display_name(service))
 }
 
 /// Error con el que una descarga dice que la cuenta de `service` está
 /// bloqueada.
 pub fn blocked_error(service: &str) -> String {
     format!(
-        "{BLOCKED_MARKER}{}]: {} blocked this account. Contact {} support; \
-         reconnecting will not fix it.",
-        service.to_ascii_lowercase(),
-        display_name(service),
-        display_name(service)
+        "{name} {BLOCKED_SENTENCE} Contact {name} support; reconnecting will not fix it.",
+        name = display_name(service)
     )
 }
 
 /// Error con el que se responde mientras el servicio está en pausa.
 pub fn paused_error(service: &str) -> String {
-    format!(
-        "{PAUSED_MARKER}{}]: {} is not accepting requests. Syncify retries on its own.",
-        service.to_ascii_lowercase(),
-        display_name(service)
-    )
+    format!("{} {PAUSED_SENTENCE}", display_name(service))
 }
 
 /// El servicio de un [`paused_error`].
 pub fn paused_service(error: &str) -> Option<&'static str> {
-    marked_service(error, PAUSED_MARKER)
+    named_service(error, PAUSED_SENTENCE)
 }
 
 /// ¿La respuesta o el error dicen que la cuenta está bloqueada?
 pub fn is_blocked_response(text: &str) -> bool {
-    text.contains(PROVIDER_BLOCK_CODE) || text.contains(BLOCKED_MARKER)
+    text.contains(PROVIDER_BLOCK_CODE) || blocked_service(text).is_some()
 }
 
-fn marked_service(error: &str, marker: &str) -> Option<&'static str> {
-    let rest = error.split_once(marker)?.1;
-    let name = rest.split_once(']')?.0;
-    SERVICES.into_iter().find(|service| *service == name)
+fn named_service(error: &str, sentence: &str) -> Option<&'static str> {
+    SERVICES
+        .into_iter()
+        .find(|service| error.contains(&format!("{} {sentence}", display_name(service))))
 }
 
 /// El servicio de un [`expired_error`], aunque venga envuelto en otro texto.
 pub fn expired_service(error: &str) -> Option<&'static str> {
-    marked_service(error, EXPIRED_MARKER)
+    named_service(error, EXPIRED_SENTENCE)
 }
 
 /// El servicio de un [`blocked_error`].
 pub fn blocked_service(error: &str) -> Option<&'static str> {
-    marked_service(error, BLOCKED_MARKER)
+    named_service(error, BLOCKED_SENTENCE)
 }
 
 /// El servicio que no puede seguir: caducado, bloqueado o en pausa.
@@ -299,6 +348,15 @@ pub async fn install(db: &SqlitePool) {
         *store = Some(db.clone());
     }
     account_http::install(Arc::new(Gate));
+    // Lo ya rechazado no se envía aunque luego la base no se pueda leer.
+    for service in SERVICES {
+        for account in accounts_of(db, service).await.unwrap_or_default() {
+            if let (true, Some(token)) = (account.invalid, account.token) {
+                let blocked = account.reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON);
+                refuse(&token, blocked);
+            }
+        }
+    }
     let pending: Result<Vec<(i64, String)>, sqlx::Error> = sqlx::query_as(
         "SELECT a.id, LOWER(s.name) FROM accounts a JOIN services s ON s.id = a.service_id \
          WHERE a.invalid_reason = ?",
@@ -364,7 +422,7 @@ fn stored_token(service: &str, encrypted: &str) -> Option<String> {
     token
 }
 
-async fn accounts_of(db: &SqlitePool, service: &str) -> Vec<AccountToken> {
+async fn accounts_of(db: &SqlitePool, service: &str) -> Result<Vec<AccountToken>, sqlx::Error> {
     type Row = (i64, Option<String>, Option<i64>, Option<String>, String);
     let rows: Result<Vec<Row>, sqlx::Error> = sqlx::query_as(
         "SELECT a.id, a.credentials_json, a.credentials_invalid, a.invalid_reason, a.state \
@@ -373,11 +431,11 @@ async fn accounts_of(db: &SqlitePool, service: &str) -> Vec<AccountToken> {
     .bind(service)
     .fetch_all(db)
     .await;
-    let rows = rows.unwrap_or_else(|error| {
+    let rows = rows.inspect_err(|error| {
         tracing::warn!(%error, service, "Could not read the accounts");
-        Vec::new()
-    });
-    rows.into_iter()
+    })?;
+    Ok(rows
+        .into_iter()
         .map(|(id, encrypted, invalid, reason, state)| AccountToken {
             id,
             token: encrypted.and_then(|encrypted| stored_token(service, &encrypted)),
@@ -385,11 +443,11 @@ async fn accounts_of(db: &SqlitePool, service: &str) -> Vec<AccountToken> {
             invalid: invalid.unwrap_or(0) != 0,
             reason,
         })
-        .collect()
+        .collect())
 }
 
 async fn refuse_account(db: &SqlitePool, service: &str, account_id: i64, blocked: bool) {
-    for account in accounts_of(db, service).await {
+    for account in accounts_of(db, service).await.unwrap_or_default() {
         if account.id == account_id {
             if let Some(token) = account.token {
                 refuse(&token, blocked);
@@ -421,27 +479,48 @@ impl AccountGate for Gate {
         Box::pin(admit(provider.name(), token, purpose))
     }
 
-    fn judge<'a>(
-        &'a self,
-        provider: Provider,
-        token: &'a str,
-        status: u16,
-        headers: &'a reqwest::header::HeaderMap,
-        body: &'a [u8],
-    ) -> GateFuture<'a, Option<String>> {
+    fn admit_refresh<'a>(&'a self, provider: Provider) -> GateFuture<'a, Result<(), String>> {
         let purpose = purpose();
-        let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
-        let body = if body.is_empty() {
+        Box::pin(admit_refresh(provider.name(), purpose))
+    }
+
+    fn judge<'a>(&'a self, response: Judged<'a>) -> GateFuture<'a, Option<String>> {
+        let purpose = purpose();
+        let text = |name| {
+            response
+                .headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        let body = if response.body.is_empty() {
             String::new()
         } else {
             crate::services::qobuz::format_qobuz_error_body(
-                body,
+                response.body,
                 text(reqwest::header::CONTENT_ENCODING),
                 text(reqwest::header::CONTENT_TYPE),
             )
         };
-        Box::pin(judge(provider.name(), token, status, body, purpose))
+        Box::pin(judge(response, body, purpose))
     }
+}
+
+async fn admit_refresh(service: &'static str, purpose: Purpose) -> Result<(), String> {
+    if purpose == Purpose::UserCheck {
+        return Ok(());
+    }
+    if purpose == Purpose::Use && is_paused(service) {
+        return Err(paused_error(service));
+    }
+    let db = store().ok_or(UNREADABLE)?;
+    let accounts = accounts_of(&db, service).await.map_err(|_| UNREADABLE)?;
+    if accounts
+        .iter()
+        .any(|a| a.enabled && a.reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON))
+    {
+        return Err(blocked_error(service));
+    }
+    Ok(())
 }
 
 async fn admit(service: &'static str, token: &str, purpose: Purpose) -> Result<(), String> {
@@ -454,8 +533,9 @@ async fn admit(service: &'static str, token: &str, purpose: Purpose) -> Result<(
     if purpose == Purpose::Use && is_paused(service) {
         return Err(paused_error(service));
     }
-    let Some(db) = store() else { return Ok(()) };
-    let accounts = accounts_of(&db, service).await;
+    // Sin poder leer la cuenta no se envía.
+    let db = store().ok_or(UNREADABLE)?;
+    let accounts = accounts_of(&db, service).await.map_err(|_| UNREADABLE)?;
     // Con una cuenta bloqueada no se envía nada del servicio: usar otra sería
     // rotar para esquivar el bloqueo (ADR-0027).
     if accounts
@@ -481,42 +561,45 @@ async fn admit(service: &'static str, token: &str, purpose: Purpose) -> Result<(
     }
 }
 
-async fn judge(
-    service: &'static str,
-    token: &str,
-    status: u16,
-    body: String,
-    purpose: Purpose,
-) -> Option<String> {
+async fn judge(response: Judged<'_>, body: String, purpose: Purpose) -> Option<String> {
+    let service = response.provider.name();
+    let token = response.token;
+    let status = response.status;
+    let (endpoint, item) = endpoint_and_item(response.path, response.query);
     if (200..300).contains(&status) {
         if purpose == Purpose::Use {
-            reset_breaker(service);
+            endpoint_succeeded(service, &endpoint);
         }
         return None;
     }
     if is_blocked_response(&body) {
-        refuse(token, true);
-        if let Some(db) = store() {
-            for account in accounts_of(&db, service).await {
-                if account.token.as_deref() == Some(token) {
-                    mark_blocked(&db, account.id).await;
+        if !token.is_empty() {
+            refuse(token, true);
+            if let Some(db) = store() {
+                for account in accounts_of(&db, service).await.unwrap_or_default() {
+                    if account.token.as_deref() == Some(token) {
+                        mark_blocked(&db, account.id).await;
+                    }
                 }
             }
         }
         return Some(blocked_error(service));
     }
-    // Un 403 es ambiguo (cuenta, región o derechos) y el `subStatus` 4005 de
-    // Tidal habla de la pista.
+    // Un 403 es ambiguo (cuenta, región o derechos), el `subStatus` 4005 de
+    // Tidal habla de la pista y la renovación la juzga quien la pide.
     if purpose != Purpose::Use
         || status != 401
-        || (service == "tidal" && tidal_asset_not_ready(&body))
+        || token.is_empty()
+        || (service == "tidal"
+            && (tidal_asset_not_ready(&body) || is_legacy_tidal_playback(&endpoint)))
     {
         return None;
     }
-    let tripped = count_rejection(service);
+    let tripped = count_rejection(service, &endpoint, item);
     let db = store()?;
     let account = accounts_of(&db, service)
         .await
+        .unwrap_or_default()
         .into_iter()
         .find(|a| a.token.as_deref() == Some(token));
     let verdict = match account {
@@ -595,7 +678,10 @@ pub async fn mark_blocked(db: &SqlitePool, account_id: i64) {
 /// La persona ha pedido comprobar de nuevo la cuenta: su token puede enviarse.
 pub async fn forget_refusal(db: &SqlitePool, service: &str, account_id: i64) {
     reset_breaker(service);
-    for account in accounts_of(db, &service.to_ascii_lowercase()).await {
+    for account in accounts_of(db, &service.to_ascii_lowercase())
+        .await
+        .unwrap_or_default()
+    {
         if account.id == account_id {
             if let (Some(token), Ok(mut tokens)) = (account.token, REFUSED_TOKENS.write()) {
                 tokens.remove(&token);
@@ -684,10 +770,11 @@ pub async fn destination_unusable(db: &SqlitePool, service: &str, account_id: Op
     let Some(account_id) = account_id else {
         return false;
     };
-    accounts_of(db, service)
-        .await
-        .iter()
-        .any(|account| account.id == account_id && account.invalid)
+    accounts_of(db, service).await.map_or(true, |accounts| {
+        accounts
+            .iter()
+            .any(|account| account.id == account_id && account.invalid)
+    })
 }
 
 /// ¿Alguna cuenta habilitada del servicio está bloqueada por el proveedor?
@@ -962,7 +1049,10 @@ fn schedule_check(db: SqlitePool, service: String, account_id: i64) {
     }
     checking.push(account_id);
     drop(checking);
-    tokio::spawn(async move {
+    // En el runtime de la app: el de `setup` se destruye al arrancar.
+    let claim = Checking(account_id);
+    tauri::async_runtime::spawn(async move {
+        let _claim = claim;
         let mut attempt = 0;
         loop {
             tokio::time::sleep(backoff(attempt)).await;
@@ -971,10 +1061,18 @@ fn schedule_check(db: SqlitePool, service: String, account_id: i64) {
             }
             attempt += 1;
         }
-        if let Ok(mut checking) = CHECKING.lock() {
-            checking.retain(|id| *id != account_id);
-        }
     });
+}
+
+/// Libera la cuenta aunque la tarea se cancele.
+struct Checking(i64);
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        if let Ok(mut checking) = CHECKING.lock() {
+            checking.retain(|id| *id != self.0);
+        }
+    }
 }
 
 /// `true`: ya no queda nada que comprobar.
@@ -995,6 +1093,11 @@ async fn check_pending_account(db: &SqlitePool, service: &str, account_id: i64) 
     else {
         return true;
     };
+    // Es un camino automático: ni con una cuenta bloqueada del mismo servicio
+    // (sería probar otra) ni durante una pausa.
+    if is_provider_blocked(db, service).await || is_paused(service) {
+        return false;
+    }
     match user_check(probe(db, service, account_id, &credentials)).await {
         Verdict::Valid => {
             crate::db::write_or_log(

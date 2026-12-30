@@ -218,17 +218,20 @@ pub async fn refresh_gui_token(
         ("scope", "r_usr+w_usr+w_sub"),
     ];
 
-    let resp = client
+    let request = client
         .post(url)
         .basic_auth(client_id.as_ref(), Some(client_secret.as_ref()))
-        .form(&params)
-        .send()
-        .await
-        .map_err(|e| PipelineError::NetworkError {
-            provider: "tidal".to_string(),
-            endpoint: "oauth2_token_refresh".to_string(),
-            message: e.to_string(),
-        })?;
+        .form(&params);
+    let resp = syncify_core_domain::account_http::send_refresh(
+        syncify_core_domain::account_http::Provider::Tidal,
+        request,
+    )
+    .await
+    .map_err(|e| PipelineError::NetworkError {
+        provider: "tidal".to_string(),
+        endpoint: "oauth2_token_refresh".to_string(),
+        message: e.to_string(),
+    })?;
 
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
