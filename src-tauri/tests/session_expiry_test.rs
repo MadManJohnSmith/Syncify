@@ -320,6 +320,10 @@ impl Providers {
                 }),
             ),
             "/qobuz/album/get" => json(200, serde_json::json!({"id": "9001", "title": ALBUM})),
+            "/qobuz/favorite/getUserFavorites" => json(
+                200,
+                serde_json::json!({"tracks": {"items": [], "total": 0}}),
+            ),
             "/qobuz/playlist/create" => json(200, serde_json::json!({"id": 555})),
             "/qobuz/playlist/getUserPlaylists" => json(
                 200,
@@ -1766,7 +1770,8 @@ async fn a_migration_stops_at_the_rejection_and_leaves_the_rest_pending() {
     run_entry_point(&app, &seeded, "plantilla de migración").await;
 
     let statuses: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT status, COUNT(*) FROM migration_items WHERE job_id <> 'undo-job' GROUP BY status",
+        "SELECT i.status, COUNT(*) FROM migration_items i JOIN migration_jobs j ON j.id = i.job_id \
+         WHERE j.destination_service = 'qobuz' AND j.id <> 'undo-job' GROUP BY i.status",
     )
     .fetch_all(&app.db)
     .await
@@ -1779,11 +1784,13 @@ async fn a_migration_stops_at_the_rejection_and_leaves_the_rest_pending() {
             .all(|(status, _)| status == "pending" || status == "matched"),
         "{statuses:?}"
     );
-    let job: String =
-        sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id <> 'undo-job'")
-            .fetch_one(&app.db)
-            .await
-            .expect("job");
+    let job: String = sqlx::query_scalar(
+        "SELECT status FROM migration_jobs WHERE destination_service = 'qobuz' \
+             AND id <> 'undo-job'",
+    )
+    .fetch_one(&app.db)
+    .await
+    .expect("job");
     assert_eq!(job, "failed");
 }
 
