@@ -3995,22 +3995,27 @@ impl DownloadWorker {
                     // Sin destino entre lo consultado, pero hay un servicio que
                     // no se pudo consultar: la fila espera, no se da por
                     // perdida.
-                    // Se vuelve a mirar: una pausa pudo abrirse mientras se
-                    // buscaba.
-                    let unasked: Vec<String> =
-                        crate::services::session_verdict::stopped_services(&self.db)
-                            .await
-                            .iter()
-                            .filter(|service| {
-                                resolver_intent.requested_service.as_deref().is_none_or(
-                                    |requested| {
-                                        requested.trim().is_empty()
-                                            || requested.eq_ignore_ascii_case(service)
-                                    },
-                                )
-                            })
-                            .cloned()
-                            .collect();
+                    // Cuentan los que estaban parados al resolver, aunque ya se
+                    // hayan recuperado (la fila vuelve a resolverse entera), y
+                    // los que se hayan parado mientras se buscaba.
+                    let mut unasked = disconnected.clone();
+                    for service in
+                        crate::services::session_verdict::stopped_services(&self.db).await
+                    {
+                        if !unasked.contains(&service) {
+                            unasked.push(service);
+                        }
+                    }
+                    // Sin fallback el trabajo solo puede usar un servicio: el
+                    // destino del job manda sobre el de la fuente.
+                    let only = destination_service
+                        .as_deref()
+                        .filter(|service| !is_allowed_fallback && !service.trim().is_empty())
+                        .or(resolver_intent.requested_service.as_deref())
+                        .filter(|service| !service.trim().is_empty());
+                    unasked.retain(|service| {
+                        only.is_none_or(|only| only.eq_ignore_ascii_case(service))
+                    });
                     if live_plan.is_none() && !unasked.is_empty() {
                         self.wait_for_reconnect(queue_id, track_id, &unasked).await;
                         return AttemptOutcome::Finished;
