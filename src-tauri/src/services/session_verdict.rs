@@ -78,9 +78,17 @@ pub enum Verdict {
 static CONFIRMED: LazyLock<Mutex<HashMap<(i64, String), Instant>>> =
     LazyLock::new(Default::default);
 
-/// Una comprobación a la vez: las descargas concurrentes esperan su resultado
-/// en vez de repetirla.
-static VERIFYING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+/// Una comprobación a la vez por cuenta: las descargas concurrentes esperan su
+/// resultado en vez de repetirla, y una colgada no detiene a las demás cuentas.
+static VERIFYING: LazyLock<Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Default::default);
+/// Límite de una comprobación, renovación de token incluida.
+static VERIFY_TIMEOUT_MS: AtomicU64 = AtomicU64::new(30_000);
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn set_verify_timeout_for_test(limit: Duration) {
+    VERIFY_TIMEOUT_MS.store(limit.as_millis() as u64, Ordering::Relaxed);
+}
 
 /// Rechazos de credencial seguidos que pausan un servicio aunque el endpoint
 /// de usuario responda bien.
@@ -636,23 +644,29 @@ fn tidal_asset_not_ready(body: &str) -> bool {
 
 /// Marca la cuenta como bloqueada y avisa una vez.
 pub async fn mark_blocked(db: &SqlitePool, account_id: i64) {
+    if let Err(error) = try_mark_blocked(db, account_id).await {
+        tracing::warn!(%error, account_id, "Could not record the blocked account");
+    }
+}
+
+/// [`mark_blocked`] que dice cuántas filas cambió.
+pub async fn try_mark_blocked(db: &SqlitePool, account_id: i64) -> Result<u64, sqlx::Error> {
     refuse_account(db, "qobuz", account_id, true).await;
-    let marked = crate::db::write_or_log(
-        "session_mark_blocked",
-        sqlx::query(
-            "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
-             last_auth_error = ?, last_auth_error_at = ? \
-             WHERE id = ? AND IFNULL(invalid_reason, '') <> ?",
-        )
-        .bind(ACCOUNT_BLOCKED_REASON)
-        .bind(BLOCKED_MESSAGE)
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(account_id)
-        .bind(ACCOUNT_BLOCKED_REASON)
-        .execute(db),
+    let marked = sqlx::query(
+        "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
+         last_auth_error = ?, last_auth_error_at = ? \
+         WHERE id = ? AND IFNULL(invalid_reason, '') <> ? \
+           AND service_id IN (SELECT id FROM services WHERE LOWER(name) = 'qobuz')",
     )
-    .await;
-    if marked.is_some_and(|result| result.rows_affected() > 0) {
+    .bind(ACCOUNT_BLOCKED_REASON)
+    .bind(BLOCKED_MESSAGE)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(account_id)
+    .bind(ACCOUNT_BLOCKED_REASON)
+    .execute(db)
+    .await?
+    .rows_affected();
+    if marked > 0 {
         tracing::warn!(
             account_id,
             "Qobuz blocked this account; nothing else is sent with it"
@@ -673,6 +687,7 @@ pub async fn mark_blocked(db: &SqlitePool, account_id: i64) {
         )
         .await;
     }
+    Ok(marked)
 }
 
 /// La persona ha pedido comprobar de nuevo la cuenta: su token puede enviarse.
@@ -831,7 +846,26 @@ pub async fn verify(
         },
     };
 
-    let _one_at_a_time = VERIFYING.lock().await;
+    let turn = VERIFYING
+        .lock()
+        .map(|mut turns| turns.entry(account_id).or_default().clone())
+        .unwrap_or_default();
+    let limit = Duration::from_millis(VERIFY_TIMEOUT_MS.load(Ordering::Relaxed));
+    let checked = tokio::time::timeout(limit, async {
+        let _one_at_a_time = turn.lock().await;
+        verify_account(db, &service, account_id, transport).await
+    })
+    .await;
+    checked.unwrap_or(Verdict::Unreachable)
+}
+
+async fn verify_account(
+    db: &SqlitePool,
+    service: &str,
+    account_id: i64,
+    transport: &dyn CredentialRefreshTransport,
+) -> Verdict {
+    let service = service.to_string();
 
     // Tidal publica la expiración: un token vencido se renueva antes de
     // preguntar, o el 401 marcaría una cuenta que solo había que refrescar.
@@ -1020,22 +1054,24 @@ pub async fn requeue_after_reconnect(db: &SqlitePool, service: &str) -> u64 {
 }
 
 /// La cuenta no se pudo comprobar: queda en espera hasta que se pueda.
-pub async fn mark_pending(db: &SqlitePool, service: &str, account_id: i64) {
-    crate::db::write_or_log(
-        "session_mark_pending",
-        sqlx::query(
-            "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
-             last_auth_error = 'The account could not be checked yet', last_auth_error_at = ? \
-             WHERE id = ? AND IFNULL(invalid_reason, '') <> ?",
-        )
-        .bind(ACCOUNT_PENDING_REASON)
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(account_id)
-        .bind(ACCOUNT_BLOCKED_REASON)
-        .execute(db),
+pub async fn mark_pending(
+    db: &SqlitePool,
+    service: &str,
+    account_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
+         last_auth_error = 'The account could not be checked yet', last_auth_error_at = ? \
+         WHERE id = ? AND IFNULL(invalid_reason, '') <> ?",
     )
-    .await;
+    .bind(ACCOUNT_PENDING_REASON)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(account_id)
+    .bind(ACCOUNT_BLOCKED_REASON)
+    .execute(db)
+    .await?;
     schedule_check(db.clone(), service.to_ascii_lowercase(), account_id);
+    Ok(())
 }
 
 static CHECKING: LazyLock<Mutex<Vec<i64>>> = LazyLock::new(Default::default);
@@ -1077,17 +1113,27 @@ impl Drop for Checking {
 
 /// `true`: ya no queda nada que comprobar.
 async fn check_pending_account(db: &SqlitePool, service: &str, account_id: i64) -> bool {
+    let transport = account_refresh::ProductionRefreshTransport::default();
+    check_pending_with(db, service, account_id, &transport).await
+}
+
+async fn check_pending_with(
+    db: &SqlitePool,
+    service: &str,
+    account_id: i64,
+    transport: &dyn CredentialRefreshTransport,
+) -> bool {
     let row: Result<Option<(Option<String>, Option<String>)>, sqlx::Error> =
         sqlx::query_as("SELECT credentials_json, invalid_reason FROM accounts WHERE id = ?")
             .bind(account_id)
             .fetch_optional(db)
             .await;
-    let encrypted = match row {
+    let mut encrypted = match row {
         Ok(Some((Some(encrypted), Some(reason)))) if reason == ACCOUNT_PENDING_REASON => encrypted,
         Ok(_) => return true,
         Err(_) => return false,
     };
-    let Some(credentials) = crate::crypto::decrypt(&encrypted)
+    let Some(mut credentials) = crate::crypto::decrypt(&encrypted)
         .ok()
         .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
     else {
@@ -1098,19 +1144,68 @@ async fn check_pending_account(db: &SqlitePool, service: &str, account_id: i64) 
     if is_provider_blocked(db, service).await || is_paused(service) {
         return false;
     }
-    match user_check(probe(db, service, account_id, &credentials)).await {
+    // Un access token vencido con refresh token válido se renueva antes de
+    // preguntar, o el 401 daría por caducada una cuenta sana.
+    let expired = account_refresh::published_expiry_secs(Some(&credentials))
+        .is_some_and(|at| (account_refresh::now_epoch_secs() as f64) >= at);
+    let renewable = credentials["refresh_token"]
+        .as_str()
+        .is_some_and(|token| !token.is_empty());
+    let mut refresh_rejected = false;
+    if expired && renewable {
+        match user_check(transport.refresh(db, service, account_id, &credentials)).await {
+            Ok(renewed) => {
+                let Ok(sealed) = crate::crypto::encrypt(&renewed.to_string()) else {
+                    return false;
+                };
+                let stored = crate::db::write_or_log(
+                    "session_pending_renewed",
+                    sqlx::query(
+                        "UPDATE accounts SET credentials_json = ? WHERE id = ? \
+                         AND invalid_reason = ? AND credentials_json = ?",
+                    )
+                    .bind(&sealed)
+                    .bind(account_id)
+                    .bind(ACCOUNT_PENDING_REASON)
+                    .bind(&encrypted)
+                    .execute(db),
+                )
+                .await;
+                if stored.is_none_or(|result| result.rows_affected() == 0) {
+                    return false;
+                }
+                encrypted = sealed;
+                credentials = renewed;
+            }
+            Err(account_refresh::RefreshError::Transient(_)) => return false,
+            Err(_) => refresh_rejected = true,
+        }
+    }
+    let verdict = if refresh_rejected {
+        Verdict::Expired
+    } else {
+        user_check(probe(db, service, account_id, &credentials)).await
+    };
+    // El resultado solo vale para la credencial que se preguntó: una
+    // reconexión mientras tanto deja otra, y esa se vuelve a mirar.
+    match verdict {
         Verdict::Valid => {
-            crate::db::write_or_log(
+            let cleared = crate::db::write_or_log(
                 "session_pending_checked",
                 sqlx::query(
                     "UPDATE accounts SET credentials_invalid = 0, invalid_reason = NULL, \
-                     last_auth_error = NULL WHERE id = ? AND invalid_reason = ?",
+                     last_auth_error = NULL WHERE id = ? AND invalid_reason = ? \
+                     AND credentials_json = ?",
                 )
                 .bind(account_id)
                 .bind(ACCOUNT_PENDING_REASON)
+                .bind(&encrypted)
                 .execute(db),
             )
             .await;
+            if cleared.is_none_or(|result| result.rows_affected() == 0) {
+                return false;
+            }
             forget_refusal(db, service, account_id).await;
             if !is_provider_blocked(db, service).await {
                 requeue_after_reconnect(db, service).await;
@@ -1128,21 +1223,38 @@ async fn check_pending_account(db: &SqlitePool, service: &str, account_id: i64) 
             true
         }
         Verdict::Expired => {
-            crate::db::write_or_log(
+            let rejected = crate::db::write_or_log(
                 "session_pending_rejected",
                 sqlx::query(
                     "UPDATE accounts SET invalid_reason = 'token_expired', \
-                     last_auth_error = 'Provider rejected credentials' WHERE id = ?",
+                     last_auth_error = 'Provider rejected credentials' \
+                     WHERE id = ? AND invalid_reason = ? AND credentials_json = ?",
                 )
                 .bind(account_id)
+                .bind(ACCOUNT_PENDING_REASON)
+                .bind(&encrypted)
                 .execute(db),
             )
             .await;
+            if rejected.is_none_or(|result| result.rows_affected() == 0) {
+                return false;
+            }
             announce_expired(db, service, account_id).await;
             true
         }
         Verdict::Unreachable | Verdict::NotChecked => false,
     }
+}
+
+/// Una pasada de la comprobación pendiente con el transporte que se indique.
+#[cfg(any(test, feature = "test-helpers"))]
+pub async fn check_pending_for_test(
+    db: &SqlitePool,
+    service: &str,
+    account_id: i64,
+    transport: &dyn CredentialRefreshTransport,
+) -> bool {
+    check_pending_with(db, service, account_id, transport).await
 }
 
 /// El único aviso de una sesión caducada: sale cuando la cuenta se marca.

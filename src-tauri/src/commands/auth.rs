@@ -1102,7 +1102,7 @@ async fn save_auth_result_inner(
     let has_session =
         service.eq_ignore_ascii_case("qobuz") || service.eq_ignore_ascii_case("tidal");
     // Hasta comprobar la cuenta, la cola no usa el servicio.
-    let _verifying = has_session.then(|| session_verdict::hold(service));
+    let verifying = has_session.then(|| session_verdict::hold(service));
     let mut credentials_payload = data.clone();
 
     if service.eq_ignore_ascii_case("qobuz") {
@@ -1379,7 +1379,12 @@ async fn save_auth_result_inner(
     let unchecked = has_session
         && (check_error.is_some() || !has_provider_token(service, &credentials_payload));
     if unchecked {
-        session_verdict::mark_pending(db, service, account_id).await;
+        if let Err(error) = session_verdict::mark_pending(db, service, account_id).await {
+            // Sin poder anotarlo, el servicio sigue retenido: la cuenta no se
+            // ha comprobado.
+            std::mem::forget(verifying);
+            return Err(format!("Could not save the account state: {error}"));
+        }
     }
     let checked = check_error.is_none()
         && !unchecked

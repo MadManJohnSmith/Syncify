@@ -395,10 +395,24 @@ impl DownloadOrchestrator {
                         PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                         return Ok(res);
                     }
-                    Err(error) if !session_verdict::is_stopped(db, service).await => {
+                    Err(error) if cancel_token.is_some_and(CancellationToken::is_cancelled) => {
                         return Err(error.into())
                     }
-                    Err(_) => {}
+                    // Una hermana destapó un bloqueo o el servicio se pausó:
+                    // nada de otro servicio (ADR-0027).
+                    Err(_)
+                        if session_verdict::is_provider_blocked(db, service).await
+                            || session_verdict::is_paused(service) =>
+                    {
+                        let stopped = session_verdict::stop_error(db, service).await;
+                        PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &stopped));
+                        return Err(anyhow!(stopped));
+                    }
+                    // Hermanas agotadas con la sesión caducada: sigue el paso
+                    // permitido al otro servicio.
+                    Err(error) => {
+                        warn!("[Orchestrator] No {service} sibling could serve it: {error}")
+                    }
                 }
             }
         }
@@ -683,6 +697,10 @@ impl DownloadOrchestrator {
         }
 
         if let Some(ref db) = self.db {
+            // Con el origen bloqueado no se cruza de servicio por ninguna vía.
+            if session_verdict::is_provider_blocked(db, &primary_service).await {
+                return Err(session_verdict::blocked_error(&primary_service));
+            }
             if session_verdict::is_stopped(db, target_service).await {
                 return Err(session_verdict::stop_error(db, target_service).await);
             }
@@ -2710,7 +2728,9 @@ impl DownloadOrchestrator {
                 let fallback_res = Box::pin(self.resolve_edition_identity_fallback(request)).await;
 
                 if let Err(error) = &fallback_res {
-                    if session_verdict::stopped_service(error).is_some() {
+                    let may_degrade_here =
+                        is_rejected_q && !request.strict_quality && request.allow_fallback;
+                    if session_verdict::stopped_service(error).is_some() && !may_degrade_here {
                         return Err(anyhow!("{}", error));
                     }
                 }
@@ -3029,6 +3049,9 @@ impl DownloadOrchestrator {
                                 PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                                 return Ok(qobuz_res);
                             }
+                        }
+                        if session_verdict::stopped_service(&fallback_err).is_some() {
+                            return Err(anyhow!("{}", fallback_err));
                         }
                         // Keep BOTH diagnoses: the primary failure that forced
                         // the service switch and the fallback resolution error.
@@ -3446,7 +3469,8 @@ impl DownloadOrchestrator {
 
             let fallback_res = Box::pin(self.resolve_edition_identity_fallback(request)).await;
             if let Err(error) = &fallback_res {
-                if session_verdict::stopped_service(error).is_some() {
+                let may_degrade_here = !request.strict_quality && request.allow_fallback;
+                if session_verdict::stopped_service(error).is_some() && !may_degrade_here {
                     return Err(anyhow!("{}", error));
                 }
             }
@@ -3667,6 +3691,9 @@ impl DownloadOrchestrator {
                                 tidal_err
                             ),
                         }
+                    }
+                    if session_verdict::stopped_service(&fallback_err).is_some() {
+                        return Err(anyhow!("{}", fallback_err));
                     }
                     // Keep BOTH diagnoses: the Tidal failure that forced the
                     // cross-service attempt and the Qobuz resolution error.

@@ -3774,7 +3774,10 @@ pub(crate) fn qobuz_error_status(error: &str) -> Option<&str> {
 /// are `"Tidal API error {status}: {body}"`; read the status token so an item
 /// ID in the body cannot impersonate a 401.
 fn is_tidal_auth_error(error: &str) -> bool {
-    if error.starts_with("RequiresAuth:") {
+    if error.starts_with("RequiresAuth:")
+        || crate::services::session_verdict::expired_service(error).is_some()
+        || crate::services::session_verdict::blocked_service(error).is_some()
+    {
         return true;
     }
     let rest = match error.strip_prefix("Tidal API error ") {

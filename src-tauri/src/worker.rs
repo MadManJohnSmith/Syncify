@@ -3071,7 +3071,13 @@ impl DownloadWorker {
             .execute(&self.db),
         )
         .await;
-        if updated.is_none_or(|result| result.rows_affected() == 0) {
+        let Some(updated) = updated else {
+            // Sin escribir la fila se quedaría `downloading` sin nadie.
+            self.requeue_row_for_db_lock(queue_id).await;
+            return;
+        };
+        // Cero filas: la cancelaron mientras tanto.
+        if updated.rows_affected() == 0 {
             return;
         }
         let (title, artist) = (String::new(), String::new());

@@ -1389,6 +1389,18 @@ impl TidalClient {
         .await
         {
             Ok(resp) => resp,
+            // La cuenta no puede usarse: no es un fallo pasajero del álbum.
+            Err(syncify_core_domain::account_http::SendError::Refused(reason))
+                if crate::services::session_verdict::paused_service(&reason).is_none() =>
+            {
+                return Ok(TidalAlbumExpansionResult {
+                    status: TidalAlbumExpansionStatus::AuthFailed,
+                    http_status: None,
+                    sub_status: None,
+                    reason: Some(reason),
+                    tracks: Vec::new(),
+                });
+            }
             Err(e) => {
                 return Ok(TidalAlbumExpansionResult {
                     status: TidalAlbumExpansionStatus::TemporarilyFailed,
