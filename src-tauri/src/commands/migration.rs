@@ -8199,7 +8199,17 @@ pub async fn retry_migration_core<R: tauri::Runtime>(
     let clients = DestinationClients::for_destination(db, &job.0, job.1).await;
     // A job without a stored account searched with the resolved default one.
     forget_matches(job.1.or(clients.account_id));
+    // Un corte puede haber dejado el job sin llegar a sus playlists, ni a
+    // anotarlas: se reconstruyen desde el origen.
+    let before = load_migration_job(db, &job_id).await?;
+    let wants_playlists = before.status != "completed"
+        && serde_json::from_str::<MigrationOptions>(&before.options)
+            .is_ok_and(|options| options.create_playlists)
+        && clients.playlist_provider_name().is_some();
     let retried = retry_failed_items_with_gateway(app, db, &job_id, &clients).await?;
+    if wants_playlists {
+        keep_unfinished_playlists(db, &job_id).await?;
+    }
     let playlists = continue_pending_playlists(app, db, &job_id, &clients).await?;
     Ok(retried + playlists)
 }

@@ -93,6 +93,15 @@ enum Session {
     Missing,
     /// La búsqueda dice que la cuenta está bloqueada; lo demás responde.
     BlockedSearch,
+    /// 403 `USER_BLOCKED` cuyo cuerpo se corta a medias.
+    CutBlocked,
+    /// 403 `USER_BLOCKED` detrás de un mensaje muy largo.
+    LongBlocked,
+    /// 401 en todo, y `user/get` tarda en contestarlo.
+    SlowExpired,
+    /// La búsqueda encuentra la pista 1 y pedir su ficha dice que la cuenta
+    /// está bloqueada.
+    BlockedCandidate,
 }
 
 #[derive(Default)]
@@ -109,6 +118,20 @@ struct Catalog {
     healthy_budget: Option<usize>,
     /// Tidal entrega la ficha y rechaza el stream.
     tidal_stream_dead: bool,
+    /// Tidal acepta la conexión y no contesta nunca.
+    tidal_hangs: bool,
+    /// Cuánto tarda la búsqueda de Qobuz.
+    search_delay: Option<Duration>,
+    /// Con `Some`, Qobuz recuerda la playlist creada y sus pistas.
+    playlist: Option<PlaylistState>,
+    /// La lista de playlists del usuario contesta 500.
+    directory_down: bool,
+}
+
+#[derive(Default)]
+struct PlaylistState {
+    created: bool,
+    tracks: Vec<i64>,
 }
 
 #[derive(Clone)]
@@ -170,16 +193,45 @@ impl Providers {
         if status == 0 {
             return;
         }
+        let (hangs, delay) = {
+            let catalog = self.catalog.lock().expect("catalog");
+            (
+                catalog.tidal_hangs && path.starts_with("/tidal/"),
+                catalog
+                    .search_delay
+                    .filter(|_| path == "/qobuz/track/search"),
+            )
+        };
+        if hangs {
+            std::future::pending::<()>().await;
+        }
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        if path == "/qobuz/user/get" && self.session_of(token) == Session::SlowExpired {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         // Con latencia, las peticiones en paralelo están de verdad en vuelo.
         if status == 401 {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        // Un cuerpo cortado anuncia más de lo que manda.
+        let missing = if self.session_of(token) == Session::CutBlocked {
+            100
+        } else {
+            0
+        };
         let head = format!(
             "HTTP/1.1 {status} Mock\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            body.len() + missing
         );
         let _ = socket.write_all(head.as_bytes()).await;
         let _ = socket.write_all(&body).await;
+    }
+
+    fn session_of(&self, token: &str) -> Session {
+        let catalog = self.catalog.lock().expect("catalog");
+        *catalog.sessions.get(token).unwrap_or(&Session::Healthy)
     }
 
     fn route(&self, path: &str, query: &str, token: &str) -> (u16, &'static str, Vec<u8>) {
@@ -267,7 +319,29 @@ impl Providers {
                 return json(503, serde_json::json!({}))
             }
             Session::CheckDown => return json(401, unauthorized),
-            Session::Expired => return json(401, unauthorized),
+            Session::Expired | Session::SlowExpired => return json(401, unauthorized),
+            Session::CutBlocked => return json(403, serde_json::json!({"code": "USER_BLOCKED"})),
+            Session::LongBlocked => {
+                return json(
+                    403,
+                    serde_json::json!({
+                        "message": "x".repeat(900),
+                        "status": "USER_BLOCKED",
+                    }),
+                )
+            }
+            Session::BlockedCandidate if path == "/qobuz/track/search" => {
+                return json(
+                    200,
+                    serde_json::json!({"tracks": {"items": [self.qobuz_track(1)]}}),
+                )
+            }
+            Session::BlockedCandidate
+                if path == "/qobuz/track/get"
+                    && query.contains(&format!("track_id={}", QOBUZ_ID + 1)) =>
+            {
+                return json(403, serde_json::json!({"error_code": "USER_BLOCKED"}))
+            }
             Session::UseUnauthorized if path != "/qobuz/user/get" => {
                 return json(401, unauthorized)
             }
@@ -308,6 +382,9 @@ impl Providers {
             }
             _ => {}
         }
+        if let Some(answer) = self.playlist_route(path, query) {
+            return json(answer.0, answer.1);
+        }
         let id = query
             .split('&')
             .find_map(|pair| pair.strip_prefix("track_id="))
@@ -347,6 +424,56 @@ impl Providers {
             }
             _ => json(404, serde_json::json!({})),
         }
+    }
+
+    fn playlist_route(&self, path: &str, query: &str) -> Option<(u16, serde_json::Value)> {
+        let mut catalog = self.catalog.lock().expect("catalog");
+        if catalog.directory_down && path == "/qobuz/playlist/getUserPlaylists" {
+            return Some((500, serde_json::json!({})));
+        }
+        let playlist = catalog.playlist.as_mut()?;
+        let parameter = |name: &str| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix(name))
+                .unwrap_or_default()
+                .replace("%2C", ",")
+        };
+        let body = match path {
+            "/qobuz/playlist/create" => {
+                playlist.created = true;
+                serde_json::json!({"id": 555})
+            }
+            "/qobuz/playlist/addTracks" => {
+                let added = parameter("track_ids=");
+                playlist
+                    .tracks
+                    .extend(added.split(',').filter_map(|id| id.parse::<i64>().ok()));
+                serde_json::json!({"status": "success"})
+            }
+            "/qobuz/playlist/getUserPlaylists" => {
+                let first = parameter("offset=") == "0";
+                let items = if playlist.created && first {
+                    vec![serde_json::json!({"id": 555, "name": "Cut"})]
+                } else {
+                    Vec::new()
+                };
+                serde_json::json!({"playlists": {"items": items, "total": items.len()}})
+            }
+            "/qobuz/playlist/get" => {
+                let items: Vec<_> = playlist
+                    .tracks
+                    .iter()
+                    .map(|id| self.qobuz_track(id - QOBUZ_ID))
+                    .collect();
+                serde_json::json!({
+                    "id": 555, "name": "Cut",
+                    "tracks": {"items": items, "total": items.len()},
+                })
+            }
+            _ => return None,
+        };
+        Some((200, body))
     }
 
     fn qobuz_track(&self, track: i64) -> serde_json::Value {
@@ -653,6 +780,17 @@ impl App {
         )
         .await
         .expect("login")
+    }
+
+    async fn mark_valid(&self, account: i64) {
+        sqlx::query(
+            "UPDATE accounts SET credentials_invalid = 0, invalid_reason = NULL WHERE id = ?",
+        )
+        .bind(account)
+        .execute(&self.db)
+        .await
+        .expect("valid again");
+        session_verdict::forget_refusal(&self.db, "qobuz", account).await;
     }
 
     /// Una fila que una versión anterior dejó fallida por la sesión caducada.
@@ -2038,6 +2176,13 @@ async fn nothing_is_sent_when_the_account_cannot_be_read_or_there_is_no_gate() {
         .await;
     app.add_account("qobuz", "x@example.invalid", "closed_marked_token_01", true)
         .await;
+    // Como la deja un rechazo del proveedor: con su motivo.
+    sqlx::query(
+        "UPDATE accounts SET invalid_reason = 'token_expired' WHERE credentials_invalid = 1",
+    )
+    .execute(&app.db)
+    .await
+    .expect("reason");
     session_verdict::install(&app.db).await;
     sqlx::query("ALTER TABLE accounts RENAME TO accounts_gone")
         .execute(&app.db)
@@ -2990,4 +3135,686 @@ async fn a_block_met_while_recovering_an_edition_waits_instead_of_failing() {
     let waiting = app.waiting(row).await;
     app.worker.stop();
     assert_eq!(waiting.retry_count, 0);
+}
+
+// ── Cuarta revisión: límites, rechazo tipado, memoria y migración ────────────
+
+use syncify_core_domain::account_http::{self, Provider, SendError};
+use syncify_tauri_lib::commands::account_refresh::{
+    CredentialRefreshTransport, ProductionRefreshTransport, RefreshError,
+};
+
+/// Pide la ficha de la pista 1 con `token` por el punto único de salida.
+async fn ask(app: &App, token: &str) -> Result<u16, SendError> {
+    let request = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client")
+        .get(format!(
+            "{}/qobuz/track/get?track_id={}",
+            app.providers.base,
+            QOBUZ_ID + 1
+        ));
+    account_http::send(Provider::Qobuz, token, request)
+        .await
+        .map(|response| response.status().as_u16())
+}
+
+fn refused(outcome: Result<u16, SendError>) -> String {
+    match outcome {
+        Err(SendError::Refused(reason)) => reason,
+        other => panic!("se esperaba un rechazo: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_body_cut_short_is_still_judged() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    let account = app
+        .add_account("qobuz", EMAIL, "cut_body_token_01", false)
+        .await;
+    app.providers
+        .set_session("cut_body_token_01", Session::CutBlocked);
+
+    let reason = refused(ask(&app, "cut_body_token_01").await);
+
+    assert!(
+        session_verdict::blocked_service(&reason).is_some(),
+        "{reason}"
+    );
+    assert_eq!(
+        app.mark(account).await.1.as_deref(),
+        Some("account_blocked")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_far_down_the_error_body_is_still_read() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    let account = app
+        .add_account("qobuz", EMAIL, "long_body_token_01", false)
+        .await;
+    app.providers
+        .set_session("long_body_token_01", Session::LongBlocked);
+
+    let reason = refused(ask(&app, "long_body_token_01").await);
+
+    assert!(
+        session_verdict::blocked_service(&reason).is_some(),
+        "{reason}"
+    );
+    assert_eq!(
+        app.mark(account).await.1.as_deref(),
+        Some("account_blocked")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_tidal_does_not_keep_the_service_held_after_a_login() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.providers.catalog.lock().expect("catalog").tidal_hangs = true;
+    session_verdict::set_verify_timeout_for_test(Duration::from_secs(1));
+
+    let saved = tokio::time::timeout(
+        Duration::from_secs(12),
+        save_auth_result_with(
+            "tidal",
+            serde_json::json!({
+                "access_token": "hanging_tidal_token_01", "user_id": "77",
+                "refresh_token": "hanging_tidal_refresh_01", "email": EMAIL,
+                "expires_at": 4_102_444_800.0f64,
+            }),
+            &app.db,
+            &ProductionSubscriptionReader,
+        ),
+    )
+    .await;
+    session_verdict::set_verify_timeout_for_test(Duration::from_secs(30));
+
+    assert!(saved.is_ok(), "el guardado no termina");
+    assert!(session_verdict::held_services().is_empty());
+}
+
+/// Un refresco que no contesta.
+struct SilentRefresh;
+
+impl CredentialRefreshTransport for SilentRefresh {
+    fn refresh<'a>(
+        &'a self,
+        _db: &'a SqlitePool,
+        _service: &'a str,
+        _account_id: i64,
+        _creds: &'a serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, RefreshError>> + Send + 'a>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+async fn pending_account(app: &App, service: &str, credentials: serde_json::Value) -> i64 {
+    let account = app
+        .add_account(service, EMAIL, "pending_holder_01", true)
+        .await;
+    sqlx::query("UPDATE accounts SET credentials_json = ?, invalid_reason = ? WHERE id = ?")
+        .bind(crypto::encrypt(&credentials.to_string()).expect("encrypt"))
+        .bind(session_verdict::ACCOUNT_PENDING_REASON)
+        .bind(account)
+        .execute(&app.db)
+        .await
+        .expect("pending");
+    account
+}
+
+fn expired_tidal_credentials() -> serde_json::Value {
+    serde_json::json!({
+        "access_token": "silent_access_token_01", "refresh_token": "silent_refresh_token_01",
+        "expires_at": 1.0, "client_id": "synthetic-client", "client_secret": "synthetic",
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_check_does_not_wait_forever_for_the_refresh() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    let account = pending_account(&app, "tidal", expired_tidal_credentials()).await;
+    session_verdict::set_verify_timeout_for_test(Duration::from_secs(1));
+
+    let checked = tokio::time::timeout(
+        Duration::from_secs(10),
+        session_verdict::check_pending_for_test(&app.db, "tidal", account, &SilentRefresh),
+    )
+    .await;
+    session_verdict::set_verify_timeout_for_test(Duration::from_secs(30));
+
+    assert_eq!(checked, Ok(false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_production_refresh_transport_has_its_own_deadline() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    // Un proxy que acepta y calla: la renovación no recibe nada.
+    let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let proxy = format!("http://{}", silent.local_addr().expect("address"));
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            open.push(socket);
+        }
+    });
+    let transport = ProductionRefreshTransport {
+        http: reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(proxy).expect("proxy"))
+            .build()
+            .expect("client"),
+    };
+    session_verdict::set_verify_timeout_for_test(Duration::from_secs(1));
+
+    let credentials = expired_tidal_credentials();
+    let refreshed = tokio::time::timeout(
+        Duration::from_secs(10),
+        transport.refresh(&app.db, "tidal", 1, &credentials),
+    )
+    .await;
+    session_verdict::set_verify_timeout_for_test(Duration::from_secs(30));
+
+    assert!(
+        matches!(refreshed, Ok(Err(RefreshError::Transient(_)))),
+        "{refreshed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_account_is_not_an_authentication_failure_for_tidal() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    sqlx::query("ALTER TABLE accounts RENAME TO accounts_away")
+        .execute(&app.db)
+        .await
+        .expect("unreadable");
+
+    let expansion = syncify_tauri_lib::services::TidalClient::new("unread_tidal_token_01".into())
+        .get_album_tracks_expanded(1, 0, 10)
+        .await
+        .expect("expansion");
+
+    assert_eq!(
+        format!("{:?}", expansion.status),
+        "TemporarilyFailed",
+        "{expansion:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_on_a_recovery_candidate_waits_instead_of_failing() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.add_account("qobuz", EMAIL, "candidate_token_01", false)
+        .await;
+    app.providers
+        .set_session("candidate_token_01", Session::BlockedCandidate);
+    let row = app.enqueue(1, false).await;
+    for table in ["track_sources", "download_queue"] {
+        sqlx::query(&format!("UPDATE {table} SET service_track_id = ?"))
+            .bind((QOBUZ_ID + OTHER_RECORDING).to_string())
+            .execute(&app.db)
+            .await
+            .expect("wrong edition");
+    }
+    sqlx::query("UPDATE tracks SET isrc = NULL")
+        .execute(&app.db)
+        .await
+        .expect("no isrc");
+    app.start_worker();
+    let waiting = app.waiting(row).await;
+    app.worker.stop();
+    assert_eq!(waiting.retry_count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_local_key_is_not_remembered_as_an_expired_session() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    let account = app
+        .add_account("qobuz", EMAIL, "damaged_key_token_01", true)
+        .await;
+    session_verdict::install(&app.db).await;
+
+    sqlx::query("UPDATE accounts SET credentials_invalid = 0 WHERE id = ?")
+        .bind(account)
+        .execute(&app.db)
+        .await
+        .expect("key works again");
+
+    assert_eq!(ask(&app, "damaged_key_token_01").await.ok(), Some(200));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_that_cannot_be_saved_still_stops_every_account() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    session_verdict::set_backoff_base_for_test(Duration::from_millis(100));
+    let account = app
+        .add_account("qobuz", EMAIL, "unsaved_block_token_01", false)
+        .await;
+    app.add_account(
+        "qobuz",
+        "spare@example.invalid",
+        "unsaved_spare_token_01",
+        false,
+    )
+    .await;
+    app.providers
+        .set_session("unsaved_block_token_01", Session::Blocked);
+    sqlx::query(
+        "CREATE TRIGGER refuse_block BEFORE UPDATE OF invalid_reason ON accounts \
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(&app.db)
+    .await
+    .expect("trigger");
+
+    refused(ask(&app, "unsaved_block_token_01").await);
+    let spare = refused(ask(&app, "unsaved_spare_token_01").await);
+    assert!(
+        session_verdict::blocked_service(&spare).is_some(),
+        "{spare}"
+    );
+    assert_eq!(session_verdict::stopped_services(&app.db).await, ["qobuz"]);
+    assert_eq!(app.mark(account).await.1, None);
+
+    sqlx::query("DROP TRIGGER refuse_block")
+        .execute(&app.db)
+        .await
+        .expect("disk back");
+    for _ in 0..100 {
+        if app.mark(account).await.1.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        app.mark(account).await.1.as_deref(),
+        Some("account_blocked")
+    );
+    session_verdict::set_backoff_base_for_test(Duration::from_secs(30));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passed_check_forgets_the_refusal_even_if_the_accounts_cannot_be_reread() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    session_verdict::set_backoff_base_for_test(Duration::from_secs(600));
+    let token = "forgotten_refusal_token_01";
+    let account = pending_account(
+        &app,
+        "qobuz",
+        serde_json::json!({"user_auth_token": token, "username": EMAIL}),
+    )
+    .await;
+    session_verdict::install(&app.db).await;
+    refused(ask(&app, token).await);
+    // Al limpiar la marca, la fila deja de poder leerse.
+    sqlx::query(
+        "CREATE TRIGGER unreadable AFTER UPDATE OF invalid_reason ON accounts \
+         BEGIN UPDATE accounts SET credentials_invalid = 'unreadable' WHERE id = NEW.id; END",
+    )
+    .execute(&app.db)
+    .await
+    .expect("trigger");
+
+    session_verdict::check_pending_for_test(&app.db, "qobuz", account, &SilentRefresh).await;
+    sqlx::raw_sql("DROP TRIGGER unreadable; UPDATE accounts SET credentials_invalid = 0;")
+        .execute(&app.db)
+        .await
+        .expect("readable again");
+    session_verdict::set_backoff_base_for_test(Duration::from_secs(30));
+
+    assert_eq!(ask(&app, token).await.ok(), Some(200));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_rejection_does_not_mark_the_credential_saved_meanwhile() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    let account = app
+        .add_account("qobuz", EMAIL, "late_old_token_01", false)
+        .await;
+    app.providers
+        .set_session("late_old_token_01", Session::SlowExpired);
+    let db = app.db.clone();
+    let verifying = tokio::spawn(async move {
+        session_verdict::verify(
+            &db,
+            "qobuz",
+            Some(account),
+            &ProductionRefreshTransport::default(),
+        )
+        .await
+    });
+    for _ in 0..200 {
+        if app.providers.count("/qobuz/user/get") > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let renewed = serde_json::json!({"user_auth_token": "late_new_token_01", "username": EMAIL});
+    sqlx::query("UPDATE accounts SET credentials_json = ? WHERE id = ?")
+        .bind(crypto::encrypt(&renewed.to_string()).expect("encrypt"))
+        .bind(account)
+        .execute(&app.db)
+        .await
+        .expect("reconnected");
+
+    assert_eq!(
+        verifying.await.expect("verify"),
+        session_verdict::Verdict::Valid
+    );
+    assert_eq!(app.mark(account).await, (0, None));
+    assert_eq!(ask(&app, "late_new_token_01").await.ok(), Some(200));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_recovering_mid_resolution_gets_its_row_asked_again() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.add_account("qobuz", EMAIL, "recovering_qobuz_token_01", false)
+        .await;
+    app.add_account("tidal", EMAIL, "recovering_tidal_token_01", false)
+        .await;
+    app.providers.catalog.lock().expect("catalog").search_delay = Some(Duration::from_secs(1));
+    session_verdict::set_backoff_base_for_test(Duration::from_millis(600));
+    session_verdict::pause("tidal");
+    let row: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, service_id, service_name, status, allow_fallback, \
+         position, requested_quality, quality_preference) \
+         SELECT 1, id, name, 'queued', 1, 1, 'lossless', 'lossless' \
+         FROM services WHERE name = 'qobuz' RETURNING id",
+    )
+    .fetch_one(&app.db)
+    .await
+    .expect("row without source");
+    app.start_worker();
+    let asked_tidal = || {
+        let catalog = app.providers.catalog.lock().expect("catalog");
+        catalog
+            .tidal_requests
+            .iter()
+            .any(|path| path.contains("search"))
+    };
+    for _ in 0..200 {
+        if asked_tidal() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    app.worker.stop();
+    session_verdict::set_backoff_base_for_test(Duration::from_secs(30));
+    assert!(asked_tidal(), "{:?}", app.row(row).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_fallback_a_row_does_not_wait_for_a_service_its_job_cannot_use() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    reset_pauses();
+    app.add_account("qobuz", EMAIL, "unusable_qobuz_token_01", true)
+        .await;
+    app.add_account("tidal", EMAIL, "usable_tidal_token_01", false)
+        .await;
+    let row = app.enqueue(1, false).await;
+    sqlx::raw_sql(
+        "INSERT INTO download_jobs (id, kind, destination_service) VALUES (41, 'single', 'tidal'); \
+         UPDATE download_queue SET job_id = 41;",
+    )
+    .execute(&app.db)
+    .await
+    .expect("job");
+    app.start_worker();
+    let settled = app
+        .until(row, |row| {
+            row.failure_class.is_some() || row.error_message.is_some()
+        })
+        .await;
+    app.worker.stop();
+    assert!(
+        !settled
+            .failure_class
+            .as_deref()
+            .is_some_and(|class| class.contains("qobuz")),
+        "{settled:?}"
+    );
+}
+
+// Migración de playlists.
+
+use syncify_tauri_lib::commands::migration::{
+    execute_migration_job, retry_migration_core, MigrationJobRequest,
+};
+
+/// Dos pistas en una playlist de origen «Cut» y un Qobuz que recuerda la suya.
+async fn playlist_fixture(token: &str) -> (App, i64) {
+    let app = App::new().await;
+    reset_pauses();
+    let account = app.add_account("qobuz", EMAIL, token, false).await;
+    app.add_source("qobuz", 1).await;
+    app.add_source("qobuz", 2).await;
+    app.providers.catalog.lock().expect("catalog").playlist = Some(PlaylistState::default());
+    sqlx::raw_sql(
+        "INSERT INTO accounts (id, service_id, email, credentials_json, is_active, state) \
+             SELECT 900, id, 's@example.invalid', 'x', 1, 'enabled' FROM services \
+             WHERE name = 'spotify'; \
+         INSERT INTO track_sources (track_id, service_id, service_track_id, format, available) \
+             SELECT t.id, s.id, 'sp-' || t.id, 'OGG', 1 FROM tracks t, services s \
+             WHERE s.name = 'spotify' AND t.id IN (1, 2); \
+         INSERT INTO playlists (id, account_id, name, external_id, source_service) \
+             VALUES (10, 900, 'Cut', 'sp-list', 'spotify'); \
+         INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (10, 1, 0), (10, 2, 1);",
+    )
+    .execute(&app.db)
+    .await
+    .expect("source playlist");
+    (app, account)
+}
+
+async fn run_playlist_job<R: tauri::Runtime>(
+    app: &App,
+    handle: &tauri::AppHandle<R>,
+    account: i64,
+) -> String {
+    let outcome = execute_migration_job(
+        handle,
+        &app.db,
+        MigrationJobRequest {
+            source_service: "spotify".to_string(),
+            destination_service: "qobuz".to_string(),
+            playlist_ids: None,
+            options: syncify_tauri_lib::models::MigrationOptions {
+                create_playlists: true,
+                skip_unmatched: true,
+                merge_existing: false,
+                download_matched: false,
+                match_threshold: 0.85,
+            },
+            source_account_id: None,
+            destination_account_id: Some(account),
+            collections: None,
+            incremental_add_only: false,
+        },
+    )
+    .await;
+    sqlx::query_scalar("SELECT id FROM migration_jobs")
+        .fetch_one(&app.db)
+        .await
+        .unwrap_or_else(|error| panic!("{error} {outcome:?}"))
+}
+
+/// Deja un job terminado como lo dejaría un corte tras crear la playlist con
+/// solo su primera pista.
+async fn cut_after_one_track(app: &App, job: &str) {
+    sqlx::query(
+        "UPDATE migration_items SET status = 'pending', match_confidence = 1 \
+         WHERE job_id = ? AND kind = 'playlist'",
+    )
+    .bind(job)
+    .execute(&app.db)
+    .await
+    .expect("pending playlist");
+    sqlx::query("UPDATE migration_jobs SET status = 'failed' WHERE id = ?")
+        .bind(job)
+        .execute(&app.db)
+        .await
+        .expect("stopped job");
+    let mut catalog = app.providers.catalog.lock().expect("catalog");
+    catalog.playlist.as_mut().expect("playlist").tracks = vec![QOBUZ_ID + 1];
+}
+
+fn destination_tracks(app: &App) -> Vec<i64> {
+    let catalog = app.providers.catalog.lock().expect("catalog");
+    let mut tracks = catalog.playlist.as_ref().expect("playlist").tracks.clone();
+    tracks.sort_unstable();
+    tracks
+}
+
+async fn playlist_statuses(app: &App, job: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT status FROM migration_items WHERE job_id = ? AND kind = 'playlist'")
+        .bind(job)
+        .fetch_all(&app.db)
+        .await
+        .expect("playlist items")
+}
+
+async fn job_status(app: &App, job: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = ?")
+        .bind(job)
+        .fetch_one(&app.db)
+        .await
+        .expect("job")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_rejected_before_any_track_still_creates_its_playlists_on_retry() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let (app, account) = playlist_fixture("nothing_done_token_01").await;
+    app.providers
+        .catalog
+        .lock()
+        .expect("catalog")
+        .healthy_budget = Some(0);
+    let tauri_app = tauri::test::mock_app();
+    let job = run_playlist_job(&app, tauri_app.handle(), account).await;
+
+    app.providers
+        .catalog
+        .lock()
+        .expect("catalog")
+        .healthy_budget = None;
+    app.mark_valid(account).await;
+    retry_migration_core(tauri_app.handle(), &app.db, job.clone())
+        .await
+        .expect("retry");
+
+    assert_eq!(job_status(&app, &job).await, "completed");
+    assert_eq!(destination_tracks(&app), [QOBUZ_ID + 1, QOBUZ_ID + 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_playlist_survives_a_retry_that_cannot_read_the_destination() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let (app, account) = playlist_fixture("directory_down_token_01").await;
+    let tauri_app = tauri::test::mock_app();
+    let job = run_playlist_job(&app, tauri_app.handle(), account).await;
+    cut_after_one_track(&app, &job).await;
+    sqlx::query(
+        "UPDATE migration_jobs SET options = json_set(options, '$.merge_existing', json('true'))",
+    )
+    .execute(&app.db)
+    .await
+    .expect("merge");
+    app.providers
+        .catalog
+        .lock()
+        .expect("catalog")
+        .directory_down = true;
+
+    let retried = retry_migration_core(tauri_app.handle(), &app.db, job.clone()).await;
+
+    assert!(retried.is_err(), "{retried:?}");
+    assert_eq!(playlist_statuses(&app, &job).await, ["pending"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_adds_what_the_destination_really_lacks_and_reports_the_end() {
+    use tauri::Listener;
+    let _process_state = PROCESS_STATE.lock().await;
+    let (app, account) = playlist_fixture("real_contents_token_01").await;
+    let tauri_app = tauri::test::mock_app();
+    let job = run_playlist_job(&app, tauri_app.handle(), account).await;
+    cut_after_one_track(&app, &job).await;
+    // La persona reordena la playlist de origen antes de reintentar.
+    sqlx::query("UPDATE playlist_tracks SET position = 5 WHERE track_id = 1")
+        .execute(&app.db)
+        .await
+        .expect("reorder");
+    let statuses: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = statuses.clone();
+    tauri_app.listen("migration-progress", move |event| {
+        let payload: serde_json::Value = serde_json::from_str(event.payload()).expect("payload");
+        seen.lock()
+            .expect("statuses")
+            .push(payload["status"].as_str().unwrap_or_default().to_string());
+    });
+
+    retry_migration_core(tauri_app.handle(), &app.db, job.clone())
+        .await
+        .expect("retry");
+
+    assert_eq!(destination_tracks(&app), [QOBUZ_ID + 1, QOBUZ_ID + 2]);
+    assert_eq!(playlist_statuses(&app, &job).await, ["transferred"]);
+    assert_eq!(
+        statuses
+            .lock()
+            .expect("statuses")
+            .last()
+            .map(String::as_str),
+        Some("completed")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_retry_finishes_both_the_tracks_and_the_pending_playlist() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let (app, account) = playlist_fixture("one_retry_token_01").await;
+    let tauri_app = tauri::test::mock_app();
+    let job = run_playlist_job(&app, tauri_app.handle(), account).await;
+    cut_after_one_track(&app, &job).await;
+    sqlx::query(
+        "UPDATE migration_items SET status = 'pending' WHERE job_id = ? AND kind = 'track' \
+         AND source_track_id = 'sp-2'",
+    )
+    .bind(&job)
+    .execute(&app.db)
+    .await
+    .expect("pending track");
+
+    retry_migration_core(tauri_app.handle(), &app.db, job.clone())
+        .await
+        .expect("one retry is enough");
+
+    assert_eq!(job_status(&app, &job).await, "completed");
+    assert_eq!(playlist_statuses(&app, &job).await, ["transferred"]);
 }

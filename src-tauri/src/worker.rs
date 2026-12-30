@@ -829,6 +829,12 @@ async fn resolve_plan_with_catalog_source(
     }
 }
 
+/// El servicio del que depende una fila (`download_queue dq`): sin fallback,
+/// el destino de su job manda sobre el de la fuente.
+const USABLE_SERVICE: &str = "CASE WHEN IFNULL(dq.allow_fallback, 0) = 0 THEN COALESCE( \
+    (SELECT NULLIF(TRIM(uj.destination_service), '') FROM download_jobs uj WHERE uj.id = dq.job_id), \
+    dq.service_name) ELSE dq.service_name END";
+
 /// `exclusions` más las cuentas de los servicios desconectados, para que el
 /// resolver no los proponga.
 async fn exclude_services(
@@ -1426,14 +1432,15 @@ impl DownloadWorker {
                 .take(open.len())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!(r#" AND LOWER(COALESCE(dq.service_name, '')) NOT IN ({placeholders})"#)
+            format!(r#" AND LOWER(COALESCE({USABLE_SERVICE}, '')) NOT IN ({placeholders})"#)
         };
         // Con `allow_fallback` la fila puede salir por otro servicio: se
         // reclama y, si ninguno la puede servir, queda marcada a la espera
         // (`waiting_reconnect:<servicios>`) hasta que uno vuelva.
         // Con una cuenta bloqueada por el proveedor la cola de ese servicio
         // se para entera: ni otra cuenta ni el otro servicio.
-        let auth_paused = r#"
+        let auth_paused = format!(
+            r#"
             AND NOT EXISTS (
                 SELECT 1 FROM accounts ba
                 JOIN services bs ON bs.id = ba.service_id
@@ -1446,17 +1453,18 @@ impl DownloadWorker {
                 AND EXISTS (
                     SELECT 1 FROM accounts pa
                     JOIN services ps ON ps.id = pa.service_id
-                    WHERE LOWER(ps.name) = LOWER(dq.service_name)
+                    WHERE LOWER(ps.name) = LOWER({USABLE_SERVICE})
                       AND pa.state = 'enabled'
                 )
                 AND NOT EXISTS (
                     SELECT 1 FROM accounts va
                     JOIN services vs ON vs.id = va.service_id
-                    WHERE LOWER(vs.name) = LOWER(dq.service_name)
+                    WHERE LOWER(vs.name) = LOWER({USABLE_SERVICE})
                       AND va.state = 'enabled'
                       AND IFNULL(va.credentials_invalid, 0) = 0
                 )
-            )"#;
+            )"#
+        );
         let sql = format!(
             r#"
             SELECT dq.id, dq.track_id,
