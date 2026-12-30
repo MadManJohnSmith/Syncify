@@ -120,6 +120,15 @@ pub fn set_verify_timeout_for_test(limit: Duration) {
     VERIFY_TIMEOUT_MS.store(limit.as_millis() as u64, Ordering::Relaxed);
 }
 
+/// Ninguna espera al proveedor con un servicio retenido, un cerrojo o una
+/// comprobación en marcha pasa de este límite.
+pub async fn bounded<F: std::future::Future>(
+    work: F,
+) -> Result<F::Output, tokio::time::error::Elapsed> {
+    let limit = Duration::from_millis(VERIFY_TIMEOUT_MS.load(Ordering::Relaxed));
+    tokio::time::timeout(limit, work).await
+}
+
 /// Rechazos de credencial seguidos que pausan un servicio aunque el endpoint
 /// de usuario responda bien.
 const REJECTIONS_BEFORE_PAUSE: u32 = 3;
@@ -339,11 +348,33 @@ pub fn blocked_service(error: &str) -> Option<&'static str> {
     named_service(error, BLOCKED_SENTENCE)
 }
 
+/// Lo que dice un error del portero. Cada caso se reconoce por su frase: nada
+/// se deduce por descarte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Expired(&'static str),
+    Blocked(&'static str),
+    Paused(&'static str),
+    /// No se pudo leer la cuenta: temporal, no dice nada de ella.
+    Unreadable,
+}
+
+pub fn refusal_of(error: &str) -> Option<Refusal> {
+    blocked_service(error)
+        .map(Refusal::Blocked)
+        .or_else(|| expired_service(error).map(Refusal::Expired))
+        .or_else(|| paused_service(error).map(Refusal::Paused))
+        .or_else(|| error.contains(UNREADABLE).then_some(Refusal::Unreadable))
+}
+
 /// El servicio que no puede seguir: caducado, bloqueado o en pausa.
 pub fn stopped_service(error: &str) -> Option<&'static str> {
-    expired_service(error)
-        .or_else(|| blocked_service(error))
-        .or_else(|| paused_service(error))
+    match refusal_of(error)? {
+        Refusal::Expired(service) | Refusal::Blocked(service) | Refusal::Paused(service) => {
+            Some(service)
+        }
+        Refusal::Unreadable => None,
+    }
 }
 
 /// El freno de los adaptadores de descarga: sin ninguna sesión válida del
@@ -361,7 +392,12 @@ pub async fn stopped_error(db: Option<&SqlitePool>, service: &str) -> Option<Str
 pub async fn stop_error(db: &SqlitePool, service: &str) -> String {
     if is_provider_blocked(db, service).await {
         blocked_error(service)
-    } else if is_paused(service) {
+    } else if is_paused(service)
+        || held_services()
+            .iter()
+            .any(|held| held.eq_ignore_ascii_case(service))
+    {
+        // En comprobación todavía no se sabe nada de la sesión.
         paused_error(service)
     } else {
         expired_error(service)
@@ -386,10 +422,16 @@ pub async fn install(db: &SqlitePool) {
         *store = Some(db.clone());
     }
     account_http::install(Arc::new(Gate));
+    // Como tras un reinicio: de los bloqueos queda lo guardado.
+    if let Ok(mut unsaved) = UNSAVED_BLOCKS.lock() {
+        unsaved.clear();
+    }
     // Lo ya rechazado no se envía aunque luego la base no se pueda leer.
     for service in SERVICES {
         for account in accounts_of(db, service).await.unwrap_or_default() {
-            if let (true, Some(token)) = (account.invalid, account.token) {
+            // Una marca sin motivo es la clave local dañada, no un rechazo:
+            // se recupera sola y no puede quedar recordada.
+            if let (true, Some(token)) = (account.rejected, account.token) {
                 let blocked = account.reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON);
                 refuse(&token, blocked);
             }
@@ -428,7 +470,33 @@ struct AccountToken {
     token: Option<String>,
     enabled: bool,
     invalid: bool,
+    /// Marcada por un rechazo del proveedor.
+    rejected: bool,
     reason: Option<String>,
+}
+
+impl AccountToken {
+    fn blocks_the_service(&self) -> bool {
+        self.enabled
+            && (self.reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON)
+                || has_unsaved_block(self.id))
+    }
+}
+
+/// Cuentas que el proveedor ha bloqueado y cuya marca aún no se ha podido
+/// guardar. Valen igual que las guardadas.
+static UNSAVED_BLOCKS: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(Default::default);
+
+pub fn has_unsaved_block(account_id: i64) -> bool {
+    UNSAVED_BLOCKS
+        .lock()
+        .is_ok_and(|unsaved| unsaved.contains(&account_id))
+}
+
+fn forget_unsaved_block(account_id: i64) {
+    if let Ok(mut unsaved) = UNSAVED_BLOCKS.lock() {
+        unsaved.remove(&account_id);
+    }
 }
 
 /// Descifrar en cada petición sería caro; la clave es el texto cifrado, que
@@ -436,23 +504,25 @@ struct AccountToken {
 static DECRYPTED: LazyLock<Mutex<HashMap<String, Option<String>>>> =
     LazyLock::new(Default::default);
 
-fn stored_token(service: &str, encrypted: &str) -> Option<String> {
-    if let Some(known) = DECRYPTED.lock().ok()?.get(encrypted) {
-        return known.clone();
-    }
+fn token_of(service: &str, credentials: &Value) -> Option<String> {
     let keys: &[&str] = if service == "tidal" {
         &["access_token"]
     } else {
         &["user_auth_token", "auth_token", "access_token"]
     };
+    keys.iter()
+        .find_map(|key| credentials[*key].as_str())
+        .map(str::to_string)
+}
+
+fn stored_token(service: &str, encrypted: &str) -> Option<String> {
+    if let Some(known) = DECRYPTED.lock().ok()?.get(encrypted) {
+        return known.clone();
+    }
     let token = crate::crypto::decrypt(encrypted)
         .ok()
         .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
-        .and_then(|credentials| {
-            keys.iter()
-                .find_map(|key| credentials[*key].as_str())
-                .map(str::to_string)
-        });
+        .and_then(|credentials| token_of(service, &credentials));
     DECRYPTED
         .lock()
         .ok()?
@@ -461,9 +531,17 @@ fn stored_token(service: &str, encrypted: &str) -> Option<String> {
 }
 
 async fn accounts_of(db: &SqlitePool, service: &str) -> Result<Vec<AccountToken>, sqlx::Error> {
-    type Row = (i64, Option<String>, Option<i64>, Option<String>, String);
+    type Row = (
+        i64,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        String,
+        Option<String>,
+    );
     let rows: Result<Vec<Row>, sqlx::Error> = sqlx::query_as(
-        "SELECT a.id, a.credentials_json, a.credentials_invalid, a.invalid_reason, a.state \
+        "SELECT a.id, a.credentials_json, a.credentials_invalid, a.invalid_reason, a.state, \
+         a.last_auth_error \
          FROM accounts a JOIN services s ON s.id = a.service_id WHERE LOWER(s.name) = ?",
     )
     .bind(service)
@@ -474,13 +552,16 @@ async fn accounts_of(db: &SqlitePool, service: &str) -> Result<Vec<AccountToken>
     })?;
     Ok(rows
         .into_iter()
-        .map(|(id, encrypted, invalid, reason, state)| AccountToken {
-            id,
-            token: encrypted.and_then(|encrypted| stored_token(service, &encrypted)),
-            enabled: state == "enabled",
-            invalid: invalid.unwrap_or(0) != 0,
-            reason,
-        })
+        .map(
+            |(id, encrypted, invalid, reason, state, last_error)| AccountToken {
+                id,
+                token: encrypted.and_then(|encrypted| stored_token(service, &encrypted)),
+                enabled: state == "enabled",
+                invalid: invalid.unwrap_or(0) != 0,
+                rejected: invalid.unwrap_or(0) != 0 && (reason.is_some() || last_error.is_some()),
+                reason,
+            },
+        )
         .collect())
 }
 
@@ -533,11 +614,15 @@ impl AccountGate for Gate {
         let body = if response.body.is_empty() {
             String::new()
         } else {
-            crate::services::qobuz::format_qobuz_error_body(
+            // Entero: el recorte para mostrarlo se comería el código.
+            crate::services::qobuz::decode_qobuz_response_text(
                 response.body,
                 text(reqwest::header::CONTENT_ENCODING),
-                text(reqwest::header::CONTENT_TYPE),
             )
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "Could not decode the error body");
+                String::new()
+            })
         };
         Box::pin(judge(response, body, purpose))
     }
@@ -552,10 +637,7 @@ async fn admit_refresh(service: &'static str, purpose: Purpose) -> Result<(), St
     }
     let db = store().ok_or(UNREADABLE)?;
     let accounts = accounts_of(&db, service).await.map_err(|_| UNREADABLE)?;
-    if accounts
-        .iter()
-        .any(|a| a.enabled && a.reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON))
-    {
+    if accounts.iter().any(AccountToken::blocks_the_service) {
         return Err(blocked_error(service));
     }
     Ok(())
@@ -576,10 +658,7 @@ async fn admit(service: &'static str, token: &str, purpose: Purpose) -> Result<(
     let accounts = accounts_of(&db, service).await.map_err(|_| UNREADABLE)?;
     // Con una cuenta bloqueada no se envía nada del servicio: usar otra sería
     // rotar para esquivar el bloqueo (ADR-0027).
-    if accounts
-        .iter()
-        .any(|a| a.enabled && a.reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON))
-    {
+    if accounts.iter().any(AccountToken::blocks_the_service) {
         return Err(blocked_error(service));
     }
     let same: Vec<&AccountToken> = accounts
@@ -681,7 +760,49 @@ pub async fn mark_blocked(db: &SqlitePool, account_id: i64) {
 
 /// [`mark_blocked`] que dice cuántas filas cambió.
 pub async fn try_mark_blocked(db: &SqlitePool, account_id: i64) -> Result<u64, sqlx::Error> {
+    // En memoria antes de escribir: el bloqueo vale aunque la escritura falle.
+    if let Ok(mut unsaved) = UNSAVED_BLOCKS.lock() {
+        unsaved.insert(account_id);
+    }
     refuse_account(db, "qobuz", account_id, true).await;
+    let written = write_block(db, account_id).await;
+    match written {
+        Ok(_) => forget_unsaved_block(account_id),
+        Err(_) => keep_saving_block(db.clone(), account_id),
+    }
+    written
+}
+
+fn keep_saving_block(db: SqlitePool, account_id: i64) {
+    static SAVING: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(Default::default);
+    if !SAVING
+        .lock()
+        .is_ok_and(|mut saving| saving.insert(account_id))
+    {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let mut attempt = 0;
+        while has_unsaved_block(account_id) {
+            tokio::time::sleep(backoff(attempt)).await;
+            attempt += 1;
+            if !has_unsaved_block(account_id) {
+                break;
+            }
+            match write_block(&db, account_id).await {
+                Ok(_) => forget_unsaved_block(account_id),
+                Err(error) => {
+                    tracing::warn!(%error, account_id, "Still could not record the blocked account")
+                }
+            }
+        }
+        if let Ok(mut saving) = SAVING.lock() {
+            saving.remove(&account_id);
+        }
+    });
+}
+
+async fn write_block(db: &SqlitePool, account_id: i64) -> Result<u64, sqlx::Error> {
     let marked = sqlx::query(
         "UPDATE accounts SET credentials_invalid = 1, invalid_reason = ?, \
          last_auth_error = ?, last_auth_error_at = ? \
@@ -788,7 +909,15 @@ pub async fn stopped_services(db: &SqlitePool) -> Vec<String> {
         tracing::warn!(%error, "Could not read which services need attention");
         Vec::new()
     });
-    for service in held_services().into_iter().chain(paused_services()) {
+    let unsaved = UNSAVED_BLOCKS
+        .lock()
+        .is_ok_and(|unsaved| !unsaved.is_empty());
+    let blocked = (unsaved && is_provider_blocked(db, "qobuz").await).then(|| "qobuz".to_string());
+    for service in held_services()
+        .into_iter()
+        .chain(paused_services())
+        .chain(blocked)
+    {
         if !stopped.contains(&service) {
             stopped.push(service);
         }
@@ -824,19 +953,23 @@ pub async fn destination_unusable(db: &SqlitePool, service: &str, account_id: Op
 
 /// ¿Alguna cuenta habilitada del servicio está bloqueada por el proveedor?
 pub async fn is_provider_blocked(db: &SqlitePool, service: &str) -> bool {
-    let blocked: Result<i64, sqlx::Error> = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM accounts a JOIN services s ON s.id = a.service_id \
-         WHERE LOWER(s.name) = LOWER(?) AND a.state = 'enabled' AND a.invalid_reason = ?",
+    let enabled: Result<Vec<(i64, Option<String>)>, sqlx::Error> = sqlx::query_as(
+        "SELECT a.id, a.invalid_reason FROM accounts a JOIN services s ON s.id = a.service_id \
+         WHERE LOWER(s.name) = LOWER(?) AND a.state = 'enabled'",
     )
     .bind(service)
-    .bind(ACCOUNT_BLOCKED_REASON)
-    .fetch_one(db)
+    .fetch_all(db)
     .await;
-    match blocked {
-        Ok(count) => count > 0,
+    match enabled {
+        Ok(accounts) => accounts.into_iter().any(|(id, reason)| {
+            reason.as_deref() == Some(ACCOUNT_BLOCKED_REASON) || has_unsaved_block(id)
+        }),
         Err(error) => {
             tracing::warn!(%error, service, "Could not read whether an account is blocked");
-            false
+            service.eq_ignore_ascii_case("qobuz")
+                && UNSAVED_BLOCKS
+                    .lock()
+                    .is_ok_and(|unsaved| !unsaved.is_empty())
         }
     }
 }
@@ -933,6 +1066,7 @@ async fn verify_account(
         return Verdict::NotChecked;
     };
     let key = (account_id, encrypted.clone());
+    let probed_credential = encrypted.clone();
     let recently_valid = CONFIRMED.lock().ok().is_some_and(|confirmed| {
         confirmed
             .get(&key)
@@ -965,16 +1099,22 @@ async fn verify_account(
         return probed;
     }
 
-    match account_refresh::handle_credential_rejection(
+    let rejection = account_refresh::handle_probed_rejection(
         db,
         &service,
         account_id,
-        401,
+        &probed_credential,
         transport,
         "the provider rejected the session on its user endpoint",
     )
-    .await
+    .await;
+    // Una reconexión dejó otra credencial: el 401 no habla de ella.
+    if !matches!(rejection, Ok(RejectionOutcome::Refreshed))
+        && !account_refresh::still_stored(db, account_id, &probed_credential).await
     {
+        return Verdict::Valid;
+    }
+    match rejection {
         Ok(RejectionOutcome::MarkedForReauth) => {
             refuse_account(db, &service, account_id, false).await;
             announce_expired(db, &service, account_id).await;
@@ -996,11 +1136,15 @@ async fn verify_account(
 }
 
 async fn probe(db: &SqlitePool, service: &str, account_id: i64, credentials: &Value) -> Verdict {
-    if service == "qobuz" {
-        probe_qobuz(db, account_id, credentials).await
-    } else {
-        probe_tidal(credentials).await
-    }
+    bounded(async {
+        if service == "qobuz" {
+            probe_qobuz(db, account_id, credentials).await
+        } else {
+            probe_tidal(credentials).await
+        }
+    })
+    .await
+    .unwrap_or(Verdict::Unreachable)
 }
 
 async fn probe_qobuz(db: &SqlitePool, account_id: i64, credentials: &Value) -> Verdict {
@@ -1057,14 +1201,12 @@ async fn probe_tidal(credentials: &Value) -> Verdict {
         Ok(status) if status.as_u16() == 401 => Verdict::Expired,
         Ok(status) if status.is_server_error() || status.as_u16() == 429 => Verdict::Unreachable,
         Ok(_) => Verdict::NotChecked,
-        Err(account_http::SendError::Refused(reason)) if blocked_service(&reason).is_some() => {
-            Verdict::Blocked
-        }
-        Err(account_http::SendError::Refused(reason)) if expired_service(&reason).is_some() => {
-            Verdict::Expired
-        }
-        // Pausa o cuenta ilegible: no dice nada de la sesión.
-        Err(account_http::SendError::Refused(_)) => Verdict::Unreachable,
+        Err(account_http::SendError::Refused(reason)) => match refusal_of(&reason) {
+            Some(Refusal::Blocked(_)) => Verdict::Blocked,
+            Some(Refusal::Expired(_)) => Verdict::Expired,
+            // Pausa o cuenta ilegible: no dice nada de la sesión.
+            Some(Refusal::Paused(_) | Refusal::Unreadable) | None => Verdict::Unreachable,
+        },
         Err(account_http::SendError::Transport(_)) => Verdict::Unreachable,
     }
 }
@@ -1108,6 +1250,7 @@ pub async fn release_checked(db: &SqlitePool, account_id: i64) -> Result<(), sql
     .bind(account_id)
     .execute(db)
     .await?;
+    forget_unsaved_block(account_id);
     Ok(())
 }
 
@@ -1229,7 +1372,11 @@ async fn check_pending_with(
         .is_some_and(|token| !token.is_empty());
     let mut refresh_rejected = false;
     if expired && renewable {
-        match user_check(transport.refresh(db, service, account_id, &credentials)).await {
+        let renewal = user_check(transport.refresh(db, service, account_id, &credentials));
+        let Ok(renewal) = bounded(renewal).await else {
+            return false;
+        };
+        match renewal {
             Ok(renewed) => {
                 let Ok(sealed) = crate::crypto::encrypt(&renewed.to_string()) else {
                     return false;
@@ -1282,7 +1429,13 @@ async fn check_pending_with(
             if cleared.is_none_or(|result| result.rows_affected() == 0) {
                 return false;
             }
-            forget_refusal(db, service, account_id).await;
+            // Con el token que se acaba de preguntar: releerlo podría fallar.
+            reset_breaker(service);
+            if let (Some(token), Ok(mut tokens)) =
+                (token_of(service, &credentials), REFUSED_TOKENS.write())
+            {
+                tokens.remove(&token);
+            }
             if !is_provider_blocked(db, service).await {
                 requeue_after_reconnect(db, service).await;
             }

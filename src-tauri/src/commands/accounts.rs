@@ -3493,6 +3493,17 @@ pub async fn mark_account_credentials_invalid(
     reason: &str,
     account_id: Option<i64>,
 ) -> Result<u64, String> {
+    mark_credentials_invalid_if(db, service_name, reason, account_id, None).await
+}
+
+/// Con `probed`, la cuenta solo se marca si sigue guardando esa credencial.
+pub(crate) async fn mark_credentials_invalid_if(
+    db: &sqlx::SqlitePool,
+    service_name: &str,
+    reason: &str,
+    account_id: Option<i64>,
+    probed: Option<&str>,
+) -> Result<u64, String> {
     if crate::services::session_verdict::is_blocked_response(reason) {
         let account_id = match account_id {
             Some(id) => Some(id),
@@ -3513,12 +3524,13 @@ pub async fn mark_account_credentials_invalid(
                 r#"
                 UPDATE accounts
                 SET credentials_invalid = 1,
-                    invalid_reason      = ?,
-                    last_auth_error     = ?,
-                    last_auth_error_at  = ?
-                WHERE id = ?
-                  AND service_id = (SELECT id FROM services WHERE name = ? LIMIT 1)
+                    invalid_reason      = ?1,
+                    last_auth_error     = ?2,
+                    last_auth_error_at  = ?3
+                WHERE id = ?4
+                  AND service_id = (SELECT id FROM services WHERE name = ?5 LIMIT 1)
                   AND IFNULL(invalid_reason, '') <> 'account_blocked'
+                  AND (?6 IS NULL OR credentials_json = ?6)
                 "#,
             )
             .bind(&reason)
@@ -3529,6 +3541,7 @@ pub async fn mark_account_credentials_invalid(
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(aid)
             .bind(service_name)
+            .bind(probed)
             .execute(db)
             .await
             .map_err(|e| {

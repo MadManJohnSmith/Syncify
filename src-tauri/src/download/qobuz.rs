@@ -945,7 +945,7 @@ impl QobuzDownloader {
                 continue;
             }
             if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
-                if self.get_track_by_id(track.id, Some(tok)).await.is_err() {
+                if !self.is_live(track.id, tok).await? {
                     debug!(
                         "[Qobuz] Skipping dead ISRC search candidate {} (404 on track/get)",
                         track.id
@@ -1098,7 +1098,7 @@ impl QobuzDownloader {
                 continue;
             }
             if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
-                if self.get_track_by_id(track.id, Some(tok)).await.is_err() {
+                if !self.is_live(track.id, tok).await? {
                     debug!(
                         "[Qobuz] Skipping dead broad-ISRC candidate {} (404 on track/get)",
                         track.id
@@ -1196,7 +1196,7 @@ impl QobuzDownloader {
                     token,
                     Some(isrc),
                 )
-                .await
+                .await?
             {
                 return Ok(track);
             }
@@ -1207,7 +1207,7 @@ impl QobuzDownloader {
             .await?;
         let coverage = coverage_of(tracks.len(), SEARCH_PAGE);
         self.pick_edition(expected, CatalogProof::Text, tracks, coverage, token, isrc)
-            .await
+            .await?
             .ok_or_else(|| {
                 anyhow!(
                     "SourceIdentityMissing: no Qobuz edition of '{} - {}' can be proven",
@@ -1228,7 +1228,7 @@ impl QobuzDownloader {
         coverage: DiscoveryCoverage,
         token: Option<&str>,
         catalog_isrc: Option<&str>,
-    ) -> Option<QobuzTrack> {
+    ) -> Result<Option<QobuzTrack>> {
         let editions: Vec<CatalogEdition> = tracks
             .iter()
             .map(|track| {
@@ -1260,7 +1260,7 @@ impl QobuzDownloader {
                         reason
                     );
                 }
-                return None;
+                return Ok(None);
             }
         };
         let ranked = match proof {
@@ -1274,7 +1274,7 @@ impl QobuzDownloader {
         for index in ranked {
             let track = &tracks[index];
             if let Some(tok) = token {
-                if self.get_track_by_id(track.id, Some(tok)).await.is_err() {
+                if !self.is_live(track.id, tok).await? {
                     debug!("[Qobuz] Skipping dead candidate {}", track.id);
                     continue;
                 }
@@ -1285,9 +1285,9 @@ impl QobuzDownloader {
                 track.id,
                 proof
             );
-            return Some(track.clone());
+            return Ok(Some(track.clone()));
         }
-        None
+        Ok(None)
     }
 
     /// What the API itself says about the release of `track`.
@@ -1407,7 +1407,7 @@ impl QobuzDownloader {
         let mut live_matches = Vec::new();
         if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
             for cand in matches {
-                if self.get_track_by_id(cand.id, Some(tok)).await.is_ok() {
+                if self.is_live(cand.id, tok).await? {
                     live_matches.push(cand);
                 } else {
                     debug!(
@@ -1448,7 +1448,7 @@ impl QobuzDownloader {
                     let extra_matches = filter_strict(extra);
                     if let Some(tok) = user_auth_token.filter(|t| !t.trim().is_empty()) {
                         for cand in extra_matches {
-                            if self.get_track_by_id(cand.id, Some(tok)).await.is_ok() {
+                            if self.is_live(cand.id, tok).await? {
                                 live_matches.push(cand);
                             }
                         }
@@ -1512,6 +1512,20 @@ impl QobuzDownloader {
             artist_name,
             track_name
         ))
+    }
+
+    /// ¿El candidato del buscador existe? Un rechazo de la cuenta no es un
+    /// candidato muerto y sale tal cual.
+    async fn is_live(&self, track_id: i64, token: &str) -> Result<bool> {
+        match self.get_track_by_id(track_id, Some(token)).await {
+            Ok(_) => Ok(true),
+            Err(error)
+                if crate::services::session_verdict::refusal_of(&error.to_string()).is_some() =>
+            {
+                Err(error)
+            }
+            Err(_) => Ok(false),
+        }
     }
 
     /// Fetch raw Qobuz metadata-search candidates (signed API, identical
@@ -4377,6 +4391,7 @@ mod tests {
                 None,
             )
             .await
+            .expect("no account refusal")
             .expect("a copy without the isrc hint");
         assert_eq!(by_album.id, 1, "without an ISRC the album decides");
 
@@ -4390,6 +4405,7 @@ mod tests {
                 Some("USEP41429003"),
             )
             .await
+            .expect("no account refusal")
             .expect("a copy with the isrc hint");
         assert_eq!(
             by_isrc.id, 2,

@@ -1698,7 +1698,7 @@ fn gunzip_bounded(bytes: &[u8], max_bytes: u64) -> Result<Vec<u8>, std::io::Erro
     Ok(out)
 }
 
-fn decode_qobuz_response_text(
+pub(crate) fn decode_qobuz_response_text(
     bytes: &[u8],
     content_encoding: Option<&str>,
 ) -> Result<String, String> {

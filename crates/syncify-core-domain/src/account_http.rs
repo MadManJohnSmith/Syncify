@@ -208,9 +208,14 @@ async fn judged(
     let mut body = Vec::new();
     if !status.is_success() {
         while body.len() < ERROR_BODY_LIMIT {
-            match response.chunk().await.map_err(SendError::Transport)? {
-                Some(chunk) => body.extend_from_slice(&chunk),
-                None => break,
+            match response.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                Ok(None) => break,
+                // El estado ya llegó: se juzga con él y con lo leído.
+                Err(error) => {
+                    tracing::warn!(%error, status = status.as_u16(), "Could not read the error body");
+                    break;
+                }
             }
         }
         body.truncate(ERROR_BODY_LIMIT);

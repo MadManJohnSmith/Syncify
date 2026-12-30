@@ -555,7 +555,10 @@ pub struct TidalClient {
 impl TidalClient {
     pub fn new(access_token: String) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| Client::new()),
             access_token,
             user_id: None,
             country_code: "MX".into(), // Default, will be updated
@@ -1391,7 +1394,13 @@ impl TidalClient {
             Ok(resp) => resp,
             // La cuenta no puede usarse: no es un fallo pasajero del álbum.
             Err(syncify_core_domain::account_http::SendError::Refused(reason))
-                if crate::services::session_verdict::paused_service(&reason).is_none() =>
+                if matches!(
+                    crate::services::session_verdict::refusal_of(&reason),
+                    Some(
+                        crate::services::session_verdict::Refusal::Expired(_)
+                            | crate::services::session_verdict::Refusal::Blocked(_)
+                    )
+                ) =>
             {
                 return Ok(TidalAlbumExpansionResult {
                     status: TidalAlbumExpansionStatus::AuthFailed,

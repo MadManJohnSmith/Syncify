@@ -1227,10 +1227,10 @@ async fn save_auth_result_inner(
                 );
                 // Only this successful, credential-backed login supplies evidence.
                 // A failed login does not demote a previously known entitlement.
-                client
-                    .login_with_streaming_entitlement(user, pass)
+                session_verdict::bounded(client.login_with_streaming_entitlement(user, pass))
                     .await
                     .ok()
+                    .and_then(Result::ok)
                     .and_then(|(_, entitlement)| entitlement)
             }
             _ => None,
@@ -1275,16 +1275,19 @@ async fn save_auth_result_inner(
     // profile, Deezer user data, Qobuz `user/get`). Best effort: a provider
     // hiccup must never fail a login that already succeeded, and the automatic
     // identity refresh retries later.
-    let provider_identity =
-        match crate::commands::accounts::resolve_provider_identity(service, &credentials_payload)
-            .await
-        {
-            Ok(identity) => identity,
-            Err(err) => {
-                tracing::debug!("{} identity lookup unavailable: {}", service, err);
-                Default::default()
-            }
-        };
+    let lookup = session_verdict::bounded(crate::commands::accounts::resolve_provider_identity(
+        service,
+        &credentials_payload,
+    ))
+    .await
+    .unwrap_or_else(|_| Err("the identity lookup timed out".to_string()));
+    let provider_identity = match lookup {
+        Ok(identity) => identity,
+        Err(err) => {
+            tracing::debug!("{} identity lookup unavailable: {}", service, err);
+            Default::default()
+        }
+    };
     let email = email.or(provider_identity.email);
     let display_name = display_name.or(provider_identity.display_name);
     let external_user_id = if service.eq_ignore_ascii_case("soundcloud") {
@@ -1361,23 +1364,29 @@ async fn save_auth_result_inner(
     // comprobación de la cuenta: nada se da por reconectado sin ella.
     // La cuenta recién guardada sigue retenida; si venía bloqueada, se nota.
     let was_blocked: bool = has_session
-        && sqlx::query_scalar("SELECT IFNULL(invalid_reason, '') = ? FROM accounts WHERE id = ?")
+        && (session_verdict::has_unsaved_block(account_id)
+            || sqlx::query_scalar(
+                "SELECT IFNULL(invalid_reason, '') = ? FROM accounts WHERE id = ?",
+            )
             .bind(session_verdict::ACCOUNT_BLOCKED_REASON)
             .bind(account_id)
             .fetch_one(db)
             .await
-            .map_err(|e| format!("Could not read the account state: {e}"))?;
+            .map_err(|e| format!("Could not read the account state: {e}"))?);
     if has_session {
         session_verdict::forget_refusal(db, service, account_id).await;
     }
-    let reading = crate::commands::account_subscription_refresh::refresh_account_subscription(
-        db,
-        account_id,
-        crate::commands::account_subscription_refresh::RefreshTrigger::Reauth,
-        subscription_reader,
-        chrono::Utc::now(),
+    let reading = session_verdict::bounded(
+        crate::commands::account_subscription_refresh::refresh_account_subscription(
+            db,
+            account_id,
+            crate::commands::account_subscription_refresh::RefreshTrigger::Reauth,
+            subscription_reader,
+            chrono::Utc::now(),
+        ),
     )
-    .await;
+    .await
+    .unwrap_or_else(|_| Err("The account check timed out".to_string()));
     let check_error = match reading {
         Ok(crate::commands::account_subscription_refresh::SubscriptionRefresh::Unavailable(
             error,
