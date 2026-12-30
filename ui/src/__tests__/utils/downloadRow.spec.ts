@@ -135,6 +135,11 @@ describe('a provider-blocked account', () => {
         }
     })
 
+    it('a check that could not be made is not shown as a reconnect request', () => {
+        const status = { credentials_invalid: true, invalid_reason: 'check_pending' }
+        expect(serviceConnectionState(status)).toBe('checking')
+    })
+
     it('stops the queued row and points to the provider, with no reconnect cause', () => {
         const row = toDownloadRow(blockedRow, 'queued', { paused: false, accountLabel: () => null } as unknown as Parameters<typeof toDownloadRow>[2])
 

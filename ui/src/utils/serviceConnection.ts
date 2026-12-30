@@ -2,7 +2,7 @@
  * C-28: un solo vocabulario para el estado de conexión de un servicio. Una
  * cuenta con credenciales vencidas no cuenta como conectada en ninguna vista.
  */
-export type ServiceConnectionState = 'connected' | 'reconnect' | 'blocked' | 'disconnected'
+export type ServiceConnectionState = 'connected' | 'reconnect' | 'blocked' | 'checking' | 'disconnected'
 
 export interface ServiceConnectionInput {
     connected?: boolean | null
@@ -18,16 +18,25 @@ export function isAccountBlocked(
     return (account?.invalid_reason ?? account?.invalidReason) === 'account_blocked'
 }
 
+/** Signed in, but the provider could not be asked yet: Syncify retries. */
+export function isAccountChecking(
+    account: { invalid_reason?: string | null; invalidReason?: string | null } | null | undefined
+): boolean {
+    return (account?.invalid_reason ?? account?.invalidReason) === 'check_pending'
+}
+
 export const SERVICE_CONNECTION_LABELS: Readonly<Record<ServiceConnectionState, string>> = {
     connected: 'Connected',
     reconnect: 'Reconnect required',
     blocked: 'Account blocked',
+    checking: 'Checking account',
     disconnected: 'Not connected',
 }
 
 export function serviceConnectionState(status: ServiceConnectionInput | null | undefined): ServiceConnectionState {
     if (!status) return 'disconnected'
     if (isAccountBlocked(status)) return 'blocked'
+    if (isAccountChecking(status)) return 'checking'
     if (status.credentials_invalid) return 'reconnect'
     return status.connected ? 'connected' : 'disconnected'
 }

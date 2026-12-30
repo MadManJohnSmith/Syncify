@@ -2493,7 +2493,12 @@ impl DownloadOrchestrator {
                         }
                     }
                 }
-                let reason = if entity_rejection {
+                // Un 401 nunca da la pista por perdida: se reintenta.
+                let reason = if session_verdict::mentions_unauthorized(&err_msg)
+                    && self.db.is_some()
+                {
+                    "NetworkError: Qobuz rejected this request with a working session; it will be retried"
+                } else if entity_rejection {
                     "ProviderEntityFailure: Qobuz entity lookup was rejected"
                 } else {
                     "ProviderEntityFailure: Qobuz refused access to this track"
