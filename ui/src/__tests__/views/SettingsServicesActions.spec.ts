@@ -320,3 +320,80 @@ describe('SettingsServices — interruptores de descarga', () => {
     expect(saved).toEqual(['qobuz', 'qobuz,tidal'])
   })
 })
+
+describe('SettingsServices — unified connection status tones and pills', () => {
+  it('uses warning styling for checking services and co-renders status pills alongside Active', async () => {
+    resetMocks()
+    mockInvoke((command) => {
+      if (command === 'get_services') {
+        return [
+          { id: 1, name: 'qobuz', supports_download: 1, max_quality: 'hires' },
+          { id: 2, name: 'tidal', supports_download: 1, max_quality: 'hires' },
+        ]
+      }
+      if (command === 'get_accounts') {
+        return [
+          {
+            id: 20, service_id: 1, service_name: 'qobuz', display_name: 'Qobuz Checking',
+            email: 'qobuz@example.com', is_active: true, state: 'enabled', last_synced: null, created_at: null,
+            credentials_invalid: true, invalid_reason: 'check_pending',
+          },
+          {
+            id: 21, service_id: 2, service_name: 'tidal', display_name: 'Tidal Blocked',
+            email: 'tidal@example.com', is_active: true, state: 'enabled', last_synced: null, created_at: null,
+            credentials_invalid: true, invalid_reason: 'account_blocked',
+          },
+        ]
+      }
+      if (command === 'get_service_statuses') {
+        return [
+          {
+            name: 'qobuz', connected: true, account_email: 'qobuz@example.com', library_count: 0,
+            favorites_count: 0, playlists_count: 0, last_synced: null,
+            credentials_invalid: true, invalid_reason: 'check_pending',
+          },
+          {
+            name: 'tidal', connected: true, account_email: 'tidal@example.com', library_count: 0,
+            favorites_count: 0, playlists_count: 0, last_synced: null,
+            credentials_invalid: true, invalid_reason: 'account_blocked',
+          },
+        ]
+      }
+      if (command === 'get_service_preferences') return []
+      if (command === 'get_service_sync_settings') return []
+      if (command === 'get_service_preferred_accounts') return []
+      if (command === 'get_kv_settings') return {}
+      return []
+    })
+    useSyncSettings().servicePreferences.value = []
+
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+    await flushPromises()
+
+    // Qobuz card dot uses warning class, not error
+    const qobuzStatus = wrapper.get('[data-testid="service-card-qobuz"] [data-testid="service-card-status"]')
+    expect(qobuzStatus.find('.bg-warn').exists()).toBe(true)
+    expect(qobuzStatus.find('.bg-error').exists()).toBe(false)
+
+    // Qobuz active row co-renders Active and warning Checking pill
+    const qobuzRow = wrapper.get('[data-testid="settings-account-row-20"]')
+    expect(qobuzRow.text()).toMatch(/Active/)
+    const qobuzPill = wrapper.get('[data-testid="settings-account-status-pill-20"]')
+    expect(qobuzPill.text().trim()).toBe('Checking')
+    expect(qobuzPill.classes().includes('text-warn')).toBe(true)
+    const qobuzDetail = wrapper.get('[data-testid="settings-account-status-detail-20"]')
+    expect(qobuzDetail.classes().includes('text-warn')).toBe(true)
+
+    // Tidal active row co-renders Active and error Blocked pill with unified recovery copy
+    const tidalRow = wrapper.get('[data-testid="settings-account-row-21"]')
+    expect(tidalRow.text()).toMatch(/Active/)
+    const tidalPill = wrapper.get('[data-testid="settings-account-status-pill-21"]')
+    expect(tidalPill.text().trim()).toBe('Blocked')
+    expect(tidalPill.classes().includes('text-error')).toBe(true)
+    const tidalDetail = wrapper.get('[data-testid="settings-account-status-detail-21"]')
+    expect(tidalDetail.text()).toMatch(/once they lift it, reconnect so Syncify can check again/)
+
+    wrapper.unmount()
+  })
+})

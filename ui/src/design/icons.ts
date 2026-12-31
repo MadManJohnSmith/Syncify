@@ -138,6 +138,7 @@ export const ICONS = {
     warningOutline: 'error_outline',
     warning: 'warning',
     blocked: 'gpp_bad',
+    accountBlocked: 'block',
     info: 'info',
     offline: 'wifi_off',
     loading: 'progress_activity',

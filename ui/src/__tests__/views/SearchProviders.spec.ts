@@ -406,4 +406,78 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         expect(document.body.textContent?.includes('spotify.user@example.com')).toBe(false);
         wrapper.unmount();
     });
+
+    it('explains that Syncify is checking the account instead of demanding reconnection when check_pending is active', async () => {
+        const response: CatalogSearchResponse = {
+            query: 'daft punk',
+            page: { offset: 0, limit: 20 },
+            providers: [
+                {
+                    provider: 'qobuz',
+                    service_id: 2,
+                    account_id: 7,
+                    supports_playback: true,
+                    supports_download: true,
+                    tracks: page([discoveryTrack]),
+                    albums: page([]),
+                    artists: page([]),
+                },
+            ],
+        };
+
+        const enqueueCalls: string[] = [];
+        mockInvoke((cmd) => {
+            if (cmd === 'enqueue_downloads') enqueueCalls.push(cmd);
+            if (cmd === 'get_accounts') {
+                return [
+                    {
+                        id: 7,
+                        service_id: 2,
+                        service_name: 'qobuz',
+                        display_name: 'Studio Qobuz',
+                        email: 'qobuz.user@example.com',
+                        is_active: true,
+                        state: 'enabled',
+                        credentials_invalid: true,
+                        invalid_reason: 'check_pending',
+                        last_synced: null,
+                        created_at: null,
+                    },
+                ];
+            }
+            if (cmd === 'catalog_search') return response;
+            return null;
+        });
+
+        const wrapper = mount(SearchView);
+        await flushPromises();
+
+        (first('search-tab-providers') as HTMLButtonElement).click();
+        await flushPromises();
+
+        const input = first('search-modal-input') as HTMLInputElement;
+        vi.useFakeTimers();
+        try {
+            input.value = 'daft punk';
+            input.dispatchEvent(new Event('input'));
+            await vi.advanceTimersByTimeAsync(600);
+        } finally {
+            vi.useRealTimers();
+        }
+        await flushPromises();
+
+        const downloadBtn = first('catalog-download-track') as HTMLButtonElement;
+        expect(downloadBtn).not.toBeNull();
+        const reason = downloadBtn.title || '';
+        downloadBtn.click();
+        await flushPromises();
+
+        expect(enqueueCalls).toHaveLength(0);
+        const reported = `${reason} ${document.body.textContent ?? ''}`;
+        expect(reported).toMatch(/Checking your qobuz account/i);
+        expect(reported).toMatch(/retry on its own/i);
+        expect(reported).not.toMatch(/needs to be reconnected/i);
+
+        wrapper.unmount();
+    });
 });

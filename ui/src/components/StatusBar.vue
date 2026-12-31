@@ -230,19 +230,20 @@ Open Accounts to Sync
               <div class="border-t border-line pt-3 mt-3">
                 <p class="text-ink-2 mb-2">Services</p>
                 <div class="space-y-2">
-                  <div v-for="service in services" :key="service.name" class="flex items-center justify-between">
+                  <div
+                    v-for="service in services"
+                    :key="service.name"
+                    class="flex items-center justify-between"
+                    :data-testid="`status-bar-service-${service.name}`"
+                    :data-connection-state="service.state"
+                  >
                     <span class="text-ink-2">{{ formatServiceName(service.name) }}</span>
-                    <span v-if="service.state === 'connected'" class="text-ok flex items-center gap-1">
-                      <AppIcon name="check" size="xs" />
-                      {{ SERVICE_CONNECTION_LABELS.connected }}
-                    </span>
-                    <span v-else-if="service.state === 'reconnect'" class="text-warn flex items-center gap-1">
-                      <AppIcon name="key" size="xs" />
-                      {{ SERVICE_CONNECTION_LABELS.reconnect }}
-                    </span>
-                    <span v-else class="text-error flex items-center gap-1">
-                      <AppIcon name="close" size="xs" />
-                      {{ SERVICE_CONNECTION_LABELS[service.state] }}
+                    <span
+                      :class="[serviceToneClass(SERVICE_CONNECTION_DESCRIPTORS[service.state].tone), 'flex items-center gap-1']"
+                      :data-tone="SERVICE_CONNECTION_DESCRIPTORS[service.state].tone"
+                    >
+                      <AppIcon :name="SERVICE_CONNECTION_DESCRIPTORS[service.state].icon" size="xs" />
+                      {{ SERVICE_CONNECTION_DESCRIPTORS[service.state].label }}
                     </span>
                   </div>
                 </div>
@@ -592,7 +593,12 @@ import ProgressBar from '@/components/ui/ProgressBar.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
-import { serviceConnectionState, SERVICE_CONNECTION_LABELS, type ServiceConnectionState } from '@/utils/serviceConnection'
+import {
+  serviceConnectionState,
+  SERVICE_CONNECTION_DESCRIPTORS,
+  type ServiceConnectionState,
+  type ServiceConnectionTone,
+} from '@/utils/serviceConnection'
 import { BACKGROUND_TASK_TYPES, useGlobalTasks } from '@/composables/useGlobalTasks'
 import { formatServiceName } from '@/utils/serviceMetadata'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
@@ -628,6 +634,13 @@ import {
   parseSqliteUtc,
 } from '../utils/statusTelemetry'
 import { formatBytes } from '@/utils/downloadRow'
+
+function serviceToneClass(tone: ServiceConnectionTone): string {
+  if (tone === 'ok') return 'text-ok'
+  if (tone === 'warn') return 'text-warn'
+  if (tone === 'error') return 'text-error'
+  return 'text-ink-2'
+}
 
 // The footer must not cover shell-level modals when one is open.
 withDefaults(defineProps<{ overlayActive?: boolean }>(), { overlayActive: false })
