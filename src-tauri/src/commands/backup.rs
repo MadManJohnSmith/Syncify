@@ -155,41 +155,9 @@ pub const ALLOWED_BACKUP_EXTENSIONS: &[&str] = &["json"];
 /// Returns the set of allowed base directories for library backup export.
 /// Strictly confined to the user's Downloads, Documents, and app data directory.
 pub fn get_allowed_backup_export_directories() -> Vec<std::path::PathBuf> {
-    let mut bases = Vec::new();
-
-    if let Some(download) = dirs::download_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&download) {
-            bases.push(canon);
-        }
-        bases.push(download);
-    }
-
-    if let Some(doc) = dirs::document_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&doc) {
-            bases.push(canon);
-        }
-        bases.push(doc);
-    }
-
-    if let Some(data_local) = dirs::data_local_dir() {
-        let app_dir = data_local.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    if let Some(data) = dirs::data_dir() {
-        let app_dir = data.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    bases.sort();
-    bases.dedup();
-    bases
+    super::path_confinement::collect_allowed_directories(
+        super::path_confinement::AllowedDirectoryScope::default(),
+    )
 }
 
 fn disallowed_backup_extension_error(ext: &str) -> String {
@@ -225,45 +193,61 @@ pub fn validate_safe_backup_import_path_with_bases(
     target_path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    if !target_path.is_absolute()
-        || target_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(
-            "Access denied: backup import path must be absolute and cannot contain traversal"
-                .to_string(),
-        );
-    }
-    if target_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("json"))
-        != Some(true)
-    {
-        return Err("Access denied: backup import must be a .json file".to_string());
-    }
-    let canonical = std::fs::canonicalize(target_path)
-        .map_err(|e| format!("Failed to resolve backup import path: {}", e))?;
-    let metadata = std::fs::symlink_metadata(target_path)
-        .map_err(|e| format!("Failed to inspect backup import file: {}", e))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("Access denied: backup import must be a regular, non-symlink file".to_string());
-    }
-    let allowed = allowed_bases
-        .iter()
-        .filter_map(|base| std::fs::canonicalize(base).ok())
-        .any(|base| canonical.starts_with(base));
-    if !allowed {
-        return Err("Access denied: backup import is outside allowed user directories".to_string());
-    }
-    if metadata.len() > MAX_BACKUP_IMPORT_BYTES {
-        return Err(format!(
-            "Backup import exceeds the {} byte size limit",
-            MAX_BACKUP_IMPORT_BYTES
-        ));
-    }
-    Ok(canonical)
+    use super::path_confinement::{
+        validate_safe_read_path_with_policy, AllowedExtensionRule, PathConfinementError,
+        ReadPathPolicy, SymlinkMode,
+    };
+
+    let policy = ReadPathPolicy {
+        allowed_extensions: AllowedExtensionRule::Extensions(ALLOWED_BACKUP_EXTENSIONS),
+        max_file_size_bytes: Some(MAX_BACKUP_IMPORT_BYTES),
+        symlink_mode: SymlinkMode::Reject,
+        reject_empty: false,
+        reject_unc_prefix: false,
+        reject_hidden_files: false,
+        check_protected_system_paths: false,
+        check_lexical_containment: false,
+        include_raw_bases: false,
+    };
+
+    validate_safe_read_path_with_policy(target_path, allowed_bases, &policy).map_err(
+        |err| match err {
+            PathConfinementError::EmptyPath
+            | PathConfinementError::DisallowedWindowsPrefix
+            | PathConfinementError::NotAbsolute
+            | PathConfinementError::PathTraversal => {
+                "Access denied: backup import path must be absolute and cannot contain traversal"
+                    .to_string()
+            }
+            PathConfinementError::MissingExtension { .. }
+            | PathConfinementError::DisallowedExtension { .. } => {
+                "Access denied: backup import must be a .json file".to_string()
+            }
+            PathConfinementError::CanonicalizeFailed { source, .. } => {
+                format!("Failed to resolve backup import path: {}", source)
+            }
+            PathConfinementError::SymlinkMetadataFailed { source, .. }
+            | PathConfinementError::TargetMetadataFailed { source, .. } => {
+                format!("Failed to inspect backup import file: {}", source)
+            }
+            PathConfinementError::NotFound { path } => {
+                format!("Failed to resolve backup import path: {}", path.display())
+            }
+            PathConfinementError::NotRegularFile { .. } => {
+                "Access denied: backup import must be a regular, non-symlink file".to_string()
+            }
+            PathConfinementError::NoAllowedBases { .. }
+            | PathConfinementError::OutsideAllowedBases { .. }
+            | PathConfinementError::ProtectedSystemPath { .. }
+            | PathConfinementError::InvalidFileName { .. }
+            | PathConfinementError::HiddenFile { .. } => {
+                "Access denied: backup import is outside allowed user directories".to_string()
+            }
+            PathConfinementError::FileTooLarge { max_bytes, .. } => {
+                format!("Backup import exceeds the {} byte size limit", max_bytes)
+            }
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------

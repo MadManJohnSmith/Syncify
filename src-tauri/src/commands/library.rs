@@ -3317,59 +3317,6 @@ pub async fn show_in_folder(state: State<'_, AppState>, track_id: i64) -> Result
 /// "execute any local path" entry point reachable from the webview.
 const OPENABLE_SIDECAR_EXTENSIONS: [&str; 7] = ["pdf", "jpg", "jpeg", "png", "webp", "mp4", "lrc"];
 
-fn has_disallowed_windows_prefix(path: &std::path::Path) -> bool {
-    for component in path.components() {
-        if let std::path::Component::Prefix(prefix) = component {
-            if matches!(
-                prefix.kind(),
-                std::path::Prefix::UNC(..)
-                    | std::path::Prefix::VerbatimUNC(..)
-                    | std::path::Prefix::DeviceNS(..)
-            ) {
-                return true;
-            }
-        }
-    }
-
-    // On non-Windows platforms, std::path::Path does not parse Windows UNC or
-    // device-namespace prefixes into Component::Prefix; reject them explicitly
-    // before touching the filesystem.
-    let raw = path.to_string_lossy();
-    if raw
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\unc\"))
-        || raw.starts_with(r"\\.\")
-        || raw.starts_with("//")
-    {
-        return true;
-    }
-    if raw.starts_with(r"\\") && !raw.starts_with(r"\\?\") {
-        return true;
-    }
-
-    false
-}
-
-fn has_allowed_sidecar_extension(path: &std::path::Path) -> Result<(), String> {
-    use crate::ipc_error::{IpcError, IpcErrorCode};
-
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if !OPENABLE_SIDECAR_EXTENSIONS.contains(&extension.as_str()) {
-        return Err(IpcError::new(IpcErrorCode::SidecarExtensionUnsupported)
-            .with_param("ext", &extension)
-            .with_detail(format!(
-                "disallowed sidecar extension '.{extension}' for path {}",
-                path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-    Ok(())
-}
-
 /// Validates that a local sidecar path is safe to hand to the OS default
 /// handler: non-empty, non-UNC/device, absolute, free of `..` traversal,
 /// non-hidden, carrying an allowed sidecar extension on both the requested
@@ -3379,145 +3326,147 @@ pub(crate) fn validate_safe_sidecar_open_path_with_bases(
     path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
+    use super::path_confinement::{
+        validate_safe_read_path_with_policy, AllowedExtensionRule, PathConfinementError,
+        ReadPathPolicy, SymlinkMode,
+    };
     use crate::ipc_error::{IpcError, IpcErrorCode};
 
-    // 1. Reject empty or whitespace-only paths before touching the filesystem.
-    if path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty()) {
-        return Err(IpcError::new(IpcErrorCode::SidecarPathEmpty)
-            .with_detail("empty sidecar path")
-            .into_ipc_json("open_local_sidecar"));
-    }
+    let policy = ReadPathPolicy {
+        allowed_extensions: AllowedExtensionRule::Extensions(&OPENABLE_SIDECAR_EXTENSIONS),
+        max_file_size_bytes: None,
+        symlink_mode: SymlinkMode::FollowAndRecheck,
+        reject_empty: true,
+        reject_unc_prefix: true,
+        reject_hidden_files: true,
+        check_protected_system_paths: true,
+        check_lexical_containment: false,
+        include_raw_bases: false,
+    };
 
-    // 2. Reject Windows UNC and device prefixes before any filesystem I/O
-    //    (prevents outbound SMB auth attempts on Windows).
-    if has_disallowed_windows_prefix(path) {
-        return Err(IpcError::new(IpcErrorCode::SidecarPathUnc)
-            .with_detail(format!(
-                "UNC/device sidecar path rejected: {}",
-                path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-
-    // 3. Must be an absolute path.
-    if !path.is_absolute() {
-        return Err(IpcError::new(IpcErrorCode::SidecarPathNotAbsolute)
-            .with_detail(format!(
-                "relative sidecar path rejected: {}",
-                path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-
-    // 4. Reject path traversal segments (`..`).
-    for component in path.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err(IpcError::new(IpcErrorCode::SidecarPathTraversal)
-                .with_detail(format!(
+    validate_safe_read_path_with_policy(path, allowed_bases, &policy).map_err(|err| {
+        let ipc_err = match err {
+            PathConfinementError::EmptyPath => {
+                IpcError::new(IpcErrorCode::SidecarPathEmpty).with_detail("empty sidecar path")
+            }
+            PathConfinementError::DisallowedWindowsPrefix => {
+                IpcError::new(IpcErrorCode::SidecarPathUnc).with_detail(format!(
+                    "UNC/device sidecar path rejected: {}",
+                    path.display()
+                ))
+            }
+            PathConfinementError::NotAbsolute => {
+                IpcError::new(IpcErrorCode::SidecarPathNotAbsolute).with_detail(format!(
+                    "relative sidecar path rejected: {}",
+                    path.display()
+                ))
+            }
+            PathConfinementError::PathTraversal => {
+                IpcError::new(IpcErrorCode::SidecarPathTraversal).with_detail(format!(
                     "traversal sidecar path rejected: {}",
                     path.display()
                 ))
-                .into_ipc_json("open_local_sidecar"));
-        }
-    }
-
-    // 5. Reject protected system/credential folders.
-    if crate::commands::tools::is_protected_system_path(path) {
-        return Err(IpcError::new(IpcErrorCode::SidecarPathProtected)
-            .with_detail(format!(
-                "protected sidecar path rejected: {}",
-                path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-
-    // 6. Reject hidden filenames starting with `.`.
-    let file_name = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| {
-        IpcError::new(IpcErrorCode::SidecarFileNameInvalid)
-            .with_detail(format!("invalid sidecar file name: {}", path.display()))
-            .into_ipc_json("open_local_sidecar")
-    })?;
-    if file_name.starts_with('.') {
-        return Err(IpcError::new(IpcErrorCode::SidecarHiddenFile)
-            .with_detail(format!("hidden sidecar file rejected: {}", path.display()))
-            .into_ipc_json("open_local_sidecar"));
-    }
-
-    // 7. Enforce sidecar extension allowlist on the requested path.
-    has_allowed_sidecar_extension(path)?;
-
-    // 8. Canonicalize and verify target is an existing regular file.
-    let canonical_path = std::fs::canonicalize(path).map_err(|e| {
-        IpcError::new(IpcErrorCode::SidecarFileNotFound)
-            .with_detail(format!(
-                "sidecar file does not exist or cannot be canonicalized ({}): {e}",
-                path.display()
-            ))
-            .into_ipc_json("open_local_sidecar")
-    })?;
-    if !canonical_path.is_file() {
-        return Err(IpcError::new(IpcErrorCode::SidecarFileNotFound)
-            .with_detail(format!(
-                "sidecar target is not a regular file: {}",
-                canonical_path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-
-    // 9. Re-check protected folders, hidden filename, and extension on the
-    //    canonical target (blocks symlinks redirecting to hidden or disallowed files).
-    if crate::commands::tools::is_protected_system_path(&canonical_path) {
-        return Err(IpcError::new(IpcErrorCode::SidecarPathProtected)
-            .with_detail(format!(
-                "canonical sidecar path is protected: {}",
-                canonical_path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-    let canonical_name = canonical_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| {
-            IpcError::new(IpcErrorCode::SidecarFileNameInvalid)
-                .with_detail(format!(
+            }
+            PathConfinementError::ProtectedSystemPath {
+                path: rejected_path,
+                canonical,
+            } => IpcError::new(IpcErrorCode::SidecarPathProtected).with_detail(if canonical {
+                format!(
+                    "canonical sidecar path is protected: {}",
+                    rejected_path.display()
+                )
+            } else {
+                format!(
+                    "protected sidecar path rejected: {}",
+                    rejected_path.display()
+                )
+            }),
+            PathConfinementError::InvalidFileName {
+                path: rejected_path,
+                canonical,
+            } => IpcError::new(IpcErrorCode::SidecarFileNameInvalid).with_detail(if canonical {
+                format!(
                     "canonical sidecar file name is invalid: {}",
-                    canonical_path.display()
-                ))
-                .into_ipc_json("open_local_sidecar")
-        })?;
-    if canonical_name.starts_with('.') {
-        return Err(IpcError::new(IpcErrorCode::SidecarHiddenFile)
-            .with_detail(format!(
-                "canonical sidecar file is hidden: {}",
-                canonical_path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-    has_allowed_sidecar_extension(&canonical_path)?;
-
-    // 10. Require the canonical path to stay inside at least one canonicalized allowed root.
-    if allowed_bases.is_empty() {
-        return Err(IpcError::new(IpcErrorCode::SidecarPathOutsideAllowed)
-            .with_detail("no allowed sidecar directories configured")
-            .into_ipc_json("open_local_sidecar"));
-    }
-    let canonical_bases: Vec<std::path::PathBuf> = allowed_bases
-        .iter()
-        .filter_map(|base| std::fs::canonicalize(base).ok())
-        .collect();
-    if !canonical_bases
-        .iter()
-        .any(|base| canonical_path.starts_with(base))
-    {
-        return Err(IpcError::new(IpcErrorCode::SidecarPathOutsideAllowed)
-            .with_detail(format!(
+                    rejected_path.display()
+                )
+            } else {
+                format!("invalid sidecar file name: {}", rejected_path.display())
+            }),
+            PathConfinementError::HiddenFile {
+                path: rejected_path,
+                canonical,
+            } => IpcError::new(IpcErrorCode::SidecarHiddenFile).with_detail(if canonical {
+                format!(
+                    "canonical sidecar file is hidden: {}",
+                    rejected_path.display()
+                )
+            } else {
+                format!("hidden sidecar file rejected: {}", rejected_path.display())
+            }),
+            PathConfinementError::MissingExtension {
+                path: rejected_path,
+                ..
+            } => IpcError::new(IpcErrorCode::SidecarExtensionUnsupported)
+                .with_param("ext", "")
+                .with_detail(format!(
+                    "disallowed sidecar extension '.' for path {}",
+                    rejected_path.display()
+                )),
+            PathConfinementError::DisallowedExtension {
+                path: rejected_path,
+                extension,
+                ..
+            } => IpcError::new(IpcErrorCode::SidecarExtensionUnsupported)
+                .with_param("ext", &extension)
+                .with_detail(format!(
+                    "disallowed sidecar extension '.{extension}' for path {}",
+                    rejected_path.display()
+                )),
+            PathConfinementError::NotFound {
+                path: rejected_path,
+            } => IpcError::new(IpcErrorCode::SidecarFileNotFound).with_detail(format!(
+                "sidecar file does not exist or cannot be canonicalized ({})",
+                rejected_path.display()
+            )),
+            PathConfinementError::CanonicalizeFailed {
+                path: rejected_path,
+                source,
+            }
+            | PathConfinementError::SymlinkMetadataFailed {
+                path: rejected_path,
+                source,
+            }
+            | PathConfinementError::TargetMetadataFailed {
+                path: rejected_path,
+                source,
+            } => IpcError::new(IpcErrorCode::SidecarFileNotFound).with_detail(format!(
+                "sidecar file does not exist or cannot be canonicalized ({}): {source}",
+                rejected_path.display()
+            )),
+            PathConfinementError::NotRegularFile {
+                path: rejected_path,
+                ..
+            } => IpcError::new(IpcErrorCode::SidecarFileNotFound).with_detail(format!(
+                "sidecar target is not a regular file: {}",
+                rejected_path.display()
+            )),
+            PathConfinementError::NoAllowedBases { .. } => {
+                IpcError::new(IpcErrorCode::SidecarPathOutsideAllowed)
+                    .with_detail("no allowed sidecar directories configured")
+            }
+            PathConfinementError::OutsideAllowedBases {
+                path: rejected_path,
+            }
+            | PathConfinementError::FileTooLarge {
+                path: rejected_path,
+                ..
+            } => IpcError::new(IpcErrorCode::SidecarPathOutsideAllowed).with_detail(format!(
                 "sidecar path is outside allowed library directories: {}",
-                canonical_path.display()
-            ))
-            .into_ipc_json("open_local_sidecar"));
-    }
-
-    Ok(canonical_path)
+                rejected_path.display()
+            )),
+        };
+        ipc_err.into_ipc_json("open_local_sidecar")
+    })
 }
 
 /// Collects the allowed root directories for opening local sidecars:

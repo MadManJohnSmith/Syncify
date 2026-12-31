@@ -13,42 +13,13 @@ use crate::services::mb_dump_import::{
 /// Returns the set of allowed base directories for local MusicBrainz dump imports.
 /// Strictly confined to the user's Downloads, Documents, Music, Desktop, and app data directories.
 pub fn get_allowed_mb_dump_directories() -> Vec<std::path::PathBuf> {
-    let mut bases = Vec::new();
-
-    for dir in [
-        dirs::download_dir(),
-        dirs::document_dir(),
-        dirs::audio_dir(),
-        dirs::desktop_dir(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Ok(canon) = std::fs::canonicalize(&dir) {
-            bases.push(canon);
-        }
-        bases.push(dir);
-    }
-
-    if let Some(data_local) = dirs::data_local_dir() {
-        let app_dir = data_local.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    if let Some(data) = dirs::data_dir() {
-        let app_dir = data.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    bases.sort();
-    bases.dedup();
-    bases
+    super::path_confinement::collect_allowed_directories(
+        super::path_confinement::AllowedDirectoryScope {
+            include_audio: true,
+            include_home_music: false,
+            include_desktop: true,
+        },
+    )
 }
 
 /// Validates that a MusicBrainz dump path conforms to sandbox confinement, path traversal
@@ -57,98 +28,77 @@ pub fn validate_safe_mb_dump_path_with_bases(
     target_path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    let raw_target = target_path.to_string_lossy();
-    if raw_target.starts_with("\\\\") || raw_target.starts_with("//") {
-        let is_verbatim_disk = raw_target.len() >= 7
-            && raw_target.starts_with("\\\\?\\")
-            && raw_target.as_bytes()[4].is_ascii_alphabetic()
-            && raw_target.as_bytes()[5] == b':'
-            && (raw_target.as_bytes()[6] == b'\\' || raw_target.as_bytes()[6] == b'/');
-        if !is_verbatim_disk {
-            return Err(
+    use super::path_confinement::{
+        validate_safe_read_path_with_policy, AllowedExtensionRule, PathConfinementError,
+        ReadPathPolicy, SymlinkMode,
+    };
+
+    const ALLOWED_MB_DUMP_SUFFIXES: &[&str] = &[".tar.bz2", ".tbz2"];
+
+    let policy = ReadPathPolicy {
+        allowed_extensions: AllowedExtensionRule::Suffixes(ALLOWED_MB_DUMP_SUFFIXES),
+        max_file_size_bytes: None,
+        symlink_mode: SymlinkMode::Reject,
+        reject_empty: false,
+        reject_unc_prefix: true,
+        reject_hidden_files: true,
+        check_protected_system_paths: true,
+        check_lexical_containment: true,
+        include_raw_bases: false,
+    };
+
+    validate_safe_read_path_with_policy(target_path, allowed_bases, &policy).map_err(
+        |err| match err {
+            PathConfinementError::DisallowedWindowsPrefix => {
                 "Access denied: MusicBrainz dump path cannot be a network or device path"
-                    .to_string(),
-            );
-        }
-    }
-
-    if !target_path.is_absolute()
-        || target_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(
-            "Access denied: MusicBrainz dump path must be absolute and cannot contain traversal"
-                .to_string(),
-        );
-    }
-
-    if crate::commands::tools::is_protected_system_path(target_path) {
-        return Err("Access denied: this is a protected system folder".to_string());
-    }
-
-    if allowed_bases.is_empty() {
-        return Err("Access denied: no allowed folders are set".to_string());
-    }
-
-    let lexical_allowed = allowed_bases.iter().any(|base| {
-        target_path.starts_with(base)
-            || std::fs::canonicalize(base)
-                .map(|canon_base| target_path.starts_with(canon_base))
-                .unwrap_or(false)
-    });
-    if !lexical_allowed {
-        return Err(
-            "Access denied: MusicBrainz dump is outside allowed user directories".to_string(),
-        );
-    }
-
-    let file_name = target_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
-
-    if file_name.starts_with('.') {
-        return Err("Access denied: hidden or configuration files can't be imported".to_string());
-    }
-
-    let lower_name = file_name.to_ascii_lowercase();
-    if !(lower_name.ends_with(".tar.bz2") || lower_name.ends_with(".tbz2")) {
-        return Err(
-            "Access denied: MusicBrainz dump must be a .tar.bz2 or .tbz2 archive".to_string(),
-        );
-    }
-
-    let metadata = std::fs::symlink_metadata(target_path)
-        .map_err(|e| format!("Failed to inspect MusicBrainz dump file: {e}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(
-            "Access denied: MusicBrainz dump must be a regular, non-symlink file".to_string(),
-        );
-    }
-
-    let canonical = std::fs::canonicalize(target_path)
-        .map_err(|e| format!("Failed to resolve MusicBrainz dump path: {e}"))?;
-
-    if crate::commands::tools::is_protected_system_path(&canonical) {
-        return Err("Access denied: this is a protected system folder".to_string());
-    }
-
-    if allowed_bases.is_empty() {
-        return Err("Access denied: no allowed folders are set".to_string());
-    }
-
-    let allowed = allowed_bases
-        .iter()
-        .filter_map(|base| std::fs::canonicalize(base).ok())
-        .any(|base| canonical.starts_with(base));
-    if !allowed {
-        return Err(
-            "Access denied: MusicBrainz dump is outside allowed user directories".to_string(),
-        );
-    }
-
-    Ok(canonical)
+                    .to_string()
+            }
+            PathConfinementError::EmptyPath
+            | PathConfinementError::NotAbsolute
+            | PathConfinementError::PathTraversal => {
+                "Access denied: MusicBrainz dump path must be absolute and cannot contain traversal"
+                    .to_string()
+            }
+            PathConfinementError::ProtectedSystemPath { .. } => {
+                "Access denied: this is a protected system folder".to_string()
+            }
+            PathConfinementError::NoAllowedBases { .. } => {
+                "Access denied: no allowed folders are set".to_string()
+            }
+            PathConfinementError::OutsideAllowedBases { .. } => {
+                "Access denied: MusicBrainz dump is outside allowed user directories".to_string()
+            }
+            PathConfinementError::InvalidFileName { .. } => {
+                "Access denied: invalid file name".to_string()
+            }
+            PathConfinementError::HiddenFile { .. } => {
+                "Access denied: hidden or configuration files can't be imported".to_string()
+            }
+            PathConfinementError::MissingExtension { .. }
+            | PathConfinementError::DisallowedExtension { .. } => {
+                "Access denied: MusicBrainz dump must be a .tar.bz2 or .tbz2 archive".to_string()
+            }
+            PathConfinementError::SymlinkMetadataFailed { source, .. }
+            | PathConfinementError::TargetMetadataFailed { source, .. } => {
+                format!("Failed to inspect MusicBrainz dump file: {source}")
+            }
+            PathConfinementError::NotRegularFile { .. } => {
+                "Access denied: MusicBrainz dump must be a regular, non-symlink file".to_string()
+            }
+            PathConfinementError::CanonicalizeFailed { source, .. } => {
+                format!("Failed to resolve MusicBrainz dump path: {source}")
+            }
+            PathConfinementError::NotFound { path } => {
+                format!(
+                    "Failed to inspect MusicBrainz dump file: {}",
+                    path.display()
+                )
+            }
+            PathConfinementError::FileTooLarge { max_bytes, .. } => {
+                format!("Access denied: MusicBrainz dump exceeds {max_bytes} bytes")
+            }
+        },
+    )
 }
 
 /// Importa el mbdump legacy de MusicBrainz al catálogo local de la app.

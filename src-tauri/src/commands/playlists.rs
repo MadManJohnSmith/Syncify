@@ -2174,56 +2174,13 @@ pub const ALLOWED_M3U_EXTENSIONS: &[&str] = &["m3u", "m3u8"];
 /// Returns the set of allowed base directories for M3U export persistence.
 /// Strictly confined to the user's Music/Audio, Downloads, Documents, and app data directory.
 pub fn get_allowed_m3u_directories() -> Vec<std::path::PathBuf> {
-    let mut bases = Vec::new();
-
-    if let Some(audio) = dirs::audio_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&audio) {
-            bases.push(canon);
-        }
-        bases.push(audio);
-    }
-
-    if let Some(home) = dirs::home_dir() {
-        let music = home.join("Music");
-        if let Ok(canon) = std::fs::canonicalize(&music) {
-            bases.push(canon);
-        }
-        bases.push(music);
-    }
-
-    if let Some(download) = dirs::download_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&download) {
-            bases.push(canon);
-        }
-        bases.push(download);
-    }
-
-    if let Some(doc) = dirs::document_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&doc) {
-            bases.push(canon);
-        }
-        bases.push(doc);
-    }
-
-    if let Some(data_local) = dirs::data_local_dir() {
-        let app_dir = data_local.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    if let Some(data) = dirs::data_dir() {
-        let app_dir = data.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    bases.sort();
-    bases.dedup();
-    bases
+    super::path_confinement::collect_allowed_directories(
+        super::path_confinement::AllowedDirectoryScope {
+            include_audio: true,
+            include_home_music: true,
+            include_desktop: false,
+        },
+    )
 }
 
 fn disallowed_m3u_extension_error(ext: &str) -> String {
