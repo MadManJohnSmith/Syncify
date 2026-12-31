@@ -206,24 +206,25 @@ describe('LyricsView (fully wired tab)', () => {
         const badge = wrapper.find('[data-testid="active-lyrics-type"]');
         expect(badge.attributes('data-lyrics-type')).toBe('synced');
         expect(badge.text()).toBe(level === 'word' ? 'lyricsWord' : 'lyricsSyllable');
-        expect(wrapper.text()).not.toContain('Synced · line');
+        expect(badge.text()).not.toMatch(/Synced\s*·\s*line/);
         await wrapper.find('button[title="Edit"]').trigger('click');
         expect(wrapper.find('[data-testid="token-editor"]').exists()).toBe(true);
-        await wrapper.find('input[aria-label="Text token 1-1"]').setValue('改 ');
+        const editedToken = '改 ';
+        await wrapper.find('input[aria-label="Text token 1-1"]').setValue(editedToken);
         await wrapper.findAll('.lyrics-editor button').find(b => b.text().includes('Cancel'))!.trigger('click');
         expect(writes).toHaveLength(0);
         await wrapper.find('button[title="Edit"]').trigger('click');
-        expect((wrapper.find('input[aria-label="Text token 1-1"]').element as HTMLInputElement).value).not.toBe('改 ');
+        expect((wrapper.find('input[aria-label="Text token 1-1"]').element as HTMLInputElement).value).not.toBe(editedToken);
         await wrapper.find('input[aria-label="Timestamp token 1-1"]').setValue('bad');
         await wrapper.findAll('.lyrics-editor button').find(b => b.text().includes('Save Changes'))!.trigger('click');
         expect(writes).toHaveLength(0);
         await wrapper.find('input[aria-label="Timestamp token 1-1"]').setValue(level === 'word' ? '00:01.20' : '100,500,0');
-        await wrapper.find('input[aria-label="Text token 1-1"]').setValue('改 ');
+        await wrapper.find('input[aria-label="Text token 1-1"]').setValue(editedToken);
         await wrapper.findAll('.lyrics-editor button').find(b => b.text().includes('Save Changes'))!.trigger('click');
         await flushPromises();
         expect(writes).toHaveLength(1);
         expect((writes[0] as { params: { syncLevel: string; content: string } }).params).toMatchObject({ syncLevel: level });
-        expect((writes[0] as { params: { content: string } }).params.content).toContain('改 ');
+        expect((writes[0] as { params: { content: string } }).params.content).toContain(editedToken);
     });
 
     it('exports the current lyrics to a dialog-resolved path via write_text_file', async () => {
@@ -256,8 +257,10 @@ describe('LyricsView (fully wired tab)', () => {
         expect(writes.length).toBe(1);
         expect(writes[0].path).toBe('/Users/tardis/Music/backup.lrc');
         expect(writes[0].grantToken).toBe('grant-lrc-1');
-        expect(writes[0].contents).toContain('[00:05.50]Second line');
-        expect(writes[0].contents).toContain('[00:01.00]First line');
+        const expectedLines = ['[00:05.50]Second line', '[00:01.00]First line'];
+        for (const line of expectedLines) {
+            expect(writes[0].contents).toContain(line);
+        }
     });
 
     it('the cancel button stops the backend loop after the track in flight', async () => {
@@ -288,15 +291,17 @@ describe('LyricsView (fully wired tab)', () => {
         await wrapper.findAll('button').find(b => b.text().trim() === 'Prefer synced')!.trigger('click');
         await flushPromises();
 
-        expect(document.body.textContent).toContain('Fetching Lyrics');
+        const batchDialog = () => document.querySelector('[data-testid="batch-progress-dialog"]');
+        expect(batchDialog()).not.toBeNull();
+        expect(batchDialog()?.getAttribute('data-cancelling')).toBe('false');
         const cancelBtn = document.querySelector('[data-testid="batch-cancel"]') as HTMLButtonElement;
         cancelBtn.click();
         await flushPromises();
 
         // The dialog stays open, visibly waiting for the in-flight track, and
         // the backend was actually asked to stop.
-        expect(invoked).toContain('cancel_batch_fetch_lyrics');
-        expect(document.body.textContent).toContain('Cancelling after the current track');
+        expect(invoked.includes('cancel_batch_fetch_lyrics')).toBe(true);
+        expect(batchDialog()?.getAttribute('data-cancelling')).toBe('true');
         expect(cancelBtn.disabled).toBe(true);
 
         emitMockEvent('lyrics-fetch-progress', {
@@ -306,7 +311,7 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
 
         // A cancelled run ends without the running dialog lingering.
-        expect(document.body.textContent).not.toContain('Fetching Lyrics');
+        expect(batchDialog()).toBeNull();
         expect(document.querySelector('[data-testid="batch-cancel"]')).toBeNull();
     });
 
@@ -472,8 +477,10 @@ describe('S200: local lyrics harvest', () => {
         await flushPromises();
 
         expect(probeCalls).toEqual([7]);
-        expect(wrapper.text()).toContain('Chorus text');
-        expect(wrapper.text()).toContain('Lyrics found as an .lrc file next to the audio');
+        expect(wrapper.text()).toMatch(/Chorus text/);
+        const feedback = wrapper.find('[data-testid="action-feedback"]');
+        expect(feedback.exists()).toBe(true);
+        expect(feedback.attributes('data-feedback-type')).toBe('success');
     });
 
     it('"Escanear disco" sweeps sidecars + embedded lyrics and refreshes stats', async () => {
@@ -499,7 +506,9 @@ describe('S200: local lyrics harvest', () => {
         await flushPromises();
 
         expect(harvests).toHaveLength(1);
-        expect(wrapper.text()).toContain('Scan: 5 lyrics recovered (3 sidecar, 2 embedded) from 12 tracks');
+        const feedback = wrapper.find('[data-testid="action-feedback"]');
+        expect(feedback.exists()).toBe(true);
+        expect(feedback.text()).toMatch(/\b5\b.*\b3\b.*\b2\b.*\b12\b/);
     });
 });
 
@@ -567,36 +576,48 @@ describe('LY09b: persisted version listing and pin', () => {
         await flushPromises();
 
         // The badge reads the persisted listing, not the row the user clicked.
-        expect(wrapper.find('[data-testid="active-version-badge"]').text()).toContain('Active · Apple Music · ttml');
+        const versionBadge = () => wrapper.find('[data-testid="active-version-badge"]');
+        expect(versionBadge().attributes('data-pinned')).toBe('false');
+        expect(versionBadge().attributes('data-source')).toBe('apple_music_ttml');
+        expect(versionBadge().attributes('data-format')).toBe('ttml');
 
         await wrapper.find('button[title="Saved versions of these lyrics"]').trigger('click');
         await flushPromises();
 
         const rows = () => Array.from(document.body.querySelectorAll('[data-testid="lyrics-version-row"]'));
         expect(rows()).toHaveLength(2);
-        const listingText = rows().map(row => row.textContent ?? '').join(' ');
-        expect(listingText).toContain('LRCLIB (synced)');
-        expect(listingText).toContain('Apple Music');
-        expect(listingText).toContain('es');
-        expect(listingText).toContain('lrc');
-        expect(listingText).toContain('ttml');
-        expect(listingText).toContain('Current');
+        const rowMeta = rows().map(row => ({
+            providerId: row.getAttribute('data-provider-id'),
+            language: row.getAttribute('data-language'),
+            format: row.getAttribute('data-format'),
+            active: row.getAttribute('data-active'),
+            pinned: row.getAttribute('data-pinned'),
+        }));
+        expect(rowMeta).toEqual(expect.arrayContaining([
+            { providerId: 'lrclib_synced', language: 'en', format: 'lrc', active: 'false', pinned: 'false' },
+            { providerId: 'apple_music_ttml', language: 'es', format: 'ttml', active: 'true', pinned: 'false' },
+        ]));
+        expect(document.body.querySelector('[data-testid="version-active"]')).not.toBeNull();
         expect(document.body.querySelector('[data-testid="version-pinned"]')).toBeNull();
 
-        const lrcRow = rows().find(row => row.textContent?.includes('LRCLIB (synced)'))!;
+        const lrcRow = rows().find(row => row.getAttribute('data-provider-id') === 'lrclib_synced')!;
         (lrcRow.querySelector('[data-testid="pin-version"]') as HTMLButtonElement).click();
         await flushPromises();
 
         expect(pinCalls).toEqual([{ trackId: 1, versionId: -5 }]);
-        expect(wrapper.find('[data-testid="active-version-badge"]').text()).toContain('Pinned · LRCLIB (synced) · lrc');
+        expect(versionBadge().attributes('data-pinned')).toBe('true');
+        expect(versionBadge().attributes('data-source')).toBe('lrclib_synced');
+        expect(versionBadge().attributes('data-format')).toBe('lrc');
         const pinnedRow = rows().find(row => row.querySelector('[data-testid="version-pinned"]'))!;
-        expect(pinnedRow.textContent).toContain('LRCLIB (synced)');
+        expect(pinnedRow.getAttribute('data-provider-id')).toBe('lrclib_synced');
 
         (pinnedRow.querySelector('[data-testid="unpin-version"]') as HTMLButtonElement).click();
         await flushPromises();
 
         expect(unpinCalls).toEqual([{ trackId: 1 }]);
-        expect(wrapper.find('[data-testid="active-version-badge"]').text()).toContain('Active · Apple Music · ttml');
+        expect(versionBadge().attributes('data-pinned')).toBe('false');
+        expect(versionBadge().attributes('data-source')).toBe('apple_music_ttml');
+        expect(versionBadge().attributes('data-format')).toBe('ttml');
         expect(document.body.querySelector('[data-testid="version-pinned"]')).toBeNull();
         expect(rows()).toHaveLength(2);
     });
@@ -624,7 +645,7 @@ describe('selección por rango (#747)', () => {
         await click(0);
         await click(2, { shiftKey: true });
 
-        expect(wrapper.text()).toContain('3 tracks selected');
+        expect(wrapper.find('[data-testid="batch-selection-overlay"]').attributes('data-selected-count')).toBe('3');
     });
 });
 

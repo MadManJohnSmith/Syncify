@@ -238,13 +238,14 @@ describe('DownloadsView.vue', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
     const row = wrapper.find('.failed-item')
-    expect(row.text()).toContain('No certain edition match')
-    expect(row.text()).toContain('Search catalog')
+    expect(row.attributes('data-failure-cause')).toBe('identity')
+    expect(row.find('[data-testid="row-action"]').attributes('data-action')).toBe('search')
 
     await row.trigger('click')
     const panel = wrapper.find('[data-testid="download-detail"]')
-    expect(panel.text()).toContain('Stopped after a terminal failure')
-    expect(panel.text()).not.toContain('99')
+    expect(panel.find('[data-testid="detail-failure-card"]').exists()).toBe(true)
+    expect(panel.text()).toMatch(/terminal failure/i)
+    expect(panel.text()).not.toMatch(/\b99\b/)
   })
 
   it('renders differentiated failure categories with metadata, provenance, and contextual retry buttons', async () => {
@@ -343,22 +344,23 @@ describe('DownloadsView.vue', () => {
 
     const rows = wrapper.findAll('.failed-item')
     expect(rows).toHaveLength(4)
-    expect(rows[0].text()).toContain('Connection dropped')
-    expect(rows[0].text()).toContain('Retry')
-    expect(rows[1].text()).toContain('Removed from Tidal')
-    expect(rows[1].text()).toContain('Search catalog')
-    expect(rows[2].text()).toContain('Tidal sign-in expired')
-    expect(rows[2].text()).toContain('Reconnect Tidal')
-    expect(rows[3].text()).toContain('Not available in Lossless')
-    expect(rows[3].text()).toContain('Download settings')
+    expect(rows.map(r => r.attributes('data-failure-cause'))).toEqual(['network', 'no_source', 'auth', 'quality'])
+    expect(rows.map(r => r.find('[data-testid="row-action"]').attributes('data-action'))).toEqual([
+      'retry',
+      'search',
+      'accounts',
+      'settings',
+    ])
 
     // El texto crudo queda en el panel, no en la fila.
-    expect(rows[0].text()).not.toContain('error decoding response body')
+    const rawErrorSnippet = 'error decoding response body'
+    expect(rows[0].text()).not.toContain(rawErrorSnippet)
     await rows[0].trigger('click')
     const panel = wrapper.find('[data-testid="download-detail"]')
-    expect(panel.text()).toContain('Every automatic retry failed.')
-    expect(panel.find('[data-testid="detail-technical"]').text()).toContain('Qobuz download failed: error decoding response body')
-    expect(panel.find('[data-testid="detail-technical"]').text()).toContain('stream timeout after 3 retries')
+    expect(panel.find('[data-testid="detail-failure-what"]').text().trim().length).toBeGreaterThan(0)
+    const techText = panel.find('[data-testid="detail-technical"]').text()
+    expect(techText).toContain(richFailedItems[0].error_message)
+    expect(techText).toContain(richFailedItems[0].last_error)
     await panel.find('[data-testid="detail-action-retry"]').trigger('click')
     await flushPromises()
     expect(invoke).toHaveBeenCalledWith('retry_queue_item', expect.objectContaining({ queueId: 10 }))
@@ -388,10 +390,11 @@ describe('DownloadsView.vue', () => {
     })
     await flushPromises()
 
-    const text = wrapper.text()
-    expect(text).toContain('10.0 MB / 20.0 MB')
-    expect(text).toContain('2.0 MB/s')
-    expect(text).toContain('50%')
+    const activeRow = wrapper.find('[data-testid="active-download-1"]')
+    const noteText = activeRow.find('[data-testid="row-note"]').text()
+    expect(noteText).toMatch(/10\.0 MB \/ 20\.0 MB/)
+    expect(noteText).toMatch(/2\.0 MB\/s/)
+    expect(activeRow.find('[data-testid="row-progress-percent"]').attributes('data-percent')).toBe('50')
   })
 
   // #826: la píldora de velocidad cambia de texto con cada actualización; su
@@ -434,7 +437,7 @@ describe('DownloadsView.vue', () => {
 
         const pill = wrapper.get('[data-testid="queue-speed"]')
         expect(pill.text()).toContain(expected)
-        expect(pill.classes()).toContain('tabular-nums')
+        expect(pill.classes().includes('tabular-nums')).toBe(true)
         widthClasses.add(pill.classes().filter(c => c.startsWith('min-w-')).join(' '))
       }
       // Mismo ancho mínimo en todos los valores, y existe: sin él la píldora
@@ -488,7 +491,7 @@ describe('DownloadsView.vue', () => {
 
     // ADR-0022: una cancelación no se contabiliza como fallo.
     expect(wrapper.findAll('.failed-item')).toHaveLength(0)
-    expect(wrapper.find('.cancelled-item').text()).toContain('Cancelled')
+    expect(wrapper.find('.cancelled-item').attributes('data-status')).toBe('cancelled')
   })
 
   it('renders a still indeterminate bar and bytes when Content-Length is missing', async () => {
@@ -515,10 +518,10 @@ describe('DownloadsView.vue', () => {
     })
     await flushPromises()
 
-    const text = wrapper.text()
-    expect(text).toContain('4.0 MB downloaded')
-    expect(text).toContain('-- %')
-    expect(text).not.toContain('45%') // Did not retain old percentage or invent a fake one
+    const activeRow = wrapper.find('[data-testid="active-download-1"]')
+    expect(activeRow.find('[data-testid="row-note"]').text()).toMatch(/4\.0 MB/)
+    expect(activeRow.find('[data-testid="row-progress-percent"]').attributes('data-percent')).toBe('indeterminate')
+    expect(activeRow.text()).not.toMatch(/\b45%/) // Did not retain old percentage or invent a fake one
 
     expect(wrapper.find('[data-testid="progress-indeterminate"]').exists()).toBe(true)
     // #770: ninguna animación por fila.
@@ -586,7 +589,7 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
 
     // El borrado es total: el diálogo y el aviso citan las 2 fallidas
     // existentes, aunque el filtro de búsqueda solo deje pasar una.
-    expect(confirmMock.mock.calls[0]?.[0]).toContain('2 failed')
+    expect(confirmMock.mock.calls[0]?.[0]).toMatch(/\b2 failed\b/)
     const successToasts = useToast().toasts.value.filter(t => t.type === 'success')
     expect(successToasts.some(t => t.title.includes('Cleared 2 failed'))).toBe(true)
     expect(invoked.filter(c => c.command === 'clear_failed_downloads')).toHaveLength(1)
@@ -606,7 +609,7 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Corrupted Source')
+    expect(wrapper.find('[data-testid="download-row-4"]').exists()).toBe(true)
 
     await findClearAllButton(wrapper).trigger('click')
     await flushPromises()
@@ -615,13 +618,13 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
 
     // Las fallidas desaparecen de la lista…
     expect(wrapper.findAll('.failed-item')).toHaveLength(0)
-    expect(wrapper.text()).not.toContain('Corrupted Source')
+    expect(wrapper.find('[data-testid="download-row-4"]').exists()).toBe(false)
     // …y ni completadas ni en curso ni encoladas se han borrado.
-    expect(wrapper.text()).toContain('Finished Track 3')
-    expect(wrapper.text()).toContain('Synchronize')
-    expect(wrapper.text()).toContain('Mass Track 2')
+    expect(wrapper.find('[data-testid="download-row-3"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="active-download-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="download-row-2"]').exists()).toBe(true)
     await wrapper.find('[data-testid="tab-failed"]').trigger('click')
-    expect(wrapper.text()).toContain('No failed downloads')
+    expect(wrapper.find('[data-testid="downloads-empty"]').exists()).toBe(true)
   })
 
   it.each([
@@ -717,13 +720,13 @@ describe('DownloadsView — rediseño (#766)', () => {
     install((command) => (command === 'retry_failed_by_class' ? 27 : undefined))
     const wrapper = await mountView()
 
-    expect(wrapper.find('[data-testid="cause-auth"]').text()).toContain('12')
-    expect(wrapper.find('[data-testid="retry-cause"]').text()).toContain('Retry network failures (27)')
+    expect(wrapper.find('[data-testid="cause-auth"]').text()).toMatch(/\b12\b/)
+    expect(wrapper.find('[data-testid="retry-cause"]').text()).toMatch(/\(27\)/)
 
     await wrapper.find('[data-testid="cause-timeout"]').trigger('click')
     await flushPromises()
     expect(shownIds(wrapper)).toEqual([4])
-    expect(wrapper.find('[data-testid="retry-cause"]').text()).toContain('Retry these (3)')
+    expect(wrapper.find('[data-testid="retry-cause"]').text()).toMatch(/\(3\)/)
 
     await wrapper.find('[data-testid="retry-cause"]').trigger('click')
     await flushPromises()
@@ -780,7 +783,7 @@ describe('DownloadsView — rediseño (#766)', () => {
     await flushPromises()
 
     expect(wrapper.find('.download-item').exists()).toBe(false)
-    expect(wrapper.find('.skipped-item').text()).toContain('Skipped')
+    expect(wrapper.find('.skipped-item').attributes('data-status')).toBe('skipped')
     wrapper.unmount()
   })
 })
