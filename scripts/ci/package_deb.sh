@@ -88,7 +88,7 @@ cp -a "$RUNTIME" "$UP_SCRIPTS/../python"
 (
   cd "$WORK/pkg"
   find . -type f ! -path './DEBIAN/*' -printf '%P\0' | sort -z \
-    | xargs -0 -I{} md5sum "{}" > DEBIAN/md5sums
+    | xargs -0 md5sum -- > DEBIAN/md5sums
 )
 
 # Reempaquetado reproducible: propietario root:root independiente del builder.
