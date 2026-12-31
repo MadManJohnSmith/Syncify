@@ -29,14 +29,20 @@
       />
       <span
         v-if="fallbackReason"
-        class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-warn"
+        :data-testid="`${testIdPrefix}-status-fallback`"
+        class="output-status-badge output-status-badge--warn"
         aria-hidden="true"
-      ></span>
+      >
+        <AppIcon :name="ICONS.status.warning" size="xs" class="output-status-badge__icon" />
+      </span>
       <span
         v-else-if="!usingDefault"
-        class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-accent"
+        :data-testid="`${testIdPrefix}-status-custom`"
+        class="output-status-badge output-status-badge--custom"
         aria-hidden="true"
-      ></span>
+      >
+        <AppIcon :name="ICONS.status.check" size="xs" class="output-status-badge__icon" />
+      </span>
     </button>
 
     <div
@@ -229,7 +235,12 @@ const {
 
 const defaultDeviceName = computed(() => devices.value.find((d) => d.is_default)?.name ?? null)
 
-const triggerLabel = computed(() => `Audio output: ${activeOutputLabel.value}`)
+const triggerLabel = computed(() => {
+  const base = `Audio output: ${activeOutputLabel.value}`
+  if (fallbackReason.value) return `${base} (fallback active)`
+  if (!usingDefault.value) return `${base} (custom device)`
+  return base
+})
 
 const triggerClasses = computed(() => {
   if (props.variant === 'fullscreen') {
@@ -377,3 +388,35 @@ onUnmounted(() => {
   window.removeEventListener('resize', updatePopoverPosition)
 })
 </script>
+
+<style scoped>
+.output-status-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  pointer-events: none;
+}
+.output-status-badge--warn {
+  color: var(--warn);
+}
+.output-status-badge--custom {
+  color: var(--accent-ink);
+}
+.output-status-badge__icon {
+  font-size: 11px !important;
+}
+@media (forced-colors: active) {
+  .output-status-badge {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}
+</style>

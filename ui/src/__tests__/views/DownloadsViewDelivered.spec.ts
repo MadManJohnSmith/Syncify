@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import DownloadsView from '@/views/DownloadsView.vue'
 import { TauriEvents } from '@/api/tauri'
+import { ICONS } from '@/design/icons'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 
 const base = {
@@ -95,5 +96,53 @@ describe('Downloads: calidad y fuente entregadas', () => {
     await flushPromises()
 
     expect(wrapper.find('.completed-item').text()).not.toContain('16-bit')
+  })
+
+  it('pairs downgraded delivered badges with a warning icon and accessible downgrade announcement', async () => {
+    mockQueue(() => [
+      {
+        ...base,
+        id: 10,
+        status: 'complete',
+        progress_percent: 100,
+        effective_service: 'qobuz',
+        effective_quality: 'FLAC 16-bit / 44.1kHz',
+        effective_format: 'FLAC',
+        quality_decision: 'CompletedWithQualityShortfall',
+        quality_fallback_used: 1,
+      },
+      {
+        ...base,
+        id: 11,
+        target_title: 'Exact Track',
+        status: 'complete',
+        progress_percent: 100,
+        effective_service: 'tidal',
+        effective_quality: 'FLAC 24-bit / 96.0kHz',
+        effective_format: 'FLAC',
+        quality_decision: 'CompletedExactQuality',
+        quality_fallback_used: 0,
+      },
+    ])
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    const rows = wrapper.findAll('.completed-item')
+    expect(rows).toHaveLength(2)
+
+    const downgradedRow = rows[0]
+    const downgradedBadge = downgradedRow.get('[data-testid="delivered-badge"]')
+    expect(downgradedBadge.classes().includes('app-badge')).toBe(true)
+    expect(downgradedBadge.classes().includes('app-badge--warn')).toBe(true)
+    expect(downgradedBadge.get('.app-icon').text()).toBe(ICONS.status.warning)
+    expect(downgradedBadge.get('.app-icon').attributes('aria-hidden')).toBe('true')
+    expect(downgradedBadge.get('.sr-only').text()).toMatch(/below requested quality/)
+    expect(downgradedRow.get('.col-delivered').attributes('title')).toMatch(/below requested quality/)
+    expect(downgradedRow.attributes('aria-label')).toMatch(/Delivered FLAC 16-bit \/ 44\.1kHz, below requested quality/)
+
+    const exactRow = rows[1]
+    const exactBadge = exactRow.get('[data-testid="delivered-badge"]')
+    expect(exactBadge.find('.app-icon').exists()).toBe(false)
+    expect(exactRow.attributes('aria-label')).not.toMatch(/below requested quality/)
   })
 })

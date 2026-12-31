@@ -329,7 +329,7 @@ describe('FullscreenPlayer output device switcher', () => {
 
         expect(mockCmd).toHaveBeenCalledWith('player_set_output_device', { deviceId: 'alsa:headphones' });
         expect(document.querySelector('[data-testid="fullscreen-output-device-popover"]')).toBeNull();
-        expect(trigger.getAttribute('aria-label')).toBe('Audio output: Sony WH-1000XM5');
+        expect(trigger.getAttribute('aria-label')).toBe('Audio output: Sony WH-1000XM5 (custom device)');
     });
 });
 

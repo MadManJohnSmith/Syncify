@@ -166,7 +166,8 @@ describe('DownloadsView Quality Decision & Policy Transparency', () => {
     // 6. #493: the row badge shows what was delivered, never the request
     const cells = wrapper.find('.completed-item').findAll(':scope > span').map((cell) => cell.text())
     expect(cells[4]).toBe('Hi-Res Lossless') // pedida
-    expect(cells[5]).toBe('AAC 320 kbps') // entregada
+    expect(cells[5]).toMatch(/AAC 320 kbps/) // entregada
+    expect(cells[5]).toMatch(/below requested quality/)
 
     // 7. Accessible aria-label present
     const decisionBox = wrapper.find('.quality-decision-box')

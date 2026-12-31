@@ -73,4 +73,14 @@ withDefaults(
 .app-badge--plain.app-badge--error { color: var(--badge-fg); }
 @keyframes app-badge-pulse { 50% { opacity: 0.4; } }
 @media (prefers-reduced-motion: reduce) { .app-badge__dot { animation: none; } }
+@media (forced-colors: active) {
+  .app-badge {
+    border: 1px solid CanvasText;
+    color: CanvasText;
+    forced-color-adjust: auto;
+  }
+  .app-badge .app-icon {
+    color: CanvasText;
+  }
+}
 </style>

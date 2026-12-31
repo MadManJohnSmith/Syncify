@@ -66,13 +66,18 @@
             </p>
           </div>
 
-          <!-- Center: Arrow + Confidence / Decision Badges -->
+          <!-- Center: Arrow + Row Status / Confidence / Decision Badges -->
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <span
               v-if="item.suggested_destination_track_id"
               class="material-symbols-outlined text-ink-2 text-[16px] hidden lg:inline-block"
               aria-hidden="true"
             >arrow_forward</span>
+            <StatusIndicator
+              data-testid="review-row-status"
+              :tone="rowStatus(item).tone"
+              :label="rowStatus(item).label"
+            />
             <span
               data-testid="review-confidence"
               class="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-semibold border tabular-nums"
@@ -107,25 +112,58 @@
                 :title="item.suggested_destination.title"
               >
                 <span
-                  :class="textDiffers(item.title, item.suggested_destination.title) ? 'bg-warn/15 text-warn px-1 rounded' : ''"
+                  :class="textDiffers(item.title, item.suggested_destination.title) ? 'review-diff-highlight inline-flex items-center gap-1 max-w-full bg-warn/15 text-warn px-1 rounded border border-dashed border-warn/70' : ''"
                   :data-diff="textDiffers(item.title, item.suggested_destination.title) ? 'true' : undefined"
-                >{{ item.suggested_destination.title }}</span>
+                >
+                  <AppIcon
+                    v-if="textDiffers(item.title, item.suggested_destination.title)"
+                    :name="ICONS.status.warning"
+                    size="xs"
+                  />
+                  <span class="truncate">{{ item.suggested_destination.title }}</span>
+                  <span
+                    v-if="textDiffers(item.title, item.suggested_destination.title)"
+                    class="sr-only"
+                  > (Differs from source)</span>
+                </span>
               </p>
               <p class="text-xs text-ink-2 flex flex-wrap items-center gap-x-1 gap-y-0.5 mt-0.5">
                 <span
                   data-testid="review-suggested-artist"
                   class="truncate max-w-full"
-                  :class="textDiffers(item.artist, item.suggested_destination.artist) ? 'bg-warn/15 text-warn px-1 rounded' : ''"
+                  :class="textDiffers(item.artist, item.suggested_destination.artist) ? 'review-diff-highlight inline-flex items-center gap-1 bg-warn/15 text-warn px-1 rounded border border-dashed border-warn/70' : ''"
                   :data-diff="textDiffers(item.artist, item.suggested_destination.artist) ? 'true' : undefined"
-                >{{ item.suggested_destination.artist }}</span>
+                >
+                  <AppIcon
+                    v-if="textDiffers(item.artist, item.suggested_destination.artist)"
+                    :name="ICONS.status.warning"
+                    size="xs"
+                  />
+                  <span class="truncate">{{ item.suggested_destination.artist }}</span>
+                  <span
+                    v-if="textDiffers(item.artist, item.suggested_destination.artist)"
+                    class="sr-only"
+                  > (Differs from source)</span>
+                </span>
                 <template v-if="item.suggested_destination.album">
                   <span aria-hidden="true">·</span>
                   <span
                     data-testid="review-suggested-album"
                     class="truncate max-w-full"
-                    :class="albumDiffers(item.album, item.suggested_destination.album) ? 'bg-warn/15 text-warn px-1 rounded' : ''"
+                    :class="albumDiffers(item.album, item.suggested_destination.album) ? 'review-diff-highlight inline-flex items-center gap-1 bg-warn/15 text-warn px-1 rounded border border-dashed border-warn/70' : ''"
                     :data-diff="albumDiffers(item.album, item.suggested_destination.album) ? 'true' : undefined"
-                  >{{ item.suggested_destination.album }}</span>
+                  >
+                    <AppIcon
+                      v-if="albumDiffers(item.album, item.suggested_destination.album)"
+                      :name="ICONS.status.warning"
+                      size="xs"
+                    />
+                    <span class="truncate">{{ item.suggested_destination.album }}</span>
+                    <span
+                      v-if="albumDiffers(item.album, item.suggested_destination.album)"
+                      class="sr-only"
+                    > (Differs from source)</span>
+                  </span>
                 </template>
                 <template v-if="formatTrackDuration(item.suggested_destination.duration_ms)">
                   <span aria-hidden="true">·</span>
@@ -136,7 +174,7 @@
                     v-if="durationDeltaLabel(item.duration_ms, item.suggested_destination.duration_ms)"
                     data-testid="review-diff-duration"
                     data-diff="true"
-                    class="bg-warn/15 text-warn px-1 rounded tabular-nums font-medium shrink-0"
+                    class="review-diff-highlight bg-warn/15 text-warn px-1 rounded border border-dashed border-warn/70 tabular-nums font-medium shrink-0"
                   >{{ durationDeltaLabel(item.duration_ms, item.suggested_destination.duration_ms) }}</span>
                 </template>
                 <template v-if="item.suggested_destination.quality">
@@ -282,6 +320,8 @@
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
 import { computed, ref, watch } from 'vue'
+import { AppIcon, StatusIndicator, type StatusTone } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 import {
   decideMigrationReviewItem,
   reviewMigrationCandidates,
@@ -383,8 +423,16 @@ function durationDeltaLabel(sourceMs: number | null | undefined, suggestedMs: nu
 
 function rowBorderClass(item: MigrationReviewItem): string {
   if (item.decision_action === 'match') return 'border-l-ok'
+  if (item.decision_action === 'skip') return 'border-l-line'
   if (item.suggested_destination_track_id) return 'border-l-warn'
   return 'border-l-error'
+}
+
+function rowStatus(item: MigrationReviewItem): { tone: StatusTone; label: string } {
+  if (item.decision_action === 'match') return { tone: 'ok', label: 'Accepted' }
+  if (item.decision_action === 'skip') return { tone: 'neutral', label: 'Skipped' }
+  if (item.suggested_destination_track_id) return { tone: 'warn', label: 'Needs review' }
+  return { tone: 'error', label: 'No match' }
 }
 
 let requestToken = 0
@@ -554,3 +602,12 @@ watch(
   { immediate: true, deep: true },
 )
 </script>
+
+<style scoped>
+@media (forced-colors: active) {
+  .review-diff-highlight {
+    border: 1px dashed CanvasText;
+    color: CanvasText;
+  }
+}
+</style>
