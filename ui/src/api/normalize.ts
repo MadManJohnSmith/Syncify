@@ -8,6 +8,8 @@
  * Reference pattern: `normalizeTracksResult` in api/downloadEnqueue.ts (crash regression S176Q).
  */
 
+import type { ImportResult } from './types';
+
 /**
  * Returns the value as an array; null/undefined/non-array payloads become [].
  */
@@ -64,6 +66,92 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : null;
+}
+
+/**
+ * Returns the value as a string (preserving empty strings), or null otherwise.
+ */
+export function nullableString(value: unknown): string | null {
+    return typeof value === 'string' ? value : null;
+}
+
+/**
+ * Returns the value as a finite number, or null otherwise.
+ */
+export function nullableNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Returns the value as a non-negative finite number, or 0 otherwise.
+ */
+export function asCount(value: unknown): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/**
+ * Returns an array containing only the string elements of the input (or []).
+ */
+export function asStringArray(value: unknown): string[] {
+    return asArray<unknown>(value).filter((item): item is string => typeof item === 'string');
+}
+
+/**
+ * Returns an array containing only the finite number elements of the input (or []).
+ */
+export function asNumberArray(value: unknown): number[] {
+    return asArray<unknown>(value).filter(
+        (item): item is number => typeof item === 'number' && Number.isFinite(item),
+    );
+}
+
+/**
+ * Normalize an ImportResult so counts default to 0 and errors is always an array.
+ */
+export function normalizeImportResult(raw: unknown): ImportResult {
+    const rec = asRecord(raw);
+    return {
+        imported: asNumber(rec?.imported),
+        skipped: asNumber(rec?.skipped),
+        errors: asStringArray(rec?.errors),
+    };
+}
+
+/**
+ * Map quality settings/aliases to canonical SQLite CHECK values
+ * ('hires', 'lossless', 'high', 'any'), or undefined when absent/unknown.
+ *
+ * D-30: un valor desconocido ya no sube a Hi-Res; sin valor, manda Settings.
+ */
+export function normalizeQualityPreference(quality?: string | null): string | undefined {
+    if (!quality) return undefined;
+    switch (quality.trim().toLowerCase()) {
+        case 'hi_res_lossless':
+        case 'hires_lossless':
+        case 'hi_res':
+        case 'hi-res':
+        case 'hires':
+        case '24-96':
+        case '24-192':
+            return 'hires';
+        case 'lossless':
+        case '16-44':
+        case 'cd':
+        case 'flac':
+            return 'lossless';
+        case 'high':
+        case '320':
+        case '320kbps':
+        case 'aac':
+        case 'mp3':
+            return 'high';
+        case 'any':
+        case 'best':
+        case 'auto':
+            return 'any';
+        default:
+            return undefined;
+    }
 }
 
 /**

@@ -7,6 +7,7 @@
  */
 
 import { normalizeEnrichmentJobSummary } from './enrichment'
+import { asCount, asStringArray, nullableString } from './normalize'
 import type { EnrichmentJobSummary, EnrichmentMode, JobStatus } from './types'
 
 export type MusicBrainzStatus = 'started' | 'processing' | 'completed'
@@ -58,10 +59,6 @@ const VALID_JOB_STATUSES: readonly JobStatus[] = [
   'failed',
 ]
 
-function asCount(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
-}
-
 function asMode(value: unknown): EnrichmentMode {
   return typeof value === 'string' && (VALID_MODES as readonly string[]).includes(value)
     ? (value as EnrichmentMode)
@@ -72,15 +69,6 @@ function asJobStatus(value: unknown): JobStatus {
   return typeof value === 'string' && (VALID_JOB_STATUSES as readonly string[]).includes(value)
     ? (value as JobStatus)
     : 'queued'
-}
-
-function asStringOrNull(value: unknown): string | null {
-  return typeof value === 'string' ? value : null
-}
-
-function asStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  return value.filter((item): item is string => typeof item === 'string')
 }
 
 function parseIncrementalProgress(record: Record<string, unknown>): IncrementalProgressEvent {
@@ -99,11 +87,11 @@ function parseIncrementalProgress(record: Record<string, unknown>): IncrementalP
       record.skippedPrecedenceTracks ?? record.skipped_precedence_tracks
     ),
     failedTracks: asCount(record.failedTracks ?? record.failed_tracks),
-    currentTrack: asStringOrNull(record.currentTrack ?? record.current_track),
-    currentPhase: asStringOrNull(record.currentPhase ?? record.current_phase),
+    currentTrack: nullableString(record.currentTrack ?? record.current_track),
+    currentPhase: nullableString(record.currentPhase ?? record.current_phase),
     availableSources: asStringArray(record.availableSources ?? record.available_sources),
     startedAt: typeof rawStartedAt === 'string' ? rawStartedAt : '',
-    completedAt: asStringOrNull(record.completedAt ?? record.completed_at),
+    completedAt: nullableString(record.completedAt ?? record.completed_at),
   }
 }
 

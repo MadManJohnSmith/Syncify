@@ -8,7 +8,7 @@
 
 import { invokeCommand } from './tauri'
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation'
-import { asArray, asString, pick, pickArray, pickNumber } from './normalize'
+import { asArray, asString, normalizeQualityPreference, pick, pickArray, pickNumber } from './normalize'
 import type { TrackPreflightResult } from './types'
 import type { LibraryActionSummary, LibraryBatchAction, LibrarySelection } from './types/library'
 import type {
@@ -74,28 +74,6 @@ export interface EnqueueTracksResult {
     tracks: TrackPreflightResult[]
 }
 
-/** DB CHECK constraint accepts: 'hires', 'lossless', 'high', 'any', or NULL. */
-const QUALITY_MAP: Record<string, string> = {
-    HI_RES_LOSSLESS: 'hires',
-    HI_RES: 'hires',
-    '24-96': 'hires',
-    '24-192': 'hires',
-    LOSSLESS: 'lossless',
-    '16-44': 'lossless',
-    HIGH: 'high',
-    ANY: 'any',
-    hires: 'hires',
-    lossless: 'lossless',
-    high: 'high',
-    any: 'any',
-}
-
-function normalizeQuality(q?: string | null): string | undefined {
-    if (!q) return undefined
-    // D-30: un valor desconocido ya no sube a Hi-Res; sin valor, manda Settings.
-    return QUALITY_MAP[q] || QUALITY_MAP[q.toUpperCase()] || undefined
-}
-
 function normalizeTracksResult(raw: unknown, requested: number): EnqueueTracksResult {
     return {
         jobId: pickNumber(raw, ['jobId', 'job_id']),
@@ -120,7 +98,7 @@ export function enqueueDownloads(request: { target: 'requeue'; queueId: number }
 export async function enqueueDownloads(request: EnqueueDownloadsRequest): Promise<unknown> {
     const wire =
         request.target === 'tracks' || request.target === 'redownload'
-            ? { ...request, qualityPreference: normalizeQuality(request.qualityPreference) }
+            ? { ...request, qualityPreference: normalizeQualityPreference(request.qualityPreference) }
             : request
     const raw = await invokeCommand<unknown>('enqueue_downloads', { request: wire })
     // L13/L14 (#109, #110): las filas pasan a «queued»; la caché de páginas de

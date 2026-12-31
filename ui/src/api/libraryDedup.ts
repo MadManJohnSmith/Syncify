@@ -7,7 +7,7 @@
  */
 
 import { invokeCommand } from './tauri';
-import { asArray, asBoolean, asNumber, asRecord, asString } from './normalize';
+import { asArray, asBoolean, asNumber, asRecord, asString, nullableNumber, nullableString } from './normalize';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 
 export interface DedupAlbumRef {
@@ -58,14 +58,6 @@ export interface DedupGroupIds {
 export interface LibraryDedupApplied {
     albumsMerged: number;
     artistsMerged: number;
-}
-
-function nullableNumber(value: unknown): number | null {
-    return typeof value === 'number' ? value : null;
-}
-
-function nullableString(value: unknown): string | null {
-    return typeof value === 'string' ? value : null;
 }
 
 function normalizeAlbum(raw: unknown): DedupAlbumRef {

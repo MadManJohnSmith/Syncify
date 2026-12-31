@@ -6,7 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
-import { asArray, asNumber, asRecord, pick, pickNumber, pickArray, optionalNumber, optionalBoolean } from './normalize';
+import { asArray, asNumber, asRecord, normalizeQualityPreference, pick, pickNumber, pickArray, optionalNumber, optionalBoolean } from './normalize';
 import type {
     QueueItem,
     QueueStats,
@@ -24,32 +24,6 @@ export type {
     PreflightSummaryCounts,
     DownloadPreflightStatus,
 };
-
-/**
- * Normalize quality labels to DB-valid values.
- * DB CHECK constraint accepts: 'hires', 'lossless', 'high', 'any', or NULL.
- */
-const QUALITY_MAP: Record<string, string> = {
-    'HI_RES_LOSSLESS': 'hires',
-    'HI_RES': 'hires',
-    '24-96': 'hires',
-    '24-192': 'hires',
-    'LOSSLESS': 'lossless',
-    '16-44': 'lossless',
-    'HIGH': 'high',
-    'ANY': 'any',
-    // Pass through already-valid values
-    'hires': 'hires',
-    'lossless': 'lossless',
-    'high': 'high',
-    'any': 'any',
-};
-
-function normalizeQuality(q?: string | null): string | undefined {
-    if (!q) return undefined;
-    // D-30: un valor desconocido ya no sube a Hi-Res; sin valor, manda Settings.
-    return QUALITY_MAP[q] || QUALITY_MAP[q.toUpperCase()] || undefined;
-}
 
 function normalizePreflightSummary(raw: unknown): PreflightSummaryCounts {
     return {
@@ -84,7 +58,7 @@ export async function preflightDownloadBatch(params: {
     const raw = await invokeCommand<unknown>('preflight_download_batch', {
         trackIds: params.trackIds,
         serviceName: params.serviceName || params.service || undefined,
-        qualityPreference: normalizeQuality(params.qualityPreference || params.quality),
+        qualityPreference: normalizeQualityPreference(params.qualityPreference || params.quality),
         strictQuality: params.strictQuality ?? false,
         allowFallback: params.allowFallback ?? true,
     });

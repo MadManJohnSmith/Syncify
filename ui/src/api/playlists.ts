@@ -7,7 +7,7 @@
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { displayPlaylistName } from '@/utils/playlistCatalog';
-import { asArray, asNumber, asRecord, asString } from './normalize';
+import { asArray, asNumber, asRecord, asString, normalizeImportResult, nullableNumber, nullableString, optionalString } from './normalize';
 import type {
     Playlist,
     PlaylistTrack,
@@ -32,18 +32,6 @@ import type {
     SmartPlaylistPreview,
     SmartPlaylistPreviewTrack,
 } from './types';
-
-/**
- * Normalize an ImportResult so counts default to 0 and errors is always an array.
- */
-function normalizeImportResult(raw: unknown): ImportResult {
-    const rec = asRecord(raw);
-    return {
-        imported: asNumber(rec?.imported),
-        skipped: asNumber(rec?.skipped),
-        errors: Array.isArray(rec?.errors) ? (rec.errors as string[]) : [],
-    };
-}
 
 function normalizePlaylist(playlist: Playlist): Playlist {
     return {
@@ -249,10 +237,6 @@ export async function setPlaylistSourcePushMode(
 // ==============================================
 // SEND A PLAYLIST TO AN ACCOUNT (#888)
 // ==============================================
-
-function optionalString(raw: unknown): string | null {
-    return typeof raw === 'string' && raw ? raw : null;
-}
 
 /** Cuentas de Qobuz, Spotify y Tidal a las que se puede enviar la playlist. */
 export async function listPlaylistSendAccounts(playlistId: number): Promise<PlaylistSendAccount[]> {
@@ -818,26 +802,18 @@ export async function previewSmartPlaylistCount(rulesJson: string): Promise<numb
     return asNumber(raw, 0);
 }
 
-function optionalPreviewString(value: unknown): string | null {
-    return typeof value === 'string' ? value : null;
-}
-
-function optionalPreviewNumber(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
 function normalizeSmartPreviewTrack(raw: unknown): SmartPlaylistPreviewTrack {
     const rec = asRecord(raw);
     return {
         id: asNumber(rec?.id),
         title: asString(rec?.title),
-        artistName: optionalPreviewString(rec?.artistName ?? rec?.artist_name),
-        albumName: optionalPreviewString(rec?.albumName ?? rec?.album_name),
-        durationMs: optionalPreviewNumber(rec?.durationMs ?? rec?.duration_ms),
-        genre: optionalPreviewString(rec?.genre),
-        releaseYear: optionalPreviewNumber(rec?.releaseYear ?? rec?.release_year),
+        artistName: nullableString(rec?.artistName ?? rec?.artist_name),
+        albumName: nullableString(rec?.albumName ?? rec?.album_name),
+        durationMs: nullableNumber(rec?.durationMs ?? rec?.duration_ms),
+        genre: nullableString(rec?.genre),
+        releaseYear: nullableNumber(rec?.releaseYear ?? rec?.release_year),
         playCount: asNumber(rec?.playCount ?? rec?.play_count),
-        lastPlayed: optionalPreviewString(rec?.lastPlayed ?? rec?.last_played),
+        lastPlayed: nullableString(rec?.lastPlayed ?? rec?.last_played),
         isFavorite: (rec?.isFavorite ?? rec?.is_favorite) === true,
         downloaded: rec?.downloaded === true,
     };
