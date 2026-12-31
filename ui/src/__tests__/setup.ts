@@ -3,15 +3,13 @@
  * Mocks Tauri APIs for component testing
  */
 import { afterEach, vi } from 'vitest';
-import { enableAutoUnmount } from '@vue/test-utils';
-import { invalidateStorageStatsCache } from '@/api/storage';
 
-if (typeof window !== 'undefined') {
-    enableAutoUnmount(afterEach);
+function invalidateStorageStatsCacheIfLoaded(): void {
+    (globalThis as { __syncifyInvalidateStorageStatsCache?: () => void }).__syncifyInvalidateStorageStatsCache?.();
 }
 
 afterEach(() => {
-    invalidateStorageStatsCache();
+    invalidateStorageStatsCacheIfLoaded();
 });
 
 // Type definitions for mock utilities
@@ -73,7 +71,7 @@ export function emitMockEvent(eventName: string, payload: unknown): void {
 export function resetMocks(): void {
     invokeHandler = defaultInvokeHandler;
     listeners.clear();
-    invalidateStorageStatsCache();
+    invalidateStorageStatsCacheIfLoaded();
     if (typeof document !== 'undefined' && document.documentElement) {
         document.documentElement.dataset.density = 'cozy';
         document.documentElement.classList.remove('density-compact');

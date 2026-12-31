@@ -55,6 +55,11 @@ export function invalidateStorageStatsCache(): void {
     cacheGeneration += 1;
 }
 
+if (import.meta.env.MODE === 'test') {
+    (globalThis as { __syncifyInvalidateStorageStatsCache?: () => void }).__syncifyInvalidateStorageStatsCache =
+        invalidateStorageStatsCache;
+}
+
 /**
  * Get storage statistics with defensive defaults so a partial backend payload
  * can never crash dashboard rendering. Simultaneous callers share a single
