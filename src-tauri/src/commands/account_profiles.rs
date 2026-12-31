@@ -449,7 +449,14 @@ pub async fn archive_attempt_profile(
     profile_dir: &Path,
     archive_path: &Path,
 ) -> Result<i64, String> {
-    archive_profile_dir_to_file(profile_dir, archive_path, crate::crypto::key()?)?;
+    let key = crate::crypto::key()?;
+    let profile_dir_owned = profile_dir.to_path_buf();
+    let archive_path_owned = archive_path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        archive_profile_dir_to_file(&profile_dir_owned, &archive_path_owned, key)
+    })
+    .await
+    .map_err(|e| format!("Failed to join profile archive task: {}", e))??;
     let key_id = crate::crypto::key_fingerprint()?;
 
     let mut tx = db
@@ -499,9 +506,8 @@ pub async fn archive_attempt_profile(
         .await
         .map_err(|e| format!("Failed to commit profile link: {}", e))?;
 
-    for (old_path,) in previous {
-        remove_archive_file(&old_path);
-    }
+    let old_paths: Vec<String> = previous.into_iter().map(|(old_path,)| old_path).collect();
+    remove_profile_archives(&old_paths).await;
     Ok(profile_id)
 }
 
@@ -515,7 +521,7 @@ pub async fn delete_profiles_for_account(db: &SqlitePool, account_id: i64) -> Re
         .map_err(|e| format!("Failed to read profiles of account {}: {}", account_id, e))?;
     let archives = delete_profile_rows_for_account(&mut conn, account_id).await?;
     let deleted = archives.len() as u32;
-    remove_profile_archives(&archives);
+    remove_profile_archives(&archives).await;
     Ok(deleted)
 }
 
@@ -548,9 +554,22 @@ pub async fn delete_profile_rows_for_account(
 }
 
 /// Borra los archivos cifrados de perfiles cuyas filas ya no existen.
-pub fn remove_profile_archives(archive_paths: &[String]) {
-    for archive_path in archive_paths {
-        remove_archive_file(archive_path);
+pub async fn remove_profile_archives(archive_paths: &[String]) {
+    if archive_paths.is_empty() {
+        return;
+    }
+    let paths = archive_paths.to_vec();
+    if let Err(e) = tokio::task::spawn_blocking(move || {
+        for archive_path in &paths {
+            remove_archive_file(archive_path);
+        }
+    })
+    .await
+    {
+        tracing::warn!(
+            "Failed to join profile archive removal task: {} (the startup hygiene pass will retry)",
+            e
+        );
     }
 }
 
@@ -643,45 +662,6 @@ pub async fn startup_profile_hygiene(
     temp_base: &Path,
     archives_base: &Path,
 ) -> Result<ProfileHygieneReport, String> {
-    let mut report = ProfileHygieneReport::default();
-
-    // 1. Huérfanos de texto plano.
-    std::fs::create_dir_all(temp_base).map_err(|e| {
-        format!(
-            "Failed to create login profiles base {}: {}",
-            temp_base.display(),
-            e
-        )
-    })?;
-    for entry in std::fs::read_dir(temp_base).map_err(|e| {
-        format!(
-            "Failed to read login profiles base {}: {}",
-            temp_base.display(),
-            e
-        )
-    })? {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        if path.is_dir() {
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => report.removed_temp_dirs += 1,
-                Err(e) => tracing::warn!(
-                    "Failed to remove orphan login profile directory {}: {}",
-                    path.display(),
-                    e
-                ),
-            }
-        }
-    }
-
-    // 2. Archivos cifrados huérfanos y 3. verificación de descifrado.
-    std::fs::create_dir_all(archives_base).map_err(|e| {
-        format!(
-            "Failed to create profile archives base {}: {}",
-            archives_base.display(),
-            e
-        )
-    })?;
     let referenced: Vec<(String,)> = sqlx::query_as("SELECT archive_path FROM account_profiles")
         .fetch_all(db)
         .await
@@ -689,49 +669,102 @@ pub async fn startup_profile_hygiene(
     let referenced_set: std::collections::HashSet<String> =
         referenced.into_iter().map(|(p,)| p).collect();
 
-    for entry in std::fs::read_dir(archives_base).map_err(|e| {
-        format!(
-            "Failed to read profile archives base {}: {}",
-            archives_base.display(),
-            e
-        )
-    })? {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let path_str = path.to_string_lossy().to_string();
-        if !referenced_set.contains(&path_str) {
-            match std::fs::remove_file(&path) {
-                Ok(()) => report.removed_orphan_archives += 1,
-                Err(e) => tracing::warn!(
-                    "Failed to remove orphan profile archive {}: {}",
-                    path.display(),
-                    e
-                ),
+    let temp_base_owned = temp_base.to_path_buf();
+    let archives_base_owned = archives_base.to_path_buf();
+    let (mut report, unreadable_paths) = tokio::task::spawn_blocking(move || {
+        let mut report = ProfileHygieneReport::default();
+        let mut unreadable_paths: Vec<String> = Vec::new();
+
+        // 1. Huérfanos de texto plano.
+        std::fs::create_dir_all(&temp_base_owned).map_err(|e| {
+            format!(
+                "Failed to create login profiles base {}: {}",
+                temp_base_owned.display(),
+                e
+            )
+        })?;
+        for entry in std::fs::read_dir(&temp_base_owned).map_err(|e| {
+            format!(
+                "Failed to read login profiles base {}: {}",
+                temp_base_owned.display(),
+                e
+            )
+        })? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if path.is_dir() {
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => report.removed_temp_dirs += 1,
+                    Err(e) => tracing::warn!(
+                        "Failed to remove orphan login profile directory {}: {}",
+                        path.display(),
+                        e
+                    ),
+                }
             }
-            continue;
         }
 
-        if let Err(e) = decrypt_check(&path, crate::crypto::key()?) {
-            tracing::warn!(
-                "Profile archive {} does not decrypt with the active key: {}. \
-                 Its account moves to 'sin sesión' and can re-authenticate.",
-                path.display(),
+        // 2. Archivos cifrados huérfanos y 3. verificación de descifrado.
+        std::fs::create_dir_all(&archives_base_owned).map_err(|e| {
+            format!(
+                "Failed to create profile archives base {}: {}",
+                archives_base_owned.display(),
                 e
-            );
-            let profile_id: i64 =
-                sqlx::query_scalar("SELECT id FROM account_profiles WHERE archive_path = ?")
-                    .bind(&path_str)
-                    .fetch_one(db)
-                    .await
-                    .map_err(|e| format!("Failed to resolve profile for {}: {}", path_str, e))?;
-            mark_profile_unrecoverable(db, profile_id).await?;
-            report.unrecoverable_profiles += 1;
-        } else {
-            report.verified_archives += 1;
+            )
+        })?;
+
+        for entry in std::fs::read_dir(&archives_base_owned).map_err(|e| {
+            format!(
+                "Failed to read profile archives base {}: {}",
+                archives_base_owned.display(),
+                e
+            )
+        })? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let path_str = path.to_string_lossy().to_string();
+            if !referenced_set.contains(&path_str) {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => report.removed_orphan_archives += 1,
+                    Err(e) => tracing::warn!(
+                        "Failed to remove orphan profile archive {}: {}",
+                        path.display(),
+                        e
+                    ),
+                }
+                continue;
+            }
+
+            if let Err(e) = decrypt_check(&path, crate::crypto::key()?) {
+                tracing::warn!(
+                    "Profile archive {} does not decrypt with the active key: {}. \
+                     Its account moves to 'sin sesión' and can re-authenticate.",
+                    path.display(),
+                    e
+                );
+                unreadable_paths.push(path_str);
+            } else {
+                report.verified_archives += 1;
+            }
         }
+
+        Ok::<(ProfileHygieneReport, Vec<String>), String>((report, unreadable_paths))
+    })
+    .await
+    .map_err(|e| format!("Failed to join profile hygiene task: {}", e))??;
+
+    for path_str in unreadable_paths {
+        let profile_id: i64 =
+            sqlx::query_scalar("SELECT id FROM account_profiles WHERE archive_path = ?")
+                .bind(&path_str)
+                .fetch_one(db)
+                .await
+                .map_err(|e| format!("Failed to resolve profile for {}: {}", path_str, e))?;
+        mark_profile_unrecoverable(db, profile_id).await?;
+        report.unrecoverable_profiles += 1;
     }
 
     if report.removed_temp_dirs > 0
