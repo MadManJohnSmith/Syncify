@@ -737,7 +737,12 @@
                     </ul>
                     <div v-else class="flex items-center justify-between gap-2 text-xs">
                       <span class="text-ink-3">No accounts linked</span>
-                      <button type="button" class="text-accent-ink hover:underline font-medium" @click="goToAccounts">Connect</button>
+                      <button
+                        type="button"
+                        class="text-accent-ink hover:underline font-medium"
+                        :aria-label="formatActionLabel('Connect', group.name)"
+                        @click="goToAccounts"
+                      >Connect</button>
                     </div>
                   </div>
                   </div>
@@ -875,6 +880,7 @@ import { albumMenu, artistMenu, trackMenu, type MenuItem } from '@/actions/conte
 import { useEntityActions } from '@/composables/useEntityActions'
 import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { formatServiceName } from '@/utils/serviceMetadata'
+import { formatActionLabel } from '@/utils/actionLabel'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import type {

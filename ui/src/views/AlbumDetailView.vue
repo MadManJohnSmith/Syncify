@@ -375,7 +375,7 @@
                 type="button"
                 class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
                 title="Show Metadata"
-                aria-label="Show Metadata"
+                :aria-label="formatActionLabel('Show Metadata', row.title)"
                 @click="showMetadata(row.ownId)"
               >
                 <AppIcon :name="ICONS.action.editNote" size="md" />
@@ -384,7 +384,7 @@
                 type="button"
                 class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
                 title="Download Track"
-                aria-label="Download Track"
+                :aria-label="formatActionLabel('Download Track', row.title)"
                 @click="downloadTrack(row.ownId, row.title)"
               >
                 <AppIcon :name="ICONS.nav.downloads" size="md" />
@@ -407,6 +407,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 import { formatActionError } from '@/composables/useActionError'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'

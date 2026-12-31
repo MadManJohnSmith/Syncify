@@ -37,6 +37,7 @@ import { getTrackDuplicateClusters, getTrackMergeProposals } from '@/api/trackDu
 import { listDownloadReviews, type DownloadReview } from '@/api/downloadReviews'
 import DownloadReviewsPanel from '@/components/DownloadReviewsPanel.vue'
 import { formatTrackDuration } from '@/utils/playerTrack'
+import { formatActionLabel } from '@/utils/actionLabel'
 import { listLibrarySignals, resolveLibrarySignal, type LibrarySignal } from '@/api/librarySignals'
 import {
   getPendingTrackIdentityReviews,
@@ -95,6 +96,10 @@ const decidedCount = ref(0)
 const decidedAlbums = ref<EmptyUpcAlbum[]>([])
 const showDecided = ref(false)
 const linkingAlbumId = ref<number | null>(null)
+
+function albumLinkLabel(albumId: number): string {
+  return linkingAlbumId.value === albumId ? 'Confirm link' : 'Link to twin'
+}
 // #939: descargas que esperan Keep anyway / Reject; se resuelven aquí mismo.
 const downloadReviews = ref<DownloadReview[]>([])
 // Señales de calidad: se aceptan o descartan aquí mismo.
@@ -939,15 +944,17 @@ onMounted(load)
               :class="linkingAlbumId === item.album.album.id ? 'btn--primary' : 'btn--secondary'"
               :data-testid="`reviews-album-link-${item.album.album.id}`"
               :data-confirming="linkingAlbumId === item.album.album.id"
+              :aria-label="formatActionLabel(albumLinkLabel(item.album.album.id), item.title)"
               :disabled="resolving"
               @click="linkAlbum(item.album)"
             >
-              {{ linkingAlbumId === item.album.album.id ? 'Confirm link' : 'Link to twin' }}
+              {{ albumLinkLabel(item.album.album.id) }}
             </button>
             <button
               type="button"
               class="btn btn--compact btn--secondary"
               :data-testid="`reviews-album-keep-${item.album.album.id}`"
+              :aria-label="formatActionLabel('Keep', item.title)"
               :disabled="resolving"
               @click="decideAlbum(item.album, 'kept')"
             >
@@ -957,13 +964,19 @@ onMounted(load)
               type="button"
               class="btn btn--compact btn--ghost"
               :data-testid="`reviews-album-dismiss-${item.album.album.id}`"
+              :aria-label="formatActionLabel('Dismiss', item.title)"
               :disabled="resolving"
               @click="decideAlbum(item.album, 'dismissed')"
             >
               Dismiss
             </button>
           </template>
-          <button type="button" class="btn btn--compact btn--secondary" @click="openQueueItem(item)">
+          <button
+            type="button"
+            class="btn btn--compact btn--secondary"
+            :aria-label="formatActionLabel(item.actionLabel, item.title)"
+            @click="openQueueItem(item)"
+          >
             {{ item.actionLabel }}
           </button>
         </div>

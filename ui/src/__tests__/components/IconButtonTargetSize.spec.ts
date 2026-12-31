@@ -183,8 +183,8 @@ describe('WCAG 2.2 SC 2.5.8: DownloadsView row action buttons', () => {
     await flushPromises()
     await nextTick()
 
-    const detailsBtn = wrapper.find('button[aria-label="Show details"]')
-    const folderBtn = wrapper.find('button[aria-label="Show in folder"]')
+    const detailsBtn = wrapper.find('button[aria-label^="Show details"]')
+    const folderBtn = wrapper.find('button[aria-label^="Show in folder"]')
     const removeBtn = wrapper.find('button[data-testid="row-remove"]')
 
     expect(detailsBtn.exists()).toBe(true)

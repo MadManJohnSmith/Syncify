@@ -164,13 +164,13 @@
               @click.stop="showSpotifyApiModal = true"
               class="absolute top-4 right-12 z-10 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-accent transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
               title="Spotify API credentials"
-              aria-label="Spotify API credentials"
+              :aria-label="formatActionLabel('Spotify API credentials', service.name)"
             >
               <span class="material-symbols-outlined text-[18px]" aria-hidden="true">key</span>
             </button>
 
             <!-- Settings gear icon -->
-            <button v-if="service.status !== 'disconnected'" type="button" @click.stop="openServiceSettings(service)" title="Service settings" aria-label="Service settings" class="absolute top-4 right-4 z-10 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-ink transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100">
+            <button v-if="service.status !== 'disconnected'" type="button" @click.stop="openServiceSettings(service)" title="Service settings" :aria-label="formatActionLabel('Service settings', service.name)" class="absolute top-4 right-4 z-10 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-ink transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100">
               <span class="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
             </button>
 
@@ -940,6 +940,7 @@
                               :disabled="isAccountSyncing(acct.id, selectedService?.id)"
                               class="min-h-8 px-2 py-1 text-accent hover:bg-accent-soft rounded font-medium disabled:opacity-50"
                               :title="isAccountSyncing(acct.id, selectedService?.id) ? SYNCING_REASON : 'Delete this account\'s imported data and sync it again from scratch'"
+                              :aria-label="formatActionLabel('Re-sync', formatAccountLabel(acct))"
                               :data-testid="`account-resync-${acct.id}`"
                             >
                               Re-sync
@@ -947,6 +948,7 @@
                             <button
                               @click="startAccountRename(acct)"
                               class="min-h-8 px-2 py-1 text-ink-2 hover:text-accent rounded"
+                              :aria-label="formatActionLabel('Rename', formatAccountLabel(acct))"
                               :data-testid="`account-rename-${acct.id}`"
                             >
                               Rename
@@ -954,12 +956,14 @@
                             <button
                               @click="reauthenticateAccount(acct)"
                               class="min-h-8 px-2 py-1 text-ink-2 hover:text-accent rounded"
+                              :aria-label="formatActionLabel('Reconnect', formatAccountLabel(acct))"
                             >
                               Reconnect
                             </button>
                             <button
                               @click="disconnectService(selectedService?.id, acct.id)"
                               class="ml-auto min-h-8 px-2 py-1 text-ink-2 hover:text-error hover:bg-error/10 rounded"
+                              :aria-label="formatActionLabel('Disconnect', formatAccountLabel(acct))"
                             >
                               Disconnect
                             </button>
@@ -968,6 +972,7 @@
                               :disabled="isAccountSyncing(acct.id, selectedService?.id)"
                               class="min-h-8 px-2 py-1 text-error hover:bg-error/10 rounded disabled:opacity-50"
                               :title="isAccountSyncing(acct.id, selectedService?.id) ? SYNCING_REASON : undefined"
+                              :aria-label="formatActionLabel('Remove', formatAccountLabel(acct))"
                               :data-testid="`account-remove-${acct.id}`"
                             >
                               Remove
@@ -1643,6 +1648,7 @@ import type { AccountLifecycleState, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { formatServiceName, getServiceMaterialIcon } from '@/utils/serviceMetadata'
+import { formatActionLabel } from '@/utils/actionLabel'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'

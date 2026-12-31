@@ -75,7 +75,7 @@ describe('PlaylistView Player Integration', () => {
         await flushPromises();
         await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
         await flushPromises();
-        await wrapper.find('button[aria-label="Play track"]').trigger('click');
+        await wrapper.find('button[aria-label^="Play track"]').trigger('click');
         await flushPromises();
         await wrapper.get('[data-testid="playlist-sort-title"]').trigger('click');
         await flushPromises();

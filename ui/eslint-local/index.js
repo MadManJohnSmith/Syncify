@@ -4,6 +4,7 @@
 import accessibleTableSemantics from './accessible-table-semantics.js'
 import designScale from './design-scale.js'
 import noSkippedHeadingLevels from './no-skipped-heading-levels.js'
+import noStaticAriaLabelInLoop from './no-static-aria-label-in-loop.js'
 
 const QUARANTINE = /quarantine:\s*#\d+/i
 const SUITE_CALLEES = new Set(['it', 'test', 'describe', 'suite'])
@@ -158,5 +159,6 @@ export default {
     'accessible-table-semantics': accessibleTableSemantics,
     'no-inline-error-extraction': noInlineErrorExtraction,
     'no-skipped-heading-levels': noSkippedHeadingLevels,
+    'no-static-aria-label-in-loop': noStaticAriaLabelInLoop,
   },
 }

@@ -242,7 +242,7 @@ describe('ARIA semantics & SeekBar step (WCAG 2.2 SC 4.1.2)', () => {
 
         // Refresh lyrics & remove from queue buttons have accessible names
         expect(document.querySelector('button[aria-label="Refresh lyrics"]')).not.toBeNull();
-        expect(document.querySelector('button[aria-label="Remove from queue"]')).not.toBeNull();
+        expect(document.querySelector('button[aria-label^="Remove from queue"]')).not.toBeNull();
 
         // Shuffle, Repeat, and Mute expose pressed states and dynamic labels
         const shuffleBtn = el('fullscreen-shuffle');

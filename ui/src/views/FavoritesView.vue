@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 import { formatActionError } from '@/composables/useActionError'
 import { onViewTabsKeydown } from '@/utils/viewTabsKeyboard'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
@@ -1079,7 +1080,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                       data-testid="favorites-track-play"
                       class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                       title="Play track"
-                      aria-label="Play track"
+                      :aria-label="formatActionLabel('Play track', track.title)"
                       @click="playTrack(track)"
                     >
                       <AppIcon :name="ICONS.media.play" size="md" />
@@ -1089,7 +1090,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                       data-testid="favorites-track-queue"
                       class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                       title="Queue track for playback"
-                      aria-label="Queue track for playback"
+                      :aria-label="formatActionLabel('Queue track for playback', track.title)"
                       @click="queueTrack(track)"
                     >
                       <AppIcon :name="ICONS.library.addToPlaylist" size="md" />
@@ -1219,7 +1220,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                         data-testid="favorites-album-play"
                         class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                         title="Play album"
-                        aria-label="Play album"
+                        :aria-label="formatActionLabel('Play album', album.title)"
                         @click.stop="playAlbum(album)"
                       >
                         <AppIcon :name="ICONS.media.play" size="md" />
@@ -1229,7 +1230,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
                         data-testid="favorites-album-queue"
                         class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                         title="Queue album for playback"
-                        aria-label="Queue album for playback"
+                        :aria-label="formatActionLabel('Queue album for playback', album.title)"
                         @click.stop="queueAlbum(album)"
                       >
                         <AppIcon :name="ICONS.library.addToPlaylist" size="md" />

@@ -204,6 +204,7 @@
                   v-if="template.needs_reauth"
                   to="/accounts"
                   data-testid="scheduler-template-reconnect"
+                  :aria-label="formatActionLabel('Reconnect in Accounts', template.name)"
                   class="inline-flex items-center min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-accent text-on-accent"
                 >
                   Reconnect in Accounts
@@ -212,23 +213,26 @@
                   type="button"
                   data-testid="scheduler-template-run"
                   :disabled="isTemplateBusy(template.template_id)"
+                  :aria-label="formatActionLabel(runTemplateLabel(template), template.name)"
                   class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
                   @click="runTemplateNow(template)"
                 >
-                  {{ templatePendingAction[template.template_id] === 'run' ? 'Running…' : 'Run now' }}
+                  {{ runTemplateLabel(template) }}
                 </button>
                 <button
                   type="button"
                   data-testid="scheduler-template-toggle"
                   :disabled="isTemplateBusy(template.template_id)"
+                  :aria-label="formatActionLabel(toggleTemplateLabel(template), template.name)"
                   class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
                   @click="toggleTemplateSchedule(template)"
                 >
-                  {{ isTemplatePaused(template) ? 'Resume' : 'Pause' }}
+                  {{ toggleTemplateLabel(template) }}
                 </button>
                 <RouterLink
                   :to="{ path: '/migration', query: { editTemplate: String(template.template_id) } }"
                   data-testid="scheduler-template-edit"
+                  :aria-label="formatActionLabel('Edit in Migration', template.name)"
                   class="inline-flex items-center min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-shell text-ink hover:bg-elevated"
                 >
                   Edit in Migration
@@ -237,6 +241,7 @@
                   type="button"
                   data-testid="scheduler-template-delete"
                   :disabled="isTemplateBusy(template.template_id)"
+                  :aria-label="formatActionLabel('Delete', template.name)"
                   class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control bg-shell text-error hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
                   @click="deleteScheduledTemplate(template)"
                 >
@@ -254,6 +259,7 @@
 
 <script setup lang="ts">
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
+import { formatActionLabel } from '@/utils/actionLabel'
 import { computed, onMounted, ref } from 'vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
@@ -344,6 +350,14 @@ const TEMPLATE_FAILURE_LABELS: Record<string, string> = {
 }
 
 const templatePendingAction = ref<Record<number, 'run' | 'toggle' | 'delete' | undefined>>({})
+
+function runTemplateLabel(template: { template_id: number }): string {
+  return templatePendingAction.value[template.template_id] === 'run' ? 'Running…' : 'Run now'
+}
+
+function toggleTemplateLabel(template: Parameters<typeof isTemplatePaused>[0]): string {
+  return isTemplatePaused(template) ? 'Resume' : 'Pause'
+}
 
 function formatTemplateFailure(code: string | null): string {
   if (!code) return ''

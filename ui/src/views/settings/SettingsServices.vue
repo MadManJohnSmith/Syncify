@@ -106,37 +106,34 @@
                      <div v-if="acct.credentials_invalid" class="text-error">{{ isAccountBlocked(acct) ? 'Account blocked. Contact the provider\'s support.' : isAccountChecking(acct) ? 'Checking account' : 'Reconnect required' }}</div>
                    </div>
                    <div class="flex shrink-0 items-center gap-0.5">
-                     <button
+                     <IconButton
                        v-if="!acct.is_active"
-                       type="button"
-                       title="Use this account"
-                       aria-label="Use this account"
+                       :label="formatActionLabel('Use this account', formatAccountLabel(acct))"
+                       tooltip="Use this account"
+                       :icon="ICONS.status.success"
+                       icon-size="md"
                        class="flex h-8 w-8 items-center justify-center rounded text-accent-ink hover:bg-accent-soft transition-colors"
                        :data-testid="`settings-account-use-${acct.id}`"
                        @click="activateAccount(acct.id)"
-                     >
-                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">check_circle</span>
-                     </button>
-                     <button
-                       type="button"
-                       title="Disconnect"
-                       aria-label="Disconnect"
+                     />
+                     <IconButton
+                       :label="formatActionLabel('Disconnect', formatAccountLabel(acct))"
+                       tooltip="Disconnect"
+                       :icon="ICONS.sync.unlinked"
+                       icon-size="md"
                        class="flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:bg-elevated hover:text-error transition-colors"
                        :data-testid="`settings-account-disconnect-${acct.id}`"
                        @click="handleDisconnect(service.id, acct.id)"
-                     >
-                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">link_off</span>
-                     </button>
-                     <button
-                       type="button"
-                       title="Remove account"
-                       aria-label="Remove account"
+                     />
+                     <IconButton
+                       :label="formatActionLabel('Remove account', formatAccountLabel(acct))"
+                       tooltip="Remove account"
+                       :icon="ICONS.action.delete"
+                       icon-size="md"
                        class="flex h-8 w-8 items-center justify-center rounded text-error hover:bg-error/10 transition-colors"
                        :data-testid="`settings-account-remove-${acct.id}`"
                        @click="openRemoveDialog(acct)"
-                     >
-                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
-                     </button>
+                     />
                    </div>
                  </li>
                </ul>
@@ -283,6 +280,9 @@ import {
 import { trackSave } from '@/api/saveStatus'
 import ServiceConnectionModal from '@/components/ServiceConnectionModal.vue'
 import ServiceCard from '@/components/settings/ServiceCard.vue'
+import IconButton from '@/components/IconButton.vue'
+import { ICONS } from '@/design/icons'
+import { formatActionLabel } from '@/utils/actionLabel'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import DraggableItem from '@/components/settings/DraggableItem.vue'
 import RemoveAccountDialog from '@/components/settings/RemoveAccountDialog.vue'

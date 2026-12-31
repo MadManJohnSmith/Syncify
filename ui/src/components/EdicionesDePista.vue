@@ -70,6 +70,7 @@
                 type="button"
                 :disabled="resolviendo === edicion.item_id"
                 class="btn btn--ghost btn--compact target-min text-xs font-medium text-ok"
+                :aria-label="formatActionLabel('Confirm', etiquetaDeEdicion(edicion))"
                 data-testid="edicion-confirmar"
                 @click="resolver(edicion, true)"
               >
@@ -79,6 +80,7 @@
                 type="button"
                 :disabled="resolviendo === edicion.item_id"
                 class="btn btn--ghost btn--compact target-min text-xs font-medium text-ink-2 hover:text-error"
+                :aria-label="formatActionLabel('Dismiss', etiquetaDeEdicion(edicion))"
                 data-testid="edicion-descartar"
                 @click="resolver(edicion, false)"
               >
@@ -94,6 +96,7 @@
 
 <script setup lang="ts">
 import { formatActionError } from '@/composables/useActionError'
+import { formatActionLabel } from '@/utils/actionLabel'
 import { formatServiceName } from '@/utils/serviceMetadata'
 import { computed, ref, watch } from 'vue'
 import { AppIcon } from '@/components/ui'
@@ -110,6 +113,10 @@ const abierto = ref(false)
 
 function nombreDelServicio(service: string): string {
   return formatServiceName(service)
+}
+
+function etiquetaDeEdicion(edicion: EdicionDePista): string {
+  return `${edicion.album ?? 'older appearance'} (${nombreDelServicio(edicion.service)})`
 }
 
 /** Cuenta álbumes, no apariciones: tres ítems del mismo recopilatorio son uno. */

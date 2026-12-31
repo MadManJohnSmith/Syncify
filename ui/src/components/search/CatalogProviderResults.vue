@@ -105,7 +105,7 @@
                     type="button"
                     class="btn btn--ghost btn--icon rounded-full target-min"
                     title="Play from catalog"
-                    aria-label="Play from catalog"
+                    :aria-label="formatActionLabel('Play from catalog', track.title)"
                     data-testid="catalog-play-track"
                     @click="emit('play', track, provider)"
                   >
@@ -116,7 +116,7 @@
                     type="button"
                     class="btn btn--ghost btn--icon rounded-full target-min"
                     title="Add to play queue"
-                    aria-label="Add to play queue"
+                    :aria-label="formatActionLabel('Add to play queue', track.title)"
                     data-testid="catalog-queue-track"
                     @click="emit('queue', track, provider)"
                   >
@@ -237,6 +237,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 import { formatServiceName } from '@/utils/serviceMetadata'
 /**
  * P10b (#409): resultados de la pestaña de proveedores.

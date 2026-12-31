@@ -153,12 +153,20 @@
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks</p>
                 </div>
                 <div class="relative z-10 flex items-center gap-1">
-                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
-                    <AppIcon :name="ICONS.media.play" size="sm" />
-                  </button>
-                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Playlist options" @click.stop="openPlaylistMenu($event, playlist)">
-                    <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
-                  </button>
+                  <IconButton
+                    class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink"
+                    :label="formatActionLabel('Play playlist', playlist.name)"
+                    :icon="ICONS.media.play"
+                    icon-size="sm"
+                    @click.stop="playPlaylist(playlist)"
+                  />
+                  <IconButton
+                    class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink"
+                    :label="formatActionLabel('Playlist options', playlist.name)"
+                    :icon="ICONS.nav.rowMenu"
+                    icon-size="sm"
+                    @click.stop="openPlaylistMenu($event, playlist)"
+                  />
                 </div>
               </div>
               <PlaylistMergedSources
@@ -226,12 +234,20 @@
                   </div>
                 </div>
                 <div class="relative z-10 flex items-center gap-1">
-                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
-                    <AppIcon :name="ICONS.media.play" size="sm" />
-                  </button>
-                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Playlist options" @click.stop="openPlaylistMenu($event, playlist)">
-                    <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
-                  </button>
+                  <IconButton
+                    class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink"
+                    :label="formatActionLabel('Play playlist', playlist.name)"
+                    :icon="ICONS.media.play"
+                    icon-size="sm"
+                    @click.stop="playPlaylist(playlist)"
+                  />
+                  <IconButton
+                    class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink"
+                    :label="formatActionLabel('Playlist options', playlist.name)"
+                    :icon="ICONS.nav.rowMenu"
+                    icon-size="sm"
+                    @click.stop="openPlaylistMenu($event, playlist)"
+                  />
                 </div>
               </div>
               <PlaylistMergedSources
@@ -286,12 +302,20 @@
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks · Auto-updates</p>
                 </div>
                 <div class="relative z-10 flex items-center gap-1">
-                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
-                    <AppIcon :name="ICONS.media.play" size="sm" />
-                  </button>
-                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Playlist options" @click.stop="openPlaylistMenu($event, playlist)">
-                    <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
-                  </button>
+                  <IconButton
+                    class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink"
+                    :label="formatActionLabel('Play playlist', playlist.name)"
+                    :icon="ICONS.media.play"
+                    icon-size="sm"
+                    @click.stop="playPlaylist(playlist)"
+                  />
+                  <IconButton
+                    class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink"
+                    :label="formatActionLabel('Playlist options', playlist.name)"
+                    :icon="ICONS.nav.rowMenu"
+                    icon-size="sm"
+                    @click.stop="openPlaylistMenu($event, playlist)"
+                  />
                 </div>
               </div>
             </div>
@@ -1006,7 +1030,7 @@
                   <!-- Index / Play -->
                   <div class="pl-col-index pl-row-index w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
                   <div class="pl-col-index pl-row-play w-10 hidden group-hover:block">
-                    <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playFromTrack(track)">
+                    <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" :aria-label="formatActionLabel('Play track', track.title)" @click.stop="playFromTrack(track)">
                       <AppIcon :name="ICONS.media.play" size="sm" />
                     </button>
                   </div>
@@ -1620,7 +1644,9 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 import StretchedButton from '@/components/ui/StretchedButton.vue'
+import { formatActionLabel } from '@/utils/actionLabel'
 import { ref, computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, onUnmounted, watch } from 'vue'
 import { normalizeText, useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
