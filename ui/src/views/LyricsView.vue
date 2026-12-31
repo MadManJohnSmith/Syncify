@@ -91,7 +91,7 @@
       <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas.
            #884: va encima de la lista (como Library), no en el flujo, para que
            marcar la primera pista no empuje las filas bajo el cursor. -->
-      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg">
+      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg" ref="batchSelectionOverlayRef">
         <!-- Enhanced Batch Toolbar (shared SelectionBar — C-58) -->
         <SelectionBar
           :count="selectedTracks.length"
@@ -204,7 +204,7 @@
         ref="trackListRef"
         @scroll="onTrackListScroll"
         class="flex-1 min-h-0 overflow-y-auto custom-scrollbar relative"
-        style="contain: strict;"
+        :style="{ contain: 'strict', '--scroll-clearance-top': batchOverlayClearanceTop }"
       >
         <div v-if="filteredTracks.length === 0" class="p-6">
           <EmptyState
@@ -1339,6 +1339,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { useDensity } from '@/composables/useDensity'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { useElementHeightClearance } from '@/composables/useScrollClearance'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
@@ -1621,6 +1622,10 @@ const { density } = useDensity()
 const trackRowHeight = computed(() => DENSITY_ROW_HEIGHTS.lyricsTrack[density.value])
 const TRACK_OVERSCAN = 10
 const trackListRef = ref<HTMLElement | null>(null)
+const batchSelectionOverlayRef = ref<HTMLElement | null>(null)
+const batchOverlayClearanceTop = useElementHeightClearance(batchSelectionOverlayRef, {
+  active: () => selectedTracks.value.length > 0,
+})
 const trackScrollTop = ref(0)
 const trackViewportHeight = ref(520)
 

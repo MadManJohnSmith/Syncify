@@ -18,6 +18,7 @@ import { MODAL_DEFAULTS, type ModalPlacement, type ModalSize } from '@/design/sy
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useEscapeLayer } from '@/composables/useEscapeLayer'
 import { provideHeadingLevel } from '@/composables/useHeadingLevel'
+import { provideScrollClearance } from '@/composables/useScrollClearance'
 
 // Modal titles render as `<h2>`, so SectionHeading inside modal bodies starts at `<h3>`.
 provideHeadingLevel(2)
@@ -59,6 +60,8 @@ const props = withDefaults(
     layer?: 'modal' | 'dialog'
     /** Trap Tab / Shift+Tab inside the dialog (default: true). */
     trapTab?: boolean
+    /** Optional top scroll clearance (px number or CSS length) applied to `.modal-body` (WCAG 2.2 SC 2.4.11 / C43). */
+    scrollClearanceTop?: number | string
   }>(),
   {
     size: MODAL_DEFAULTS.size,
@@ -80,6 +83,7 @@ const emit = defineEmits<{ close: []; dismissAttempt: [] }>()
 
 const card = ref<HTMLElement | null>(null)
 useFocusTrap(card, toRef(() => open.value), { trapTab: () => props.trapTab })
+const { clearanceStyle: modalBodyScrollStyle } = provideScrollClearance(() => props.scrollClearanceTop)
 
 // Modals opened from inside another modal stack above it, whatever order the
 // components mounted in; the count resets once every modal is closed.
@@ -155,7 +159,7 @@ useEscapeLayer(() => open.value, () => {
               <AppIcon :name="ICONS.nav.close" size="sm" />
             </button>
           </header>
-          <div class="modal-body" :class="{ 'is-flush': flushBody }">
+          <div class="modal-body" :class="{ 'is-flush': flushBody }" :style="modalBodyScrollStyle">
             <slot />
           </div>
           <footer v-if="$slots.footer" class="modal-footer">
@@ -243,7 +247,7 @@ useEscapeLayer(() => open.value, () => {
 }
 .modal-close:hover { background: var(--surface-2); color: var(--text-1); }
 .modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.modal-body { flex: 1; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; padding: var(--modal-pad); font-size: 12px; line-height: 1.5; }
+.modal-body { flex: 1; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; padding: var(--modal-pad); scroll-padding-top: var(--scroll-clearance-top, 0px); font-size: 12px; line-height: 1.5; }
 /* Pruebas v0.6.6: ningún modal se desplaza en horizontal; el contenido se
    parte en filas dentro del ancho del modal. */
 .modal-body > * { min-width: 0; max-width: 100%; }

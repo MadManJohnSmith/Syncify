@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 import { ScrollRegion } from '@/components/ui'
+import { useElementHeightClearance } from '@/composables/useScrollClearance'
 
 describe('ScrollRegion', () => {
   it('renders a keyboard-focusable div with role="region" and aria-label by default', () => {
@@ -123,5 +124,91 @@ describe('ScrollRegion', () => {
     expect(onKeydown).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()
+  })
+
+  it('publishes --scroll-clearance-top when scrollClearanceTop prop is set (number or CSS length)', async () => {
+    const wrapper = mount(ScrollRegion, {
+      props: { label: 'Tracks', scrollClearanceTop: 52 },
+      slots: { default: '<div>Row</div>' },
+    })
+
+    const el = wrapper.element as HTMLElement
+    expect(el.style.getPropertyValue('--scroll-clearance-top')).toBe('52px')
+
+    await wrapper.setProps({ scrollClearanceTop: '4rem' })
+    expect(el.style.getPropertyValue('--scroll-clearance-top')).toBe('4rem')
+
+    await wrapper.setProps({ scrollClearanceTop: undefined })
+    expect(el.style.getPropertyValue('--scroll-clearance-top')).toBe('')
+  })
+
+  it('useElementHeightClearance observes live height via ResizeObserver with 12px buffer and resets to 0px when inactive', async () => {
+    const callbacks: ResizeObserverCallback[] = []
+    const disconnectSpy = vi.fn()
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb)
+      }
+      observe = vi.fn()
+      unobserve = vi.fn()
+      disconnect = disconnectSpy
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    try {
+      const active = ref(false)
+      let currentHeight = 64
+
+      const Host = defineComponent({
+        setup() {
+          const overlayRef = ref<HTMLElement | null>(null)
+          const clearance = useElementHeightClearance(overlayRef, {
+            active: () => active.value,
+          })
+          return { active, overlayRef, clearance }
+        },
+        template: `
+          <div>
+            <div v-if="active" ref="overlayRef" data-testid="overlay">Overlay</div>
+            <div data-testid="list" :style="{ '--scroll-clearance-top': clearance }">List</div>
+          </div>
+        `,
+      })
+
+      const wrapper = mount(Host, { attachTo: document.body })
+      await nextTick()
+
+      const listEl = wrapper.get('[data-testid="list"]').element as HTMLElement
+      expect(listEl.style.getPropertyValue('--scroll-clearance-top')).toBe('0px')
+
+      active.value = true
+      await nextTick()
+
+      const overlayEl = wrapper.get('[data-testid="overlay"]').element as HTMLElement
+      Object.defineProperty(overlayEl, 'offsetHeight', { configurable: true, get: () => currentHeight })
+      callbacks[callbacks.length - 1](
+        [{ borderBoxSize: [{ blockSize: 64 }], contentRect: { height: 64 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      await nextTick()
+      expect(listEl.style.getPropertyValue('--scroll-clearance-top')).toBe('76px')
+
+      currentHeight = 108
+      callbacks[callbacks.length - 1](
+        [{ borderBoxSize: [{ blockSize: 108 }], contentRect: { height: 108 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      await nextTick()
+      expect(listEl.style.getPropertyValue('--scroll-clearance-top')).toBe('120px')
+
+      active.value = false
+      await nextTick()
+      expect(listEl.style.getPropertyValue('--scroll-clearance-top')).toBe('0px')
+      expect(disconnectSpy).toHaveBeenCalled()
+
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

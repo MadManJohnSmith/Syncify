@@ -418,11 +418,12 @@
     box-shadow: 0 0 0 4px var(--bg-base);
   }
 
-  /* WCAG 2.2 SC 2.4.11: keep keyboard-focused controls clear of the fixed
-     StatusBar when scrolled into view. */
+  /* WCAG 2.2 SC 2.4.11 (C43): keep keyboard-focused controls clear of sticky
+     headers, top overlays, and the fixed StatusBar when scrolled into view. */
   #page-content,
   #page-content [class*='overflow-y-auto'],
   #page-content [class*='overflow-auto'] {
+    scroll-padding-top: var(--scroll-clearance-top, 0px);
     scroll-padding-bottom: calc(var(--status-bar-h, 48px) + 12px);
   }
 }

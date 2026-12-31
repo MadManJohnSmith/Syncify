@@ -89,7 +89,7 @@
       <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas.
            #884: va encima de la lista (como Library), no en el flujo, para que
            marcar la primera pista no empuje las filas bajo el cursor. -->
-      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg">
+      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg" ref="batchSelectionOverlayRef">
         <!-- Enhanced Batch Toolbar (shared SelectionBar — C-58) -->
         <SelectionBar
           :count="selectedTracks.length"
@@ -195,6 +195,7 @@
         ref="trackContainerRef"
         @scroll="onTrackScroll"
         class="track-list flex-1 overflow-y-auto custom-scrollbar relative"
+        :style="{ '--scroll-clearance-top': batchOverlayClearanceTop }"
       >
         <div v-if="filteredTracks.length === 0" data-testid="metadata-no-matches" class="p-6">
           <EmptyState
@@ -1544,6 +1545,7 @@ import { useCopy } from '@/composables/useCopy'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { useDensity } from '@/composables/useDensity'
+import { useElementHeightClearance } from '@/composables/useScrollClearance'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
@@ -1747,6 +1749,10 @@ const sortBy = ref('score')
 // Selection: los ids viven en el composable (ADR-0025, decisión 3); la vista
 // expone el mismo nombre para template y watches.
 const selectedTracks = browser.selection.selectedIds
+const batchSelectionOverlayRef = ref<HTMLElement | null>(null)
+const batchOverlayClearanceTop = useElementHeightClearance(batchSelectionOverlayRef, {
+  active: () => selectedTracks.value.length > 0,
+})
 
 // UI State - Modals
 const showQualityReport = ref(false)

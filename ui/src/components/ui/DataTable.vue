@@ -9,7 +9,12 @@
  *    while preserving native `display: table / table-row / table-cell`
  *    semantics and existing typography.
  */
-import { computed, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
+import {
+  findNearestScrollContainer,
+  useElementHeightClearance,
+  useScrollClearanceContext,
+} from '@/composables/useScrollClearance'
 
 export interface DataTableColumn<Row extends object = Record<string, unknown>> {
   key: string
@@ -70,6 +75,60 @@ const props = withDefaults(
 const emit = defineEmits<{
   'row-click': [row: T, index: number, event: MouseEvent]
 }>()
+
+const tableRef = ref<HTMLTableElement | null>(null)
+const theadRef = ref<HTMLTableSectionElement | null>(null)
+const scrollClearanceContext = useScrollClearanceContext()
+const stickyClearanceId = Symbol('data-table-sticky-header')
+const stickyHeaderClearance = useElementHeightClearance(theadRef, {
+  active: () => props.stickyHeader,
+  fallbackHeightPx: 44,
+})
+
+let boundScrollContainer: HTMLElement | null = null
+
+function clearAncestorClearance() {
+  if (boundScrollContainer) {
+    boundScrollContainer.style.removeProperty('--scroll-clearance-top')
+    boundScrollContainer = null
+  }
+}
+
+watch(
+  [() => props.stickyHeader, stickyHeaderClearance, tableRef],
+  ([isSticky, clearance, tableEl]) => {
+    if (scrollClearanceContext) {
+      if (isSticky && clearance !== '0px') {
+        scrollClearanceContext.registerTopClearance(stickyClearanceId, clearance)
+      } else {
+        scrollClearanceContext.unregisterTopClearance(stickyClearanceId)
+      }
+      return
+    }
+
+    if (!isSticky || clearance === '0px') {
+      clearAncestorClearance()
+      return
+    }
+
+    const container = findNearestScrollContainer(tableEl)
+    if (boundScrollContainer && boundScrollContainer !== container) {
+      clearAncestorClearance()
+    }
+    if (container) {
+      container.style.setProperty('--scroll-clearance-top', clearance)
+      boundScrollContainer = container
+    }
+  },
+  { immediate: true, flush: 'post' },
+)
+
+onBeforeUnmount(() => {
+  if (scrollClearanceContext) {
+    scrollClearanceContext.unregisterTopClearance(stickyClearanceId)
+  }
+  clearAncestorClearance()
+})
 
 watchEffect(() => {
   if (import.meta.env.DEV && !props.caption.trim()) {
@@ -136,11 +195,11 @@ function fallbackCellValue(row: T, key: string): unknown {
 </script>
 
 <template>
-  <table class="w-full">
+  <table ref="tableRef" class="w-full">
     <caption :class="captionVisible ? captionClass : 'sr-only'">
       {{ caption }}
     </caption>
-    <thead :class="[theadClass, stickyHeader ? 'sticky top-0' : '']">
+    <thead ref="theadRef" :class="[theadClass, stickyHeader ? 'sticky top-0' : '']">
       <tr :class="headerRowClass">
         <th
           v-for="col in columns"

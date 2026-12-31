@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import axe from 'axe-core'
 import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import { TauriEvents } from '@/composables/useEventBus'
 import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 
-import { DataTable, type DataTableColumn } from '@/components/ui'
+import { BaseModal, DataTable, type DataTableColumn } from '@/components/ui'
 import LibraryDuplicatesView from '@/views/LibraryDuplicatesView.vue'
 import MigrationView from '@/views/MigrationView.vue'
 import AccountsView from '@/views/AccountsView.vue'
@@ -396,6 +396,10 @@ describe('DataTable primitive and migrated views — WCAG 2.2 SC 1.3.1 & axe-cor
 
     const modalEl = document.body.querySelector('.comparison-modal')
     expect(modalEl).toBeTruthy()
+    const modalBody = modalEl!.querySelector<HTMLElement>('.modal-body')
+    expect(modalBody).toBeTruthy()
+    expect(modalBody!.style.getPropertyValue('--scroll-clearance-top')).toBe('56px')
+
     const table = modalEl!.querySelector('table') as HTMLTableElement
     expect(table).toBeTruthy()
 
@@ -417,5 +421,77 @@ describe('DataTable primitive and migrated views — WCAG 2.2 SC 1.3.1 & axe-cor
 
     await expectNoTableA11yViolations(table)
     wrapper.unmount()
+  })
+
+  it('DataTable stickyHeader publishes --scroll-clearance-top to BaseModal .modal-body and plain overflow scroll containers and cleans up when disabled', async () => {
+    const columns: DataTableColumn<{ id: string; name: string }>[] = [
+      { key: 'name', label: 'Name' },
+    ]
+    const rows = [{ id: '1', name: 'Track A' }]
+
+    const sticky = ref(true)
+    const open = ref(true)
+
+    const ModalHost = defineComponent({
+      components: { BaseModal, DataTable },
+      setup() {
+        return { open, sticky, columns, rows }
+      },
+      template: `
+        <BaseModal v-model:open="open" title="Sticky Table Modal">
+          <DataTable
+            caption="Test sticky modal table"
+            :columns="columns"
+            :rows="rows"
+            :sticky-header="sticky"
+          />
+        </BaseModal>
+      `,
+    })
+
+    const modalWrapper = mount(ModalHost, { attachTo: document.body })
+    await nextTick()
+    await nextTick()
+
+    const modalBody = document.body.querySelector<HTMLElement>('.modal-body')
+    expect(modalBody).toBeTruthy()
+    expect(modalBody!.style.getPropertyValue('--scroll-clearance-top')).toBe('56px')
+
+    sticky.value = false
+    await nextTick()
+    await nextTick()
+    expect(modalBody!.style.getPropertyValue('--scroll-clearance-top')).toBe('')
+    modalWrapper.unmount()
+
+    const plainSticky = ref(true)
+    const PlainHost = defineComponent({
+      components: { DataTable },
+      setup() {
+        return { plainSticky, columns, rows }
+      },
+      template: `
+        <div data-testid="plain-scroller" class="overflow-y-auto">
+          <DataTable
+            caption="Plain scroller table"
+            :columns="columns"
+            :rows="rows"
+            :sticky-header="plainSticky"
+          />
+        </div>
+      `,
+    })
+
+    const plainWrapper = mount(PlainHost, { attachTo: document.body })
+    await nextTick()
+    await nextTick()
+
+    const plainScroller = plainWrapper.get('[data-testid="plain-scroller"]').element as HTMLElement
+    expect(plainScroller.style.getPropertyValue('--scroll-clearance-top')).toBe('56px')
+
+    plainSticky.value = false
+    await nextTick()
+    await nextTick()
+    expect(plainScroller.style.getPropertyValue('--scroll-clearance-top')).toBe('')
+    plainWrapper.unmount()
   })
 })

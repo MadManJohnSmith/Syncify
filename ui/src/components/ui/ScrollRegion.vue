@@ -8,6 +8,7 @@
  * `:focus-visible` indicator that is never clipped by `overflow: hidden` parents.
  */
 import { computed, ref } from 'vue'
+import { provideScrollClearance } from '@/composables/useScrollClearance'
 
 export type ScrollRegionTag = 'div' | 'ul' | 'section'
 
@@ -16,6 +17,8 @@ interface ScrollRegionBaseProps {
   as?: ScrollRegionTag
   /** Optional explicit ARIA role (e.g. `tabpanel`). Overrides default `region` on `div`. */
   role?: string
+  /** Optional top scroll clearance (px number or CSS length) published as `--scroll-clearance-top` (WCAG 2.2 SC 2.4.11 / C43). */
+  scrollClearanceTop?: number | string
 }
 
 export type ScrollRegionProps = ScrollRegionBaseProps &
@@ -38,6 +41,8 @@ const resolvedRole = computed<string | undefined>(() => {
   return undefined
 })
 
+const { clearanceStyle } = provideScrollClearance(() => props.scrollClearanceTop)
+
 const elRef = ref<HTMLElement | null>(null)
 
 defineExpose({
@@ -50,6 +55,7 @@ defineExpose({
     :is="tag"
     ref="elRef"
     class="scroll-region"
+    :style="clearanceStyle"
     tabindex="0"
     :role="resolvedRole"
     :aria-label="label"
@@ -60,6 +66,11 @@ defineExpose({
 </template>
 
 <style scoped>
+/* WCAG 2.2 SC 2.4.11 (C43): honor --scroll-clearance-top even outside #page-content. */
+.scroll-region {
+  scroll-padding-top: var(--scroll-clearance-top, 0px);
+}
+
 /* WCAG 2.2 SC 2.4.7 (C40 / C45): inset two-color focus indicator compatible
    with main.css global :focus-visible so overflow: hidden ancestors never clip it. */
 .scroll-region:focus-visible {
