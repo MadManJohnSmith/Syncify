@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import MigrationView from '@/views/MigrationView.vue'
+import MigrationPreviewPanel from '@/components/MigrationPreviewPanel.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
 const stubs = { transition: true, teleport: true }
@@ -20,8 +21,8 @@ const statuses = [
 ]
 
 const accounts = [
-  { id: 11, service_id: 1, service_name: 'spotify', display_name: 'Source', is_active: true },
-  { id: 20, service_id: 2, service_name: 'qobuz', display_name: 'Destination', is_active: true },
+  { id: 11, service_id: 1, service_name: 'spotify', display_name: 'Source', email: null, is_active: true, last_synced: null, created_at: '2026-01-01T00:00:00Z' },
+  { id: 20, service_id: 2, service_name: 'qobuz', display_name: 'Destination', email: null, is_active: true, last_synced: null, created_at: '2026-01-01T00:00:00Z' },
 ]
 
 const readyReport = {
@@ -96,13 +97,37 @@ async function mountView(): Promise<VueWrapper> {
   return wrapper
 }
 
-describe('paginated, cancellable migration preview (M03b #424)', () => {
+const defaultOptions = {
+  match_threshold: 0.8,
+  skip_unmatched: true,
+  create_playlists: true,
+  merge_existing: false,
+  download_matched: true,
+}
+
+async function mountPreviewPanel(): Promise<VueWrapper> {
+  const wrapper = mount(MigrationPreviewPanel, {
+    props: {
+      sourceService: 'spotify',
+      sourceAccountId: 11,
+      destinations: [{ service: 'qobuz', accountId: 20 }],
+      collections: ['tracks'],
+      options: defaultOptions,
+      accounts,
+    },
+    global: { stubs },
+  })
+  await flushPromises()
+  return wrapper
+}
+
+describe('paginated, cancellable migration preview (M03b #424) & unified Step 3 inline preflight', () => {
   beforeEach(() => {
     resetMocks()
     vi.clearAllMocks()
   })
 
-  it('shows counts by collection and destination and navigates pages without another round trip when already loaded', async () => {
+  it('MigrationPreviewPanel shows counts by collection and destination and navigates pages without another round trip when already loaded', async () => {
     const calls: Calls = []
     let page = 0
     backend({
@@ -119,8 +144,7 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
         }
       },
     }, calls)
-    const wrapper = await mountView()
-    await openPreview(wrapper)
+    const wrapper = await mountPreviewPanel()
 
     // First page carries the counts by collection...
     expect(wrapper.find('[data-testid="preview-collection-count-tracks"]').text()).toContain('5')
@@ -152,7 +176,7 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
     wrapper.unmount()
   })
 
-  it('cancel stops the load and never asks for another page', async () => {
+  it('MigrationPreviewPanel cancel stops the load and never asks for another page', async () => {
     const calls: Calls = []
     let resolvePending: ((value: unknown) => void) | null = null
     const pending = new Promise(resolve => { resolvePending = resolve })
@@ -160,8 +184,7 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
       preflight_migration: readyReport,
       preview_migration_page: () => pending,
     }, calls)
-    const wrapper = await mountView()
-    await openPreview(wrapper)
+    const wrapper = await mountPreviewPanel()
 
     // The page is still loading: the cancel control is available.
     const cancel = wrapper.find('[data-testid="preview-cancel"]')
@@ -182,6 +205,55 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="preview-cancelled"]').exists()).toBe(true)
     expect(calls.filter(c => c.cmd === 'preview_migration_page').length).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('Step 3 runs preflight_migration and preview_migration without preview_migration_page, renders one cancel button while loading, and shows non-track collection badges', async () => {
+    const calls: Calls = []
+    let resolvePreview: ((value: unknown) => void) | null = null
+    const pendingPreview = new Promise(resolve => { resolvePreview = resolve })
+    backend({
+      get_migration_capabilities: [
+        { service: 'qobuz', collections: [
+          { collection: 'tracks', supported: true },
+          { collection: 'albums', supported: true },
+          { collection: 'artists', supported: true },
+          { collection: 'playlists', supported: true },
+        ] },
+      ],
+      preflight_migration: readyReport,
+      preview_migration: () => pendingPreview,
+    }, calls)
+    const wrapper = await mountView()
+    await openPreview(wrapper)
+
+    // While loading: at most one cancel button and zero pagination buttons
+    const cancelButtons = wrapper.findAll('[data-testid="preview-step"] button').filter(b => /cancel/i.test(b.text()))
+    expect(cancelButtons).toHaveLength(1)
+    expect(wrapper.find('[data-testid="cancel-comparison"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="preview-cancel"]').exists()).toBe(false)
+
+    resolvePreview!({
+      total_tracks: 5,
+      matched_tracks: 4,
+      unmatched_tracks: 1,
+      playlists: [
+        { id: 'pl-1', name: 'Late Night Synth', track_count: 10, matched_count: 9 },
+      ],
+    })
+    await flushPromises()
+
+    expect(calls.filter(c => c.cmd === 'preflight_migration')).toHaveLength(1)
+    expect(calls.filter(c => c.cmd === 'preview_migration')).toHaveLength(1)
+    expect(calls.some(c => c.cmd === 'preview_migration_page')).toBe(false)
+    expect(wrapper.find('[data-testid="preview-preflight-ready"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="preview-previous-page"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="preview-next-page"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="preview-collection-badge-playlists"]').text()).toMatch(/1 Playlist included/)
+    expect(wrapper.find('[data-testid="preview-collection-badge-albums"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="preview-collection-badge-artists"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toMatch(/Earlier page|Later page/)
+    expect(wrapper.text()).not.toMatch(/Track-level matches are computed and reviewed once the transfer starts\./)
     wrapper.unmount()
   })
 
@@ -254,9 +326,11 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
     expect(blocked.exists()).toBe(true)
     expect(blocked.text()).toContain('Migration blocked by preflight')
     expect(wrapper.find('[data-testid="preview-preflight-reason"]').text()).toContain(c.reason)
+    expect(wrapper.find('[data-testid="preview-retry-preflight"]').exists()).toBe(true)
+    expect(calls.some(call => call.cmd === 'preview_migration_page')).toBe(false)
     if (c.expectCounts) {
       // The preview itself still shows its counts: only executing is blocked.
-      expect(wrapper.find('[data-testid="preview-collection-count-tracks"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="preview-total"]').exists()).toBe(true)
     }
     if (c.expectPreflightArgs) {
       const preflightCall = calls.find(call => call.cmd === 'preflight_migration')

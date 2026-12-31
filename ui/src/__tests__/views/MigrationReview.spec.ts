@@ -247,20 +247,20 @@ describe('doubtful match review before starting (M04 #169)', () => {
     expect(auditAttempts).toBe(2)
     expect(wrapper.find('[data-testid="schema-audit-error"]').exists()).toBe(false)
 
-    // 2) Review items read failure shows inline error instead of empty state
+    // 2) Repeat routes do not fetch or render inline historical review items in Step 3;
+    // instead they offer a secondary link to open the last run in the details modal.
     await openPreviewStep(wrapper)
-    expect(itemAttempts).toBe(1)
-    expect(wrapper.find('[data-testid="review-items-error"]').exists()).toBe(true)
+    expect(itemAttempts).toBe(0)
+    expect(wrapper.find('[data-testid="review-items-error"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(0)
 
-    // Retry from inline banner loads review items and clears error
-    await wrapper.find('[data-testid="retry-review-items"]').trigger('click')
+    const lastRunLink = wrapper.find('[data-testid="view-last-run-link"]')
+    expect(lastRunLink.exists()).toBe(true)
+    await lastRunLink.trigger('click')
     await flushPromises()
-    expect(itemAttempts).toBe(2)
-    expect(wrapper.find('[data-testid="review-items-error"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(1)
+    expect(wrapper.text()).toMatch(/Spotify → Qobuz/)
 
-    // Switching assistant mode resets review state without leaving stale errors
+    // Switching assistant mode leaves no stale errors
     await wrapper.find('[data-testid="mode-multi-source"]').trigger('click')
     await flushPromises()
     await wrapper.find('[data-testid="mode-single-source"]').trigger('click')

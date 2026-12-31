@@ -257,11 +257,12 @@ describe('Single-source migration wizard consolidation', () => {
     expect(preflightOk.text()).toMatch(/Preflight checks passed\. Ready to review and start\./)
     expect(preflightOk.text()).not.toMatch(/schema v/i)
 
-    const previewPanel = wrapper.find('[data-testid="migration-preview-panel"]')
-    expect(previewPanel.text()).toMatch(/Spotify/)
-    expect(previewPanel.text()).toMatch(/Qobuz/)
-    expect(previewPanel.text()).toMatch(/Ana Qobuz/)
-    expect(previewPanel.text()).not.toMatch(/#11|#21|account 11|account 21/)
+    expect(wrapper.find('[data-testid="migration-preview-panel"]').exists()).toBe(false)
+    const previewStep = wrapper.find('[data-testid="preview-step"]')
+    expect(previewStep.text()).toMatch(/Spotify/)
+    expect(previewStep.text()).toMatch(/Qobuz/)
+    expect(previewStep.text()).not.toMatch(/#11|#21|account 11|account 21/)
+    expect(previewStep.text()).not.toMatch(/Track-level matches are computed and reviewed once the transfer starts\./)
 
     await clickNext(wrapper) // -> Step 4: Transfer
     const safetyReview = wrapper.find('[data-testid="transfer-safety-review"]')

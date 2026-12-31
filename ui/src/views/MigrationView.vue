@@ -25,7 +25,7 @@
                   @click="openMigrationDetails(item)"
                   class="w-full px-4 py-2.5 text-left text-sm hover:bg-elevated transition-colors flex items-center gap-3"
                 >
-                  <span class="text-ink-2">{{ item.source }} → {{ item.dest }}</span>
+                  <span class="text-ink-2">{{ getServiceName(item.source) }} → {{ getServiceName(item.dest) }}</span>
                   <span class="ml-auto text-xs text-ink-2">{{ item.date }}</span>
                 </button>
               </template>
@@ -102,7 +102,7 @@
                 </span>
               </div>
               <p class="text-xs text-ink-2 mt-1">
-                {{ activeInFlightJob.source_service }} → {{ activeInFlightJob.destination_service }}:
+                {{ getServiceName(activeInFlightJob.source_service) }} → {{ getServiceName(activeInFlightJob.destination_service) }}:
                 {{ realProgress.total > 0 ? `${realProgress.current} / ${realProgress.total} items` : 'Awaiting item count' }}
                 <template v-if="realProgress.eta && realProgress.eta !== 'calculating...'"> · ETA: {{ realProgress.eta }}</template>
                 <template v-if="realProgress.speed && realProgress.speed !== '—'"> · Speed: {{ realProgress.speed }} items/min</template>
@@ -384,10 +384,66 @@
 
               <!-- STEP 3: Preview & Match Review -->
               <div v-else-if="currentStep === 2" key="step3" class="wizard-step" data-testid="preview-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">Review matches</h2>
-                <p class="text-ink-2 mb-6" data-testid="preview-description">{{ previewDescription }}</p>
+                <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-4">
+                  <div>
+                    <h2 class="text-2xl font-bold text-ink mb-1">Review matches</h2>
+                    <p class="text-ink-2" data-testid="preview-description">{{ previewDescription }}</p>
+                  </div>
+                  <button
+                    v-if="lastRouteJob"
+                    type="button"
+                    data-testid="view-last-run-link"
+                    @click="openLastRouteRun"
+                    class="inline-flex items-center gap-1 min-h-8 px-2 text-sm font-medium text-accent-ink hover:underline shrink-0"
+                  >
+                    <span>View last run</span>
+                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_outward</span>
+                  </button>
+                </div>
 
-                <!-- Preview loading -->
+                <!-- Inline Preflight Status Bar -->
+                <div
+                  v-if="transferPreflightBlockedReason"
+                  data-testid="preview-preflight-blocked"
+                  class="rounded-xl border border-error/40 bg-error/5 px-4 py-3 mb-5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div class="flex items-start gap-3 min-w-0 flex-1">
+                    <span class="material-symbols-outlined text-error text-[20px] shrink-0" aria-hidden="true">block</span>
+                    <div class="min-w-0">
+                      <p class="text-sm font-semibold text-error">Migration blocked by preflight</p>
+                      <p class="text-xs text-error mt-1 break-words" data-testid="preview-preflight-reason">{{ transferPreflightBlockedReason }}</p>
+                    </div>
+                  </div>
+                  <button
+                    data-testid="preview-retry-preflight"
+                    type="button"
+                    :disabled="transferPreflightChecking"
+                    class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line-control text-ink-2 hover:bg-elevated hover:text-ink disabled:opacity-40 transition-colors shrink-0"
+                    @click="recheckPreflight"
+                  >
+                    Re-check
+                  </button>
+                </div>
+
+                <div
+                  v-else-if="transferPreflightChecking"
+                  data-testid="preview-preflight-checking"
+                  class="flex items-center gap-2 rounded-xl border border-line bg-elevated px-4 py-3 mb-5 text-xs text-ink-2"
+                >
+                  <span class="material-symbols-outlined animate-spin text-accent text-[18px]" aria-hidden="true">progress_activity</span>
+                  Checking accounts and destination capabilities...
+                </div>
+
+                <div
+                  v-else-if="transferPreflight && transferPreflight.ready"
+                  data-testid="preview-preflight-ready"
+                  class="flex items-center gap-2 rounded-xl border border-ok/30 bg-ok/10 px-4 py-3 mb-5 text-xs font-medium text-ok"
+                >
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">check_circle</span>
+                  Preflight checks passed. Ready to review and start.
+                </div>
+
+                <!-- Preview loading (sole loading & cancel control) -->
                 <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" @cancel="migration.cancelPreview()" />
 
                 <!-- Preview error -->
@@ -397,14 +453,14 @@
 
                 <template v-else>
                   <!-- Summary Cards (real preview numbers) -->
-                  <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 fluid-gap mb-6">
+                  <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 fluid-gap mb-4">
                     <div class="fluid-card-pad rounded-xl bg-accent-soft border border-accent/20">
                       <div class="flex items-center gap-3">
                         <div class="w-10 h-10 rounded-lg bg-accent-soft flex items-center justify-center">
                           <span class="material-symbols-outlined text-accent">library_music</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-ink" data-testid="preview-total">{{ previewSummary.total.toLocaleString() }}</p>
+                          <p class="text-xl font-bold text-ink tabular-nums" data-testid="preview-total">{{ previewSummary.total.toLocaleString() }}</p>
                           <p class="text-xs text-ink-2">Total Tracks</p>
                         </div>
                       </div>
@@ -415,7 +471,7 @@
                           <span class="material-symbols-outlined text-ok">verified</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-ok" data-testid="preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
+                          <p class="text-xl font-bold text-ok tabular-nums" data-testid="preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
                           <p class="text-xs text-ink-2">Matched</p>
                         </div>
                       </div>
@@ -426,7 +482,7 @@
                           <span class="material-symbols-outlined text-warn">help</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-warn" data-testid="preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
+                          <p class="text-xl font-bold text-warn tabular-nums" data-testid="preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
                           <p class="text-xs text-ink-2">Without Match</p>
                         </div>
                       </div>
@@ -434,13 +490,26 @@
                   </div>
 
                   <!-- Honest empty source library -->
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0 && !selectedCollections.includes('tracks')" class="rounded-xl border border-line bg-elevated p-6 text-center mb-6" data-testid="no-tracks-selected">
-                    <p class="text-sm text-ink-2">This selection has no tracks to match. Albums, artists, and playlists are counted below.</p>
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0 && !selectedCollections.includes('tracks')" class="rounded-xl border border-line bg-elevated p-6 text-center mb-4" data-testid="no-tracks-selected">
+                    <p class="text-sm text-ink-2">This selection has no favorite tracks to match. Selected non-track collections will be transferred directly.</p>
                   </div>
 
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-4">
                     <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
                     <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(sourceService) }} library. Go to Accounts to sync your {{ getServiceName(sourceService) }} account and import your tracks into Syncify before migrating.</p>
+                  </div>
+
+                  <!-- Compact Non-Track Collection Badges -->
+                  <div v-if="nonTrackCollectionBadges.length > 0" class="flex flex-wrap items-center gap-2 mb-6" data-testid="preview-collection-badges">
+                    <span
+                      v-for="badge in nonTrackCollectionBadges"
+                      :key="badge.id"
+                      :data-testid="`preview-collection-badge-${badge.id}`"
+                      class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-elevated border border-line text-xs font-medium text-ink-2 tabular-nums"
+                    >
+                      <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">{{ badge.icon }}</span>
+                      {{ badge.label }}
+                    </span>
                   </div>
 
                   <!-- M04 (#169): dudosos y match manual antes de empezar -->
@@ -456,116 +525,26 @@
                   />
 
                   <!-- Playlist previews (real, from the backend preview) -->
-                  <div v-if="previewPlaylists.length > 0" class="border border-line rounded-xl overflow-hidden mb-6">
-                    <div class="px-4 py-2.5 bg-elevated text-xs font-semibold text-ink-2 uppercase tracking-wide">Playlists</div>
-                    <div v-for="playlist in previewPlaylists" :key="playlist.id" class="flex items-center justify-between px-4 py-3 border-b border-line last:border-0">
-                      <span class="text-sm font-medium text-ink">{{ playlist.name }}</span>
-                      <span class="text-xs text-ink-2">{{ playlist.matched_count }} / {{ playlist.track_count }} tracks matched</span>
+                  <div v-if="previewPlaylists.length > 0" class="border border-line rounded-xl overflow-hidden mt-6 mb-6" data-testid="preview-playlists-card">
+                    <div class="px-4 py-3 bg-elevated flex items-center justify-between gap-2 border-b border-line">
+                      <span class="text-xs font-semibold text-ink uppercase tracking-wide">Playlists</span>
+                      <span class="text-xs text-ink-2 tabular-nums">{{ previewPlaylists.length }} selected</span>
                     </div>
-                  </div>
-
-                  <!-- Filter Pills and Match Review List (real items from the last migration on this route) -->
-                  <div v-if="reviewItemsError" class="mb-6" data-testid="review-items-error">
-                    <ErrorMessage
-                      title="Could not load migration review items"
-                      :message="reviewItemsError"
-                      retry-label="Retry"
-                      retry-testid="retry-review-items"
-                      @retry="retryLoadReviewItems"
-                    />
-                  </div>
-                  <template v-else-if="reviewJob">
-                    <div class="flex items-center gap-2 mb-4">
-                      <button
-                        v-for="filter in matchFilterOptions"
-                        :key="filter.id"
-                        @click="selectReviewFilter(filter.id)"
-                        :class="[
-                          'px-4 py-2 rounded-full text-sm font-medium transition-all',
-                          matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
-                        ]"
-                      >
-                        {{ filter.label }}
-                        <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
-                      </button>
-                    </div>
-
-                    <div class="mb-2">
-                    <p class="text-xs text-ink-2 mb-2">Unmatched and matched items from your last {{ getServiceName(reviewJob.source_service) }} → {{ getServiceName(reviewJob.destination_service) }} migration. You can attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
-                    <div class="match-preview border border-line rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
-                      <div
-                        v-for="item in visibleReviewItems"
-                        :key="item.id"
-                        data-testid="review-item-row"
-                        class="match-row flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 hover:bg-elevated"
-                      >
-                        <!-- Source Track -->
-                        <div class="flex items-center gap-3 flex-1 min-w-0">
-                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-accent-soft text-accent-ink border border-accent/30">
-                            <span class="material-symbols-outlined text-lg">music_note</span>
-                          </div>
-                          <div class="min-w-0">
-                            <p class="text-sm font-medium text-ink truncate">
-                              {{ item.source_track_title }}
-                              <AppBadge v-if="item.kind === 'album' || item.kind === 'artist'" tone="accent" class="ml-1 align-middle">{{ item.kind }}</AppBadge>
-                            </p>
-                            <p v-if="item.kind !== 'artist'" class="text-xs text-ink-2 truncate">{{ item.source_track_artist }}</p>
-                          </div>
-                        </div>
-
-                        <!-- Outcome -->
-                        <div class="flex items-center gap-2 shrink-0">
-                          <span v-if="item.status === 'matched' && item.match_method === 'manual'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
-                            Matched, not written yet
-                          </span>
-                          <span v-else-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
-                            Matched<template v-if="item.match_confidence !== null"> {{ Math.round(item.match_confidence * 100) }}%</template>
-                          </span>
-                          <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
-                            No match found
-                          </span>
-                          <span v-else-if="item.status === 'failed'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-error/10 text-error">
-                            Failed
-                          </span>
-                          <span v-else class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-elevated text-ink-2">
-                            {{ item.status }}
-                          </span>
-                          <button
-                            v-if="reviewJob.destination_account_id !== null && !item.destination_track_id && (item.status === 'skipped' || item.status === 'failed') && item.kind !== 'album' && item.kind !== 'artist'"
-                            @click="openManualMatch(item, reviewJob.destination_service)"
-                            class="btn btn--secondary btn--compact"
-                          >
-                            Search Manually
-                          </button>
-                        </div>
+                    <div v-for="playlist in previewPlaylists" :key="playlist.id" class="flex items-center justify-between gap-3 px-4 py-3 border-b border-line last:border-0">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="material-symbols-outlined text-[18px] text-accent shrink-0" aria-hidden="true">playlist_play</span>
+                        <span class="text-sm font-medium text-ink truncate">{{ playlist.name }}</span>
+                        <span class="text-xs text-ink-2 tabular-nums shrink-0">· {{ playlist.matched_count }} / {{ playlist.track_count }} tracks matched</span>
                       </div>
+                      <span
+                        v-if="playlist.track_count > 0"
+                        class="px-2 py-0.5 rounded-full bg-ok/10 border border-ok/30 text-ok text-xs font-medium tabular-nums shrink-0"
+                      >
+                        {{ Math.round((playlist.matched_count / playlist.track_count) * 100) }}%
+                      </span>
                     </div>
-                    <button
-                      v-if="reviewTotal > visibleReviewCount"
-                      @click="showMoreReviewItems"
-                      class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
-                    >
-                      Show more ({{ reviewTotal - visibleReviewCount }} remaining)
-                    </button>
-                    </div>
-                  </template>
-
-                  <!-- Honest note when there is no previous migration on this route -->
-                  <div v-else class="rounded-xl border border-line bg-elevated p-6 mb-6">
-                    <p class="text-sm text-ink-2">This will be the first migration from {{ getServiceName(sourceService) }} to {{ destinationNames }}. Track-level matches are computed and reviewed once the transfer starts.</p>
                   </div>
                 </template>
-
-                <!-- M03b (#424): paginated, cancellable preview + preflight gate -->
-                <MigrationPreviewPanel
-                  :source-service="sourceService"
-                  :source-account-id="sourceAccount"
-                  :destinations="transferPreviewDestinations"
-                  :collections="selectedCollections"
-                  :options="migration.defaultOptions"
-                  :accounts="migrationAccounts"
-                  @preflight="onTransferPreflight"
-                />
 
                 <!-- Skip Toggle -->
                 <div class="flex items-center gap-3 mt-4 pt-4 border-t border-line">
@@ -712,7 +691,7 @@
                 <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceMaterialIcon(mig.source, 'music_note')" />
                 <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
                 <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceMaterialIcon(mig.dest, 'music_note')" />
-                <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
+                <span class="text-sm text-ink-2">{{ getServiceName(mig.source) }} → {{ getServiceName(mig.dest) }}</span>
               </div>
             </template>
             <template #cell-content="{ row: mig }">{{ mig.totalCount }} tracks</template>
@@ -843,7 +822,7 @@
     <!-- Migration Details Modal -->
     <BaseModal
       :open="showDetailsModal"
-      :title="`${selectedMigration?.source ?? ''} → ${selectedMigration?.dest ?? ''}`"
+      :title="selectedMigration ? `${getServiceName(selectedMigration.source)} → ${getServiceName(selectedMigration.dest)}` : ''"
       :subtitle="selectedMigration?.date"
       size="lg"
       @close="showDetailsModal = false"
@@ -1317,13 +1296,12 @@ import { formatActionError, reportActionError } from '../composables/useActionEr
 import { accountsApi } from '../api/accounts'
 import { toolsApi } from '../api/tools'
 import { getPlaylists } from '../api/playlists'
-import { exportMigrationUnmatchedCsv, getMigrationItemsPage, getMigrationItemSummary, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
+import { exportMigrationUnmatchedCsv, getMigrationItemSummary, getMigrationJournal, migrationPreflightReason, preflightMigration, undoMigration } from '../api/migration'
 import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
 import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
-import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
 import MigrationMultiSourcePanel, { type MultiSourceDetailsPayload } from '../components/MigrationMultiSourcePanel.vue'
-import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, MigrationOptions, MigrationTemplate, Playlist, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
+import type { MigrationItem, MigrationOptions, MigrationTemplate, Playlist, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
 // an opaque provider id or a session placeholder).
@@ -2017,18 +1995,13 @@ function setAssistantMode(mode: AssistantMode): void {
     // M-04: la vista previa y la revisión son de un modo y un par; no se
     // muestran en otro. Al volver, el paso de revisión se calcula de nuevo.
     migration.previewResult.value = null
-    reviewItemsLoadSeq++
-    reviewJob.value = null
-    reviewSummary.value = null
-    reviewItems.value = []
-    reviewTotal.value = 0
-    reviewHasMore.value = false
-    reviewItemsError.value = null
-    lastReviewTarget.value = null
+    preflightRequest++
+    transferPreflight.value = null
+    transferPreflightError.value = null
+    transferPreflightChecking.value = false
     transferBreakdownLoadSeq++
     transferBreakdownError.value = null
     transferBreakdownJobId.value = null
-    matchFilter.value = 'all'
     previewedPair.value = null
     if (currentStep.value >= 2) currentStep.value = 1
   }
@@ -2114,24 +2087,58 @@ function preflightBlockReason(report: MigrationPreflightReport | null, error: st
 
 const transferPreflightChecking = ref(false)
 const PREFLIGHT_CHECKING = 'The preflight check is still running.'
+let preflightRequest = 0
 
-function onTransferPreflight(report: MigrationPreflightReport | null, error: string | null, checking = false): void {
-  transferPreflightChecking.value = checking
-  transferPreflight.value = report
-  transferPreflightError.value = error
-}
-
-const transferPreflightBlock = computed(() =>
-  transferPreflightChecking.value ? PREFLIGHT_CHECKING : preflightBlockReason(transferPreflight.value, transferPreflightError.value)
+const transferPreflightBlockedReason = computed(() =>
+  preflightBlockReason(transferPreflight.value, transferPreflightError.value)
 )
 
-/** Destinations the paginated preview and preflight receive in Single-source mode. */
+const transferPreflightBlock = computed(() =>
+  transferPreflightChecking.value ? PREFLIGHT_CHECKING : transferPreflightBlockedReason.value
+)
+
+/** Destinations the inline preflight receives in Single-source mode. */
 const transferPreviewDestinations = computed<MigrationPreviewDestination[]>(() =>
   destinationServices.value.map(service => ({
     service,
     accountId: destinationAccounts.value[service] ?? null
   }))
 )
+
+async function runTransferPreflight(): Promise<void> {
+  const token = ++preflightRequest
+  transferPreflight.value = null
+  transferPreflightError.value = null
+  if (!sourceService.value || transferPreviewDestinations.value.length === 0) {
+    transferPreflightChecking.value = false
+    return
+  }
+  transferPreflightChecking.value = true
+  try {
+    const report = await preflightMigration(
+      sourceService.value,
+      transferPreviewDestinations.value,
+      migration.defaultOptions,
+      sourceAccount.value,
+      selectedCollections.value,
+    )
+    if (token !== preflightRequest) return
+    transferPreflight.value = report
+    transferPreflightError.value = null
+  } catch (error) {
+    if (token !== preflightRequest) return
+    transferPreflight.value = null
+    transferPreflightError.value = formatActionError(error, 'The migration preflight could not run.')
+  } finally {
+    if (token === preflightRequest) {
+      transferPreflightChecking.value = false
+    }
+  }
+}
+
+function recheckPreflight(): void {
+  void runTransferPreflight()
+}
 
 // Content types for migration (M-05). What is offered is decided by the
 // backend capability matrix (M00): a collection card is only enabled when a
@@ -2327,12 +2334,13 @@ function prevStep() {
   if (transferRunning.value) return
   // M-15: leaving the review step abandons its dry run.
   void migration.cancelPreview()
+  if (currentStep.value === 2) {
+    preflightRequest++
+    transferPreflightChecking.value = false
+  }
   if (currentStep.value > 0) {
     stepDirection.value = 'slide-right'
     currentStep.value--
-    if (currentStep.value === 2) {
-      loadReviewItems(sourceService.value, selectedDestination.value)
-    }
   }
 }
 
@@ -2397,7 +2405,6 @@ function toggleInfoItem(index: number) {
 // STEP 4: REAL MATCH PREVIEW
 // ========================
 
-const matchFilter = ref<'all' | 'matched' | 'review' | 'notfound'>('all')
 const skipNotFound = ref(migration.defaultOptions.skip_unmatched)
 const previewError = ref<string | null>(null)
 const transferConfirmed = ref(false)
@@ -2413,9 +2420,6 @@ function applyReviewDecision(matchedDelta: number): void {
   const matched = Math.min(current.total_tracks, Math.max(0, current.matched_tracks + matchedDelta))
   migration.previewResult.value = { ...current, matched_tracks: matched, unmatched_tracks: current.total_tracks - matched }
 }
-
-const REVIEW_PAGE_SIZE = 25
-const visibleReviewCount = ref(REVIEW_PAGE_SIZE)
 
 const previewSummary = computed(() => {
   const r = migration.previewResult.value
@@ -2440,12 +2444,48 @@ const unmatchedCountDisplay = computed(() => previewSummary.value.unmatched ?? 0
 
 const previewPlaylists = computed(() => migration.previewResult.value?.playlists ?? [])
 
+const nonTrackCollectionBadges = computed(() => {
+  const badges: Array<{ id: string; icon: string; label: string }> = []
+  if (selectedCollections.value.includes('playlists')) {
+    const count = previewPlaylists.value.length
+    badges.push({
+      id: 'playlists',
+      icon: 'queue_music',
+      label: count > 0 ? `${count} ${count === 1 ? 'Playlist' : 'Playlists'} included` : 'Playlists included',
+    })
+  }
+  if (selectedCollections.value.includes('albums')) {
+    badges.push({ id: 'albums', icon: 'album', label: 'Albums included' })
+  }
+  if (selectedCollections.value.includes('artists')) {
+    badges.push({ id: 'artists', icon: 'person', label: 'Artists included' })
+  }
+  return badges
+})
+
+const lastRouteJob = computed(() => {
+  const source = sourceService.value
+  const destination = selectedDestination.value
+  if (!source || !destination) return null
+  const sourceId = sourceAccount.value
+  const destinationId = destinationAccounts.value[destination] ?? null
+  return migration.history.value.find(
+    j => j.source_service === source && j.destination_service === destination
+      && j.source_account_id === sourceId && j.destination_account_id === destinationId
+  ) ?? null
+})
+
+function openLastRouteRun(): void {
+  if (!lastRouteJob.value) return
+  openMigrationDetails(migration.formatHistoryItem(lastRouteJob.value))
+}
+
 const previewedDestinationName = computed(() =>
   getServiceName(selectedDestination.value)
 )
 
 const previewDescription = computed(() =>
-  `The preview really matches your ${getServiceName(sourceService.value)} tracks against ${previewedDestinationName.value} (ISRC and metadata search) without adding anything.`
+  `Comparing your ${getServiceName(sourceService.value)} library against ${previewedDestinationName.value} (ISRC and metadata search) without making changes yet.`
 )
 
 /** The preview failure shown next to the indicator: backend reason plus the usual hint. */
@@ -2459,7 +2499,7 @@ function previewFailureText(): string {
 /** Only the newest dry-run request may write the view's preview state. */
 let previewRequest = 0
 
-/** Load the real preview from the backend when the wizard reaches Step 3 (Preview). */
+/** Load the inline preflight and real preview from the backend when the wizard reaches Step 3 (Review). */
 async function loadPreview(): Promise<void> {
   previewError.value = null
   transferConfirmed.value = false
@@ -2469,6 +2509,10 @@ async function loadPreview(): Promise<void> {
   if (!accountSelectionValid(sourceService.value, sourceAccount.value) ||
       !accountSelectionValid(destination, destinationAccounts.value[destination] ?? null) ||
       unsafeSameServicePair(destination, sourceService.value, sourceAccount.value, destinationAccounts.value[destination] ?? null)) {
+    preflightRequest++
+    transferPreflight.value = null
+    transferPreflightError.value = null
+    transferPreflightChecking.value = false
     previewError.value = 'Choose valid accounts; same-service migrations require two explicit, distinct accounts.'
     return
   }
@@ -2477,160 +2521,16 @@ async function loadPreview(): Promise<void> {
     ...migration.defaultOptions,
     create_playlists: selectedContent.value.includes('playlists'),
   }
-  const result = await migration.preview(sourceService.value, destination, undefined, previewOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null, selectedCollections.value)
+  const preflightPromise = runTransferPreflight()
+  const previewPromise = migration.preview(sourceService.value, destination, undefined, previewOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null, selectedCollections.value)
+  const [, result] = await Promise.all([preflightPromise, previewPromise])
   if (request !== previewRequest) return
   if (!result) {
     previewError.value = previewFailureText()
     return
   }
   previewedPair.value = pairKey(sourceService.value, sourceAccount.value, destination, destinationAccounts.value[destination] ?? null)
-  await loadReviewItems(sourceService.value, destination)
 }
-
-/**
- * Real per-item review data: the migration items of the most recent job for
- * the given source → destination route. The backend creates migration items
- * only when a job runs, so this surfaces the last run's real matches instead
- * of inventing pre-start rows. Shared by both assistant modes.
- */
-const reviewJob = ref<{ id: string; source_service: string; destination_service: string; source_account_id: number | null; destination_account_id: number | null } | null>(null)
-const reviewSummary = ref<MigrationItemSummary | null>(null)
-const reviewItems = ref<MigrationItem[]>([])
-const reviewTotal = ref(0)
-const reviewHasMore = ref(false)
-const reviewItemsError = ref<string | null>(null)
-const lastReviewTarget = ref<{ source: string; destination: string } | null>(null)
-let reviewItemsLoadSeq = 0
-
-function mapReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfound'): MigrationItemFilter {
-  switch (filter) {
-    case 'matched':
-      return 'matched'
-    case 'review':
-      return 'failed'
-    case 'notfound':
-      return 'skipped'
-    default:
-      return 'all'
-  }
-}
-
-async function loadReviewItems(source: string, destination: string): Promise<void> {
-  const seq = ++reviewItemsLoadSeq
-  reviewJob.value = null
-  reviewSummary.value = null
-  reviewItems.value = []
-  reviewTotal.value = 0
-  reviewHasMore.value = false
-  reviewItemsError.value = null
-  lastReviewTarget.value = { source, destination }
-  visibleReviewCount.value = REVIEW_PAGE_SIZE
-  const sourceId = sourceAccount.value
-  const destinationId = destinationAccounts.value[destination] ?? null
-  const job = migration.history.value.find(
-    j => j.source_service === source && j.destination_service === destination
-      && j.source_account_id === sourceId && j.destination_account_id === destinationId
-  )
-  if (!job) return
-  try {
-    const [summary, page] = await Promise.all([
-      getMigrationItemSummary(job.id),
-      getMigrationItemsPage(job.id, mapReviewFilter(matchFilter.value), REVIEW_PAGE_SIZE, 0),
-    ])
-    if (seq !== reviewItemsLoadSeq) return
-    reviewJob.value = { id: job.id, source_service: job.source_service, destination_service: job.destination_service,
-      source_account_id: job.source_account_id, destination_account_id: job.destination_account_id }
-    reviewSummary.value = summary
-    reviewItems.value = page.items
-    reviewTotal.value = page.total
-    reviewHasMore.value = page.has_more
-  } catch (e) {
-    if (seq !== reviewItemsLoadSeq) return
-    reviewItemsError.value = reportActionError({
-      title: 'Could not load migration review items',
-      error: e,
-      context: 'Failed to load review items:',
-      retry: () => loadReviewItems(source, destination),
-    }).message
-  }
-}
-
-async function selectReviewFilter(filter: 'all' | 'matched' | 'review' | 'notfound'): Promise<void> {
-  matchFilter.value = filter
-  visibleReviewCount.value = REVIEW_PAGE_SIZE
-  const job = reviewJob.value
-  if (!job) return
-  const seq = ++reviewItemsLoadSeq
-  try {
-    const page = await getMigrationItemsPage(job.id, mapReviewFilter(filter), REVIEW_PAGE_SIZE, 0)
-    if (seq !== reviewItemsLoadSeq) return
-    reviewItemsError.value = null
-    reviewItems.value = page.items
-    reviewTotal.value = page.total
-    reviewHasMore.value = page.has_more
-  } catch (e) {
-    if (seq !== reviewItemsLoadSeq) return
-    reviewItemsError.value = reportActionError({
-      title: 'Could not load migration review items',
-      error: e,
-      context: 'Failed to load review items:',
-      retry: () => selectReviewFilter(filter),
-    }).message
-  }
-}
-
-async function showMoreReviewItems(): Promise<void> {
-  const prevVisible = visibleReviewCount.value
-  const nextVisible = prevVisible + REVIEW_PAGE_SIZE
-  visibleReviewCount.value = nextVisible
-  const job = reviewJob.value
-  if (!job || !reviewHasMore.value || reviewItems.value.length >= Math.min(reviewTotal.value, nextVisible)) {
-    return
-  }
-  const seq = reviewItemsLoadSeq
-  try {
-    const page = await getMigrationItemsPage(
-      job.id,
-      mapReviewFilter(matchFilter.value),
-      REVIEW_PAGE_SIZE,
-      reviewItems.value.length,
-    )
-    if (seq !== reviewItemsLoadSeq) return
-    reviewItemsError.value = null
-    const seen = new Set(reviewItems.value.map(item => item.id))
-    reviewItems.value = [...reviewItems.value, ...page.items.filter(item => !seen.has(item.id))]
-    reviewTotal.value = page.total
-    reviewHasMore.value = page.has_more
-  } catch (e) {
-    if (seq !== reviewItemsLoadSeq) return
-    visibleReviewCount.value = prevVisible
-    reviewItemsError.value = reportActionError({
-      title: 'Could not load migration review items',
-      error: e,
-      context: 'Failed to load review items:',
-      retry: () => showMoreReviewItems(),
-    }).message
-  }
-}
-
-function retryLoadReviewItems(): void {
-  const target = lastReviewTarget.value
-  if (target) {
-    void loadReviewItems(target.source, target.destination)
-  }
-}
-
-const visibleReviewItems = computed(() => reviewItems.value.slice(0, visibleReviewCount.value))
-
-const matchFilterOptions = computed(() => {
-  const summary = reviewSummary.value
-  return [
-    { id: 'all' as const, label: 'All', count: summary?.total ?? 0 },
-    { id: 'matched' as const, label: 'Matched', count: summary?.matched ?? 0 },
-    { id: 'review' as const, label: 'Needs Review', count: summary?.failed ?? 0 },
-    { id: 'notfound' as const, label: 'Not Found', count: summary?.skipped ?? 0 },
-  ]
-})
 
 // ========================
 // STEP 5: REAL TRANSFER
@@ -2681,8 +2581,6 @@ watch(
     destinationServices.value.join(','),
   ] as const,
   () => {
-    reviewItemsLoadSeq++
-    reviewItemsError.value = null
     transferBreakdownLoadSeq++
     transferBreakdownError.value = null
   },
@@ -2796,16 +2694,10 @@ function resetWizard() {
   transferComplete.value = false
   transferError.value = null
   completedJobIds.value = []
-  matchFilter.value = 'all'
-  reviewItemsLoadSeq++
-  reviewJob.value = null
-  reviewSummary.value = null
-  reviewItems.value = []
-  reviewTotal.value = 0
-  reviewHasMore.value = false
-  reviewItemsError.value = null
-  lastReviewTarget.value = null
-  visibleReviewCount.value = REVIEW_PAGE_SIZE
+  preflightRequest++
+  transferPreflight.value = null
+  transferPreflightError.value = null
+  transferPreflightChecking.value = false
   previewError.value = null
   skipNotFound.value = migration.defaultOptions.skip_unmatched
   resetActivityLog()
@@ -2882,36 +2774,13 @@ async function applyManualMatch(result: DestinationTrackMatch): Promise<void> {
       description: `"${result.title}" for "${manualMatchTarget.value.source_track_title}". Nothing was written to ${getServiceName(manualMatchService.value)} yet; the next migration on this route writes it.`,
       actions: card ? [{ label: 'Retry now', primary: true, handler: () => handleRetryMigration(card) }] : undefined,
     })
-    // Refresh only the lightweight summary counts and currently visible pages
-    const refreshes: Promise<void>[] = []
-    if (reviewJob.value) {
-      const activeReviewJobId = reviewJob.value.id
-      const seq = ++reviewItemsLoadSeq
-      const reviewLimit = Math.min(Math.max(visibleReviewCount.value, REVIEW_PAGE_SIZE), 500)
-      refreshes.push(
-        Promise.all([
-          getMigrationItemSummary(activeReviewJobId),
-          getMigrationItemsPage(activeReviewJobId, mapReviewFilter(matchFilter.value), reviewLimit, 0),
-        ]).then(([summary, page]) => {
-          if (seq !== reviewItemsLoadSeq) return
-          reviewSummary.value = summary
-          reviewItems.value = page.items
-          reviewTotal.value = page.total
-          reviewHasMore.value = page.has_more
-        })
-      )
-    }
+    // Refresh only the currently open details modal
     if (showDetailsModal.value && selectedMigration.value?.id) {
-      refreshes.push(
-        migration.refreshJobDetails(String(selectedMigration.value.id), {
-          failedExpanded: showFailedTracks.value,
-          skippedExpanded: showSkippedTracks.value,
-          limit: detailsLimit.value,
-        })
-      )
-    }
-    if (refreshes.length > 0) {
-      await Promise.all(refreshes)
+      await migration.refreshJobDetails(String(selectedMigration.value.id), {
+        failedExpanded: showFailedTracks.value,
+        skippedExpanded: showSkippedTracks.value,
+        limit: detailsLimit.value,
+      })
     }
     closeManualMatch()
   } else {
