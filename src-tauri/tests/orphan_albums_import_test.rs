@@ -83,11 +83,14 @@ async fn importar_una_pista_existente_con_otro_titulo_de_album_deja_un_album_vac
         "external_ids": { "isrc": "USX9P1700001" }
     }))
     .unwrap();
-    let client = SpotifyClient::new("token".into(), None, 0);
-    client
-        .get_or_create_track(&pool, &track, Some("USX9P1700001"), Some(created))
-        .await
-        .unwrap();
+    syncify_tauri_lib::services::catalog_upsert::get_or_create_spotify_track(
+        &pool,
+        &track,
+        Some("USX9P1700001"),
+        Some(created),
+    )
+    .await
+    .unwrap();
 
     // Causa: el álbum recién creado queda sin pistas, sin UPC y sin ID.
     assert_eq!(tracks_in(&pool, created).await, 0);

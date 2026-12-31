@@ -1,12 +1,13 @@
 //! BD-5 (migration 0088): the Spotify importer must capture the DECLARED
 //! release total, not preserve a locally derived count.
 //!
-//! Validates `SpotifyClient::get_or_create_album`: upsert by spotify_id, when the
+//! Validates `catalog_upsert::upsert_spotify_album`: upsert by spotify_id, when the
 //! API declares a release total, overwrites the stored (possibly derived)
 //! `total_tracks` and is recorded in `declared_total_tracks`; the imported count
 //! stays in `local_track_count`.
 
-use syncify_tauri_lib::services::spotify::{SpotifyAlbum, SpotifyClient};
+use syncify_tauri_lib::services::catalog_upsert;
+use syncify_tauri_lib::services::spotify::SpotifyAlbum;
 
 async fn setup_db() -> sqlx::SqlitePool {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
@@ -27,7 +28,6 @@ async fn album_counts(pool: &sqlx::SqlitePool, album_id: i64) -> (i32, i32, i32)
 #[tokio::test]
 async fn test_upsert_captures_declared_total_over_derived_count() {
     let pool = setup_db().await;
-    let client = SpotifyClient::new("test-token".to_string(), None, 0);
 
     let artist_id: i64 =
         sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Local Artist') RETURNING id")
@@ -72,10 +72,9 @@ async fn test_upsert_captures_declared_total_over_derived_count() {
         total_tracks: Some(12),
         ..Default::default()
     };
-    let returned = client
-        .get_or_create_album(&pool, &album, artist_id)
+    let returned = catalog_upsert::upsert_spotify_album(&pool, &album, artist_id)
         .await
-        .expect("get_or_create_album must succeed");
+        .expect("upsert_spotify_album must succeed");
     assert_eq!(
         returned, album_id,
         "Upsert must reuse the row by spotify_id"

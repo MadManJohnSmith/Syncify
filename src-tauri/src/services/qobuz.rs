@@ -819,7 +819,7 @@ impl QobuzClient {
         let mut imported = 0;
         let mut skipped = 0;
 
-        let qobuz_service_id = self.get_service_id(db, "qobuz").await?;
+        let qobuz_service_id = crate::services::catalog_upsert::get_service_id(db, "qobuz").await?;
 
         loop {
             let page = self.get_favorites(offset, limit).await?;
@@ -845,17 +845,27 @@ impl QobuzClient {
                 } else {
                     syncify_core_domain::metadata::sanitize_artist_name(&raw_artist_name)
                 };
-                let artist_id = self.get_or_create_artist(db, &artist_name).await?;
+                let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    &artist_name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                )
+                .await?;
 
                 // Get or create album (if present)
                 let album_id = if let Some(ref album) = track.album {
-                    Some(self.get_or_create_album(db, album, artist_id).await?)
+                    Some(
+                        crate::services::catalog_upsert::upsert_qobuz_album(db, album, artist_id)
+                            .await?,
+                    )
                 } else {
                     None
                 };
 
                 // Get or create track
-                let track_id = self.get_or_create_track(db, track, album_id).await?;
+                let track_id =
+                    crate::services::catalog_upsert::get_or_create_qobuz_track(db, track, album_id)
+                        .await?;
                 // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
                 // se le liga y no queda vacía (reglas #44 para el disco original).
                 if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
@@ -897,7 +907,14 @@ impl QobuzClient {
                         performers_str,
                         "performer",
                     ) {
-                        if let Ok(p_artist_id) = self.get_or_create_artist(db, &p_name).await {
+                        if let Ok(p_artist_id) =
+                            crate::services::catalog_upsert::get_or_create_artist(
+                                db,
+                                &p_name,
+                                crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                            )
+                            .await
+                        {
                             let _ = crate::db::write_or_log("import_library", sqlx::query(
                                 "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
                             )
@@ -917,7 +934,14 @@ impl QobuzClient {
                                 comp_name_raw,
                                 "composer",
                             );
-                        if let Ok(c_artist_id) = self.get_or_create_artist(db, &c_name).await {
+                        if let Ok(c_artist_id) =
+                            crate::services::catalog_upsert::get_or_create_artist(
+                                db,
+                                &c_name,
+                                crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                            )
+                            .await
+                        {
                             let _ = crate::db::write_or_log("import_library", sqlx::query(
                                 "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
                             )
@@ -934,7 +958,14 @@ impl QobuzClient {
                 for feat_name in
                     syncify_core_domain::metadata::extract_featured_artists(track_title)
                 {
-                    if let Ok(feat_artist_id) = self.get_or_create_artist(db, &feat_name).await {
+                    if let Ok(feat_artist_id) =
+                        crate::services::catalog_upsert::get_or_create_artist(
+                            db,
+                            &feat_name,
+                            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                        )
+                        .await
+                    {
                         if feat_artist_id != artist_id {
                             let _ = crate::db::write_or_log("import_library", sqlx::query(
                                 "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'featured')"
@@ -1015,7 +1046,7 @@ impl QobuzClient {
         let mut imported = 0;
         let mut skipped = 0;
 
-        let qobuz_service_id = self.get_service_id(db, "qobuz").await?;
+        let qobuz_service_id = crate::services::catalog_upsert::get_service_id(db, "qobuz").await?;
 
         loop {
             let page = self.get_purchases(offset, limit).await?;
@@ -1052,14 +1083,21 @@ impl QobuzClient {
                     .as_ref()
                     .and_then(|a| a.name.clone())
                     .unwrap_or_else(|| "Unknown".to_string());
-                let album_artist_id = self
-                    .get_or_create_artist(db, &primary_artist_name)
-                    .await
-                    .unwrap_or(0);
+                let album_artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    &primary_artist_name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                )
+                .await
+                .unwrap_or(0);
                 let album_db_id = if album_artist_id > 0 {
-                    self.get_or_create_album(db, &full_album, album_artist_id)
-                        .await
-                        .ok()
+                    crate::services::catalog_upsert::upsert_qobuz_album(
+                        db,
+                        &full_album,
+                        album_artist_id,
+                    )
+                    .await
+                    .ok()
                 } else {
                     None
                 };
@@ -1089,22 +1127,31 @@ impl QobuzClient {
                             primary_artist_name.clone()
                         };
 
-                        let artist_id = self
-                            .get_or_create_artist(db, &performer_name)
+                        let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                            db,
+                            &performer_name,
+                            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                        )
+                        .await
+                        .unwrap_or(album_artist_id);
+                        let track_id =
+                            match crate::services::catalog_upsert::get_or_create_qobuz_track(
+                                db,
+                                track,
+                                album_db_id,
+                            )
                             .await
-                            .unwrap_or(album_artist_id);
-                        let track_id = match self.get_or_create_track(db, track, album_db_id).await
-                        {
-                            Ok(id) => id,
-                            Err(e) => {
-                                tracing::warn!(
-                                    "Failed to get or create Qobuz purchase track {}: {}",
-                                    track.id,
-                                    e
-                                );
-                                continue;
-                            }
-                        };
+                            {
+                                Ok(id) => id,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "Failed to get or create Qobuz purchase track {}: {}",
+                                        track.id,
+                                        e
+                                    );
+                                    continue;
+                                }
+                            };
 
                         if artist_id > 0 {
                             let _ = crate::db::write_or_log("import_purchases", sqlx::query(
@@ -1134,7 +1181,12 @@ impl QobuzClient {
                                 )
                             {
                                 if let Ok(p_artist_id) =
-                                    self.get_or_create_artist(db, &p_name).await
+                                    crate::services::catalog_upsert::get_or_create_artist(
+                                        db,
+                                        &p_name,
+                                        crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                                    )
+                                    .await
                                 {
                                     let _ = crate::db::write_or_log("import_purchases", sqlx::query(
                                         "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
@@ -1156,7 +1208,12 @@ impl QobuzClient {
                                         "composer",
                                     );
                                 if let Ok(c_artist_id) =
-                                    self.get_or_create_artist(db, &c_name).await
+                                    crate::services::catalog_upsert::get_or_create_artist(
+                                        db,
+                                        &c_name,
+                                        crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                                    )
+                                    .await
                                 {
                                     let _ = crate::db::write_or_log("import_purchases", sqlx::query(
                                         "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
@@ -1227,37 +1284,6 @@ impl QobuzClient {
 
     pub fn compute_quality_score(&self, track: &QobuzTrack) -> i32 {
         compute_track_quality_score(track)
-    }
-
-    pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_service_id(db, name).await
-    }
-
-    pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_artist(
-            db,
-            name,
-            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
-        )
-        .await
-    }
-
-    pub async fn get_or_create_album(
-        &self,
-        db: &SqlitePool,
-        album: &QobuzAlbum,
-        primary_artist_id: i64,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::upsert_qobuz_album(db, album, primary_artist_id).await
-    }
-
-    pub async fn get_or_create_track(
-        &self,
-        db: &SqlitePool,
-        track: &QobuzTrack,
-        album_id: Option<i64>,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_qobuz_track(db, track, album_id).await
     }
 
     /// Search for tracks by query string (title, artist, etc.)
@@ -1523,14 +1549,28 @@ impl QobuzClient {
                                         &raw_artist_name,
                                     )
                                 };
-                                let artist_id = self.get_or_create_artist(db, &artist_name).await?;
+                                let artist_id =
+                                    crate::services::catalog_upsert::get_or_create_artist(
+                                        db,
+                                        &artist_name,
+                                        crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                                    )
+                                    .await?;
                                 let album_id = if let Some(ref album) = track.album {
-                                    Some(self.get_or_create_album(db, album, artist_id).await?)
+                                    Some(
+                                        crate::services::catalog_upsert::upsert_qobuz_album(
+                                            db, album, artist_id,
+                                        )
+                                        .await?,
+                                    )
                                 } else {
                                     None
                                 };
                                 let track_id =
-                                    self.get_or_create_track(db, track, album_id).await?;
+                                    crate::services::catalog_upsert::get_or_create_qobuz_track(
+                                        db, track, album_id,
+                                    )
+                                    .await?;
                                 // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
                                 // se le liga y no queda vacía (reglas #44 para el disco original).
                                 if let (Some(album_db_id), Some(album)) =
@@ -1567,7 +1607,12 @@ impl QobuzClient {
                                         )
                                     {
                                         if let Ok(p_artist_id) =
-                                            self.get_or_create_artist(db, &p_name).await
+                                            crate::services::catalog_upsert::get_or_create_artist(
+                                                db,
+                                                &p_name,
+                                                crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                                            )
+                                            .await
                                         {
                                             let _ = crate::db::write_or_log("import_playlists", sqlx::query(
                                                     "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
@@ -1581,7 +1626,12 @@ impl QobuzClient {
                                     if let Some(ref comp_name_raw) = composer_obj.name {
                                         let (c_name, c_role) = syncify_core_domain::metadata::parse_credit_role_and_name(comp_name_raw, "composer");
                                         if let Ok(c_artist_id) =
-                                            self.get_or_create_artist(db, &c_name).await
+                                            crate::services::catalog_upsert::get_or_create_artist(
+                                                db,
+                                                &c_name,
+                                                crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                                            )
+                                            .await
                                         {
                                             let _ = crate::db::write_or_log("import_playlists", sqlx::query(
                                                     "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
@@ -1598,7 +1648,12 @@ impl QobuzClient {
                                     )
                                 {
                                     if let Ok(feat_artist_id) =
-                                        self.get_or_create_artist(db, &feat_name).await
+                                        crate::services::catalog_upsert::get_or_create_artist(
+                                            db,
+                                            &feat_name,
+                                            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                                        )
+                                        .await
                                     {
                                         if feat_artist_id != artist_id {
                                             let _ = crate::db::write_or_log("import_playlists", sqlx::query(

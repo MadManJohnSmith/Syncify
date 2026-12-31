@@ -771,7 +771,8 @@ impl DeezerClient {
         let mut imported = 0;
         let mut skipped = 0;
 
-        let deezer_service_id = self.get_service_id(db, "deezer").await?;
+        let deezer_service_id =
+            crate::services::catalog_upsert::get_service_id(db, "deezer").await?;
 
         loop {
             // Use public API instead of gw-light (more reliable)
@@ -784,20 +785,33 @@ impl DeezerClient {
             for track in &tracks {
                 // Get or create artist
                 let artist_name = track.artist_name.clone().unwrap_or_default();
-                let artist_id = self.get_or_create_artist(db, &artist_name).await?;
+                let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    &artist_name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::DEEZER,
+                )
+                .await?;
 
                 // Get or create album (if present)
                 let album_id = if let Some(ref album_title) = track.album_title {
                     Some(
-                        self.get_or_create_album_by_title(db, album_title, artist_id)
-                            .await?,
+                        crate::services::catalog_upsert::get_or_create_album_by_title(
+                            db,
+                            album_title,
+                            artist_id,
+                            "get_or_create_album_by_title",
+                        )
+                        .await?,
                     )
                 } else {
                     None
                 };
 
                 // Get or create track
-                let track_id = self.get_or_create_track(db, track, album_id).await?;
+                let track_id = crate::services::catalog_upsert::get_or_create_deezer_track(
+                    db, track, album_id,
+                )
+                .await?;
                 // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
                 // se le liga y no queda vacía (reglas #44 para el disco original).
                 if let Some(album_db_id) = album_id {
@@ -862,53 +876,6 @@ impl DeezerClient {
         }
 
         Ok(super::ImportResult { imported, skipped })
-    }
-
-    pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_service_id(db, name).await
-    }
-
-    pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_artist(
-            db,
-            name,
-            crate::services::catalog_upsert::ArtistUpsertOptions::DEEZER,
-        )
-        .await
-    }
-
-    pub async fn get_or_create_album_by_title(
-        &self,
-        db: &SqlitePool,
-        title: &str,
-        primary_artist_id: i64,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_album_by_title(
-            db,
-            title,
-            primary_artist_id,
-            "get_or_create_album_by_title",
-        )
-        .await
-    }
-
-    pub async fn get_or_create_track(
-        &self,
-        db: &SqlitePool,
-        track: &DeezerTrack,
-        album_id: Option<i64>,
-    ) -> Result<i64, String> {
-        let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
-        let duration_ms: i64 = track.duration.parse::<i64>().unwrap_or(0) * 1000;
-        crate::services::catalog_upsert::get_or_create_basic_track_by_isrc(
-            db,
-            &track.title,
-            album_id,
-            Some(duration_ms),
-            isrc.as_deref(),
-            track.isrc.as_deref(),
-        )
-        .await
     }
 
     /// Search for tracks by query string using public API

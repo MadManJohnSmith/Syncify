@@ -10,7 +10,6 @@
 
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -608,11 +607,6 @@ impl SoundCloudClient {
         });
 
         self.get_collection(&request_url).await
-    }
-
-    // Helper methods for database operations
-    pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
     /// Search for tracks by query string

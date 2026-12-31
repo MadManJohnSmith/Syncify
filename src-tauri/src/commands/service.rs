@@ -895,9 +895,13 @@ pub async fn import_spotify_library(
                     .await?;
 
                 // Get or create track
-                let track_id = client
-                    .get_or_create_track(&state.db, track, isrc.as_deref(), Some(album_id))
-                    .await?;
+                let track_id = crate::services::catalog_upsert::get_or_create_spotify_track(
+                    &state.db,
+                    track,
+                    isrc.as_deref(),
+                    Some(album_id),
+                )
+                .await?;
                 // Beta #42/#43 y reglas #44: la pista se queda en su disco o pasa al
                 // original; la edición que llegó se liga y no queda vacía.
                 let incoming_is_original = album
@@ -1198,8 +1202,13 @@ pub async fn import_spotify_playlists(
                                 is_compilation,
                             )
                             .await?;
-                        let track_id = client
-                            .get_or_create_track(&state.db, track, isrc.as_deref(), Some(album_id))
+                        let track_id =
+                            crate::services::catalog_upsert::get_or_create_spotify_track(
+                                &state.db,
+                                track,
+                                isrc.as_deref(),
+                                Some(album_id),
+                            )
                             .await?;
                         // Beta #42/#43 y reglas #44: la pista se queda en su disco o pasa al
                         // original; la edición que llegó se liga y no queda vacía.
@@ -1857,7 +1866,8 @@ pub async fn import_deezer_library(
     let mut imported = 0;
     let mut skipped = 0;
 
-    let deezer_service_id = client.get_service_id(&state.db, "deezer").await?;
+    let deezer_service_id =
+        crate::services::catalog_upsert::get_service_id(&state.db, "deezer").await?;
 
     loop {
         let (tracks, _) = client.get_favorites_public(&user_id, offset, limit).await?;
@@ -1871,24 +1881,34 @@ pub async fn import_deezer_library(
         for track in tracks {
             // Get or create artist
             let artist_name = track.artist_name.clone().unwrap_or_default();
-            let artist_id = client.get_or_create_artist(&state.db, &artist_name).await?;
+            let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                &state.db,
+                &artist_name,
+                crate::services::catalog_upsert::ArtistUpsertOptions::DEEZER,
+            )
+            .await?;
 
             // Get or create album (using title since public track obj has album title)
             let album_title = track.album_title.clone().unwrap_or_default();
             let album_id = if !album_title.is_empty() {
                 Some(
-                    client
-                        .get_or_create_album_by_title(&state.db, &album_title, artist_id)
-                        .await?,
+                    crate::services::catalog_upsert::get_or_create_album_by_title(
+                        &state.db,
+                        &album_title,
+                        artist_id,
+                        "get_or_create_album_by_title",
+                    )
+                    .await?,
                 )
             } else {
                 None
             };
 
             // Get or create track
-            let track_id = client
-                .get_or_create_track(&state.db, &track, album_id)
-                .await?;
+            let track_id = crate::services::catalog_upsert::get_or_create_deezer_track(
+                &state.db, &track, album_id,
+            )
+            .await?;
             // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
             // se le liga y no queda vacía (reglas #44 para el disco original).
             if let Some(album_db_id) = album_id {
@@ -2532,7 +2552,8 @@ async fn build_soundcloud_client(
 
     let client =
         crate::services::SoundCloudClient::new(oauth_token.to_string()).with_user_id(user_id);
-    let soundcloud_service_id = client.get_service_id(db, "soundcloud").await?;
+    let soundcloud_service_id =
+        crate::services::catalog_upsert::get_service_id(db, "soundcloud").await?;
 
     Ok((account_id, client, soundcloud_service_id))
 }
@@ -2822,7 +2843,8 @@ async fn run_apple_music_library_import_for_account(
     let mut skipped = 0i64;
     let mut processed_total = 0u64;
 
-    let apple_service_id = client.get_service_id(db, "apple_music").await?;
+    let apple_service_id =
+        crate::services::catalog_upsert::get_service_id(db, "apple_music").await?;
     tracing::info!("Apple Music service_id={}", apple_service_id);
 
     if prefs.favorite_tracks {
@@ -2881,7 +2903,12 @@ async fn run_apple_music_library_import_for_account(
                     );
 
                     // Get or create artist
-                    let artist_id = client.get_or_create_artist(db, &attrs.artist_name).await?;
+                    let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                        db,
+                        &attrs.artist_name,
+                        crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
+                    )
+                    .await?;
                     tracing::debug!("Artist ID for {}: {}", &attrs.artist_name, artist_id);
 
                     // Get or create album so the song keeps its album identity even
@@ -2893,9 +2920,13 @@ async fn run_apple_music_library_import_for_account(
                         .filter(|n| !n.is_empty());
                     let apple_album_id = if let Some(album_name) = apple_album_name {
                         Some(
-                            client
-                                .get_or_create_album(db, album_name, artist_id)
-                                .await?,
+                            crate::services::catalog_upsert::get_or_create_album_by_title(
+                                db,
+                                album_name,
+                                artist_id,
+                                "get_or_create_album",
+                            )
+                            .await?,
                         )
                     } else {
                         None
@@ -4213,7 +4244,8 @@ async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
         }
     };
     let client = crate::services::SoundCloudClient::new(oauth_token).with_user_id(user_id);
-    let soundcloud_service_id = client.get_service_id(db, "soundcloud").await?;
+    let soundcloud_service_id =
+        crate::services::catalog_upsert::get_service_id(db, "soundcloud").await?;
 
     // Phase 1: Favorite Tracks — los likes son toda la biblioteca que
     // SoundCloud expone para una cuenta de usuario.
@@ -4516,7 +4548,8 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
             return Err(err_msg);
         }
     };
-    let deezer_service_id: i64 = client.get_service_id(db, "deezer").await?;
+    let deezer_service_id: i64 =
+        crate::services::catalog_upsert::get_service_id(db, "deezer").await?;
 
     // Unified page size for every phase (Fase-1 item 4), shared with the
     // synchronization adapter so the two can never drift.
@@ -4850,7 +4883,13 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                 break;
             }
             for (artist_provider_id, artist_name) in &artists {
-                if let Ok(artist_db_id) = client.get_or_create_artist(db, artist_name).await {
+                if let Ok(artist_db_id) = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    artist_name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::DEEZER,
+                )
+                .await
+                {
                     let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
                         .bind(artist_db_id)
                         .execute(db)).await;
@@ -5204,7 +5243,9 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
     let refresh_token = creds["refresh_token"].as_str().map(|s| s.to_string());
     let expires_at = creds["expires_at"].as_i64().unwrap_or(0);
     let client = SpotifyClient::new(access_token, refresh_token, expires_at);
-    let spotify_service_id = client.get_service_id(db, "spotify").await.unwrap_or(1);
+    let spotify_service_id = crate::services::catalog_upsert::get_service_id(db, "spotify")
+        .await
+        .unwrap_or(1);
 
     // Phase 1: Saved (Favorite) Tracks
     if prefs.favorite_tracks {
@@ -5925,7 +5966,13 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                             .first()
                             .map(|a| a.name.clone())
                             .unwrap_or_else(|| "Unknown".to_string());
-                        let artist_id = match client.get_or_create_artist(db, &artist_name).await {
+                        let artist_id = match crate::services::catalog_upsert::get_or_create_artist(
+                            db,
+                            &artist_name,
+                            crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
+                        )
+                        .await
+                        {
                             Ok(id) => id,
                             Err(_) => continue,
                         };
@@ -6072,7 +6119,13 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                     for art in &resp.artists.items {
                         arm.favorite_artists_total += 1;
                         let t_pers = std::time::Instant::now();
-                        if let Ok(aid) = client.get_or_create_artist(db, &art.name).await {
+                        if let Ok(aid) = crate::services::catalog_upsert::get_or_create_artist(
+                            db,
+                            &art.name,
+                            crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
+                        )
+                        .await
+                        {
                             let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), spotify_id = COALESCE(spotify_id, ?) WHERE id = ?")
                                 .bind(&art.id)
                                 .bind(aid)
@@ -6222,7 +6275,9 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
             client = client.with_base_url(base_url);
         }
     }
-    let tidal_service_id = client.get_service_id(db, "tidal").await.unwrap_or(3);
+    let tidal_service_id = crate::services::catalog_upsert::get_service_id(db, "tidal")
+        .await
+        .unwrap_or(3);
 
     // Phase 1: Favorite Tracks
     if prefs.favorite_tracks {
@@ -7395,7 +7450,13 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         arm.favorite_artists_total += 1;
                         let art = &item.item;
                         let t_pers = std::time::Instant::now();
-                        if let Ok(aid) = client.get_or_create_artist(db, &art.name).await {
+                        if let Ok(aid) = crate::services::catalog_upsert::get_or_create_artist(
+                            db,
+                            &art.name,
+                            crate::services::catalog_upsert::ArtistUpsertOptions::TIDAL,
+                        )
+                        .await
+                        {
                             let tidal_id_str = art.id.map(|id| id.to_string());
                             let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), tidal_id = COALESCE(tidal_id, ?) WHERE id = ?")
                                 .bind(tidal_id_str.as_deref())
@@ -7829,7 +7890,8 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
     };
 
     let client = crate::services::QobuzClient::new_with_token(app_id, app_secret, user_auth_token);
-    let qobuz_service_id = match client.get_service_id(db, "qobuz").await {
+    let qobuz_service_id = match crate::services::catalog_upsert::get_service_id(db, "qobuz").await
+    {
         Ok(id) => id,
         Err(e) => {
             let err_msg = format!("Failed to get Qobuz service id: {}", e);
@@ -8925,7 +8987,13 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         ));
                         if let Some(ref name) = art.name {
                             let t_pers = std::time::Instant::now();
-                            if let Ok(aid) = client.get_or_create_artist(db, name).await {
+                            if let Ok(aid) = crate::services::catalog_upsert::get_or_create_artist(
+                                db,
+                                name,
+                                crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                            )
+                            .await
+                            {
                                 let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), qobuz_id = COALESCE(qobuz_id, ?) WHERE id = ?")
                                     .bind(art.id.as_ref().map(|id| id.to_string()))
                                     .bind(aid)
