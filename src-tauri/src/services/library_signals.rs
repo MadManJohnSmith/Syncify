@@ -4,8 +4,10 @@
 //! catálogo y solo una persona acepta o descarta.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::services::decision_log::{self, DecisionModel, RejectionCounts};
+use futures::TryStreamExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -16,6 +18,9 @@ use syncify_metadata_domain::genre::{genre_family, GENRE_TAXONOMY_VERSION};
 
 /// Cuántas señales viajan a la interfaz; el total se cuenta entero.
 const LIST_LIMIT: usize = 500;
+
+/// Filas de letras leídas por lote durante un escaneo completo de biblioteca.
+const LYRICS_SCAN_BATCH_SIZE: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LibrarySignal {
@@ -83,15 +88,99 @@ pub async fn refresh_genre_families(pool: &SqlitePool) -> Result<u64, String> {
     Ok(changed)
 }
 
+fn evaluate_track(
+    track: &(i64, String, i64),
+    artists: &HashMap<i64, Vec<String>>,
+    decided: &HashSet<(i64, String, String)>,
+    lyrics: &[&str],
+    signals: &mut Vec<LibrarySignal>,
+) {
+    let (track_id, title, explicit) = track;
+    let track_id = *track_id;
+    let explicit = *explicit;
+    let credited: Vec<&str> = artists
+        .get(&track_id)
+        .map(|a| a.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut push = |code: &str, evidence: String, proposed: Option<String>, can_accept| {
+        if !seen.insert(code.to_string())
+            || decided.contains(&(track_id, code.to_string(), evidence.clone()))
+        {
+            return;
+        }
+        signals.push(LibrarySignal {
+            track_id,
+            code: code.to_string(),
+            evidence,
+            title: title.clone(),
+            artist: credited.join(", "),
+            proposed_title: proposed,
+            can_accept,
+        });
+    };
+    for issue in tag_issues(title, &credited) {
+        let can_accept = issue.proposed_title.is_some();
+        push(issue.code, title.clone(), issue.proposed_title, can_accept);
+    }
+    for content in lyrics {
+        let analysis = analyze_lyrics(content, title, explicit == 0);
+        if analysis.issues.is_empty() && !analysis.has_explicit_word {
+            continue;
+        }
+        let evidence = fingerprint(content);
+        for code in analysis.issues {
+            push(code, evidence.clone(), None, false);
+        }
+        if analysis.has_explicit_word {
+            push("explicit_unflagged", evidence, None, true);
+        }
+    }
+}
+
+fn evaluate_lyrics_batch(
+    tracks: &[(i64, String, i64)],
+    mut track_cursor: usize,
+    artists: &HashMap<i64, Vec<String>>,
+    decided: &HashSet<(i64, String, String)>,
+    batch: Vec<(i64, String)>,
+) -> (usize, Vec<LibrarySignal>) {
+    let mut signals = Vec::new();
+    let mut idx = 0;
+    while idx < batch.len() {
+        let lyrics_track_id = batch[idx].0;
+        let group_start = idx;
+        while idx < batch.len() && batch[idx].0 == lyrics_track_id {
+            idx += 1;
+        }
+
+        while track_cursor < tracks.len() && tracks[track_cursor].0 < lyrics_track_id {
+            evaluate_track(&tracks[track_cursor], artists, decided, &[], &mut signals);
+            track_cursor += 1;
+        }
+
+        if track_cursor < tracks.len() && tracks[track_cursor].0 == lyrics_track_id {
+            let track_lyrics: Vec<&str> = batch[group_start..idx]
+                .iter()
+                .map(|(_, content)| content.as_str())
+                .collect();
+            evaluate_track(
+                &tracks[track_cursor],
+                artists,
+                decided,
+                &track_lyrics,
+                &mut signals,
+            );
+            track_cursor += 1;
+        }
+    }
+    (track_cursor, signals)
+}
+
 /// Señales sin decidir, de toda la biblioteca o solo de `only`.
 async fn scan(pool: &SqlitePool, only: Option<i64>) -> Result<Vec<LibrarySignal>, String> {
-    let (decided_rows, credits, tracks, lyrics): (
-        Vec<(i64, String, String)>,
-        Vec<(i64, String)>,
-        Vec<(i64, String, i64)>,
-        Vec<(i64, String)>,
-    ) = if let Some(track_id) = only {
-        let decided_rows = sqlx::query_as(
+    if let Some(track_id) = only {
+        let decided_rows: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT track_id, code, evidence FROM library_signal_decisions WHERE track_id = ?1",
         )
         .bind(track_id)
@@ -99,7 +188,7 @@ async fn scan(pool: &SqlitePool, only: Option<i64>) -> Result<Vec<LibrarySignal>
         .await
         .map_err(db)?;
 
-        let credits = sqlx::query_as(
+        let credits: Vec<(i64, String)> = sqlx::query_as(
             "SELECT ta.track_id, a.name FROM track_artists ta
              JOIN artists a ON a.id = ta.artist_id
              WHERE ta.track_id = ?1
@@ -110,110 +199,139 @@ async fn scan(pool: &SqlitePool, only: Option<i64>) -> Result<Vec<LibrarySignal>
         .await
         .map_err(db)?;
 
-        let tracks =
+        let tracks: Vec<(i64, String, i64)> =
             sqlx::query_as("SELECT id, title, COALESCE(explicit, 0) FROM tracks WHERE id = ?1")
                 .bind(track_id)
                 .fetch_all(pool)
                 .await
                 .map_err(db)?;
 
-        let lyrics = sqlx::query_as("SELECT track_id, content FROM lyrics WHERE track_id = ?1")
-            .bind(track_id)
+        let lyrics: Vec<(i64, String)> =
+            sqlx::query_as("SELECT track_id, content FROM lyrics WHERE track_id = ?1 ORDER BY id")
+                .bind(track_id)
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
+
+        return tokio::task::spawn_blocking(move || {
+            let decided: HashSet<(i64, String, String)> = decided_rows.into_iter().collect();
+
+            // Un artista por fila: un nombre puede llevar comas.
+            let mut artists: HashMap<i64, Vec<String>> = HashMap::new();
+            for (tid, name) in credits {
+                artists.entry(tid).or_default().push(name);
+            }
+
+            let track_lyrics: Vec<&str> =
+                lyrics.iter().map(|(_, content)| content.as_str()).collect();
+
+            let mut signals = Vec::new();
+            for track in &tracks {
+                evaluate_track(track, &artists, &decided, &track_lyrics, &mut signals);
+            }
+            signals
+        })
+        .await
+        .map_err(|e| format!("Signal scan task failed: {e}"));
+    }
+
+    let decided_rows: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT track_id, code, evidence FROM library_signal_decisions")
             .fetch_all(pool)
             .await
             .map_err(db)?;
 
-        (decided_rows, credits, tracks, lyrics)
-    } else {
-        let decided_rows =
-            sqlx::query_as("SELECT track_id, code, evidence FROM library_signal_decisions")
-                .fetch_all(pool)
-                .await
-                .map_err(db)?;
-
-        let credits = sqlx::query_as(
-            "SELECT ta.track_id, a.name FROM track_artists ta
-             JOIN artists a ON a.id = ta.artist_id
-             ORDER BY ta.track_id, ta.role = 'primary' DESC, ta.rowid",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(db)?;
-
-        let tracks =
-            sqlx::query_as("SELECT id, title, COALESCE(explicit, 0) FROM tracks ORDER BY id")
-                .fetch_all(pool)
-                .await
-                .map_err(db)?;
-
-        let lyrics =
-            sqlx::query_as("SELECT track_id, content FROM lyrics WHERE track_id IS NOT NULL")
-                .fetch_all(pool)
-                .await
-                .map_err(db)?;
-
-        (decided_rows, credits, tracks, lyrics)
-    };
-
-    tokio::task::spawn_blocking(move || {
-        let decided: HashSet<(i64, String, String)> = decided_rows.into_iter().collect();
-
-        // Un artista por fila: un nombre puede llevar comas.
-        let mut artists: HashMap<i64, Vec<String>> = HashMap::new();
-        for (track_id, name) in credits {
-            artists.entry(track_id).or_default().push(name);
-        }
-
-        let mut lyrics_by_track: HashMap<i64, Vec<String>> = HashMap::new();
-        for (track_id, content) in lyrics {
-            lyrics_by_track.entry(track_id).or_default().push(content);
-        }
-
-        let mut signals = Vec::new();
-        for (track_id, title, explicit) in tracks {
-            let credited: Vec<&str> = artists
-                .get(&track_id)
-                .map(|a| a.iter().map(String::as_str).collect())
-                .unwrap_or_default();
-            let mut seen = HashSet::new();
-            let mut push = |code: &str, evidence: String, proposed: Option<String>, can_accept| {
-                if !seen.insert(code.to_string())
-                    || decided.contains(&(track_id, code.to_string(), evidence.clone()))
-                {
-                    return;
-                }
-                signals.push(LibrarySignal {
-                    track_id,
-                    code: code.to_string(),
-                    evidence,
-                    title: title.clone(),
-                    artist: credited.join(", "),
-                    proposed_title: proposed,
-                    can_accept,
-                });
-            };
-            for issue in tag_issues(&title, &credited) {
-                let can_accept = issue.proposed_title.is_some();
-                push(issue.code, title.clone(), issue.proposed_title, can_accept);
-            }
-            for content in lyrics_by_track.get(&track_id).into_iter().flatten() {
-                let analysis = analyze_lyrics(content, &title, explicit == 0);
-                if analysis.issues.is_empty() && !analysis.has_explicit_word {
-                    continue;
-                }
-                let evidence = fingerprint(content);
-                for code in analysis.issues {
-                    push(code, evidence.clone(), None, false);
-                }
-                if analysis.has_explicit_word {
-                    push("explicit_unflagged", evidence, None, true);
-                }
-            }
-        }
-        signals
-    })
+    let credits: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT ta.track_id, a.name FROM track_artists ta
+         JOIN artists a ON a.id = ta.artist_id
+         ORDER BY ta.track_id, ta.role = 'primary' DESC, ta.rowid",
+    )
+    .fetch_all(pool)
     .await
-    .map_err(|e| format!("Signal scan task failed: {e}"))
+    .map_err(db)?;
+
+    let tracks: Vec<(i64, String, i64)> =
+        sqlx::query_as("SELECT id, title, COALESCE(explicit, 0) FROM tracks ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .map_err(db)?;
+
+    let decided: Arc<HashSet<(i64, String, String)>> = Arc::new(decided_rows.into_iter().collect());
+
+    // Un artista por fila: un nombre puede llevar comas.
+    let mut artists_map: HashMap<i64, Vec<String>> = HashMap::new();
+    for (track_id, name) in credits {
+        artists_map.entry(track_id).or_default().push(name);
+    }
+    let artists = Arc::new(artists_map);
+    let tracks = Arc::new(tracks);
+
+    let mut signals = Vec::new();
+    let mut track_cursor = 0usize;
+    let mut batch: Vec<(i64, String)> = Vec::with_capacity(LYRICS_SCAN_BATCH_SIZE);
+
+    {
+        let mut stream = sqlx::query_as::<_, (i64, String)>(
+            "SELECT track_id, content FROM lyrics WHERE track_id IS NOT NULL ORDER BY track_id, id",
+        )
+        .fetch(pool);
+
+        while let Some((track_id, content)) = stream.try_next().await.map_err(db)? {
+            if batch.len() >= LYRICS_SCAN_BATCH_SIZE
+                && batch
+                    .last()
+                    .is_some_and(|(prev_id, _)| *prev_id != track_id)
+            {
+                let chunk =
+                    std::mem::replace(&mut batch, Vec::with_capacity(LYRICS_SCAN_BATCH_SIZE));
+                let tracks_ref = Arc::clone(&tracks);
+                let artists_ref = Arc::clone(&artists);
+                let decided_ref = Arc::clone(&decided);
+                let cursor = track_cursor;
+                let (next_cursor, batch_signals) = tokio::task::spawn_blocking(move || {
+                    evaluate_lyrics_batch(&tracks_ref, cursor, &artists_ref, &decided_ref, chunk)
+                })
+                .await
+                .map_err(|e| format!("Signal scan task failed: {e}"))?;
+                track_cursor = next_cursor;
+                signals.extend(batch_signals);
+            }
+            batch.push((track_id, content));
+        }
+    }
+
+    if !batch.is_empty() {
+        let tracks_ref = Arc::clone(&tracks);
+        let artists_ref = Arc::clone(&artists);
+        let decided_ref = Arc::clone(&decided);
+        let cursor = track_cursor;
+        let (next_cursor, batch_signals) = tokio::task::spawn_blocking(move || {
+            evaluate_lyrics_batch(&tracks_ref, cursor, &artists_ref, &decided_ref, batch)
+        })
+        .await
+        .map_err(|e| format!("Signal scan task failed: {e}"))?;
+        track_cursor = next_cursor;
+        signals.extend(batch_signals);
+    }
+
+    if track_cursor < tracks.len() {
+        let tracks_ref = Arc::clone(&tracks);
+        let artists_ref = Arc::clone(&artists);
+        let decided_ref = Arc::clone(&decided);
+        let cursor = track_cursor;
+        let tail_signals = tokio::task::spawn_blocking(move || {
+            let mut tail = Vec::new();
+            for track in &tracks_ref[cursor..] {
+                evaluate_track(track, &artists_ref, &decided_ref, &[], &mut tail);
+            }
+            tail
+        })
+        .await
+        .map_err(|e| format!("Signal scan task failed: {e}"))?;
+        signals.extend(tail_signals);
+    }
+
+    Ok(signals)
 }
 
 pub async fn list_signals(
@@ -674,5 +792,221 @@ mod tests {
         .await
         .expect("logged");
         assert_eq!(row, ("resolved_local".into(), "2001".into()));
+    }
+
+    #[tokio::test]
+    async fn streaming_scan_across_batches_matches_single_track_and_handles_edge_cases() {
+        let pool = pool().await;
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("tx");
+        let artist_id: i64 = sqlx::query_scalar(
+            "INSERT INTO artists (name) VALUES ('Queen')
+             ON CONFLICT(name) DO UPDATE SET name = name RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("artist");
+
+        // Insert > LYRICS_SCAN_BATCH_SIZE tracks with mixed lyrics, multi-format
+        // lyrics straddling the 512-row boundary, tracks without lyrics (leading,
+        // interleaved, and trailing), and previously decided signals.
+        let total_tracks = LYRICS_SCAN_BATCH_SIZE + 80;
+        let mut track_ids = Vec::with_capacity(total_tracks);
+        let mut lyrics_rows_inserted = 0usize;
+        let mut boundary_multi_format_track_id = None;
+        let mut decided_track_id = None;
+        let mut no_lyrics_tracks = Vec::new();
+
+        for i in 0..total_tracks {
+            let title = if i == 0 || i == total_tracks - 1 || i % 100 == 0 {
+                format!("SONG {i} - 2011 Remaster")
+            } else if i % 97 == 0 {
+                format!("LOUD TRACK {i}")
+            } else {
+                format!("Regular Track {i}")
+            };
+
+            let id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(&title)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("track");
+            sqlx::query(
+                "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+            )
+            .bind(id)
+            .bind(artist_id)
+            .execute(&mut *tx)
+            .await
+            .expect("credit");
+            track_ids.push(id);
+
+            // Leading, interleaved, and trailing tracks without lyrics.
+            if i == 0 || i == 1 || i == 250 || i >= total_tracks - 5 {
+                no_lyrics_tracks.push(id);
+                continue;
+            }
+
+            // Force a multi-format track right across the 512-row batch boundary.
+            if lyrics_rows_inserted == LYRICS_SCAN_BATCH_SIZE - 1 {
+                boundary_multi_format_track_id = Some(id);
+                // Both formats trigger `lyrics_filler` and `explicit_unflagged` with
+                // different fingerprints: `seen` must deduplicate per track across formats.
+                sqlx::query(
+                    "INSERT INTO lyrics (track_id, format, content) VALUES (?, 'plain', ?)",
+                )
+                .bind(id)
+                .bind("What the fuck\nVisit www.example.com")
+                .execute(&mut *tx)
+                .await
+                .expect("plain boundary lyrics");
+                sqlx::query("INSERT INTO lyrics (track_id, format, content) VALUES (?, 'lrc', ?)")
+                    .bind(id)
+                    .bind("[00:01.00]What the fuck again\n[00:02.00]Visit www.other.example.com")
+                    .execute(&mut *tx)
+                    .await
+                    .expect("lrc boundary lyrics");
+                lyrics_rows_inserted += 2;
+                continue;
+            }
+
+            let content = if i % 60 == 0 {
+                if decided_track_id.is_none() {
+                    decided_track_id = Some(id);
+                }
+                "What the fuck\nVisit www.example.com"
+            } else {
+                "Clean lyrics line one\nClean lyrics line two"
+            };
+            sqlx::query("INSERT INTO lyrics (track_id, format, content) VALUES (?, 'plain', ?)")
+                .bind(id)
+                .bind(content)
+                .execute(&mut *tx)
+                .await
+                .expect("lyrics");
+            lyrics_rows_inserted += 1;
+        }
+        tx.commit().await.expect("commit");
+
+        assert!(
+            lyrics_rows_inserted > LYRICS_SCAN_BATCH_SIZE,
+            "test must span multiple 512-row batches"
+        );
+        let boundary_id = boundary_multi_format_track_id.expect("boundary track");
+        let decided_id = decided_track_id.expect("decided track");
+
+        // Dismiss one lyrics signal on `decided_id`.
+        let decided_evidence = fingerprint("What the fuck\nVisit www.example.com");
+        sqlx::query(
+            "INSERT INTO library_signal_decisions (track_id, code, evidence, decision)
+             VALUES (?, 'lyrics_filler', ?, 'dismissed')",
+        )
+        .bind(decided_id)
+        .bind(&decided_evidence)
+        .execute(&pool)
+        .await
+        .expect("decision");
+
+        // Insert orphan lyrics rows (before first track, between tracks, and after last track)
+        // by temporarily disabling foreign key checks on this connection.
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .expect("fk off");
+        let max_id = *track_ids.last().expect("last id");
+        for orphan_id in [-10_i64, max_id + 1000] {
+            sqlx::query("INSERT INTO lyrics (track_id, format, content) VALUES (?, 'plain', ?)")
+                .bind(orphan_id)
+                .bind("What the fuck\nVisit www.example.com")
+                .execute(&pool)
+                .await
+                .expect("orphan lyrics");
+        }
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .expect("fk on");
+
+        let full = scan(&pool, None).await.expect("full scan");
+
+        // Verify strict non-decreasing track_id ordering across all emitted signals.
+        assert!(full.windows(2).all(|w| w[0].track_id <= w[1].track_id));
+
+        // Verify no orphan track IDs leaked into signals.
+        assert!(!full
+            .iter()
+            .any(|s| s.track_id == -10 || s.track_id == max_id + 1000));
+
+        // Verify multi-format boundary track deduplicated `lyrics_filler` and `explicit_unflagged`
+        // to the first format's fingerprint, matching single-track scan identically.
+        let boundary_single = scan(&pool, Some(boundary_id))
+            .await
+            .expect("boundary single");
+        let boundary_full: Vec<LibrarySignal> = full
+            .iter()
+            .filter(|s| s.track_id == boundary_id)
+            .cloned()
+            .collect();
+        assert_eq!(boundary_full, boundary_single);
+        assert_eq!(
+            boundary_full
+                .iter()
+                .filter(|s| s.code == "lyrics_filler")
+                .count(),
+            1
+        );
+        assert_eq!(
+            boundary_full
+                .iter()
+                .filter(|s| s.code == "explicit_unflagged")
+                .count(),
+            1
+        );
+        assert_eq!(
+            boundary_full
+                .iter()
+                .find(|s| s.code == "lyrics_filler")
+                .expect("filler")
+                .evidence,
+            decided_evidence
+        );
+
+        // Verify decided signal is excluded while undecided signal on the same track remains.
+        let decided_single = scan(&pool, Some(decided_id)).await.expect("decided single");
+        let decided_full: Vec<LibrarySignal> = full
+            .iter()
+            .filter(|s| s.track_id == decided_id)
+            .cloned()
+            .collect();
+        assert_eq!(decided_full, decided_single);
+        assert!(!decided_full.iter().any(|s| s.code == "lyrics_filler"));
+        assert!(decided_full.iter().any(|s| s.code == "explicit_unflagged"));
+
+        // Verify tracks without lyrics (leading, interleaved, trailing) still emit tag_issues.
+        for tid in [track_ids[0], track_ids[total_tracks - 1]] {
+            let single = scan(&pool, Some(tid)).await.expect("no-lyrics single");
+            let from_full: Vec<LibrarySignal> =
+                full.iter().filter(|s| s.track_id == tid).cloned().collect();
+            assert_eq!(from_full, single);
+            assert!(
+                from_full.iter().any(|s| s.code == "qualifier_in_title"),
+                "track {tid} without lyrics must still emit tag_issues"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_scan_handles_library_with_zero_lyrics() {
+        let pool = pool().await;
+        let first = track(&pool, "First Song - 2011 Remaster", None).await;
+        let _clean = track(&pool, "Clean Song", None).await;
+        let last = track(&pool, "DON'T STOP ME", None).await;
+
+        let full = scan(&pool, None).await.expect("full scan");
+        assert_eq!(full.len(), 2);
+        assert_eq!(full[0].track_id, first);
+        assert_eq!(full[0].code, "qualifier_in_title");
+        assert_eq!(full[1].track_id, last);
+        assert_eq!(full[1].code, "all_caps_title");
     }
 }
