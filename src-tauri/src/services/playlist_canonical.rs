@@ -17,7 +17,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::services::playlist_duplicates::{
-    forget_playlist, reconcile_name_group, union_merged_groups, NameGroupMember,
+    forget_playlist, reconcile_all_name_groups, reconcile_name_group, union_merged_groups,
+    NameGroupMember,
 };
 
 /// Modos de conflicto de una playlist remota (ADR-0006 decisión 23).
@@ -863,6 +864,33 @@ pub async fn finish_playlist_import(
     .await
 }
 
+/// Variante de [`finish_playlist_import`] para bucles multi-playlist: cierra
+/// conflicto, posiciones y estado de expansión sin lanzar todavía el recálculo
+/// de canónicas. El llamador ejecuta [`finalize_deferred_playlist_canonicalization`]
+/// una sola vez al terminar el lote.
+pub async fn finish_playlist_import_deferred(
+    db: &SqlitePool,
+    playlist_id: i64,
+    expansion_failed: bool,
+    account_id: i64,
+    service_playlist_id: &str,
+    provider_track_ids: &[i64],
+    local_tracks_before_sync: &[i64],
+) -> bool {
+    let provider_tracks: Vec<(i64, Option<String>)> =
+        provider_track_ids.iter().map(|&id| (id, None)).collect();
+    finish_playlist_import_with_dates_deferred(
+        db,
+        playlist_id,
+        expansion_failed,
+        account_id,
+        service_playlist_id,
+        &provider_tracks,
+        local_tracks_before_sync,
+    )
+    .await
+}
+
 /// Igual que [`finish_playlist_import`], recibiendo además las fechas reales
 /// `added_at` reportadas por el proveedor para propagarlas al reemplazar y
 /// rellenar filas previas con `added_at IS NULL` sin pisar fechas existentes ni
@@ -875,6 +903,51 @@ pub async fn finish_playlist_import_with_dates(
     service_playlist_id: &str,
     provider_tracks: &[(i64, Option<String>)],
     local_tracks_before_sync: &[i64],
+) -> bool {
+    finish_playlist_import_with_dates_inner(
+        db,
+        playlist_id,
+        expansion_failed,
+        (account_id, service_playlist_id),
+        provider_tracks,
+        local_tracks_before_sync,
+        true,
+    )
+    .await
+}
+
+/// Variante de [`finish_playlist_import_with_dates`] para bucles multi-playlist:
+/// difiere la canonicalización a una sola pasada de lote vía
+/// [`finalize_deferred_playlist_canonicalization`].
+pub async fn finish_playlist_import_with_dates_deferred(
+    db: &SqlitePool,
+    playlist_id: i64,
+    expansion_failed: bool,
+    account_id: i64,
+    service_playlist_id: &str,
+    provider_tracks: &[(i64, Option<String>)],
+    local_tracks_before_sync: &[i64],
+) -> bool {
+    finish_playlist_import_with_dates_inner(
+        db,
+        playlist_id,
+        expansion_failed,
+        (account_id, service_playlist_id),
+        provider_tracks,
+        local_tracks_before_sync,
+        false,
+    )
+    .await
+}
+
+async fn finish_playlist_import_with_dates_inner(
+    db: &SqlitePool,
+    playlist_id: i64,
+    expansion_failed: bool,
+    (account_id, service_playlist_id): (i64, &str),
+    provider_tracks: &[(i64, Option<String>)],
+    local_tracks_before_sync: &[i64],
+    canonicalize_immediately: bool,
 ) -> bool {
     // PL08 (#161): deletion wins. El upsert ya devuelve `None` para una
     // playlist tombstoneada, pero este cierre también lo comprueba: cualquier
@@ -998,7 +1071,11 @@ pub async fn finish_playlist_import_with_dates(
         );
     }
 
-    finish_playlist_expansion(db, playlist_id, expansion_failed).await
+    if canonicalize_immediately {
+        finish_playlist_expansion(db, playlist_id, expansion_failed).await
+    } else {
+        finish_playlist_expansion_deferred(db, playlist_id, expansion_failed).await
+    }
 }
 
 /// Renumera las ocurrencias de una playlist a 0..n-1 conservando su orden
@@ -1295,6 +1372,61 @@ pub async fn finish_playlist_expansion(
     }
 }
 
+/// Variante de [`finish_playlist_expansion`] para bucles de sync multi-playlist:
+/// certifica (o invalida) la expansión de `playlist_id` sin escanear el catálogo.
+/// El llamador debe invocar [`finalize_deferred_playlist_canonicalization`] al
+/// terminar el lote (también en rutas de error parcial).
+pub async fn finish_playlist_expansion_deferred(
+    db: &SqlitePool,
+    playlist_id: i64,
+    expansion_failed: bool,
+) -> bool {
+    let result: Result<bool, String> = async {
+        if expansion_failed {
+            let mut tx = db
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|e| format!("Failed to start playlist expansion invalidation: {e}"))?;
+            sqlx::query("UPDATE playlist_sources SET expansion_complete = 0 WHERE playlist_id = ?")
+                .bind(playlist_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| format!("Failed to invalidate playlist expansion: {e}"))?;
+            remove_member(&mut tx, playlist_id).await?;
+            tx.commit()
+                .await
+                .map_err(|e| format!("Failed to commit playlist expansion invalidation: {e}"))?;
+            return Ok(false);
+        }
+        record_playlist_source_expansion(db, playlist_id).await
+    }
+    .await;
+
+    match result {
+        Ok(complete) => complete,
+        Err(error) => {
+            tracing::warn!(
+                playlist_id,
+                %error,
+                "playlist expansion could not be closed (deferred); left unmerged"
+            );
+            false
+        }
+    }
+}
+
+/// Ejecuta una única pasada por lotes de canonicalización al cerrar un bucle
+/// multi-playlist que usó las variantes `*_deferred`. Los errores se registran
+/// sin abortar el resultado del sync, igual que [`finish_playlist_expansion`].
+pub async fn finalize_deferred_playlist_canonicalization(db: &SqlitePool) {
+    if let Err(error) = canonicalize_playlists(db).await {
+        tracing::warn!(
+            %error,
+            "deferred batch playlist canonicalization failed; playlists left in safe state"
+        );
+    }
+}
+
 /// Recalcula una playlist y las copias de su nombre. Es la costura que usan los
 /// importadores después de recompactar: no escanea todo el catálogo por cada
 /// playlist, pero sí repara el grupo completo al que pertenece.
@@ -1355,8 +1487,8 @@ pub async fn canonicalize_playlist_in_conn(
     let mut incomplete = 0usize;
     let mut empty = 0usize;
     if let Some(normalized_name) = normalized_name.filter(|name| !name.is_empty()) {
-        let playlist_ids: Vec<(i64,)> = sqlx::query_as(
-            "SELECT p.id
+        let playlists: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT p.id, p.name
              FROM playlists p
              WHERE p.deleted_at IS NULL
                AND COALESCE(p.is_smart, 0) = 0
@@ -1369,16 +1501,7 @@ pub async fn canonicalize_playlist_in_conn(
         .map_err(|e| format!("Failed to list remote playlists: {e}"))?;
 
         let mut groups: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
-        for (candidate_id,) in playlist_ids {
-            let candidate_name: Option<(String,)> =
-                sqlx::query_as("SELECT name FROM playlists WHERE id = ?")
-                    .bind(candidate_id)
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(|e| format!("Failed to read playlist name: {e}"))?;
-            let Some((candidate_name,)) = candidate_name else {
-                continue;
-            };
+        for (candidate_id, candidate_name) in playlists {
             if normalize_playlist_name(&candidate_name) != normalized_name {
                 continue;
             }
@@ -1434,12 +1557,13 @@ pub async fn canonicalize_playlist_in_conn(
     read_summary(&mut *conn, 1, incomplete, empty).await
 }
 
-/// Recalcula el catálogo dentro de una transacción ya abierta.
+/// Recalcula el catálogo dentro de una transacción ya abierta en una sola
+/// pasada por lotes (O(N) consultas SQLite en lugar de O(N²)).
 pub async fn canonicalize_playlists_in_conn(
     conn: &mut SqliteConnection,
 ) -> Result<CanonicalizationSummary, String> {
-    let playlist_ids: Vec<(i64,)> = sqlx::query_as(
-        "SELECT p.id
+    let eligible_playlists: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.id, p.name
          FROM playlists p
          WHERE p.deleted_at IS NULL
            AND COALESCE(p.is_smart, 0) = 0
@@ -1451,15 +1575,152 @@ pub async fn canonicalize_playlists_in_conn(
     .await
     .map_err(|e| format!("Failed to list remote playlists: {e}"))?;
 
+    // Retira cualquier membresía canónica de playlists que dejaron de ser
+    // elegibles (tombstoneadas, smart, locales o sin fuentes remotas).
+    sqlx::query(
+        "DELETE FROM playlist_canonical_members
+         WHERE playlist_id NOT IN (
+             SELECT p.id
+             FROM playlists p
+             WHERE p.deleted_at IS NULL
+               AND COALESCE(p.is_smart, 0) = 0
+               AND p.local_uuid IS NULL
+               AND EXISTS (SELECT 1 FROM playlist_sources ps WHERE ps.playlist_id = p.id)
+         )",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| format!("Failed to clear ineligible playlist canonical members: {e}"))?;
+
+    let playlists_examined = eligible_playlists.len();
+    let mut name_groups: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for (playlist_id, name) in eligible_playlists {
+        let normalized_name = normalize_playlist_name(&name);
+        if normalized_name.is_empty() {
+            remove_member(&mut *conn, playlist_id).await?;
+            forget_playlist(&mut *conn, playlist_id).await?;
+        } else {
+            name_groups
+                .entry(normalized_name)
+                .or_default()
+                .push(playlist_id);
+        }
+    }
+
+    let mut sources_by_playlist: HashMap<i64, Vec<(i64, Option<i64>, Option<i64>)>> =
+        HashMap::new();
+    let mut tracks_by_playlist: HashMap<i64, Vec<i64>> = HashMap::new();
+
+    if !name_groups.is_empty() {
+        let source_rows: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT ps.playlist_id, ps.id, ps.reported_track_count, ps.expansion_complete
+             FROM playlist_sources ps
+             JOIN playlists p ON p.id = ps.playlist_id
+             WHERE p.deleted_at IS NULL
+               AND COALESCE(p.is_smart, 0) = 0
+               AND p.local_uuid IS NULL
+             ORDER BY ps.playlist_id, ps.id",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| format!("Failed to list playlist sources for canonicalization: {e}"))?;
+        for (playlist_id, source_id, reported, complete) in source_rows {
+            sources_by_playlist
+                .entry(playlist_id)
+                .or_default()
+                .push((source_id, reported, complete));
+        }
+
+        let track_rows: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT pt.playlist_id, pt.track_id
+             FROM playlist_tracks pt
+             JOIN playlists p ON p.id = pt.playlist_id
+             WHERE p.deleted_at IS NULL
+               AND COALESCE(p.is_smart, 0) = 0
+               AND p.local_uuid IS NULL
+               AND EXISTS (SELECT 1 FROM playlist_sources ps WHERE ps.playlist_id = p.id)
+             ORDER BY pt.playlist_id, pt.track_id",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| format!("Failed to list playlist tracks for canonicalization: {e}"))?;
+        for (playlist_id, track_id) in track_rows {
+            tracks_by_playlist
+                .entry(playlist_id)
+                .or_default()
+                .push(track_id);
+        }
+    }
+
     let mut incomplete = 0usize;
     let mut empty = 0usize;
-    for (playlist_id,) in &playlist_ids {
-        let summary = canonicalize_playlist_in_conn(conn, *playlist_id).await?;
-        incomplete += summary.incomplete_playlists;
-        empty += summary.empty_playlists;
+    let mut exact_groups_by_name: BTreeMap<String, BTreeMap<String, Vec<Candidate>>> =
+        BTreeMap::new();
+
+    for (normalized_name, playlist_ids) in name_groups {
+        let mut groups: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+        for playlist_id in playlist_ids {
+            let sources = sources_by_playlist
+                .get(&playlist_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let track_ids = tracks_by_playlist.remove(&playlist_id).unwrap_or_default();
+            match build_candidate(playlist_id, sources, track_ids) {
+                Ok(candidate) => groups
+                    .entry(candidate.content_hash.clone())
+                    .or_default()
+                    .push(candidate),
+                Err(CandidateSkip::Empty) => {
+                    remove_member(&mut *conn, playlist_id).await?;
+                    empty += 1;
+                }
+                Err(CandidateSkip::Incomplete) => {
+                    remove_member(&mut *conn, playlist_id).await?;
+                    incomplete += 1;
+                }
+            }
+        }
+        if !groups.is_empty() {
+            exact_groups_by_name.insert(normalized_name, groups);
+        }
     }
+
+    let merged_by_name = {
+        let members_by_name: BTreeMap<String, Vec<NameGroupMember<'_>>> = exact_groups_by_name
+            .iter()
+            .map(|(normalized_name, groups)| {
+                let members = groups
+                    .values()
+                    .flatten()
+                    .map(|candidate| NameGroupMember {
+                        playlist_id: candidate.playlist_id,
+                        content_hash: &candidate.content_hash,
+                        track_ids: &candidate.track_ids,
+                    })
+                    .collect();
+                (normalized_name.clone(), members)
+            })
+            .collect();
+        reconcile_all_name_groups(&mut *conn, &members_by_name).await?
+    };
+
+    for (normalized_name, groups) in exact_groups_by_name {
+        let merged_pairs = merged_by_name
+            .get(&normalized_name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let groups = union_merged_groups(
+            groups.into_values().collect(),
+            |candidate: &Candidate| candidate.playlist_id,
+            merged_pairs,
+        );
+        for candidates in groups {
+            persist_group(&mut *conn, &normalized_name, candidates).await?;
+        }
+    }
+
     prune_empty_canonicals(conn).await?;
-    read_summary(conn, playlist_ids.len(), incomplete, empty).await
+    read_summary(conn, playlists_examined, incomplete, empty).await
 }
 
 /// Lee la canónica de una playlist y todas sus fuentes. Una playlist local,
@@ -1723,8 +1984,21 @@ async fn load_candidate(
         ))
     })?;
 
+    let track_ids_vec: Vec<i64> = track_rows.into_iter().map(|(track_id,)| track_id).collect();
+    build_candidate(playlist_id, &sources, track_ids_vec).map_err(CandidateLoadError::Skip)
+}
+
+fn build_candidate(
+    playlist_id: i64,
+    sources: &[(i64, Option<i64>, Option<i64>)],
+    track_rows: Vec<i64>,
+) -> Result<Candidate, CandidateSkip> {
+    if sources.is_empty() {
+        return Err(CandidateSkip::Incomplete);
+    }
+
     if track_rows.is_empty() {
-        return Err(CandidateLoadError::Skip(CandidateSkip::Empty));
+        return Err(CandidateSkip::Empty);
     }
 
     let occurrences = track_rows.len() as i64;
@@ -1732,10 +2006,10 @@ async fn load_candidate(
         .iter()
         .any(|(_, reported, complete)| *reported != Some(occurrences) || *complete != Some(1))
     {
-        return Err(CandidateLoadError::Skip(CandidateSkip::Incomplete));
+        return Err(CandidateSkip::Incomplete);
     }
 
-    let track_ids: BTreeSet<i64> = track_rows.into_iter().map(|(track_id,)| track_id).collect();
+    let track_ids: BTreeSet<i64> = track_rows.into_iter().collect();
     let mut hasher = Sha256::new();
     hasher.update(b"syncify.playlist.content.v1\0");
     for track_id in &track_ids {
@@ -2619,6 +2893,538 @@ mod tests {
                 .sources
                 .len(),
             2
+        );
+    }
+
+    /// Counts every SQL statement executed on `conn` during
+    /// `canonicalize_playlists_in_conn` using SQLite's `sqlite3_trace_v2` hook.
+    async fn count_canonicalize_playlists_queries(
+        conn: &mut sqlx::SqliteConnection,
+    ) -> (
+        crate::services::playlist_canonical::CanonicalizationSummary,
+        usize,
+    ) {
+        use std::ffi::{c_int, c_uint, c_void};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const SQLITE_TRACE_STMT: c_uint = 0x01;
+
+        extern "C" {
+            fn sqlite3_trace_v2(
+                db: *mut c_void,
+                mask: c_uint,
+                callback: Option<
+                    unsafe extern "C" fn(c_uint, *mut c_void, *mut c_void, *mut c_void) -> c_int,
+                >,
+                ctx: *mut c_void,
+            ) -> c_int;
+        }
+
+        unsafe extern "C" fn trace_stmt_counter(
+            _mask: c_uint,
+            ctx: *mut c_void,
+            _p: *mut c_void,
+            _x: *mut c_void,
+        ) -> c_int {
+            let counter = &*(ctx as *const AtomicUsize);
+            counter.fetch_add(1, Ordering::Relaxed);
+            0
+        }
+
+        let counter = Box::new(AtomicUsize::new(0));
+        let counter_ptr = (&*counter as *const AtomicUsize) as *mut c_void;
+
+        {
+            let mut handle = conn.lock_handle().await.expect("lock sqlite handle");
+            unsafe {
+                let raw = handle.as_raw_handle().as_ptr() as *mut c_void;
+                sqlite3_trace_v2(
+                    raw,
+                    SQLITE_TRACE_STMT,
+                    Some(trace_stmt_counter),
+                    counter_ptr,
+                );
+            }
+        }
+
+        let result = crate::services::playlist_canonical::canonicalize_playlists_in_conn(conn)
+            .await
+            .expect("batch canonicalization");
+
+        {
+            let mut handle = conn.lock_handle().await.expect("unlock sqlite handle");
+            unsafe {
+                let raw = handle.as_raw_handle().as_ptr() as *mut c_void;
+                sqlite3_trace_v2(raw, 0, None, std::ptr::null_mut());
+            }
+        }
+
+        let count = counter.load(Ordering::Relaxed);
+        (result, count)
+    }
+
+    /// Seeds `playlist_count` remote playlists across 2 accounts with a mix of
+    /// exact-copy pairs, unique playlists, near-duplicate pairs, empty, and
+    /// incomplete playlists.
+    async fn seed_catalog_for_scale(pool: &Pool<Sqlite>, playlist_count: usize) {
+        let spotify = seed_account(pool, "spotify", "ScaleSpotify").await;
+        let tidal = seed_account(pool, "tidal", "ScaleTidal").await;
+        let tracks = seed_tracks(pool, 60).await;
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let mut seeded = 0usize;
+        let mut group_idx = 0usize;
+
+        while seeded < playlist_count {
+            let base = (group_idx * 3) % (tracks.len() - 12);
+            if seeded + 2 <= playlist_count && group_idx % 5 == 0 {
+                // Exact-copy pair across two services (same normalized name + tracks)
+                for (acc, svc_id, name, created_at) in [
+                    (
+                        spotify,
+                        format!("scale-exact-a-{group_idx}"),
+                        format!("Exact Mix {group_idx}"),
+                        "2024-01-01 00:00:00",
+                    ),
+                    (
+                        tidal,
+                        format!("scale-exact-b-{group_idx}"),
+                        format!("exact mix {group_idx} (copy)"),
+                        "2024-01-02 00:00:00",
+                    ),
+                ] {
+                    let pid: i64 = sqlx::query_scalar(
+                        "INSERT INTO playlists (account_id, service_playlist_id, name, track_count, created_at)
+                         VALUES (?, ?, ?, 5, ?) RETURNING id",
+                    )
+                    .bind(acc)
+                    .bind(&svc_id)
+                    .bind(&name)
+                    .bind(created_at)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                    sqlx::query(
+                        "INSERT INTO playlist_sources
+                            (playlist_id, account_id, service_id, service_playlist_id, reported_track_count, expansion_complete)
+                         SELECT ?, a.id, a.service_id, ?, 5, 1 FROM accounts a WHERE a.id = ?",
+                    )
+                    .bind(pid)
+                    .bind(&svc_id)
+                    .bind(acc)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                    for (pos, &tid) in tracks[base..base + 5].iter().enumerate() {
+                        sqlx::query(
+                            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+                        )
+                        .bind(pid)
+                        .bind(tid)
+                        .bind(pos as i64)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    }
+                }
+                seeded += 2;
+            } else if seeded + 2 <= playlist_count && group_idx % 20 == 1 {
+                // Near-duplicate pair (9/10 Jaccard)
+                for (acc, svc_id, slice) in [
+                    (
+                        spotify,
+                        format!("scale-near-a-{group_idx}"),
+                        &tracks[base..base + 10],
+                    ),
+                    (
+                        tidal,
+                        format!("scale-near-b-{group_idx}"),
+                        &tracks[base..base + 9],
+                    ),
+                ] {
+                    let pid: i64 = sqlx::query_scalar(
+                        "INSERT INTO playlists (account_id, service_playlist_id, name, track_count, created_at)
+                         VALUES (?, ?, ?, ?, '2024-01-01 00:00:00') RETURNING id",
+                    )
+                    .bind(acc)
+                    .bind(&svc_id)
+                    .bind(format!("Near Mix {group_idx}"))
+                    .bind(slice.len() as i64)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                    sqlx::query(
+                        "INSERT INTO playlist_sources
+                            (playlist_id, account_id, service_id, service_playlist_id, reported_track_count, expansion_complete)
+                         SELECT ?, a.id, a.service_id, ?, ?, 1 FROM accounts a WHERE a.id = ?",
+                    )
+                    .bind(pid)
+                    .bind(&svc_id)
+                    .bind(slice.len() as i64)
+                    .bind(acc)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                    for (pos, &tid) in slice.iter().enumerate() {
+                        sqlx::query(
+                            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+                        )
+                        .bind(pid)
+                        .bind(tid)
+                        .bind(pos as i64)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    }
+                }
+                seeded += 2;
+            } else if group_idx % 25 == 2 {
+                // Empty playlist
+                let svc_id = format!("scale-empty-{group_idx}");
+                let pid: i64 = sqlx::query_scalar(
+                    "INSERT INTO playlists (account_id, service_playlist_id, name, track_count, created_at)
+                     VALUES (?, ?, ?, 0, '2024-01-01 00:00:00') RETURNING id",
+                )
+                .bind(spotify)
+                .bind(&svc_id)
+                .bind(format!("Empty Mix {group_idx}"))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO playlist_sources
+                        (playlist_id, account_id, service_id, service_playlist_id, reported_track_count, expansion_complete)
+                     SELECT ?, a.id, a.service_id, ?, 0, 1 FROM accounts a WHERE a.id = ?",
+                )
+                .bind(pid)
+                .bind(&svc_id)
+                .bind(spotify)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                seeded += 1;
+            } else if group_idx % 25 == 3 {
+                // Incomplete playlist
+                let svc_id = format!("scale-incomplete-{group_idx}");
+                let pid: i64 = sqlx::query_scalar(
+                    "INSERT INTO playlists (account_id, service_playlist_id, name, track_count, created_at)
+                     VALUES (?, ?, ?, 2, '2024-01-01 00:00:00') RETURNING id",
+                )
+                .bind(tidal)
+                .bind(&svc_id)
+                .bind(format!("Incomplete Mix {group_idx}"))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO playlist_sources
+                        (playlist_id, account_id, service_id, service_playlist_id, reported_track_count, expansion_complete)
+                     SELECT ?, a.id, a.service_id, ?, 5, 0 FROM accounts a WHERE a.id = ?",
+                )
+                .bind(pid)
+                .bind(&svc_id)
+                .bind(tidal)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                for (pos, &tid) in tracks[base..base + 2].iter().enumerate() {
+                    sqlx::query(
+                        "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+                    )
+                    .bind(pid)
+                    .bind(tid)
+                    .bind(pos as i64)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                }
+                seeded += 1;
+            } else {
+                // Unique complete playlist
+                let svc_id = format!("scale-unique-{group_idx}");
+                let pid: i64 = sqlx::query_scalar(
+                    "INSERT INTO playlists (account_id, service_playlist_id, name, track_count, created_at)
+                     VALUES (?, ?, ?, 4, '2024-01-01 00:00:00') RETURNING id",
+                )
+                .bind(spotify)
+                .bind(&svc_id)
+                .bind(format!("Unique Mix {group_idx}"))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO playlist_sources
+                        (playlist_id, account_id, service_id, service_playlist_id, reported_track_count, expansion_complete)
+                     SELECT ?, a.id, a.service_id, ?, 4, 1 FROM accounts a WHERE a.id = ?",
+                )
+                .bind(pid)
+                .bind(&svc_id)
+                .bind(spotify)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                for (pos, &tid) in tracks[base..base + 4].iter().enumerate() {
+                    sqlx::query(
+                        "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+                    )
+                    .bind(pid)
+                    .bind(tid)
+                    .bind(pos as i64)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                }
+                seeded += 1;
+            }
+            group_idx += 1;
+        }
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_canonicalization_matches_per_playlist_baseline_on_500_playlists() {
+        let batch_pool = migrated_pool().await;
+        let baseline_pool = migrated_pool().await;
+
+        seed_catalog_for_scale(&batch_pool, 500).await;
+        seed_catalog_for_scale(&baseline_pool, 500).await;
+
+        // Run batch implementation on batch_pool
+        let mut batch_tx = batch_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let batch_summary =
+            crate::services::playlist_canonical::canonicalize_playlists_in_conn(&mut batch_tx)
+                .await
+                .expect("batch canonicalization");
+        batch_tx.commit().await.unwrap();
+
+        // Run baseline per-playlist loop on baseline_pool
+        let mut base_tx = baseline_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let ids: Vec<(i64,)> = sqlx::query_as(
+            "SELECT p.id
+             FROM playlists p
+             WHERE p.deleted_at IS NULL
+               AND COALESCE(p.is_smart, 0) = 0
+               AND p.local_uuid IS NULL
+               AND EXISTS (SELECT 1 FROM playlist_sources ps WHERE ps.playlist_id = p.id)
+             ORDER BY p.id",
+        )
+        .fetch_all(&mut *base_tx)
+        .await
+        .unwrap();
+        let mut base_incomplete = 0usize;
+        let mut base_empty = 0usize;
+        for (pid,) in &ids {
+            let s = crate::services::playlist_canonical::canonicalize_playlist_in_conn(
+                &mut base_tx,
+                *pid,
+            )
+            .await
+            .expect("baseline per-playlist canonicalization");
+            base_incomplete += s.incomplete_playlists;
+            base_empty += s.empty_playlists;
+        }
+        crate::services::playlist_canonical::prune_empty_canonicals(&mut base_tx)
+            .await
+            .unwrap();
+        let baseline_summary = crate::services::playlist_canonical::read_summary(
+            &mut base_tx,
+            ids.len(),
+            base_incomplete,
+            base_empty,
+        )
+        .await
+        .unwrap();
+        base_tx.commit().await.unwrap();
+
+        assert_eq!(batch_summary, baseline_summary);
+
+        let read_state = |pool: Pool<Sqlite>| async move {
+            let canonicals: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT normalized_name, content_hash, track_count
+                 FROM playlist_canonicals
+                 ORDER BY normalized_name, content_hash",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let members: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT c.normalized_name, c.content_hash, m.playlist_id
+                 FROM playlist_canonical_members m
+                 JOIN playlist_canonicals c ON c.id = m.canonical_id
+                 ORDER BY m.playlist_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let reviews: Vec<(i64, i64, String, String, i64, i64)> = sqlx::query_as(
+                "SELECT playlist_low_id, playlist_high_id, normalized_name, status, shared_tracks, union_tracks
+                 FROM playlist_duplicate_reviews
+                 ORDER BY playlist_low_id, playlist_high_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            (canonicals, members, reviews)
+        };
+
+        assert_eq!(
+            read_state(batch_pool).await,
+            read_state(baseline_pool).await
+        );
+    }
+
+    #[tokio::test]
+    async fn canonicalize_playlists_scales_linearly_with_query_count_and_latency() {
+        let mut measurements = Vec::new();
+        for n in [50usize, 200, 500] {
+            let pool = migrated_pool().await;
+            seed_catalog_for_scale(&pool, n).await;
+
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let started = std::time::Instant::now();
+            let (summary, queries) = count_canonicalize_playlists_queries(&mut tx).await;
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            tx.commit().await.unwrap();
+
+            assert_eq!(summary.playlists_examined, n);
+            measurements.push((n, queries, elapsed_ms));
+        }
+
+        let (_n50, q50, ms50) = measurements[0];
+        let (_n200, q200, ms200) = measurements[1];
+        let (_n500, q500, ms500) = measurements[2];
+
+        eprintln!(
+            "playlist_canonical batch benchmark: N=50 -> {q50} queries ({ms50:.2} ms), \
+             N=200 -> {q200} queries ({ms200:.2} ms), N=500 -> {q500} queries ({ms500:.2} ms)"
+        );
+
+        // Quadratic scaling would produce ~100x queries between N=50 and N=500.
+        // Linear O(N) scaling stays well under 15x.
+        assert!(
+            q500 < q50 * 15,
+            "query count scaled super-linearly: N=50 had {q50} queries, N=500 had {q500} queries"
+        );
+        assert!(
+            q500 < 2_500,
+            "expected < 2,500 queries at N=500 playlists, got {q500}"
+        );
+    }
+
+    #[tokio::test]
+    async fn deferred_sync_batch_canonicalizes_once_while_single_expansion_stays_immediate() {
+        let pool = migrated_pool().await;
+        let spotify = seed_account(&pool, "spotify", "BatchSyncSpotify").await;
+        let tidal = seed_account(&pool, "tidal", "BatchSyncTidal").await;
+        let tracks = seed_tracks(&pool, 10).await;
+
+        // Seed 3 uncertified remote playlists (2 exact copies + 1 failed expansion)
+        let copy_a = seed_remote_playlist(
+            &pool,
+            spotify,
+            "batch-a",
+            "Sync Batch Mix",
+            3,
+            &tracks[..3],
+            "2024-01-01 00:00:00",
+        )
+        .await;
+        let copy_b = seed_remote_playlist(
+            &pool,
+            tidal,
+            "batch-b",
+            "sync batch mix",
+            3,
+            &tracks[..3],
+            "2024-01-02 00:00:00",
+        )
+        .await;
+        let failed = seed_remote_playlist(
+            &pool,
+            tidal,
+            "batch-failed",
+            "Sync Batch Mix",
+            3,
+            &tracks[..2],
+            "2024-01-03 00:00:00",
+        )
+        .await;
+        // Reset expansion_complete to NULL as if freshly synced before closure
+        sqlx::query("UPDATE playlist_sources SET expansion_complete = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Deferred closures record expansion state without running canonicalization yet
+        assert!(
+            crate::services::playlist_canonical::finish_playlist_expansion_deferred(
+                &pool, copy_a, false
+            )
+            .await
+        );
+        assert!(
+            crate::services::playlist_canonical::finish_playlist_expansion_deferred(
+                &pool, copy_b, false
+            )
+            .await
+        );
+        assert!(
+            !crate::services::playlist_canonical::finish_playlist_expansion_deferred(
+                &pool, failed, true
+            )
+            .await
+        );
+
+        let members_before_batch: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM playlist_canonical_members")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            members_before_batch, 0,
+            "deferred expansion must not run canonicalization per playlist"
+        );
+
+        // Single batch finalization merges exact copies and leaves failed unmerged
+        crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(&pool)
+            .await;
+
+        let merged = get_playlist_canonical_membership(&pool, copy_a)
+            .await
+            .unwrap()
+            .expect("exact copies merged in deferred batch pass");
+        assert_eq!(merged.sources.len(), 2);
+        assert!(get_playlist_canonical_membership(&pool, failed)
+            .await
+            .unwrap()
+            .is_none());
+
+        // Single-playlist finish_playlist_expansion still canonicalizes immediately
+        let immediate = seed_remote_playlist(
+            &pool,
+            spotify,
+            "immediate-a",
+            "Immediate Mix",
+            2,
+            &tracks[4..6],
+            "2024-01-04 00:00:00",
+        )
+        .await;
+        sqlx::query("UPDATE playlist_sources SET expansion_complete = NULL WHERE playlist_id = ?")
+            .bind(immediate)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            crate::services::playlist_canonical::finish_playlist_expansion(&pool, immediate, false)
+                .await
+        );
+        assert!(
+            get_playlist_canonical_membership(&pool, immediate)
+                .await
+                .unwrap()
+                .is_some(),
+            "single-playlist finish_playlist_expansion must still canonicalize immediately"
         );
     }
 }

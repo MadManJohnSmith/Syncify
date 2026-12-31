@@ -1059,11 +1059,13 @@ pub async fn import_spotify_playlists(
     let limit = 50;
     let mut playlists_imported = 0;
     let mut tracks_imported = 0;
+    let mut deferred_playlists = 0usize;
 
     // First pass: get all playlists
-    loop {
-        tracing::info!("Fetching playlists page offset={}", offset);
-        let page = client.get_playlists(offset, limit).await?;
+    let loop_result: Result<(), String> = async {
+        loop {
+            tracing::info!("Fetching playlists page offset={}", offset);
+            let page = client.get_playlists(offset, limit).await?;
         tracing::info!("Got {} playlists from page", page.items.len());
 
         if page.items.is_empty() {
@@ -1277,9 +1279,9 @@ pub async fn import_spotify_playlists(
                 playlist_db_id.0,
             )
             .await;
-            // #398/#403: mismo cierre que el brazo del sync, para que una
-            // importación manual también aplique el modo y alimente las canónicas.
-            crate::services::playlist_canonical::finish_playlist_import_with_dates(
+            // #398/#403: mismo cierre que el brazo del sync, difiriendo la
+            // canonicalización a una sola pasada por lotes al terminar el bucle.
+            crate::services::playlist_canonical::finish_playlist_import_with_dates_deferred(
                 &state.db,
                 playlist_db_id.0,
                 expansion_failed,
@@ -1289,6 +1291,7 @@ pub async fn import_spotify_playlists(
                 &local_tracks_before_sync,
             )
             .await;
+            deferred_playlists += 1;
 
             // Update progress
             let _ = window.emit("import-progress", serde_json::json!({
@@ -1305,6 +1308,15 @@ pub async fn import_spotify_playlists(
             break;
         }
     }
+        Ok(())
+    }
+    .await;
+
+    if deferred_playlists > 0 {
+        crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(&state.db)
+            .await;
+    }
+    loop_result?;
 
     // Emit completion event
     let _ = window.emit(
@@ -2247,10 +2259,12 @@ where
     let enrichment_engine = crate::services::enrichment::EnrichmentEngine::with_db(db.clone());
     let mut totals = SoundCloudPlaylistsSyncTotals::default();
     let mut playlist_next_url: Option<String> = None;
+    let mut deferred_playlists = 0usize;
 
-    loop {
-        let t_api = std::time::Instant::now();
-        let page = client.get_playlists(playlist_next_url.as_deref()).await?;
+    let loop_result: Result<(), String> = async {
+        loop {
+            let t_api = std::time::Instant::now();
+            let page = client.get_playlists(playlist_next_url.as_deref()).await?;
         totals.api_fetch_ms += t_api.elapsed().as_millis() as u64;
         if page.collection.is_empty() {
             break;
@@ -2319,12 +2333,13 @@ where
                     Err(error) => {
                         // #398: la página falló tras los reintentos del cliente;
                         // la fuente queda incompleta y no se fusiona.
-                        crate::services::playlist_canonical::finish_playlist_expansion(
+                        crate::services::playlist_canonical::finish_playlist_expansion_deferred(
                             db,
                             playlist_db_id,
                             true,
                         )
                         .await;
+                        deferred_playlists += 1;
                         return Err(error);
                     }
                 };
@@ -2449,8 +2464,8 @@ where
             let _ =
                 crate::commands::playlists::recompact_playlist_positions(db, playlist_db_id).await;
             // #398/#403: el recorrido terminó; aplica el modo de conflicto,
-            // certifica el total declarado y recalcula la canónica del grupo.
-            crate::services::playlist_canonical::finish_playlist_import(
+            // certifica el total declarado y difiere la canónica al lote.
+            crate::services::playlist_canonical::finish_playlist_import_deferred(
                 db,
                 playlist_db_id,
                 false,
@@ -2460,12 +2475,21 @@ where
                 &local_tracks_before_sync,
             )
             .await;
+            deferred_playlists += 1;
         }
         playlist_next_url = page.next_href;
         if playlist_next_url.is_none() {
             break;
         }
     }
+        Ok(())
+    }
+    .await;
+
+    if deferred_playlists > 0 {
+        crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db).await;
+    }
+    loop_result?;
 
     Ok(totals)
 }
@@ -4909,10 +4933,12 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
         let mut track_memo = crate::sync::batch::RunTrackMemo::new();
         let mut playlist_offset: i32 = 0;
         let mut reported_playlists: Option<i64> = None;
-        loop {
-            let (playlists, total) = match client
-                .get_user_playlists_public(&user_id, playlist_offset, DEEZER_PAGE)
-                .await
+        let mut deferred_playlists = 0usize;
+        let loop_result: Result<(), String> = async {
+            loop {
+                let (playlists, total) = match client
+                    .get_user_playlists_public(&user_id, playlist_offset, DEEZER_PAGE)
+                    .await
             {
                 Ok(v) => v,
                 Err(e) => {
@@ -5132,9 +5158,9 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                     let _ =
                         crate::commands::playlists::recompact_playlist_positions(db, p_id).await;
                     // #398/#403: aplica el modo de conflicto (solo si el
-                    // recorrido terminó), certifica la expansión y recalcula el
-                    // grupo canónico al que pertenece la copia.
-                    crate::services::playlist_canonical::finish_playlist_import_with_dates(
+                    // recorrido terminó), certifica la expansión y difiere la
+                    // canonicalización a una sola pasada por lotes.
+                    crate::services::playlist_canonical::finish_playlist_import_with_dates_deferred(
                         db,
                         p_id,
                         expansion_failed,
@@ -5144,6 +5170,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                         &local_tracks_before_sync,
                     )
                     .await;
+                    deferred_playlists += 1;
                 }
             }
             match crate::services::import_pagination::next_offset(
@@ -5156,6 +5183,14 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                 None => break,
             }
         }
+            Ok(())
+        }
+        .await;
+        if deferred_playlists > 0 {
+            crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db)
+                .await;
+        }
+        loop_result?;
         arm.reported_playlists = reported_playlists;
     }
 
@@ -5583,9 +5618,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
         let mut track_memo = crate::sync::batch::RunTrackMemo::new();
         let mut offset = 0;
         let limit = 50;
-        loop {
-            let t_api = std::time::Instant::now();
-            match client.get_playlists(offset, limit).await {
+        let mut deferred_playlists = 0usize;
+        let loop_result: Result<(), String> = async {
+            loop {
+                let t_api = std::time::Instant::now();
+                match client.get_playlists(offset, limit).await {
                 Ok(page) => {
                     arm.api_fetch_ms += t_api.elapsed().as_millis() as u64;
                     let page_total = page.total as u64;
@@ -5861,8 +5898,8 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 crate::commands::playlists::recompact_playlist_positions(db, p_id)
                                     .await;
                             // #398/#403: aplica el modo de conflicto, cierra la
-                            // expansión y repara la canónica del grupo.
-                            crate::services::playlist_canonical::finish_playlist_import_with_dates(
+                            // expansión y difiere la canónica a una sola pasada.
+                            crate::services::playlist_canonical::finish_playlist_import_with_dates_deferred(
                                 db,
                                 p_id,
                                 expansion_failed,
@@ -5872,6 +5909,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 &local_tracks_before_sync,
                             )
                             .await;
+                            deferred_playlists += 1;
                         }
                     }
                     offset += limit;
@@ -5886,6 +5924,14 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                 }
             }
         }
+            Ok(())
+        }
+        .await;
+        if deferred_playlists > 0 {
+            crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db)
+                .await;
+        }
+        loop_result?;
     }
 
     // Phase 3b: Favorite Albums (S198 — owner live audit §4: only Tidal
@@ -6907,10 +6953,12 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
         let (mut pending_mixes, wants_account_playlists) = prefs.requested_tidal_mixes();
         let mut mix_session_renewed = false;
         let mut track_memo = crate::sync::batch::RunTrackMemo::new();
-        loop {
-            let t_api = std::time::Instant::now();
-            let mut mix_tracks = None;
-            let requested_mix = pending_mixes.last().cloned();
+        let mut deferred_playlists = 0usize;
+        let loop_result: Result<(), String> = async {
+            loop {
+                let t_api = std::time::Instant::now();
+                let mut mix_tracks = None;
+                let requested_mix = pending_mixes.last().cloned();
             let listing = match &requested_mix {
                 Some(mix_id) => match client.get_mix(mix_id).await {
                     Ok(mix) => {
@@ -7248,8 +7296,8 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                     .await;
                             // #398/#403: un fallo de página deja la fuente
                             // incompleta; el modo solo decide con observación
-                            // completa, certifica y recalcula el grupo canónico.
-                            crate::services::playlist_canonical::finish_playlist_import_with_dates(
+                            // completa, certifica y difiere la canónica al lote.
+                            crate::services::playlist_canonical::finish_playlist_import_with_dates_deferred(
                                 db,
                                 p_id,
                                 playlist_fetch_error.is_some(),
@@ -7259,6 +7307,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                 &local_tracks_before_sync,
                             )
                             .await;
+                            deferred_playlists += 1;
                         }
 
                         if let Some(fetch_err) = playlist_fetch_error {
@@ -7358,6 +7407,14 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                 }
             }
         }
+            Ok(())
+        }
+        .await;
+        if deferred_playlists > 0 {
+            crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db)
+                .await;
+        }
+        loop_result?;
         tracing::info!(
             "[S187][tidal] playlists: importadas {} de {} provider",
             arm.playlists_seen,
@@ -8497,9 +8554,11 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
         let mut track_memo = crate::sync::batch::RunTrackMemo::new();
         let mut offset = 0;
         let limit = 50;
-        loop {
-            let t_api = std::time::Instant::now();
-            match qobuz_sync_with_retry(|| client.get_playlists(offset, limit)).await {
+        let mut deferred_playlists = 0usize;
+        let loop_result: Result<(), String> = async {
+            loop {
+                let t_api = std::time::Instant::now();
+                match qobuz_sync_with_retry(|| client.get_playlists(offset, limit)).await {
                 Ok(page) => {
                     arm.api_fetch_ms += t_api.elapsed().as_millis() as u64;
                     let page_total = page.playlists.total as u64;
@@ -8839,8 +8898,8 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                 crate::commands::playlists::recompact_playlist_positions(db, p_id)
                                     .await;
                             // #398/#403: aplica el modo de conflicto, cierra la
-                            // expansión de Qobuz y repara la canónica.
-                            crate::services::playlist_canonical::finish_playlist_import(
+                            // expansión de Qobuz y difiere la canónica al lote.
+                            crate::services::playlist_canonical::finish_playlist_import_deferred(
                                 db,
                                 p_id,
                                 expansion_failed,
@@ -8850,6 +8909,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                 &local_tracks_before_sync,
                             )
                             .await;
+                            deferred_playlists += 1;
                         }
                     }
                     offset += limit;
@@ -8882,6 +8942,14 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                 }
             }
         }
+            Ok(())
+        }
+        .await;
+        if deferred_playlists > 0 {
+            crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db)
+                .await;
+        }
+        loop_result?;
     }
 
     // Phase 5: Favorite Artists
