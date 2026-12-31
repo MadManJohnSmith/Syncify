@@ -393,9 +393,9 @@ jobs:
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     # ESLint (#259): `@eslint/js` recommended + `typescript-eslint` recommended +
     # `eslint-plugin-vue` `flat/recommended` + reglas locales de `ui/eslint-local`.
-    # `ui/scripts/eslint-ratchet.mjs` exige `RULE_WARNING_FLOORS` por regla
-    # (`@typescript-eslint/no-explicit-any: 375`;
-    # ratchet bidireccional por regla: falla si cualquier regla sube, baja sin
+    # `ui/scripts/eslint-ratchet.mjs` exige `RULE_WARNING_FLOORS` por regla y ambito
+    # (`@typescript-eslint/no-explicit-any`: production 139, test 214, scripts 22; total 375;
+    # ratchet bidireccional por regla y ambito: falla si cualquier ambito sube, baja sin
     # rebajar su suelo en el mismo PR o aparece una regla en `warn` no listada;
     # `@typescript-eslint/no-unused-vars` y `syncify/no-sleep-in-tests` en error).
     - name: Lint (eslint, tope de avisos)
