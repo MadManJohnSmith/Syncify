@@ -9,8 +9,8 @@ name: Mutants
   - cron: '41 3 * * *'
   workflow_dispatch: null
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
