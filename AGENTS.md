@@ -43,7 +43,7 @@ cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_
 npm --prefix ui run build && npm --prefix ui run test:run                  # 336 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelos bidireccionales por regla (no-explicit-any: 375)
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 530 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 536 tests (2 skipped)
 
 ```
 

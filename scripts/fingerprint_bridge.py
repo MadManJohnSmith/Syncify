@@ -17,12 +17,14 @@ Requirements:
 """
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
 import sys
 import time
+import traceback
 from typing import Any, TextIO
 
 # Add local services to path (S43: relocated from adjacent_tools/Syncify-test)
@@ -33,6 +35,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from services.bridge_protocol import (  # noqa: E402
     BridgeFailure,
+    _force_utf8_stdio,
     inject_venv_site_packages,
     load_dev_env,
     run,
@@ -380,50 +383,198 @@ def run_identify_batch(
     return 0
 
 
-def find_duplicates(paths: list[str]):
-    """Find duplicate audio files based on fingerprints."""
-    from services.acoustid_matcher import AcoustIDMatcher
-    
-    # Collect all audio files from paths
-    audio_extensions = {'.mp3', '.flac', '.m4a', '.wav', '.ogg', '.aac', '.wma'}
-    audio_files = []
-    
+DUPLICATE_AUDIO_EXTENSIONS = frozenset({
+    ".mp3",
+    ".flac",
+    ".m4a",
+    ".wav",
+    ".ogg",
+    ".aac",
+    ".wma",
+})
+DUPLICATES_DISCOVERY_PROGRESS_INTERVAL = 500
+DUPLICATES_PROGRESS_MIN_INTERVAL_SECONDS = 0.1
+
+
+def collect_audio_files(
+    paths: list[str],
+    *,
+    emit_frame: Callable[[dict[str, Any]], None] | None = None,
+) -> list[Path]:
+    """Discover supported audio files in a single-pass iterative os.scandir walk.
+
+    Matches all supported extensions case-insensitively and avoids following
+    directory symlinks to prevent symlink cycles.
+    """
+    audio_files: list[Path] = []
+
     for path_str in paths:
         path = Path(path_str).resolve()
         if path.is_file():
-            if path.suffix.lower() in audio_extensions:
+            if path.suffix.lower() in DUPLICATE_AUDIO_EXTENSIONS:
                 audio_files.append(path)
         elif path.is_dir():
-            for ext in audio_extensions:
-                audio_files.extend(path.rglob(f"*{ext}"))
-    
+            pending: list[Path] = [path]
+            while pending:
+                current_dir = pending.pop()
+                try:
+                    with os.scandir(current_dir) as entries:
+                        for entry in entries:
+                            try:
+                                is_dir = entry.is_dir(follow_symlinks=False)
+                            except OSError:
+                                continue
+                            if is_dir:
+                                pending.append(Path(entry.path))
+                                continue
+
+                            _, ext = os.path.splitext(entry.name)
+                            if ext.lower() not in DUPLICATE_AUDIO_EXTENSIONS:
+                                continue
+
+                            try:
+                                if not entry.is_file():
+                                    continue
+                            except OSError:
+                                continue
+
+                            audio_files.append(Path(entry.path))
+                            if (
+                                emit_frame is not None
+                                and len(audio_files) % DUPLICATES_DISCOVERY_PROGRESS_INTERVAL == 0
+                            ):
+                                emit_frame(
+                                    {
+                                        "type": "progress",
+                                        "current": 0,
+                                        "total": len(audio_files),
+                                        "message": f"Discovering audio files ({len(audio_files)} found)...",
+                                    }
+                                )
+                except OSError:
+                    continue
+
+    return audio_files
+
+
+def find_duplicates(
+    paths: list[str],
+    *,
+    emit_frame: Callable[[dict[str, Any]], None] | None = None,
+    max_workers: int | None = None,
+    progress_interval: float = DUPLICATES_PROGRESS_MIN_INTERVAL_SECONDS,
+):
+    """Find duplicate audio files based on fingerprints."""
+    from services.acoustid_matcher import AcoustIDMatcher
+
+    audio_files = collect_audio_files(paths, emit_frame=emit_frame)
+
     if not audio_files:
         raise BridgeFailure("No audio files found")
-    
+
     api_key = os.getenv("ACOUSTID_API_KEY")
     matcher = AcoustIDMatcher(api_key=api_key, verbose=True)
-    
-    if not matcher.is_available():
-        raise BridgeFailure("fpcalc not found. Install Chromaprint.")
-    
+
     try:
-        duplicates = matcher.find_duplicates(audio_files)
-        
+        if not matcher.is_available():
+            raise BridgeFailure("fpcalc not found. Install Chromaprint.")
+
+        total_files = len(audio_files)
+        last_emit_ts = 0.0
+
+        def _on_progress(current: int, total: int, _path: Path) -> None:
+            nonlocal last_emit_ts
+            if emit_frame is None:
+                return
+            now = time.monotonic()
+            if (
+                current == 1
+                or current == total
+                or progress_interval <= 0
+                or (now - last_emit_ts) >= progress_interval
+            ):
+                last_emit_ts = now
+                emit_frame(
+                    {
+                        "type": "progress",
+                        "current": current,
+                        "total": total,
+                        "message": f"Fingerprinting {current}/{total} audio files...",
+                    }
+                )
+
+        if emit_frame is not None:
+            emit_frame(
+                {
+                    "type": "progress",
+                    "current": 0,
+                    "total": total_files,
+                    "message": f"Fingerprinting 0/{total_files} audio files...",
+                }
+            )
+
+        kwargs: dict[str, Any] = {}
+        if max_workers is not None:
+            kwargs["max_workers"] = max_workers
+        if emit_frame is not None:
+            kwargs["progress_callback"] = _on_progress
+
+        duplicates = matcher.find_duplicates(audio_files, **kwargs)
+
         # Filter to only groups with 2+ files (actual duplicates)
         dup_groups = {
             fp: [str(p) for p in files]
             for fp, files in duplicates.items()
             if len(files) > 1
         }
-        
+
         return {
-            "total_files_scanned": len(audio_files),
+            "total_files_scanned": total_files,
             "duplicate_groups": len(dup_groups),
             "duplicates": dup_groups,
         }
-        
+
+    except BridgeFailure:
+        raise
     except Exception as e:
         raise BridgeFailure(str(e))
+    finally:
+        if hasattr(matcher, "close"):
+            matcher.close()
+
+
+def run_duplicates_stream(
+    paths: list[str],
+    output_stream: TextIO | None = None,
+    *,
+    max_workers: int | None = None,
+    progress_interval: float = DUPLICATES_PROGRESS_MIN_INTERVAL_SECONDS,
+) -> int:
+    """Execute duplicate scanning in NDJSON streaming mode."""
+    if output_stream is None:
+        _force_utf8_stdio()
+        out = sys.stdout
+    else:
+        out = output_stream
+
+    def _emit(frame: dict[str, Any]) -> None:
+        write_ndjson_line(out, frame)
+
+    try:
+        data = find_duplicates(
+            paths,
+            emit_frame=_emit,
+            max_workers=max_workers,
+            progress_interval=progress_interval,
+        )
+        _emit({"type": "summary", "success": True, "data": data})
+        return 0
+    except BridgeFailure as exc:
+        _emit({"type": "error", "success": False, "error": str(exc)})
+        return 1
+    except Exception:  # noqa: BLE001 - unexpected bridge bug: traceback to stderr, exit 1
+        traceback.print_exc(file=sys.stderr)
+        return 1
 
 
 def _handle(args):
@@ -461,6 +612,12 @@ def _build_parser() -> argparse.ArgumentParser:
     
     # Duplicates command
     dup_parser = subparsers.add_parser("duplicates", help="Find duplicate audio files")
+    dup_parser.add_argument(
+        "--stream",
+        action="store_true",
+        default=False,
+        help="Emit newline-delimited JSON progress, summary, and error frames to stdout",
+    )
     dup_parser.add_argument("paths", nargs="+", help="Files or directories to scan")
 
     return parser
@@ -472,6 +629,8 @@ def main(argv: list[str] | None = None):
     args = parser.parse_args(raw)
     if args.command == "identify-batch":
         return run_identify_batch()
+    if args.command == "duplicates" and args.stream:
+        return run_duplicates_stream(args.paths)
     return run(_handle, parse=lambda _raw: args, argv=raw)
 
 

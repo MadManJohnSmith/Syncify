@@ -16,7 +16,11 @@ MBID. These tests pin both halves of the contract:
 import contextlib
 import io
 import json
+import os
 import sys
+import tempfile
+import threading
+import time
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -414,6 +418,261 @@ class TestIdentifyBatchStream(unittest.TestCase):
         self.assertFalse(by_idx[1]["success"])
         self.assertIn("File not found", by_idx[1]["error"])
         self.assertTrue(by_idx[2]["success"])
+
+
+class TestDuplicateDiscovery(unittest.TestCase):
+    """Single-pass os.scandir discovery handles mixed-case extensions and symlink cycles."""
+
+    def test_single_pass_discovery_finds_mixed_case_extensions_visits_each_dir_once_and_skips_symlink_cycles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            nested = root / "Artist" / "Album"
+            nested.mkdir(parents=True)
+
+            expected_files = [
+                root / "track1.FLAC",
+                root / "track2.MP3",
+                nested / "track3.wav",
+                nested / "track4.M4A",
+                nested / "track5.OGG",
+                nested / "track6.aac",
+                nested / "track7.WMA",
+            ]
+            for path in expected_files:
+                path.write_bytes(b"audio")
+
+            # Non-audio files must be ignored.
+            (root / "cover.jpg").write_bytes(b"img")
+            (nested / "notes.TXT").write_text("notes", encoding="utf-8")
+
+            # Create a directory symlink cycle back to root.
+            cycle_link = nested / "loop_back"
+            try:
+                os.symlink(root, cycle_link, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pass
+
+            visited_dirs: list[Path] = []
+            real_scandir = os.scandir
+
+            def counting_scandir(path="."):
+                visited_dirs.append(Path(path).resolve())
+                return real_scandir(path)
+
+            with patch("os.scandir", side_effect=counting_scandir):
+                found = fingerprint_bridge.collect_audio_files([str(root)])
+
+            self.assertEqual(
+                {p.resolve() for p in found},
+                {p.resolve() for p in expected_files},
+            )
+            # Each real directory (root, Artist, Album) must be visited exactly once.
+            expected_dirs = [root, root / "Artist", nested]
+            self.assertEqual(len(visited_dirs), len(expected_dirs))
+            self.assertEqual(set(visited_dirs), set(expected_dirs))
+
+
+class TestParallelFindDuplicates(unittest.TestCase):
+    """AcoustIDMatcher.find_duplicates runs concurrently across bounded workers with serial-identical output."""
+
+    def test_find_duplicates_runs_concurrently_across_bounded_workers_and_matches_serial_output(self):
+        fp_group_a = ("A" * 100) + "_suffix_1"
+        fp_group_a_alt = ("A" * 100) + "_suffix_2"
+        fp_group_b = "B" * 120
+        fp_unique = "C" * 120
+
+        paths = [
+            Path("/music/a1.flac"),
+            Path("/music/b1.mp3"),
+            Path("/music/corrupt.wav"),
+            Path("/music/a2.FLAC"),
+            Path("/music/unique.ogg"),
+            Path("/music/b2.MP3"),
+            Path("/music/raises.m4a"),
+            Path("/music/a3.flac"),
+        ]
+        fp_map: dict[Path, tuple[int, str] | None] = {
+            paths[0]: (180, fp_group_a),
+            paths[1]: (200, fp_group_b),
+            paths[2]: None,
+            paths[3]: (180, fp_group_a_alt),
+            paths[4]: (210, fp_unique),
+            paths[5]: (200, fp_group_b),
+            paths[7]: (180, fp_group_a),
+        }
+
+        lock = threading.Lock()
+        active = 0
+        peak_active = 0
+
+        def fake_get_fingerprint(_self, audio_path: Path):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                if active > peak_active:
+                    peak_active = active
+            try:
+                time.sleep(0.03)
+                if audio_path == paths[6]:
+                    raise RuntimeError("corrupt stream")
+                return fp_map[audio_path]
+            finally:
+                with lock:
+                    active -= 1
+
+        matcher = AcoustIDMatcher(api_key="test-key", fpcalc_path="fpcalc")
+        progress_calls: list[tuple[int, int, Path]] = []
+
+        with patch.object(AcoustIDMatcher, "get_fingerprint", fake_get_fingerprint):
+            serial = matcher.find_duplicates(paths, max_workers=1)
+            active = 0
+            peak_active = 0
+            parallel = matcher.find_duplicates(
+                paths,
+                max_workers=4,
+                progress_callback=lambda cur, tot, p: progress_calls.append((cur, tot, p)),
+            )
+
+        self.assertGreaterEqual(peak_active, 2)
+        self.assertLessEqual(peak_active, AcoustIDMatcher.DUPLICATES_MAX_WORKERS)
+        self.assertEqual(parallel, serial)
+        self.assertEqual(list(parallel.keys()), [fp_group_a[:100], fp_group_b[:100]])
+        self.assertEqual(parallel[fp_group_a[:100]], [paths[0], paths[3], paths[7]])
+        self.assertEqual(parallel[fp_group_b[:100]], [paths[1], paths[5]])
+        self.assertEqual([c for c, _t, _p in progress_calls], list(range(1, len(paths) + 1)))
+        self.assertTrue(all(t == len(paths) for _c, t, _p in progress_calls))
+
+    def test_find_duplicates_clamps_max_workers_to_upper_bound(self):
+        paths = [Path(f"/music/t{i}.flac") for i in range(8)]
+        lock = threading.Lock()
+        active = 0
+        peak_active = 0
+
+        def fake_get_fingerprint(_self, audio_path: Path):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                if active > peak_active:
+                    peak_active = active
+            try:
+                time.sleep(0.02)
+                return (180, "Z" * 110)
+            finally:
+                with lock:
+                    active -= 1
+
+        matcher = AcoustIDMatcher(api_key="test-key", fpcalc_path="fpcalc")
+        with patch.object(AcoustIDMatcher, "get_fingerprint", fake_get_fingerprint):
+            result = matcher.find_duplicates(paths, max_workers=32)
+
+        self.assertLessEqual(peak_active, AcoustIDMatcher.DUPLICATES_MAX_WORKERS)
+        self.assertEqual(len(result["Z" * 100]), 8)
+
+
+class TestDuplicatesStreamCLI(unittest.TestCase):
+    """CLI contract for `fingerprint_bridge.py duplicates` in both --stream and standard modes."""
+
+    def test_duplicates_stream_emits_progress_and_summary_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f1 = root / "dup1.FLAC"
+            f2 = root / "dup2.flac"
+            f3 = root / "unique.MP3"
+            f4 = root / "bad.wav"
+            for p in (f1, f2, f3, f4):
+                p.write_bytes(b"audio")
+
+            dup_fp = "D" * 120
+            uniq_fp = "U" * 120
+
+            def fake_get_fp(_self, audio_path: Path):
+                name = audio_path.name
+                if name in ("dup1.FLAC", "dup2.flac"):
+                    return (180, dup_fp)
+                if name == "unique.MP3":
+                    return (200, uniq_fp)
+                return None
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with patch.object(AcoustIDMatcher, "is_available", return_value=True), \
+                 patch.object(AcoustIDMatcher, "get_fingerprint", fake_get_fp), \
+                 contextlib.redirect_stdout(stdout), \
+                 contextlib.redirect_stderr(stderr):
+                code = fingerprint_bridge.main(["duplicates", "--stream", "--", str(root)])
+
+            self.assertEqual(code, 0)
+            frames = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+            self.assertGreaterEqual(len(frames), 2)
+
+            progress_frames = [f for f in frames if f.get("type") == "progress"]
+            self.assertGreaterEqual(len(progress_frames), 1)
+            for pf in progress_frames:
+                self.assertIsInstance(pf["current"], int)
+                self.assertEqual(pf["total"], 4)
+                self.assertIsInstance(pf["message"], str)
+
+            summary = frames[-1]
+            self.assertEqual(summary["type"], "summary")
+            self.assertTrue(summary["success"])
+            data = summary["data"]
+            self.assertEqual(
+                set(data.keys()),
+                {"total_files_scanned", "duplicate_groups", "duplicates"},
+            )
+            self.assertEqual(data["total_files_scanned"], 4)
+            self.assertEqual(data["duplicate_groups"], 1)
+            self.assertEqual(set(data["duplicates"][dup_fp[:100]]), {str(f1), str(f2)})
+
+    def test_duplicates_stream_emits_error_frame_when_no_audio_files_or_fpcalc_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # 1. Empty directory -> error frame
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = fingerprint_bridge.main(["duplicates", "--stream", str(root)])
+            self.assertEqual(code, 1)
+            frames = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+            self.assertEqual(len(frames), 1)
+            self.assertEqual(frames[0]["type"], "error")
+            self.assertFalse(frames[0]["success"])
+            self.assertEqual(frames[0]["error"], "No audio files found")
+
+            # 2. Audio file exists, but fpcalc unavailable -> error frame
+            (root / "song.mp3").write_bytes(b"audio")
+            stdout = io.StringIO()
+            with patch.object(AcoustIDMatcher, "is_available", return_value=False), \
+                 contextlib.redirect_stdout(stdout):
+                code = fingerprint_bridge.main(["duplicates", "--stream", str(root)])
+            self.assertEqual(code, 1)
+            frames = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+            self.assertEqual(frames[-1]["type"], "error")
+            self.assertFalse(frames[-1]["success"])
+            self.assertIn("fpcalc not found", frames[-1]["error"])
+
+    def test_duplicates_non_streaming_cli_preserves_single_json_envelope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f1 = root / "a.mp3"
+            f2 = root / "b.MP3"
+            f1.write_bytes(b"audio")
+            f2.write_bytes(b"audio")
+            fp = "E" * 105
+
+            stdout = io.StringIO()
+            with patch.object(AcoustIDMatcher, "is_available", return_value=True), \
+                 patch.object(AcoustIDMatcher, "get_fingerprint", return_value=(150, fp)), \
+                 contextlib.redirect_stdout(stdout):
+                code = fingerprint_bridge.main(["duplicates", str(root)])
+
+            self.assertEqual(code, 0)
+            lines = [line for line in stdout.getvalue().splitlines() if line.strip()]
+            self.assertEqual(len(lines), 1)
+            envelope = json.loads(lines[0])
+            self.assertTrue(envelope["success"])
+            self.assertEqual(envelope["data"]["total_files_scanned"], 2)
+            self.assertEqual(envelope["data"]["duplicate_groups"], 1)
+            self.assertEqual(set(envelope["data"]["duplicates"][fp[:100]]), {str(f1), str(f2)})
 
 
 class TestUiConsumesAcoustIDContract(unittest.TestCase):

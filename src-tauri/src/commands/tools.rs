@@ -371,18 +371,95 @@ pub async fn batch_identify_audio(
     .await
 }
 
+async fn find_audio_duplicates_inner<F>(
+    script: &str,
+    paths: &[String],
+    inactivity_timeout: std::time::Duration,
+    mut on_progress: F,
+) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String>
+where
+    F: FnMut(ProgressEvent),
+{
+    let scan_id = uuid::Uuid::new_v4().to_string();
+    on_progress(ProgressEvent::new("duplicates", &scan_id));
+
+    let mut args = vec!["duplicates", "--stream", "--"];
+    for path in paths {
+        args.push(path.as_str());
+    }
+
+    let result = crate::bridges::BridgeClient::call_stream(
+        script,
+        &args,
+        crate::bridges::CallOptions::with_timeout(inactivity_timeout),
+        |frame| {
+            if let crate::bridges::BridgeStreamFrame::Progress {
+                current,
+                total,
+                message,
+            } = frame
+            {
+                let msg = message
+                    .as_deref()
+                    .unwrap_or("Scanning for duplicate audio files...");
+                on_progress(
+                    ProgressEvent::new("duplicates", &scan_id).progress(*current, *total, msg),
+                );
+            }
+        },
+    )
+    .await
+    .map_err(|e| e.to_string());
+
+    match &result {
+        Ok(r) if r.success => {
+            let scanned = r
+                .data
+                .as_ref()
+                .and_then(|d| d.get("total_files_scanned"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let groups = r
+                .data
+                .as_ref()
+                .and_then(|d| d.get("duplicate_groups"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            on_progress(
+                ProgressEvent::new("duplicates", &scan_id).completed(&format!(
+                    "Scanned {} files ({} duplicate groups)",
+                    scanned, groups
+                )),
+            );
+        }
+        Ok(r) => {
+            on_progress(
+                ProgressEvent::new("duplicates", &scan_id)
+                    .failed(r.error.as_deref().unwrap_or("Unknown error")),
+            );
+        }
+        Err(e) => {
+            on_progress(ProgressEvent::new("duplicates", &scan_id).failed(e));
+        }
+    }
+
+    result
+}
+
 #[tauri::command]
 pub async fn find_audio_duplicates(
+    app_handle: tauri::AppHandle,
     paths: Vec<String>,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
     tracing::info!("find_audio_duplicates: {:?}", paths);
 
-    let mut args = vec!["duplicates", "--"];
-    for path in &paths {
-        args.push(path);
-    }
-
-    run_bridge::<serde_json::Value>("fingerprint_bridge.py", &args).await
+    find_audio_duplicates_inner(
+        "fingerprint_bridge.py",
+        &paths,
+        crate::cmd_utils::DEFAULT_BRIDGE_TIMEOUT,
+        |event| emit_progress(&app_handle, event),
+    )
+    .await
 }
 
 // ==============================================
@@ -3084,6 +3161,139 @@ for raw in sys.stdin:
         assert_eq!(hang_results[0]["success"], true);
         assert_eq!(hang_results[1]["success"], false);
         assert_eq!(hang_results[2]["success"], false);
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn find_audio_duplicates_streams_progress_and_returns_summary() {
+        let test_dir = unique_test_dir("find_audio_duplicates_stream");
+        let mock_script = test_dir.join("mock_dup_stream.py");
+        std::fs::write(
+            &mock_script,
+            r#"import json, sys
+assert sys.argv[1:4] == ["duplicates", "--stream", "--"], f"unexpected args: {sys.argv}"
+paths = sys.argv[4:]
+assert len(paths) == 2, f"expected 2 paths, got {paths}"
+print(json.dumps({"type": "progress", "current": 0, "total": 4, "message": "Fingerprinting 0/4 audio files..."}), flush=True)
+print(json.dumps({"type": "progress", "current": 2, "total": 4, "message": "Fingerprinting 2/4 audio files..."}), flush=True)
+print(json.dumps({"type": "progress", "current": 4, "total": 4, "message": "Fingerprinting 4/4 audio files..."}), flush=True)
+print(json.dumps({
+    "type": "summary",
+    "success": True,
+    "data": {
+        "total_files_scanned": 4,
+        "duplicate_groups": 1,
+        "duplicates": {"fp_prefix": ["/music/a.flac", "/music/b.FLAC"]}
+    }
+}), flush=True)
+"#,
+        )
+        .unwrap();
+
+        let paths = vec!["/music/folder1".to_string(), "/music/folder2".to_string()];
+        let mut events: Vec<ProgressEvent> = Vec::new();
+        let envelope = find_audio_duplicates_inner(
+            &mock_script.to_string_lossy(),
+            &paths,
+            std::time::Duration::from_secs(10),
+            |event| events.push(event),
+        )
+        .await
+        .expect("find_audio_duplicates_inner should succeed");
+
+        assert!(envelope.success);
+        let data = envelope.data.expect("summary data");
+        assert_eq!(data["total_files_scanned"], 4);
+        assert_eq!(data["duplicate_groups"], 1);
+        assert_eq!(data["duplicates"]["fp_prefix"].as_array().unwrap().len(), 2);
+
+        assert!(events.iter().all(|e| e.operation == "duplicates"));
+        assert_eq!(events.first().unwrap().status, "started");
+        assert_eq!(events.last().unwrap().status, "completed");
+        let progress_events: Vec<&ProgressEvent> =
+            events.iter().filter(|e| e.status == "progress").collect();
+        assert_eq!(progress_events.len(), 3);
+        assert_eq!(progress_events[0].current, 0);
+        assert_eq!(progress_events[1].current, 2);
+        assert_eq!(progress_events[2].current, 4);
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn find_audio_duplicates_completes_past_inactivity_timeout_and_times_out_on_stall() {
+        let test_dir = unique_test_dir("find_audio_duplicates_timeout");
+
+        // 1. Active scan whose total wall-clock duration (~1.6s) exceeds the 900ms inactivity timeout,
+        //    but each progress frame arrives well within 900ms.
+        let active_script = test_dir.join("active_dup_stream.py");
+        std::fs::write(
+            &active_script,
+            r#"import json, time
+for i in range(1, 5):
+    time.sleep(0.35)
+    print(json.dumps({"type": "progress", "current": i, "total": 4, "message": f"Fingerprinting {i}/4..."}), flush=True)
+time.sleep(0.25)
+print(json.dumps({
+    "type": "summary",
+    "success": True,
+    "data": {"total_files_scanned": 4, "duplicate_groups": 0, "duplicates": {}}
+}), flush=True)
+"#,
+        )
+        .unwrap();
+
+        let paths = vec!["/music".to_string()];
+        let mut active_events: Vec<ProgressEvent> = Vec::new();
+        let envelope = find_audio_duplicates_inner(
+            &active_script.to_string_lossy(),
+            &paths,
+            std::time::Duration::from_millis(900),
+            |event| active_events.push(event),
+        )
+        .await
+        .expect("active duplicate scan should not hit inactivity timeout");
+
+        assert!(envelope.success);
+        assert_eq!(
+            active_events
+                .iter()
+                .filter(|e| e.status == "progress")
+                .count(),
+            4
+        );
+        assert_eq!(active_events.last().unwrap().status, "completed");
+
+        // 2. Stalled worker: emits one progress line then hangs past the inactivity timeout.
+        let stall_script = test_dir.join("stall_dup_stream.py");
+        std::fs::write(
+            &stall_script,
+            r#"import json, time
+print(json.dumps({"type": "progress", "current": 1, "total": 10, "message": "Fingerprinting 1/10..."}), flush=True)
+time.sleep(5)
+"#,
+        )
+        .unwrap();
+
+        let mut stall_events: Vec<ProgressEvent> = Vec::new();
+        let started = std::time::Instant::now();
+        let err = find_audio_duplicates_inner(
+            &stall_script.to_string_lossy(),
+            &paths,
+            std::time::Duration::from_millis(250),
+            |event| stall_events.push(event),
+        )
+        .await
+        .expect_err("stalled duplicate worker must time out");
+
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "timeout should fire promptly, took {:?}",
+            started.elapsed()
+        );
+        assert!(!err.is_empty());
+        assert_eq!(stall_events.last().unwrap().status, "failed");
 
         std::fs::remove_dir_all(&test_dir).unwrap();
     }
