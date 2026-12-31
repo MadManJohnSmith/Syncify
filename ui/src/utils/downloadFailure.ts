@@ -317,6 +317,15 @@ export function causeOfClass(failureClass: string | null | undefined): FailureCa
     return CATALOG[failureClass ?? '']?.cause ?? 'other'
 }
 
+/** Clases conocidas del catálogo para una causa (más `unknown` en `other`). */
+export function classesForCause(cause: FailureCause): string[] {
+    const classes = Object.entries(CATALOG)
+        .filter(([, entry]) => entry.cause === cause)
+        .map(([name]) => name)
+    if (cause === 'other') classes.push(UNCLASSIFIED_FAILURE)
+    return classes
+}
+
 export function describeFailure(
     failureClass: string | null | undefined,
     context: FailureContext,
