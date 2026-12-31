@@ -230,9 +230,9 @@ pub(crate) struct LyricsFileGuard {
 }
 
 fn lyrics_lock_manager() -> &'static std::sync::Arc<LyricsLockManager> {
-    static MANAGER: std::sync::OnceLock<std::sync::Arc<LyricsLockManager>> =
-        std::sync::OnceLock::new();
-    MANAGER.get_or_init(|| std::sync::Arc::new(LyricsLockManager::new()))
+    static MANAGER: std::sync::LazyLock<std::sync::Arc<LyricsLockManager>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(LyricsLockManager::new()));
+    &MANAGER
 }
 
 /// Collects normalized lock keys for an audio file and all its sidecar paths
@@ -2721,33 +2721,39 @@ pub(crate) async fn prune_unsynced_non_manual_lyrics(
 // ==============================================
 
 fn export_timestamp_re() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
             .expect("valid export timestamp regex")
-    })
+    });
+    &RE
 }
 
 fn export_lrc_header_re() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"(?i)^\[[a-z]+:").expect("valid lrc header regex"))
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\[[a-z]+:").expect("valid lrc header regex")
+    });
+    &RE
 }
 
 fn export_ttml_non_p_tag_re() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"(?i)<[^p][^>]*>").expect("valid ttml non-p regex"))
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)<[^p][^>]*>").expect("valid ttml non-p regex")
+    });
+    &RE
 }
 
 fn export_ttml_close_p_re() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"(?i)</p>").expect("valid ttml close-p regex"))
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)</p>").expect("valid ttml close-p regex")
+    });
+    &RE
 }
 
 fn export_ttml_open_p_begin_re() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"(?i)<p[^>]*begin="([^"]*)"[^>]*>"#).expect("valid ttml open-p regex")
-    })
+    });
+    &RE
 }
 
 pub(crate) fn safe_export_file_name(s: &str) -> String {

@@ -19,12 +19,12 @@ use crate::services::mp4_writer::{Mp4Metadata, Mp4TagVerification};
 /// while capping bursty batch lyrics/tagging jobs so disk I/O and the blocking
 /// thread pool are never saturated.
 fn flac_write_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
-    static SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::OnceLock::new();
-    SEMAPHORE.get_or_init(|| {
-        let permits = flac_write_concurrency_limit();
-        std::sync::Arc::new(tokio::sync::Semaphore::new(permits))
-    })
+    static SEMAPHORE: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::LazyLock::new(|| {
+            let permits = flac_write_concurrency_limit();
+            std::sync::Arc::new(tokio::sync::Semaphore::new(permits))
+        });
+    &SEMAPHORE
 }
 
 pub(crate) fn flac_write_concurrency_limit() -> usize {

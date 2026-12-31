@@ -24,7 +24,9 @@ use crate::services::tag_writer::{apply_flac_tags_with_options, FlacMetadata, Ta
 use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+#[cfg(test)]
+use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use tracing::{debug, warn};
 
 /// Referencia de ReplayGain 2.0, la que usan la BD y el reproductor.
@@ -82,8 +84,8 @@ async fn load_settings(db: &SqlitePool) -> Option<Settings> {
 /// volver a decodificar el álbum entero con cada pista. Reetiquetar no cambia
 /// el audio y una descarga nueva sobrescribe su entrada.
 fn measurements() -> &'static Mutex<HashMap<PathBuf, Measurement>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Measurement>>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, Measurement>>> = LazyLock::new(Default::default);
+    &CACHE
 }
 
 async fn measure(path: &Path) -> Option<Measurement> {
@@ -287,10 +289,9 @@ enum AlbumLockKey {
 }
 
 fn album_lock(key: AlbumLockKey) -> Arc<tokio::sync::Mutex<()>> {
-    static ALBUM_LOCKS: OnceLock<Mutex<HashMap<AlbumLockKey, Weak<tokio::sync::Mutex<()>>>>> =
-        OnceLock::new();
+    static ALBUM_LOCKS: LazyLock<Mutex<HashMap<AlbumLockKey, Weak<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
     let mut locks = ALBUM_LOCKS
-        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
@@ -313,8 +314,9 @@ struct AlbumPassSignature {
 }
 
 fn completed_album_passes() -> &'static Mutex<HashMap<AlbumLockKey, AlbumPassSignature>> {
-    static COMPLETED: OnceLock<Mutex<HashMap<AlbumLockKey, AlbumPassSignature>>> = OnceLock::new();
-    COMPLETED.get_or_init(Default::default)
+    static COMPLETED: LazyLock<Mutex<HashMap<AlbumLockKey, AlbumPassSignature>>> =
+        LazyLock::new(Default::default);
+    &COMPLETED
 }
 
 async fn has_active_album_queue_items(

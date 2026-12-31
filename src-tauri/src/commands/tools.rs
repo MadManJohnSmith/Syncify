@@ -634,11 +634,11 @@ type LibraryWatcherMap = std::collections::HashMap<String, tokio::task::JoinHand
 
 /// Registro global de watchers activos, por directorio canónico.
 /// Un nuevo scan del mismo directorio con watch activo reemplaza al anterior.
-static LIBRARY_WATCHERS: std::sync::OnceLock<std::sync::Mutex<LibraryWatcherMap>> =
-    std::sync::OnceLock::new();
+static LIBRARY_WATCHERS: std::sync::LazyLock<std::sync::Mutex<LibraryWatcherMap>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 fn library_watchers() -> &'static std::sync::Mutex<LibraryWatcherMap> {
-    LIBRARY_WATCHERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+    &LIBRARY_WATCHERS
 }
 
 /// Clave estable para el registro de watchers (ruta canónica; fallback a la dada).

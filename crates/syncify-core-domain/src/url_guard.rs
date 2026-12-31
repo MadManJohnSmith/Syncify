@@ -6,7 +6,7 @@
 //! only be enabled via an explicit test-only policy.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use url::{Host, Url};
 
@@ -143,12 +143,11 @@ impl std::error::Error for UrlValidationError {}
 /// Strips query strings and fragments from any embedded `http(s)://` URL in
 /// `text` so signed CDN tokens and secrets never leak into logs or errors.
 pub fn redact_url_queries(text: &str) -> String {
-    static URL_WITH_QUERY: OnceLock<regex::Regex> = OnceLock::new();
-    let re = URL_WITH_QUERY.get_or_init(|| {
+    static URL_WITH_QUERY: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(https?://[^\s?#)"'>]+)[?#][^\s)"'>]*"#)
             .expect("static regex is valid")
     });
-    re.replace_all(text, "$1").into_owned()
+    URL_WITH_QUERY.replace_all(text, "$1").into_owned()
 }
 
 /// Checks whether an IPv4 address is disallowed under `policy`.

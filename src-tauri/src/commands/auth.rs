@@ -275,7 +275,7 @@ pub type AuthResult = crate::bridges::BridgeEnvelope<serde_json::Value>;
 
 /// Redact sensitive tokens and credentials from output strings before logging or surfacing in errors.
 ///
-/// Delegates to the shared `OnceLock`-compiled redaction rules in `services::logging` so auth
+/// Delegates to the shared `LazyLock`-compiled redaction rules in `services::logging` so auth
 /// error payloads, Tauri events, and log sinks enforce identical credential redaction.
 pub fn redact_auth_payload(raw: &str) -> String {
     crate::services::logging::redact_sensitive_payload(raw)

@@ -19,7 +19,7 @@ use crate::commands::progress::SyncProgressEmitter;
 use crate::commands::service::{sync_qobuz_favorites_phase, QobuzFavoritesOutcome, SyncOutcome};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Registro de corridas vivas: el id de la corrida apunta a su bandera de
 /// cancelación. Vivir en memoria es suficiente: si el proceso muere, la fila
@@ -28,8 +28,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// aceptar corridas nuevas. `cancel_sync_run` también puede cerrarla como
 /// `cancelled` leyendo la fila si el barrido aún no pasó.
 fn live_runs() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
-    static LIVE: OnceLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = OnceLock::new();
-    LIVE.get_or_init(|| Mutex::new(HashMap::new()))
+    static LIVE: LazyLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    &LIVE
 }
 
 pub fn register_live_run(run_id: i64) -> Arc<AtomicBool> {

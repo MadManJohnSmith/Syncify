@@ -984,13 +984,9 @@ pub async fn create_job_unless_pending(
     db: &SqlitePool,
     req: &DownloadJobRequest,
 ) -> Result<(i64, JobEnqueueTurn), JobError> {
-    static TURN: std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
-        std::sync::OnceLock::new();
-    let turn = TURN
-        .get_or_init(Default::default)
-        .clone()
-        .lock_owned()
-        .await;
+    static TURN: std::sync::LazyLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
+        std::sync::LazyLock::new(Default::default);
+    let turn = TURN.clone().lock_owned().await;
 
     let ids = resolve_candidate_ids(db, req).await?;
     if !ids.is_empty() && pending_queue_tracks(db, &ids).await?.len() == ids.len() {
