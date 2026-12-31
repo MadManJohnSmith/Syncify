@@ -361,3 +361,189 @@ async fn un_intento_pendiente_de_otra_sesion_se_cierra_al_arrancar() {
     assert_eq!(status, "failed");
     assert!(finished_at.is_some());
 }
+
+/// Generates deterministic pseudo-random bytes so gzip compression and AES-GCM
+/// encryption/decryption perform realistic CPU and I/O work.
+fn pseudo_random_bytes(size: usize, mut seed: u64) -> Vec<u8> {
+    let mut buf = vec![0u8; size];
+    for chunk in buf.chunks_mut(8) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let bytes = seed.to_le_bytes();
+        let len = chunk.len();
+        chunk.copy_from_slice(&bytes[..len]);
+    }
+    buf
+}
+
+/// Measures Tokio async event-loop scheduling lag on a single-threaded runtime
+/// while `fut` executes.
+async fn measure_event_loop_lag<F, T>(fut: F) -> (T, std::time::Duration, u64, std::time::Duration)
+where
+    F: std::future::Future<Output = T>,
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let stop_probe = Arc::clone(&stop);
+    let started_probe = Arc::clone(&started);
+
+    let probe = tokio::spawn(async move {
+        let interval = Duration::from_millis(2);
+        let mut ticks: u64 = 0;
+        let mut max_lag = Duration::ZERO;
+        started_probe.notify_one();
+        while !stop_probe.load(Ordering::Relaxed) {
+            let tick_start = Instant::now();
+            tokio::time::sleep(interval).await;
+            let lag = tick_start.elapsed().saturating_sub(interval);
+            if lag > max_lag {
+                max_lag = lag;
+            }
+            ticks += 1;
+        }
+        (ticks, max_lag)
+    });
+
+    started.notified().await;
+    tokio::task::yield_now().await;
+
+    let op_start = Instant::now();
+    let output = fut.await;
+    let op_elapsed = op_start.elapsed();
+
+    stop.store(true, Ordering::Relaxed);
+    let (ticks, max_lag) = probe.await.expect("probe task panicked");
+    (output, op_elapsed, ticks, max_lag)
+}
+
+/// Regression test: `archive_attempt_profile` and `startup_profile_hygiene`
+/// must offload blocking filesystem I/O, gzip, and AES-256-GCM work to Tokio's
+/// blocking pool so concurrent async tasks are not starved.
+#[tokio::test(flavor = "current_thread")]
+async fn profile_archive_and_hygiene_do_not_starve_tokio_worker() {
+    use std::time::Duration;
+
+    let _ = test_key();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("BD en memoria");
+    MIGRATOR.run(&pool).await.expect("BD migrada desde cero");
+
+    let base = temp_base("tokio-offload");
+    let temp_profiles = base.join("login-profiles");
+    let archives = base.join("profile-archives");
+    let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .expect("servicio qobuz");
+
+    const PROFILE_COUNT: usize = 3;
+    const BLOB_BYTES: usize = 2 * 1024 * 1024; // 2 MiB per account (6 MiB total)
+
+    let mut accounts = Vec::with_capacity(PROFILE_COUNT);
+    for idx in 0..PROFILE_COUNT {
+        let account_id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, ?, 1) RETURNING id",
+        )
+        .bind(service_id)
+        .bind(format!("Cuenta Bench {}", idx))
+        .fetch_one(&pool)
+        .await
+        .expect("cuenta sembrada");
+
+        let dir = base.join(format!("sess-bench-{}", idx));
+        std::fs::create_dir_all(dir.join("Cache")).expect("cache dir");
+        std::fs::write(
+            dir.join("Cache/blob.bin"),
+            pseudo_random_bytes(BLOB_BYTES, 0x9e37_79b9_7f4a_7c15 + idx as u64),
+        )
+        .expect("blob written");
+        let archive_path = profile_archive_path(&archives, &format!("bench-key-{}", idx));
+        accounts.push((account_id, format!("bench-key-{}", idx), dir, archive_path));
+    }
+
+    // 1. Archive multi-megabyte profiles while measuring async event-loop lag.
+    let (archive_res, archive_elapsed, archive_ticks, archive_max_lag) =
+        measure_event_loop_lag(async {
+            for (account_id, profile_key, dir, archive_path) in &accounts {
+                archive_attempt_profile(
+                    &pool,
+                    *account_id,
+                    service_id,
+                    profile_key,
+                    dir,
+                    archive_path,
+                )
+                .await?;
+            }
+            Ok::<(), String>(())
+        })
+        .await;
+    archive_res.expect("all benchmark profiles archived");
+    eprintln!(
+        "[BENCH] archive_attempt_profile ({}x2MiB): elapsed={:?}, ticks={}, max_lag={:?}",
+        PROFILE_COUNT, archive_elapsed, archive_ticks, archive_max_lag
+    );
+
+    // Seed an orphan temp directory and an orphan archive for hygiene to remove.
+    let orphan_temp = temp_profiles.join("orphan-temp");
+    std::fs::create_dir_all(&orphan_temp).expect("orphan temp dir");
+    std::fs::write(orphan_temp.join("Cookies"), b"orphan").expect("orphan cookie");
+    std::fs::write(archives.join("orphan.syncprof"), b"orphan").expect("orphan archive");
+
+    // 2. Run startup_profile_hygiene across all archived profiles while measuring lag.
+    let (hygiene_res, hygiene_elapsed, hygiene_ticks, hygiene_max_lag) =
+        measure_event_loop_lag(startup_profile_hygiene(&pool, &temp_profiles, &archives)).await;
+    let report = hygiene_res.expect("startup_profile_hygiene succeeded");
+    eprintln!(
+        "[BENCH] startup_profile_hygiene ({}x2MiB): elapsed={:?}, ticks={}, max_lag={:?}",
+        PROFILE_COUNT, hygiene_elapsed, hygiene_ticks, hygiene_max_lag
+    );
+
+    assert_eq!(report.verified_archives, PROFILE_COUNT as u32);
+    assert_eq!(report.removed_temp_dirs, 1);
+    assert_eq!(report.removed_orphan_archives, 1);
+    assert_eq!(report.unrecoverable_profiles, 0);
+
+    // On a single-threaded Tokio runtime, running blocking compression/crypto
+    // directly on the async worker stalls the timer probe for the entire
+    // blocking call (hundreds of ms). Offloading via `spawn_blocking` keeps
+    // the event loop responsive with many probe ticks and low scheduling lag.
+    assert!(
+        archive_ticks >= 3,
+        "concurrent probe starved during archive_attempt_profile: ticks={}, elapsed={:?}, max_lag={:?}",
+        archive_ticks,
+        archive_elapsed,
+        archive_max_lag
+    );
+    assert!(
+        archive_max_lag < Duration::from_millis(50),
+        "Tokio worker stalled during archive_attempt_profile: max_lag={:?} (elapsed={:?}, ticks={})",
+        archive_max_lag,
+        archive_elapsed,
+        archive_ticks
+    );
+    assert!(
+        hygiene_ticks >= 3,
+        "concurrent probe starved during startup_profile_hygiene: ticks={}, elapsed={:?}, max_lag={:?}",
+        hygiene_ticks,
+        hygiene_elapsed,
+        hygiene_max_lag
+    );
+    assert!(
+        hygiene_max_lag < Duration::from_millis(50),
+        "Tokio worker stalled during startup_profile_hygiene: max_lag={:?} (elapsed={:?}, ticks={})",
+        hygiene_max_lag,
+        hygiene_elapsed,
+        hygiene_ticks
+    );
+
+    std::fs::remove_dir_all(&base).ok();
+}

@@ -2519,7 +2519,7 @@ pub async fn perform_delete_account_cancelling(
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit account deletion: {}", e))?;
-    crate::commands::account_profiles::remove_profile_archives(&profile_archives);
+    crate::commands::account_profiles::remove_profile_archives(&profile_archives).await;
 
     // El audio se borra tras confirmar la transacción: un fallo de disco no
     // deja una cuenta borrada con audio huérfano reclamando restauración.

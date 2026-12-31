@@ -660,7 +660,8 @@ async fn begin_attempt(
     let profile_key = uuid::Uuid::new_v4().simple().to_string();
     let base = login_profiles_base(app)?;
     let profile_dir = base.join(&profile_key);
-    std::fs::create_dir_all(&profile_dir)
+    tokio::fs::create_dir_all(&profile_dir)
+        .await
         .map_err(|e| format!("Failed to create login profile directory: {}", e))?;
 
     let archives_base = super::account_profiles::profile_bases(app)?.1;
@@ -770,6 +771,14 @@ fn cleanup_profile_dir(dir: &std::path::Path) {
             dir.display(),
             e
         ),
+    }
+}
+
+/// Versión asíncrona de [`cleanup_profile_dir`] que descarga el borrado
+/// recursivo del directorio temporal al pool bloqueante de Tokio.
+async fn cleanup_profile_dir_blocking(dir: PathBuf) {
+    if let Err(e) = tokio::task::spawn_blocking(move || cleanup_profile_dir(&dir)).await {
+        tracing::warn!("Failed to join login profile cleanup task: {}", e);
     }
 }
 
@@ -885,9 +894,19 @@ async fn finalize_attempt(
         }
     }
 
-    settle_device_profile(&record, outcome);
     clear_title_echo(&record.window_label);
-    cleanup_profile_dir(&record.profile_dir);
+    if let Err(e) = tokio::task::spawn_blocking(move || {
+        settle_device_profile(&record, outcome);
+        cleanup_profile_dir(&record.profile_dir);
+    })
+    .await
+    {
+        tracing::warn!(
+            "Failed to join profile cleanup task for attempt {}: {}",
+            profile_key,
+            e
+        );
+    }
 
     let mut payload = serde_json::json!({
         "profile_key": profile_key,
@@ -2108,7 +2127,14 @@ async fn begin_login_for_service(
         // cookies del dispositivo, no como un equipo nuevo.
         match crate::crypto::key() {
             Ok(key) => {
-                seed_device_profile(archive, &profile_dir, key);
+                let archive = archive.clone();
+                let dest = profile_dir.clone();
+                if let Err(e) =
+                    tokio::task::spawn_blocking(move || seed_device_profile(&archive, &dest, key))
+                        .await
+                {
+                    tracing::warn!("Failed to join device profile restore task: {}", e);
+                }
             }
             Err(e) => tracing::warn!("Device profile not restored: {}", e),
         }
@@ -2150,7 +2176,7 @@ async fn begin_login_for_service(
         | ArtifactSpec::CookieWithJavaScript { .. } => {
             let Ok(url) = tauri::Url::parse(descriptor.entry_url) else {
                 let message = format!("Invalid login entry URL for {}", service);
-                cleanup_profile_dir(&profile_dir);
+                cleanup_profile_dir_blocking(profile_dir.clone()).await;
                 take_attempt(&profile_key);
                 discard_attempt_row(&db, &profile_key).await;
                 return Err(message);
@@ -2169,7 +2195,7 @@ async fn begin_login_for_service(
                 init_script,
                 &descriptor.webview,
             ) {
-                cleanup_profile_dir(&profile_dir);
+                cleanup_profile_dir_blocking(profile_dir.clone()).await;
                 take_attempt(&profile_key);
                 discard_attempt_row(&db, &profile_key).await;
                 return Err(e);
