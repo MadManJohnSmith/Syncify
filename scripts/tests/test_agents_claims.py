@@ -116,22 +116,53 @@ class AgentsCountTests(unittest.TestCase):
                 )
 
     def test_eslint_floors_match_the_ratchet_script(self):
-        claimed = re.search(
-            r"suelos bidireccionales por regla \(([^)]*)\)",
+        claimed_match = re.search(
+            r"suelos bidireccionales por regla y ámbito \(([^)]*)\)",
             (REPO_ROOT / "AGENTS.md").read_text("utf-8"),
         )
-        floors = re.search(
-            r"RULE_WARNING_FLOORS = Object\.freeze\(\{(.*?)\}\)",
+        self.assertIsNotNone(
+            claimed_match,
+            "AGENTS.md debe publicar los suelos bidireccionales por regla y ámbito",
+        )
+        floors_match = re.search(
+            r"export const RULE_WARNING_FLOORS = Object\.freeze\(\{(.*?)\n\}\)",
             (REPO_ROOT / "ui/scripts/eslint-ratchet.mjs").read_text("utf-8"),
             re.DOTALL,
         )
-        measured = dict(
-            re.findall(r"'@typescript-eslint/([\w-]+)': (\d+)", floors.group(1))
+        self.assertIsNotNone(
+            floors_match,
+            "ui/scripts/eslint-ratchet.mjs debe declarar RULE_WARNING_FLOORS",
         )
+
+        measured: dict[str, dict[str, int]] = {}
+        for rule_name, scopes_body in re.findall(
+            r"'@typescript-eslint/([\w-]+)':\s*Object\.freeze\(\{([^}]*)\}\)",
+            floors_match.group(1),
+            re.DOTALL,
+        ):
+            measured[rule_name] = {
+                scope: int(count)
+                for scope, count in re.findall(r"(\w+):\s*(\d+)", scopes_body)
+            }
+
+        claimed: dict[str, dict[str, int]] = {}
+        for rule_name, scopes_text, total_text in re.findall(
+            r"([\w-]+):\s*([^;|]+);\s*total=(\d+)",
+            claimed_match.group(1),
+        ):
+            scope_floors = {
+                scope: int(count)
+                for scope, count in re.findall(r"(\w+)=(\d+)", scopes_text)
+            }
+            self.assertEqual(
+                int(total_text),
+                sum(scope_floors.values()),
+                f"AGENTS.md publica total={total_text} para {rule_name}, pero la suma de ámbitos es {sum(scope_floors.values())}",
+            )
+            claimed[rule_name] = scope_floors
+
         self.assertTrue(measured)
-        self.assertEqual(
-            dict(re.findall(r"([\w-]+): (\d+)", claimed.group(1))), measured
-        )
+        self.assertEqual(claimed, measured)
 
 
 if __name__ == "__main__":

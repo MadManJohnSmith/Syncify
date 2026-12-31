@@ -4,9 +4,9 @@
 // El analisis de tipos completo sigue siendo de `vue-tsc --noEmit` (sin
 // `recommendedTypeChecked`); las reglas JS/TS sin violaciones previas corren
 // en `error` y la unica con deuda historica en `warn` bajo el ratchet bidireccional
-// por regla `RULE_WARNING_FLOORS` de `ui/scripts/eslint-ratchet.mjs`
-// (`@typescript-eslint/no-explicit-any: 375`;
-// 375 avisos JS/TS; 0 sleeps).
+// por regla y ambito `RULE_WARNING_FLOORS` de `ui/scripts/eslint-ratchet.mjs`
+// (`@typescript-eslint/no-explicit-any`: production 139, test 214, scripts 22;
+// 375 avisos JS/TS en total; 0 sleeps).
 import js from '@eslint/js'
 import pluginVue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
@@ -58,16 +58,16 @@ export default [
     languageOptions: { parser: tseslint.parser },
   },
   {
-    // Ratchet bidireccional por regla de avisos JS/TS (`RULE_WARNING_FLOORS` en
-    // `ui/scripts/eslint-ratchet.mjs`, ejecutado por `npm run lint`): falla si
-    // cualquier regla sube, baja sin rebajar su suelo en el mismo PR, o aparece
+    // Ratchet bidireccional por regla y ambito de avisos JS/TS (`RULE_WARNING_FLOORS`
+    // en `ui/scripts/eslint-ratchet.mjs`, ejecutado por `npm run lint`): falla si
+    // cualquier ambito sube, baja sin rebajar su suelo en el mismo PR, o aparece
     // una regla en `warn` fuera de `RULE_WARNING_FLOORS`.
     // El resto de reglas de `@eslint/js`, `tseslint.configs.recommended` y
-    // `eslint-plugin-vue` corren en `error`. Al limpiar deuda, bajar el suelo de
-    // la regla correspondiente en `RULE_WARNING_FLOORS` y promoverla a `error`
+    // `eslint-plugin-vue` corren en `error`. Al limpiar deuda, bajar el suelo del
+    // ambito correspondiente en `RULE_WARNING_FLOORS` y promoverlo a `error`
     // cuando llegue a 0.
     // Baseline (375 JS/TS):
-    //   @typescript-eslint/no-explicit-any (375).
+    //   @typescript-eslint/no-explicit-any (production: 139, test: 214, scripts: 22; total: 375).
     rules: {
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': [
