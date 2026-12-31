@@ -18,8 +18,8 @@
 //! `file_disambiguator`, o una fila de `repair_history` de la reparación).
 
 use crate::services::repair_guardrail::{
-    compute_file_sha256, compute_repair_baseline, extract_audio_content_hash_from_bytes,
-    validate_repair_baseline,
+    compute_file_audio_content_hash, compute_file_hashes, compute_file_sha256,
+    compute_repair_baseline, validate_repair_baseline,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -237,11 +237,13 @@ async fn target_conflict(
     target_audio: &Path,
     target_lrc: Option<&Path>,
 ) -> Result<bool, String> {
-    if target_audio.exists() || claimed_by_other(db, target_audio, download_id).await? {
+    if tokio::fs::try_exists(target_audio).await.unwrap_or(false)
+        || claimed_by_other(db, target_audio, download_id).await?
+    {
         return Ok(true);
     }
     if let Some(lrc) = target_lrc {
-        if lrc.exists() {
+        if tokio::fs::try_exists(lrc).await.unwrap_or(false) {
             return Ok(true);
         }
     }
@@ -261,10 +263,10 @@ pub async fn plan_uuid_rename_revert(db: &SqlitePool) -> Result<UuidRenameRevert
                 continue;
             }
             let current_lrc = current.with_extension("lrc");
-            let has_lrc = current_lrc.exists();
+            let has_lrc = tokio::fs::try_exists(&current_lrc).await.unwrap_or(false);
             let target_lrc = target.with_extension("lrc");
 
-            let (status, baseline) = if !current.exists() {
+            let (status, baseline) = if !tokio::fs::try_exists(&current).await.unwrap_or(false) {
                 (STATUS_FILE_NOT_FOUND, None)
             } else if target_conflict(db, c.download_id, &target, has_lrc.then_some(&*target_lrc))
                 .await?
@@ -389,14 +391,14 @@ async fn revert_one(
         ));
         return item;
     }
-    if !current.exists() {
+    if !tokio::fs::try_exists(&current).await.unwrap_or(false) {
         item.status = STATUS_FILE_NOT_FOUND.to_string();
         errors.push(format!("Source audio file missing: {current:?}"));
         return item;
     }
     let cur_lrc = current.with_extension("lrc");
     let tgt_lrc = target.with_extension("lrc");
-    let has_lrc = cur_lrc.exists();
+    let has_lrc = tokio::fs::try_exists(&cur_lrc).await.unwrap_or(false);
 
     match target_conflict(db, item.download_id, &target, has_lrc.then_some(&*tgt_lrc)).await {
         Ok(false) => {}
@@ -415,7 +417,7 @@ async fn revert_one(
     }
 
     // 3. Baseline: ni el audio ni el .lrc cambiaron desde la revisión.
-    if let Some(base) = item.baseline.as_ref() {
+    let (hash_before, audio_hash_before) = if let Some(base) = item.baseline.as_ref() {
         let val = validate_repair_baseline(base, &current, has_lrc.then_some(&*cur_lrc)).await;
         if !val.is_valid() {
             errors.push(
@@ -426,19 +428,21 @@ async fn revert_one(
             item.rollback_state = Some("AbortedWithoutMutation: Baseline validation failed".into());
             return item;
         }
-    }
-
-    let hash_before = match compute_file_sha256(&current).await {
-        Ok(h) => h,
-        Err(e) => {
-            errors.push(e);
-            item.status = STATUS_FAILED.to_string();
-            return item;
+        let audio_hash = match base.audio_content_hash.clone() {
+            Some(h) => Some(h),
+            None => compute_file_audio_content_hash(&current).await.ok(),
+        };
+        (base.input_sha256.clone(), audio_hash)
+    } else {
+        match compute_file_hashes(&current).await {
+            Ok(hashes) => hashes,
+            Err(e) => {
+                errors.push(e);
+                item.status = STATUS_FAILED.to_string();
+                return item;
+            }
         }
     };
-    let audio_hash_before = std::fs::read(&current)
-        .ok()
-        .and_then(|b| extract_audio_content_hash_from_bytes(&b).ok());
 
     let mut actions = vec!["validated_baseline".to_string()];
 

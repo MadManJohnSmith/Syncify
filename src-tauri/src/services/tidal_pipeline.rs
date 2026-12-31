@@ -25,11 +25,11 @@ use syncify_core_domain::manifest::TrackManifestEntry;
 use syncify_core_domain::quality::{provider_lossy_floor_kbps, QualityPolicy};
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 
-use crate::services::repair_guardrail::compute_repair_baseline;
 #[cfg(any(test, feature = "test-helpers"))]
 use crate::services::repair_guardrail::{
     compute_bytes_sha256, extract_audio_content_hash_from_bytes, validate_repair_baseline,
 };
+use crate::services::repair_guardrail::{compute_file_sha256, compute_repair_baseline};
 pub use syncify_core_domain::metadata::TidalTrack;
 pub use syncify_flac_writer::{audit_flac_stage, FlacMetadata};
 pub use syncify_tidal_downloader::{PipelineError, TidalDownloader, TidalGuiCredentials};
@@ -4599,13 +4599,10 @@ pub async fn compute_download_repair_dry_run(
         let proposed_new_path = proposed_path.to_string_lossy().to_string();
 
         let baseline = compute_repair_baseline(&current_path, None).await.ok();
-        let old_hash = baseline
-            .as_ref()
-            .map(|b| b.input_sha256.clone())
-            .or_else(|| {
-                // fallback if sync compute
-                futures::executor::block_on(compute_file_sha256_async(&current_path))
-            });
+        let old_hash = match baseline.as_ref() {
+            Some(b) => Some(b.input_sha256.clone()),
+            None => compute_file_sha256(&current_path).await.ok(),
+        };
         let expected_hash_after = old_hash.as_ref().map(|h| {
             format!(
                 "{}:rewritten_vorbis_comments_and_pic_tags",

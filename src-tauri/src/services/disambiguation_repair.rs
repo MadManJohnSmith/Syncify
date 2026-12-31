@@ -3,8 +3,9 @@
 //! baseline integrity guardrails, and SQLite transaction rollback.
 
 use crate::services::repair_guardrail::{
+    compute_file_audio_content_hash, compute_file_hashes,
     compute_file_sha256 as guardrail_compute_file_sha256, compute_repair_baseline,
-    extract_audio_content_hash_from_bytes, validate_repair_baseline,
+    validate_repair_baseline,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -271,7 +272,7 @@ pub async fn plan_disambiguation_repair_with_progress(
             return Err(PLAN_CANCELLED.to_string());
         }
         let current_path = PathBuf::from(&file_path);
-        if !current_path.exists() {
+        if !tokio::fs::try_exists(&current_path).await.unwrap_or(false) {
             on_progress("plan", index + 1, total, false);
             emit_disambiguation_repair_progress(app, "plan", index + 1, total, false);
             continue;
@@ -367,19 +368,20 @@ pub async fn plan_disambiguation_repair_with_progress(
             };
 
             let lrc_current = current_path.with_extension("lrc");
-            let lrc_current_str = if lrc_current.exists() {
+            let has_lrc = tokio::fs::try_exists(&lrc_current).await.unwrap_or(false);
+            let lrc_current_str = if has_lrc {
                 Some(lrc_current.to_string_lossy().to_string())
             } else {
                 None
             };
             let lrc_target = target_path.with_extension("lrc");
-            let lrc_target_str = if lrc_current_str.is_some() {
+            let lrc_target_str = if has_lrc {
                 Some(lrc_target.to_string_lossy().to_string())
             } else {
                 None
             };
 
-            let lrc_ref = if lrc_current.exists() {
+            let lrc_ref = if has_lrc {
                 Some(lrc_current.as_path())
             } else {
                 None
@@ -534,7 +536,7 @@ pub async fn execute_disambiguation_repair_with_progress(
         let cur_audio = PathBuf::from(&item.current_audio_path);
         let tgt_audio = PathBuf::from(&item.target_audio_path);
 
-        if !cur_audio.exists() {
+        if !tokio::fs::try_exists(&cur_audio).await.unwrap_or(false) {
             errors.push(format!("Source audio file missing: {:?}", cur_audio));
             let mut updated = item.clone();
             updated.status = "file_not_found".to_string();
@@ -547,7 +549,8 @@ pub async fn execute_disambiguation_repair_with_progress(
         let cur_lrc_opt = item.current_lrc_path.as_ref().map(PathBuf::from);
 
         // 1. Revalidate baseline integrity guardrail before any mutations
-        if let Some(ref base) = item.baseline {
+        // 2. Reuse validated baseline hashes, or compute them in a single streaming pass if absent
+        let (hash_before, audio_content_hash_before) = if let Some(ref base) = item.baseline {
             let val = validate_repair_baseline(base, &cur_audio, cur_lrc_opt.as_deref()).await;
             if !val.is_valid() {
                 let err_msg = val
@@ -563,28 +566,24 @@ pub async fn execute_disambiguation_repair_with_progress(
                 emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
                 continue;
             }
-        }
-
-        let mut item_actions = vec!["validated_baseline".to_string()];
-
-        // 2. Capture hash before move
-        let hash_before = match compute_file_sha256(&cur_audio).await {
-            Ok(h) => h,
-            Err(e) => {
-                errors.push(format!("Failed to hash before move {:?}: {}", cur_audio, e));
-                on_progress("execute", index + 1, total, false);
-                emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
-                continue;
+            let audio_hash = match base.audio_content_hash.clone() {
+                Some(h) => Some(h),
+                None => compute_file_audio_content_hash(&cur_audio).await.ok(),
+            };
+            (base.input_sha256.clone(), audio_hash)
+        } else {
+            match compute_file_hashes(&cur_audio).await {
+                Ok(hashes) => hashes,
+                Err(e) => {
+                    errors.push(format!("Failed to hash before move {:?}: {}", cur_audio, e));
+                    on_progress("execute", index + 1, total, false);
+                    emit_disambiguation_repair_progress(app, "execute", index + 1, total, false);
+                    continue;
+                }
             }
         };
-        let audio_content_hash_before = item
-            .baseline
-            .as_ref()
-            .and_then(|b| b.audio_content_hash.clone())
-            .or_else(|| {
-                let b = std::fs::read(&cur_audio).ok()?;
-                extract_audio_content_hash_from_bytes(&b).ok()
-            });
+
+        let mut item_actions = vec!["validated_baseline".to_string()];
 
         // 3. Perform atomic audio file rename
         if let Err(e) = tokio::fs::rename(&cur_audio, &tgt_audio).await {
@@ -607,7 +606,7 @@ pub async fn execute_disambiguation_repair_with_progress(
         {
             let cl = PathBuf::from(c_lrc);
             let tl = PathBuf::from(t_lrc);
-            if cl.exists() {
+            if tokio::fs::try_exists(&cl).await.unwrap_or(false) {
                 if let Err(e) = tokio::fs::rename(&cl, &tl).await {
                     error!(
                         "Failed to rename LRC {:?} -> {:?}; rolling back audio rename",
@@ -676,10 +675,8 @@ pub async fn execute_disambiguation_repair_with_progress(
             continue;
         }
 
-        let audio_content_hash_after = {
-            let b = std::fs::read(&tgt_audio).ok();
-            b.and_then(|bytes| extract_audio_content_hash_from_bytes(&bytes).ok())
-        };
+        // hash_after == hash_before confirms bit-for-bit equality across the rename.
+        let audio_content_hash_after = audio_content_hash_before.clone();
 
         // 6. Update SQLite database atomically
         let tgt_audio_str = tgt_audio.to_string_lossy().to_string();
