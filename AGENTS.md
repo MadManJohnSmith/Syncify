@@ -43,7 +43,7 @@ cargo test --locked --features syncify-tauri/test-helpers --test batch_50_audit_
 npm --prefix ui run build && npm --prefix ui run test:run                  # 336 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js + ui/scripts/eslint-ratchet.mjs): Vue + @eslint/js + typescript-eslint, suelos bidireccionales por regla (no-explicit-any: 375)
 ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F + UP
-.venv/bin/python -m unittest discover -s scripts/tests                    # 530 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 532 tests (2 skipped)
 
 ```
 
@@ -208,7 +208,7 @@ que pase.
   sustituyó a `resolve_playback_source` y al protocolo `syncify-media://`, que se
   borraron (C-19 en `docs/Deuda_Tecnica_y_UX.md`). `commands/playback.rs` conserva
   solo la escucha local (`record_local_play`).
-- **Escrituras silenciosas:** hay ~19 `let _ = sqlx::query(...)` en producción (18 ya
+- **Escrituras silenciosas:** hay ~18 `let _ = sqlx::query(...)` en producción (17 ya
   propagan con `map_err(..)?` y 1 está dentro de un bloque comentado de `main.rs`, sin
   efecto en ejecución; el registro D-06 de `docs/Deuda_Tecnica_y_UX.md` lleva el
   ratchet y no debe subir): una escritura puede fallar y la transacción confirmar sin

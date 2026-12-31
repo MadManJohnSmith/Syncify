@@ -206,7 +206,7 @@ class CollectorTests(unittest.TestCase):
             _write(
                 root / "AGENTS.md",
                 "41 objetivos de test\n10 tests (0 skipped)\n2 ficheros de test UI\n"
-                "los 1 tests `#[ignore]`\n~19 `let _ = sqlx::query\n",
+                "los 1 tests `#[ignore]`\n~18 `let _ = sqlx::query\n",
             )
             _write(
                 root / "src-tauri/src/lib.rs",
@@ -253,7 +253,7 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(result["tech_debt"]["closed_entries_count"], 2)
             self.assertEqual(result["agents_claims"]["measured"]["ui_files"], 2)
             self.assertEqual(result["agents_claims"]["measured"]["ignore_tests"], 1)
-            self.assertEqual(result["agents_claims"]["measured"]["silent_writes"], 19)
+            self.assertEqual(result["agents_claims"]["measured"]["silent_writes"], 18)
 
     def test_github_issues_prs_counts_metadata_only(self) -> None:
         issues_payload = [
