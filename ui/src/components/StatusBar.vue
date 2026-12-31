@@ -65,7 +65,7 @@
          `download` (foreground in DownloadsView) and `scan` / `import`
          started synchronously from the UI (AccountsView.vue:1359-1396). -->
     <Transition name="slide-up">
-      <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-64 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
+      <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-80 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Background Processes</span>
           <IconButton

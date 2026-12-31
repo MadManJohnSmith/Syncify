@@ -50,6 +50,8 @@ async fn persisted_embed_preferences_round_trip_both_ways_on_the_real_schema() {
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     let state = app.state::<AppState>();
     let saved = get_audio_processing_settings(state.clone())

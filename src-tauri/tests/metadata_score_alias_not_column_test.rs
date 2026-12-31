@@ -67,6 +67,8 @@ async fn metadata_score_is_a_live_alias_not_a_column_to_backfill() {
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     let page = get_library(app.state::<AppState>(), None, None)
         .await

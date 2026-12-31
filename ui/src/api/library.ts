@@ -599,12 +599,24 @@ export interface LocalSyncOptions {
 
 export interface LocalSyncReport {
     success: boolean;
+    cancelled?: boolean;
     directory: string;
     total_scanned: number;
     imported: number;
     duplicates_matched: number;
     duplicates_skipped: number;
     errors: string[];
+}
+
+export interface LocalSyncProgressPayload {
+    phase: 'scanning' | 'importing' | 'resolving' | 'completed' | 'cancelled' | string;
+    directory: string;
+    processed: number;
+    total: number;
+    scanned: number;
+    imported: number;
+    duplicates_matched: number;
+    duplicates_skipped: number;
 }
 
 /**
@@ -662,29 +674,37 @@ export async function syncLocalLibrary(
             recursive: options?.recursive ?? true,
         });
 
-        if (report?.success && options?.autoResolveDuplicates) {
+        if (report?.success && !report?.cancelled && options?.autoResolveDuplicates) {
             // This option modifies the WHOLE library, not just the imported
             // folder. It is kept as an explicit option, off by
             // default; it must not run silently on every import.
             try {
                 await invokeCommand<unknown>('auto_resolve_duplicates');
             } catch (error) {
-                report.errors.push(`Automatic duplicate resolution failed: ${String(error)}`);
+                report.errors.push(`Automatic duplicate resolution failed: ${formatActionError(error)}`);
             }
         }
 
         return report;
-    } catch (e: any) {
+    } catch (e: unknown) {
         return {
             success: false,
+            cancelled: false,
             directory,
             total_scanned: 0,
             imported: 0,
             duplicates_matched: 0,
             duplicates_skipped: 0,
-            errors: [String(e?.message || e)],
+            errors: [formatActionError(e)],
         };
     }
+}
+
+/**
+ * Request cooperative cancellation of an in-flight local library sync.
+ */
+export async function cancelLocalLibrarySync(): Promise<boolean> {
+    return invokeCommand<boolean>('cancel_local_library_sync_cmd');
 }
 
 /**

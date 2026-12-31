@@ -8241,6 +8241,8 @@ pub struct LocalScannedTrack {
 #[serde(rename_all = "snake_case")]
 pub struct LocalSyncReport {
     pub success: bool,
+    #[serde(default)]
+    pub cancelled: bool,
     pub directory: String,
     pub total_scanned: usize,
     pub imported: usize,
@@ -8248,6 +8250,24 @@ pub struct LocalSyncReport {
     pub duplicates_skipped: usize,
     pub errors: Vec<String>,
 }
+
+/// Throttled progress payload emitted on `"local-sync-progress"` while local
+/// library synchronization scans and imports files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct LocalSyncProgressEvent {
+    pub phase: String,
+    pub directory: String,
+    pub processed: usize,
+    pub total: usize,
+    pub scanned: usize,
+    pub imported: usize,
+    pub duplicates_matched: usize,
+    pub duplicates_skipped: usize,
+}
+
+const LOCAL_SYNC_PROGRESS_THROTTLE_TRACKS: usize = 10;
+const LOCAL_SYNC_PROGRESS_THROTTLE_MS: u64 = 100;
 
 /// Hashes an audio file with bounded memory (64 KiB streaming reads), returning both
 /// the hex SHA-256 digest and total byte count from a single pass.
@@ -8335,11 +8355,27 @@ pub fn scan_local_audio_files(
     )
 }
 
+#[cfg(test)]
 fn scan_local_audio_files_with_weights(
     dir_path: &std::path::Path,
     recursive: bool,
     weights: &syncify_metadata_domain::scoring::ScoringWeights,
 ) -> Result<Vec<LocalScannedTrack>, String> {
+    let (tracks, _) =
+        scan_local_audio_files_with_control(dir_path, recursive, weights, None, |_| {})?;
+    Ok(tracks)
+}
+
+fn scan_local_audio_files_with_control<F>(
+    dir_path: &std::path::Path,
+    recursive: bool,
+    weights: &syncify_metadata_domain::scoring::ScoringWeights,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    on_scanned: F,
+) -> Result<(Vec<LocalScannedTrack>, bool), String>
+where
+    F: FnMut(usize),
+{
     if !dir_path.is_dir() {
         return Err(format!("Not an accessible directory: {:?}", dir_path));
     }
@@ -8356,15 +8392,26 @@ fn scan_local_audio_files_with_weights(
                 && (entry.depth() == 0
                     || entry.file_name() != crate::download::staging::STAGING_DIR_NAME)
     });
-    scan_local_audio_entries(entries, weights)
+    scan_local_audio_entries_with_control(entries, weights, cancel, on_scanned)
 }
 
-fn scan_local_audio_entries(
+fn scan_local_audio_entries_with_control<F>(
     entries: impl IntoIterator<Item = Result<walkdir::DirEntry, walkdir::Error>>,
     weights: &syncify_metadata_domain::scoring::ScoringWeights,
-) -> Result<Vec<LocalScannedTrack>, String> {
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut on_scanned: F,
+) -> Result<(Vec<LocalScannedTrack>, bool), String>
+where
+    F: FnMut(usize),
+{
     let mut tracks = Vec::new();
+    let mut last_emit = std::time::Instant::now();
+    let mut last_emitted_count = 0usize;
+    let throttle = std::time::Duration::from_millis(LOCAL_SYNC_PROGRESS_THROTTLE_MS);
     for entry in entries {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Ok((tracks, true));
+        }
         let entry = entry.map_err(|e| format!("Failed to traverse local library: {}", e))?;
         let path = entry.path();
         // Defensa en profundidad para iteradores que no pasan por el walker
@@ -8540,9 +8587,18 @@ fn scan_local_audio_entries(
             musicbrainz_id,
             score,
         });
+
+        let scanned_count = tracks.len();
+        if scanned_count.saturating_sub(last_emitted_count) >= LOCAL_SYNC_PROGRESS_THROTTLE_TRACKS
+            || last_emit.elapsed() >= throttle
+        {
+            on_scanned(scanned_count);
+            last_emitted_count = scanned_count;
+            last_emit = std::time::Instant::now();
+        }
     }
 
-    Ok(tracks)
+    Ok((tracks, false))
 }
 
 /// Synchronizes a local directory into the database.
@@ -8554,6 +8610,22 @@ pub async fn sync_local_library_inner(
     recursive: bool,
     auto_resolve: bool,
 ) -> Result<LocalSyncReport, String> {
+    sync_local_library_with_control(db, directory, recursive, auto_resolve, None, |_| {}).await
+}
+
+/// Synchronizes a local directory with cooperative cancellation and throttled
+/// progress reporting.
+pub async fn sync_local_library_with_control<F>(
+    db: &sqlx::SqlitePool,
+    directory: &str,
+    recursive: bool,
+    auto_resolve: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut on_progress: F,
+) -> Result<LocalSyncReport, String>
+where
+    F: FnMut(LocalSyncProgressEvent),
+{
     let path = std::path::Path::new(directory);
     if !path.exists() {
         return Err(format!("Directory does not exist: {}", directory));
@@ -8563,13 +8635,81 @@ pub async fn sync_local_library_inner(
     // file in this run uses the same persisted preferences.
     let scoring_weights = load_local_scoring_weights(db).await?;
     let (service_id, account_id) = ensure_local_service_registered(db).await?;
-    let mut scanned = scan_local_audio_files_with_weights(path, recursive, &scoring_weights)?;
+
+    on_progress(LocalSyncProgressEvent {
+        phase: "scanning".to_string(),
+        directory: directory.to_string(),
+        processed: 0,
+        total: 0,
+        scanned: 0,
+        imported: 0,
+        duplicates_matched: 0,
+        duplicates_skipped: 0,
+    });
+
+    let (mut scanned, scan_cancelled) = scan_local_audio_files_with_control(
+        path,
+        recursive,
+        &scoring_weights,
+        cancel,
+        |scanned_count| {
+            on_progress(LocalSyncProgressEvent {
+                phase: "scanning".to_string(),
+                directory: directory.to_string(),
+                processed: 0,
+                total: 0,
+                scanned: scanned_count,
+                imported: 0,
+                duplicates_matched: 0,
+                duplicates_skipped: 0,
+            });
+        },
+    )?;
     let total_scanned = scanned.len();
+
+    if scan_cancelled {
+        on_progress(LocalSyncProgressEvent {
+            phase: "cancelled".to_string(),
+            directory: directory.to_string(),
+            processed: 0,
+            total: total_scanned,
+            scanned: total_scanned,
+            imported: 0,
+            duplicates_matched: 0,
+            duplicates_skipped: 0,
+        });
+        return Ok(LocalSyncReport {
+            success: false,
+            cancelled: true,
+            directory: directory.to_string(),
+            total_scanned,
+            imported: 0,
+            duplicates_matched: 0,
+            duplicates_skipped: 0,
+            errors: Vec::new(),
+        });
+    }
 
     let mut imported = 0usize;
     let mut duplicates_matched = 0usize;
     let mut duplicates_skipped = 0usize;
     let mut errors = Vec::new();
+    let mut processed = 0usize;
+    let mut cancelled = false;
+    let mut last_emit = std::time::Instant::now();
+    let mut last_emitted_processed = 0usize;
+    let throttle = std::time::Duration::from_millis(LOCAL_SYNC_PROGRESS_THROTTLE_MS);
+
+    on_progress(LocalSyncProgressEvent {
+        phase: "importing".to_string(),
+        directory: directory.to_string(),
+        processed: 0,
+        total: total_scanned,
+        scanned: total_scanned,
+        imported: 0,
+        duplicates_matched: 0,
+        duplicates_skipped: 0,
+    });
 
     // SB03 (#198): política de reimportado leída una vez por corrida.
     // - overwrite_on_reimport: refresca metadatos del track al reimportar.
@@ -8600,6 +8740,29 @@ pub async fn sync_local_library_inner(
     }
 
     for track in scanned {
+        if processed > 0
+            && (processed.saturating_sub(last_emitted_processed)
+                >= LOCAL_SYNC_PROGRESS_THROTTLE_TRACKS
+                || last_emit.elapsed() >= throttle)
+        {
+            on_progress(LocalSyncProgressEvent {
+                phase: "importing".to_string(),
+                directory: directory.to_string(),
+                processed,
+                total: total_scanned,
+                scanned: total_scanned,
+                imported,
+                duplicates_matched,
+                duplicates_skipped,
+            });
+            last_emitted_processed = processed;
+            last_emit = std::time::Instant::now();
+        }
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            cancelled = true;
+            break;
+        }
+        processed += 1;
         // Step 1: Check if file already exists in downloads
         let existing_dl: Result<Option<(i64, Option<i64>)>, sqlx::Error> = sqlx::query_as(
             "SELECT id, track_id FROM downloads WHERE file_path = ? OR (file_hash = ? AND file_hash != '') LIMIT 1",
@@ -9059,24 +9222,42 @@ pub async fn sync_local_library_inner(
         }
     }
 
-    // Refresh albums local_track_count
-    let refresh_counts = sqlx::query(
-        "UPDATE albums SET local_track_count = (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = albums.id)",
-    )
-    .execute(db)
-    .await;
-    if let Err(e) = refresh_counts {
-        errors.push(format!("Failed to refresh album track counts: {}", e));
+    // Refresh albums local_track_count (including any committed tracks before cancel)
+    if !cancelled || imported > 0 {
+        let refresh_counts = sqlx::query(
+            "UPDATE albums SET local_track_count = (SELECT COUNT(*) FROM tracks WHERE tracks.album_id = albums.id)",
+        )
+        .execute(db)
+        .await;
+        if let Err(e) = refresh_counts {
+            errors.push(format!("Failed to refresh album track counts: {}", e));
+        }
     }
 
-    if auto_resolve {
+    if !cancelled && auto_resolve {
         if let Err(e) = auto_resolve_duplicates_inner(db).await {
             errors.push(format!("Failed to auto-resolve duplicates: {}", e));
         }
     }
 
+    on_progress(LocalSyncProgressEvent {
+        phase: if cancelled {
+            "cancelled".to_string()
+        } else {
+            "completed".to_string()
+        },
+        directory: directory.to_string(),
+        processed,
+        total: total_scanned,
+        scanned: total_scanned,
+        imported,
+        duplicates_matched,
+        duplicates_skipped,
+    });
+
     Ok(LocalSyncReport {
-        success: errors.is_empty(),
+        success: !cancelled && errors.is_empty(),
+        cancelled,
         directory: directory.to_string(),
         total_scanned,
         imported,
@@ -9086,33 +9267,81 @@ pub async fn sync_local_library_inner(
     })
 }
 
+struct LocalSyncRunningGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for LocalSyncRunningGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Comando Tauri (F-01/F-02): sincroniza una carpeta local con la biblioteca.
 /// Registra el servicio 'local' y su cuenta, escanea los archivos de audio del
 /// disco (SHA-256 + scoring local, sin duplicar pistas de streaming) y devuelve
 /// un informe. Es la unica frontera entre el backend local y la UI.
 #[tauri::command]
 pub async fn sync_local_library_cmd(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     directory: String,
     recursive: bool,
 ) -> Result<LocalSyncReport, String> {
+    use std::sync::atomic::Ordering;
+    use tauri::Emitter;
+
+    if state
+        .local_sync_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("A local library sync is already running".to_string());
+    }
+    let running_guard = LocalSyncRunningGuard(std::sync::Arc::clone(&state.local_sync_running));
+    state.local_sync_cancel.store(false, Ordering::SeqCst);
+
     tracing::info!(
         "sync_local_library_cmd directory={} recursive={}",
         directory,
         recursive
     );
     let db = state.db.clone();
+    let cancel = std::sync::Arc::clone(&state.local_sync_cancel);
+    let app_handle = app.clone();
     // El escaneo lee del disco y puede tardar: se ejecuta en un hilo de bloqueo
     // para no congelar el runtime asincrono.
     let dir = directory.clone();
     let handle = tokio::task::spawn_blocking(move || {
+        let _guard = running_guard;
         let rt = tokio::runtime::Handle::current();
-        rt.block_on(sync_local_library(&db, &dir, recursive))
+        rt.block_on(sync_local_library_with_control(
+            &db,
+            &dir,
+            recursive,
+            false,
+            Some(cancel.as_ref()),
+            |event| {
+                let _ = app_handle.emit("local-sync-progress", &event);
+            },
+        ))
     });
     match handle.await {
         Ok(res) => res,
         Err(e) => Err(format!("Local library sync task failed: {}", e)),
     }
+}
+
+/// Signals cooperative cancellation for any in-flight local library sync.
+#[tauri::command]
+pub async fn cancel_local_library_sync_cmd(state: State<'_, AppState>) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+
+    let was_running = state.local_sync_running.load(Ordering::SeqCst);
+    state.local_sync_cancel.store(true, Ordering::SeqCst);
+    tracing::info!(
+        "cancel_local_library_sync_cmd requested (running={})",
+        was_running
+    );
+    Ok(was_running)
 }
 
 /// Public API to synchronize a local music directory.
@@ -9827,5 +10056,107 @@ mod local_library_tests {
             "hd_cover_path must be a static JPEG, not animated webp: {hd2}"
         );
         assert!(std::path::Path::new(&hd2).is_file());
+    }
+
+    #[tokio::test]
+    async fn test_sync_local_library_cooperative_cancel_and_progress() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let db = create_test_db().await;
+        let temp_dir = TempDir::new().unwrap();
+        for i in 1..=3 {
+            let file_path = temp_dir.path().join(format!("0{i} - Track {i}.flac"));
+            create_dummy_flac_with_tags(
+                &file_path,
+                &format!("Track {i}"),
+                "Cancel Artist",
+                "Cancel Album",
+                None,
+            );
+        }
+
+        // Pre-cancelled token aborts during scanning with zero imported tracks.
+        let pre_cancel = AtomicBool::new(true);
+        let mut pre_events = Vec::new();
+        let pre_report = sync_local_library_with_control(
+            &db,
+            temp_dir.path().to_str().unwrap(),
+            true,
+            false,
+            Some(&pre_cancel),
+            |ev| pre_events.push(ev),
+        )
+        .await
+        .unwrap();
+        assert!(
+            pre_report.cancelled,
+            "pre-cancelled sync must report cancelled=true"
+        );
+        assert!(
+            !pre_report.success,
+            "cancelled sync must report success=false"
+        );
+        assert_eq!(pre_report.imported, 0);
+        assert_eq!(
+            pre_events.last().map(|e| e.phase.as_str()),
+            Some("cancelled")
+        );
+
+        // Mid-import cancellation (triggered when importing starts) aborts before importing tracks.
+        let mid_cancel = AtomicBool::new(false);
+        let mut mid_events = Vec::new();
+        let mid_report = sync_local_library_with_control(
+            &db,
+            temp_dir.path().to_str().unwrap(),
+            true,
+            false,
+            Some(&mid_cancel),
+            |ev| {
+                if ev.phase == "importing" {
+                    mid_cancel.store(true, Ordering::Relaxed);
+                }
+                mid_events.push(ev);
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            mid_report.cancelled,
+            "mid-import cancel must report cancelled=true"
+        );
+        assert!(!mid_report.success);
+        assert_eq!(mid_report.total_scanned, 3);
+        assert_eq!(mid_report.imported, 0);
+        assert_eq!(
+            mid_events.last().map(|e| e.phase.as_str()),
+            Some("cancelled")
+        );
+
+        // Normal sync emits scanning -> importing -> completed progress events.
+        let active_cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let report = sync_local_library_with_control(
+            &db,
+            temp_dir.path().to_str().unwrap(),
+            true,
+            false,
+            Some(&active_cancel),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+        assert!(report.success);
+        assert!(!report.cancelled);
+        assert_eq!(report.total_scanned, 3);
+        assert_eq!(report.imported, 3);
+        assert!(events.iter().any(|e| e.phase == "scanning"));
+        assert!(events
+            .iter()
+            .any(|e| e.phase == "importing" && e.total == 3));
+        let last = events.last().expect("final progress event");
+        assert_eq!(last.phase, "completed");
+        assert_eq!(last.processed, 3);
+        assert_eq!(last.total, 3);
+        assert_eq!(last.imported, 3);
     }
 }

@@ -463,6 +463,8 @@ fn main() {
                 identity_duplicates_cache:
                     services::identity_duplicates::IdentityDuplicatesCache::default(),
                 storage_stats_cache: commands::storage::StorageStatsCache::default(),
+                local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             });
             app.manage(import_lock);
             // Fase 1 del player: motor nativo (rodio + symphonia). El motor de
@@ -1288,6 +1290,7 @@ fn main() {
             #[cfg(debug_assertions)]
             commands::debug_deezer_cookie_probe,
             commands::sync_local_library_cmd,
+            commands::cancel_local_library_sync_cmd,
             commands::import_mb_dump,
             commands::get_mb_dump_state,
             commands::get_library_stats,
