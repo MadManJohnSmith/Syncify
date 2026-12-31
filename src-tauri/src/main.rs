@@ -36,6 +36,9 @@ fn exit_with_database_error(db_path: &std::path::Path, error: &sqlx::Error) -> !
         db_path.display()
     );
     db::show_startup_db_error_dialog(db_path, &db::startup_db_error_reason(error));
+    services::logging::shutdown_global_file_writer(
+        services::logging::DEFAULT_FILE_LOG_FLUSH_TIMEOUT,
+    );
     std::process::exit(1);
 }
 
@@ -366,6 +369,9 @@ fn main() {
                         db_path.display()
                     );
                     db::show_disk_full_error_dialog(&db_path);
+                    services::logging::shutdown_global_file_writer(
+                        services::logging::DEFAULT_FILE_LOG_FLUSH_TIMEOUT,
+                    );
                     std::process::exit(0);
                 }
                 Err(error) if db::is_corruption_error(&error) => {
@@ -388,10 +394,16 @@ fn main() {
                         }
                         db::CorruptDbOutcome::Cancelled
                         | db::CorruptDbOutcome::NoLongerDamaged => {
+                            services::logging::shutdown_global_file_writer(
+                                services::logging::DEFAULT_FILE_LOG_FLUSH_TIMEOUT,
+                            );
                             std::process::exit(0);
                         }
                         db::CorruptDbOutcome::Failed(reason) => {
                             db::show_recovery_error_dialog(&db_path, &reason);
+                            services::logging::shutdown_global_file_writer(
+                                services::logging::DEFAULT_FILE_LOG_FLUSH_TIMEOUT,
+                            );
                             std::process::exit(1);
                         }
                     }
@@ -1883,6 +1895,10 @@ fn main() {
 
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+
+    services::logging::shutdown_global_file_writer(
+        services::logging::DEFAULT_FILE_LOG_FLUSH_TIMEOUT,
+    );
 
     // Mantener vivo `<db>.instance.lock` durante toda la ejecución de Tauri.
     drop(instance_lock);

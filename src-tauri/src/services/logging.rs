@@ -12,8 +12,12 @@ use chrono::Utc;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 use tauri::Emitter;
 use tracing::field::{Field, Visit};
 use tracing::Level;
@@ -21,6 +25,10 @@ use tracing::Level;
 pub const DEFAULT_BUFFER_CAPACITY: usize = 2000;
 pub const MAX_LOG_FILE_SIZE_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
 pub const LOG_RETENTION_DAYS: i64 = 30; // 30 days
+pub const FILE_LOG_CHANNEL_CAPACITY: usize = 4096;
+pub const DEFAULT_FILE_LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+const FILE_LOG_FLUSH_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
+const FILE_LOG_MAX_BATCH_SIZE: usize = 256;
 
 /// Structured log entry for system audit and UI inspection
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -218,121 +226,198 @@ impl LogBuffer {
     }
 }
 
-/// Thread-safe rotating file writer supporting 50 MB limits and 30-day retention
-pub struct RotatingFileWriter {
-    pub log_dir: PathBuf,
-    pub active_filename: String,
-    pub active_path: PathBuf,
-    pub max_file_size: u64,
-    pub retention_days: i64,
-    file: std::sync::Mutex<Option<std::fs::File>>,
-    is_active: std::sync::atomic::AtomicBool,
-    last_cleanup: std::sync::Mutex<chrono::DateTime<Utc>>,
+struct RawFileLogEvent {
+    timestamp: chrono::DateTime<Utc>,
+    level: Level,
+    target: String,
+    message: String,
+    extra_fields: serde_json::Map<String, serde_json::Value>,
 }
 
-impl RotatingFileWriter {
-    pub fn new(log_dir: PathBuf, active_filename: String) -> Self {
-        let active_path = log_dir.join(&active_filename);
-        let writer = Self {
-            log_dir,
-            active_filename,
-            active_path,
-            max_file_size: MAX_LOG_FILE_SIZE_BYTES,
-            retention_days: LOG_RETENTION_DAYS,
-            file: std::sync::Mutex::new(None),
-            is_active: std::sync::atomic::AtomicBool::new(false),
-            last_cleanup: std::sync::Mutex::new(chrono::DateTime::<Utc>::MIN_UTC),
-        };
-        writer.init_or_open();
-        writer
+enum LogWriterCommand {
+    Event(RawFileLogEvent),
+    RawLine { line: String, immediate_flush: bool },
+    Flush(SyncSender<()>),
+    Shutdown(SyncSender<()>),
+}
+
+fn format_and_sanitize_event(event: RawFileLogEvent) -> String {
+    let level = match event.level {
+        Level::ERROR => "ERROR",
+        Level::WARN => "WARN",
+        Level::INFO => "INFO",
+        Level::DEBUG => "DEBUG",
+        Level::TRACE => "TRACE",
+    };
+    let sanitized_msg = sanitize_log_message(&event.message);
+    let module = normalize_target_module(&event.target);
+    let timestamp = event.timestamp.to_rfc3339();
+
+    if event.extra_fields.is_empty() {
+        format!(
+            "[{}] [{}] [{}] [{}] {}",
+            timestamp, level, module, event.target, sanitized_msg
+        )
+    } else {
+        let sanitized_value = sanitize_log_value(serde_json::Value::Object(event.extra_fields));
+        let fields_json = sanitized_value.to_string();
+        let sanitized_fields = sanitize_log_message(&fields_json);
+        format!(
+            "[{}] [{}] [{}] [{}] {} {}",
+            timestamp, level, module, event.target, sanitized_msg, sanitized_fields
+        )
     }
+}
 
-    pub fn is_active(&self) -> bool {
-        self.is_active.load(std::sync::atomic::Ordering::Relaxed)
-    }
+struct FileWriterWorker {
+    log_dir: PathBuf,
+    active_filename: String,
+    active_path: PathBuf,
+    max_file_size: u64,
+    retention_days: i64,
+    writer: Option<BufWriter<std::fs::File>>,
+    current_size: u64,
+    is_active: Arc<AtomicBool>,
+    dropped_count: Arc<AtomicU64>,
+    last_cleanup: chrono::DateTime<Utc>,
+    dirty: bool,
+}
 
-    pub fn active_path(&self) -> &Path {
-        &self.active_path
-    }
+impl FileWriterWorker {
+    fn run(mut self, receiver: mpsc::Receiver<LogWriterCommand>) {
+        self.cleanup_old_logs();
 
-    fn init_or_open(&self) {
-        if let Err(e) = std::fs::create_dir_all(&self.log_dir) {
-            eprintln!(
-                "[WARN] [Syncify Logging] Failed to create log directory {:?}: {}",
-                self.log_dir, e
-            );
-            self.is_active
-                .store(false, std::sync::atomic::Ordering::Relaxed);
-            return;
-        }
+        loop {
+            match receiver.recv_timeout(FILE_LOG_FLUSH_IDLE_TIMEOUT) {
+                Ok(first_cmd) => {
+                    if !self.handle_command(first_cmd) {
+                        break;
+                    }
 
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.active_path)
-        {
-            Ok(f) => {
-                if let Ok(mut guard) = self.file.lock() {
-                    *guard = Some(f);
+                    let mut batch_count = 1usize;
+                    let mut should_stop = false;
+                    while batch_count < FILE_LOG_MAX_BATCH_SIZE {
+                        match receiver.try_recv() {
+                            Ok(cmd) => {
+                                batch_count += 1;
+                                if !self.handle_command(cmd) {
+                                    should_stop = true;
+                                    break;
+                                }
+                            }
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                should_stop = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    self.emit_dropped_summary_if_needed();
+                    self.flush_if_dirty();
+                    if should_stop {
+                        break;
+                    }
                 }
-                self.is_active
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                self.cleanup_old_logs();
+                Err(RecvTimeoutError::Timeout) => {
+                    self.emit_dropped_summary_if_needed();
+                    self.flush_if_dirty();
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.emit_dropped_summary_if_needed();
+                    self.flush_if_dirty();
+                    break;
+                }
             }
-            Err(e) => {
-                eprintln!(
-                    "[WARN] [Syncify Logging] Failed to open active log file {:?}: {}",
-                    self.active_path, e
-                );
-                self.is_active
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        self.is_active.store(false, Ordering::Release);
+    }
+
+    fn handle_command(&mut self, cmd: LogWriterCommand) -> bool {
+        match cmd {
+            LogWriterCommand::Event(event) => {
+                let immediate_flush = event.level == Level::ERROR;
+                let line = format_and_sanitize_event(event);
+                self.write_sanitized_line(&line);
+                if immediate_flush {
+                    self.flush_if_dirty();
+                }
+                true
+            }
+            LogWriterCommand::RawLine {
+                line,
+                immediate_flush,
+            } => {
+                let sanitized = sanitize_log_message(&line);
+                self.write_sanitized_line(&sanitized);
+                if immediate_flush {
+                    self.flush_if_dirty();
+                }
+                true
+            }
+            LogWriterCommand::Flush(reply) => {
+                self.emit_dropped_summary_if_needed();
+                self.flush_if_dirty();
+                let _ = reply.send(());
+                true
+            }
+            LogWriterCommand::Shutdown(reply) => {
+                self.emit_dropped_summary_if_needed();
+                self.flush_if_dirty();
+                self.is_active.store(false, Ordering::Release);
+                let _ = reply.send(());
+                false
             }
         }
     }
 
-    pub fn write_line(&self, line: &str) {
-        if !self.is_active() {
+    fn emit_dropped_summary_if_needed(&mut self) {
+        let dropped = self.dropped_count.swap(0, Ordering::AcqRel);
+        if dropped > 0 {
+            let line = format!(
+                "[{}] [WARN] [System] [syncify_tauri_lib::services::logging] Dropped {} file log events because the background writer channel was full",
+                Utc::now().to_rfc3339(),
+                dropped
+            );
+            self.write_sanitized_line(&line);
+        }
+    }
+
+    fn flush_if_dirty(&mut self) {
+        if !self.dirty {
             return;
         }
+        if let Some(ref mut buf_writer) = self.writer {
+            if let Err(e) = buf_writer.flush() {
+                eprintln!("[WARN] [Syncify Logging] Flush to logfile failed: {}", e);
+            }
+        }
+        self.dirty = false;
+    }
 
-        let mut guard = match self.file.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-
-        // Check if rotation needed
-        let current_size = std::fs::metadata(&self.active_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
+    fn write_sanitized_line(&mut self, line: &str) {
         let line_len = line.len() as u64 + 1; // including newline
-
-        if current_size + line_len >= self.max_file_size {
-            // Rotate current file
-            drop(guard);
+        if self.current_size > 0 && self.current_size.saturating_add(line_len) >= self.max_file_size
+        {
             self.rotate_current_file();
-            guard = match self.file.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
         }
 
-        if let Some(ref mut f) = *guard {
-            use std::io::Write;
-            if let Err(e) = writeln!(f, "{}", line) {
+        if let Some(ref mut buf_writer) = self.writer {
+            if let Err(e) = writeln!(buf_writer, "{}", line) {
                 eprintln!("[WARN] [Syncify Logging] Write to logfile failed: {}", e);
             } else {
-                let _ = f.flush();
+                self.current_size = self.current_size.saturating_add(line_len);
+                self.dirty = true;
             }
         }
     }
 
-    pub fn rotate_current_file(&self) {
-        let mut guard = match self.file.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        // Close active file
-        *guard = None;
+    fn rotate_current_file(&mut self) {
+        if let Some(mut buf_writer) = self.writer.take() {
+            let _ = buf_writer.flush();
+        }
+        self.dirty = false;
 
         let timestamp = Utc::now().format("%Y%m%dT%H%M%S").to_string();
         let stem = Path::new(&self.active_filename)
@@ -350,41 +435,38 @@ impl RotatingFileWriter {
             let _ = std::fs::rename(&self.active_path, &rotated_path);
         }
 
-        // Open new active file
         match std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.active_path)
         {
             Ok(f) => {
-                *guard = Some(f);
-                self.is_active
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                self.current_size = f.metadata().map(|m| m.len()).unwrap_or(0);
+                self.writer = Some(BufWriter::new(f));
+                self.is_active.store(true, Ordering::Release);
             }
             Err(e) => {
                 eprintln!(
                     "[WARN] [Syncify Logging] Failed to open new logfile after rotation: {}",
                     e
                 );
-                self.is_active
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                self.current_size = 0;
+                self.writer = None;
+                self.is_active.store(false, Ordering::Release);
             }
         }
 
-        drop(guard);
         self.cleanup_old_logs();
     }
 
-    pub fn cleanup_old_logs(&self) {
+    fn cleanup_old_logs(&mut self) {
         let now = Utc::now();
-        if let Ok(mut last_cleanup) = self.last_cleanup.lock() {
-            if now.signed_duration_since(*last_cleanup).num_hours() < 1
-                && *last_cleanup != chrono::DateTime::<Utc>::MIN_UTC
-            {
-                return;
-            }
-            *last_cleanup = now;
+        if now.signed_duration_since(self.last_cleanup).num_hours() < 1
+            && self.last_cleanup != chrono::DateTime::<Utc>::MIN_UTC
+        {
+            return;
         }
+        self.last_cleanup = now;
 
         let cutoff = now - chrono::Duration::days(self.retention_days);
         let entries = match std::fs::read_dir(&self.log_dir) {
@@ -413,6 +495,245 @@ impl RotatingFileWriter {
                 }
             }
         }
+    }
+}
+
+/// Asynchronous rotating file writer backed by a dedicated background OS thread,
+/// supporting 50 MB limits and 30-day retention.
+pub struct RotatingFileWriter {
+    pub log_dir: PathBuf,
+    pub active_filename: String,
+    pub active_path: PathBuf,
+    pub max_file_size: u64,
+    pub retention_days: i64,
+    sender: SyncSender<LogWriterCommand>,
+    is_active: Arc<AtomicBool>,
+    dropped_count: Arc<AtomicU64>,
+    join_handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl RotatingFileWriter {
+    pub fn new(log_dir: PathBuf, active_filename: String) -> Self {
+        Self::new_with_config(
+            log_dir,
+            active_filename,
+            MAX_LOG_FILE_SIZE_BYTES,
+            LOG_RETENTION_DAYS,
+            FILE_LOG_CHANNEL_CAPACITY,
+        )
+    }
+
+    pub fn new_with_config(
+        log_dir: PathBuf,
+        active_filename: String,
+        max_file_size: u64,
+        retention_days: i64,
+        channel_capacity: usize,
+    ) -> Self {
+        Self::new_internal(
+            log_dir,
+            active_filename,
+            max_file_size,
+            retention_days,
+            channel_capacity,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn new_internal(
+        log_dir: PathBuf,
+        active_filename: String,
+        max_file_size: u64,
+        retention_days: i64,
+        channel_capacity: usize,
+        #[cfg(test)] start_gate: Option<Arc<std::sync::Barrier>>,
+    ) -> Self {
+        let active_path = log_dir.join(&active_filename);
+        let max_file_size = max_file_size.max(1);
+        let (sender, receiver) = mpsc::sync_channel(channel_capacity.max(1));
+        let is_active = Arc::new(AtomicBool::new(false));
+        let dropped_count = Arc::new(AtomicU64::new(0));
+
+        let initial_file = match std::fs::create_dir_all(&log_dir) {
+            Ok(()) => match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&active_path)
+            {
+                Ok(file) => Some(file),
+                Err(e) => {
+                    eprintln!(
+                        "[WARN] [Syncify Logging] Failed to open active log file {:?}: {}",
+                        active_path, e
+                    );
+                    None
+                }
+            },
+            Err(e) => {
+                eprintln!(
+                    "[WARN] [Syncify Logging] Failed to create log directory {:?}: {}",
+                    log_dir, e
+                );
+                None
+            }
+        };
+
+        let join_handle = if let Some(file) = initial_file {
+            let initial_size = file.metadata().map(|m| m.len()).unwrap_or(0);
+            is_active.store(true, Ordering::Release);
+
+            let worker = FileWriterWorker {
+                log_dir: log_dir.clone(),
+                active_filename: active_filename.clone(),
+                active_path: active_path.clone(),
+                max_file_size,
+                retention_days,
+                writer: Some(BufWriter::new(file)),
+                current_size: initial_size,
+                is_active: Arc::clone(&is_active),
+                dropped_count: Arc::clone(&dropped_count),
+                last_cleanup: chrono::DateTime::<Utc>::MIN_UTC,
+                dirty: false,
+            };
+
+            match std::thread::Builder::new()
+                .name("syncify-file-logger".to_string())
+                .spawn(move || {
+                    #[cfg(test)]
+                    if let Some(gate) = start_gate {
+                        gate.wait();
+                    }
+                    worker.run(receiver);
+                }) {
+                Ok(handle) => Some(handle),
+                Err(e) => {
+                    eprintln!(
+                        "[WARN] [Syncify Logging] Failed to spawn file logger thread: {}",
+                        e
+                    );
+                    is_active.store(false, Ordering::Release);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        Self {
+            log_dir,
+            active_filename,
+            active_path,
+            max_file_size,
+            retention_days,
+            sender,
+            is_active,
+            dropped_count,
+            join_handle: std::sync::Mutex::new(join_handle),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.is_active.load(Ordering::Acquire)
+    }
+
+    pub fn active_path(&self) -> &Path {
+        &self.active_path
+    }
+
+    pub fn dropped_events(&self) -> u64 {
+        self.dropped_count.load(Ordering::Relaxed)
+    }
+
+    fn enqueue_command(&self, cmd: LogWriterCommand) {
+        if !self.is_active() {
+            return;
+        }
+        match self.sender.try_send(cmd) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                self.dropped_count.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.is_active.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    fn enqueue_event(&self, event: RawFileLogEvent) {
+        self.enqueue_command(LogWriterCommand::Event(event));
+    }
+
+    pub fn write_line(&self, line: &str) {
+        self.enqueue_command(LogWriterCommand::RawLine {
+            line: line.to_string(),
+            immediate_flush: false,
+        });
+    }
+
+    fn send_control_with_timeout(&self, mut cmd: LogWriterCommand, deadline: Instant) -> bool {
+        loop {
+            match self.sender.try_send(cmd) {
+                Ok(()) => return true,
+                Err(TrySendError::Full(returned_cmd)) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return false;
+                    }
+                    cmd = returned_cmd;
+                    let sleep_for = deadline
+                        .saturating_duration_since(now)
+                        .min(Duration::from_millis(2));
+                    std::thread::sleep(sleep_for);
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.is_active.store(false, Ordering::Release);
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Flushes all previously queued log lines to disk, bounded by `timeout`.
+    pub fn flush_sync(&self, timeout: Duration) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        let deadline = Instant::now() + timeout;
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if !self.send_control_with_timeout(LogWriterCommand::Flush(reply_tx), deadline) {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        reply_rx.recv_timeout(remaining).is_ok()
+    }
+
+    /// Flushes queued log lines and terminates the background writer thread, bounded by `timeout`.
+    pub fn shutdown(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut acknowledged = false;
+        if self.is_active() {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            if self.send_control_with_timeout(LogWriterCommand::Shutdown(reply_tx), deadline) {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                acknowledged = reply_rx.recv_timeout(remaining).is_ok();
+            }
+            self.is_active.store(false, Ordering::Release);
+        }
+        if acknowledged {
+            if let Ok(mut guard) = self.join_handle.lock() {
+                if let Some(handle) = guard.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+        acknowledged
+    }
+}
+
+impl Drop for RotatingFileWriter {
+    fn drop(&mut self) {
+        let _ = self.shutdown(Duration::from_secs(1));
     }
 }
 
@@ -526,6 +847,18 @@ pub fn get_global_file_writer() -> Option<Arc<RotatingFileWriter>> {
     GLOBAL_FILE_WRITER.read().ok().and_then(|g| g.clone())
 }
 
+pub fn flush_global_file_writer(timeout: Duration) -> bool {
+    get_global_file_writer()
+        .map(|writer| writer.flush_sync(timeout))
+        .unwrap_or(false)
+}
+
+pub fn shutdown_global_file_writer(timeout: Duration) -> bool {
+    get_global_file_writer()
+        .map(|writer| writer.shutdown(timeout))
+        .unwrap_or(false)
+}
+
 /// Tracing Subscriber Layer that pipes tracing events into `LogBuffer`
 pub struct LogBufferLayer {
     buffer: Arc<LogBuffer>,
@@ -611,13 +944,7 @@ where
 
         let metadata = event.metadata();
         let target = metadata.target();
-        let level = match *metadata.level() {
-            Level::ERROR => "ERROR",
-            Level::WARN => "WARN",
-            Level::INFO => "INFO",
-            Level::DEBUG => "DEBUG",
-            Level::TRACE => "TRACE",
-        };
+        let level = *metadata.level();
 
         let mut visitor = FieldVisitor::new();
         event.record(&mut visitor);
@@ -627,25 +954,13 @@ where
             return;
         }
 
-        let sanitized_msg = sanitize_log_message(&message);
-        let module = normalize_target_module(target);
-        let timestamp = Utc::now().to_rfc3339();
-
-        let formatted_line = if visitor.extra_fields.is_empty() {
-            format!(
-                "[{}] [{}] [{}] [{}] {}",
-                timestamp, level, module, target, sanitized_msg
-            )
-        } else {
-            let fields_json = serde_json::Value::Object(visitor.extra_fields).to_string();
-            let sanitized_fields = sanitize_log_message(&fields_json);
-            format!(
-                "[{}] [{}] [{}] [{}] {} {}",
-                timestamp, level, module, target, sanitized_msg, sanitized_fields
-            )
-        };
-
-        self.writer.write_line(&formatted_line);
+        self.writer.enqueue_event(RawFileLogEvent {
+            timestamp: Utc::now(),
+            level,
+            target: target.to_string(),
+            message,
+            extra_fields: visitor.extra_fields,
+        });
     }
 }
 
@@ -877,6 +1192,7 @@ pub fn install_panic_hook() {
                 "{}",
                 format_panic_report(thread, location.as_deref(), &message, &backtrace)
             );
+            flush_global_file_writer(DEFAULT_FILE_LOG_FLUSH_TIMEOUT);
             previous(info);
         }));
     });
@@ -1418,5 +1734,326 @@ mod tests {
             1,
             "un panic = una entrada: {out}"
         );
+    }
+
+    #[test]
+    fn benchmark_concurrent_file_logging_10k_events_8_tasks() {
+        use std::time::Instant;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("syncify-log-bench-{}", uuid::Uuid::new_v4()));
+        let writer = Arc::new(RotatingFileWriter::new(
+            temp_dir.clone(),
+            "bench.log".to_string(),
+        ));
+        assert!(writer.is_active());
+
+        let subscriber =
+            tracing_subscriber::registry().with(FileLogLayer::new(Arc::clone(&writer)));
+        let dispatch = tracing::Dispatch::new(subscriber);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_time()
+            .build()
+            .expect("build tokio runtime");
+
+        let tasks = 8usize;
+        let events_per_task = 1_250usize;
+        let total_events = tasks * events_per_task;
+
+        let (wall_elapsed, mut latencies_ns) = rt.block_on(async move {
+            let start = Instant::now();
+            let mut handles = Vec::with_capacity(tasks);
+            for task_id in 0..tasks {
+                let task_dispatch = dispatch.clone();
+                handles.push(tokio::spawn(async move {
+                    let mut local_latencies = Vec::with_capacity(events_per_task);
+                    for seq in 0..events_per_task {
+                        let t0 = Instant::now();
+                        tracing::dispatcher::with_default(&task_dispatch, || {
+                            tracing::info!(
+                                target: "syncify_tauri_lib::worker",
+                                task_id = task_id as u64,
+                                seq = seq as u64,
+                                "Concurrent download worker progress event"
+                            );
+                        });
+                        local_latencies.push(t0.elapsed().as_nanos() as u64);
+                    }
+                    local_latencies
+                }));
+            }
+
+            let mut all_latencies = Vec::with_capacity(total_events);
+            for handle in handles {
+                let mut part = handle.await.expect("task should complete");
+                all_latencies.append(&mut part);
+            }
+            (start.elapsed(), all_latencies)
+        });
+
+        latencies_ns.sort_unstable();
+        let p50_ns = latencies_ns[latencies_ns.len() * 50 / 100];
+        let p95_ns = latencies_ns[latencies_ns.len() * 95 / 100];
+        let p99_ns = latencies_ns[latencies_ns.len() * 99 / 100];
+        let mean_ns = latencies_ns.iter().sum::<u64>() / latencies_ns.len() as u64;
+
+        println!(
+            "[BENCH] events={} tasks={} wall_ms={:.2} mean_us={:.2} p50_us={:.2} p95_us={:.2} p99_us={:.2}",
+            total_events,
+            tasks,
+            wall_elapsed.as_secs_f64() * 1000.0,
+            mean_ns as f64 / 1000.0,
+            p50_ns as f64 / 1000.0,
+            p95_ns as f64 / 1000.0,
+            p99_ns as f64 / 1000.0,
+        );
+
+        assert!(writer.shutdown(Duration::from_secs(5)));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_rotating_file_writer_rotates_and_cleans_expired_logs() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("syncify-log-rotate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).expect("create temp log dir");
+
+        let expired_log = temp_dir.join("syncify.20200101T000000.log");
+        let fresh_log = temp_dir.join("syncify.20990101T000000.log");
+        let expired_file = std::fs::File::create(&expired_log).expect("create expired log");
+        let old_time = std::time::SystemTime::now() - Duration::from_secs(35 * 24 * 60 * 60);
+        expired_file
+            .set_modified(old_time)
+            .expect("set expired mtime");
+        drop(expired_file);
+        std::fs::write(&fresh_log, "fresh rotated entry\n").expect("create fresh log");
+
+        let writer = RotatingFileWriter::new_with_config(
+            temp_dir.clone(),
+            "syncify.log".to_string(),
+            120,
+            30,
+            64,
+        );
+        assert!(writer.is_active());
+
+        // Write lines exceeding 120 bytes to trigger rotation
+        let line_a = "[2026-12-31T00:00:00Z] [INFO] [System] [test] first line padding 012345678901234567890123456789";
+        let line_b = "[2026-12-31T00:00:01Z] [INFO] [System] [test] second line triggers rotation 01234567890123456789";
+        writer.write_line(line_a);
+        writer.write_line(line_b);
+        assert!(writer.flush_sync(Duration::from_secs(2)));
+        assert!(writer.shutdown(Duration::from_secs(2)));
+
+        assert!(!expired_log.exists(), "expired .log file should be removed");
+        assert!(fresh_log.exists(), "non-expired .log file should remain");
+        assert!(
+            writer.active_path().exists(),
+            "active log file must never be deleted"
+        );
+
+        let rotated_pattern = Regex::new(r"^syncify\.\d{8}T\d{6}\.log$").unwrap();
+        let rotated_files: Vec<PathBuf> = std::fs::read_dir(&temp_dir)
+            .expect("read temp dir")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p != &fresh_log
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| rotated_pattern.is_match(n))
+            })
+            .collect();
+        assert_eq!(
+            rotated_files.len(),
+            1,
+            "expected one rotated file matching {{stem}}.{{YYYYMMDDTHHMMSS}}.{{ext}}"
+        );
+
+        let rotated_contents =
+            std::fs::read_to_string(&rotated_files[0]).expect("read rotated file");
+        let active_contents =
+            std::fs::read_to_string(writer.active_path()).expect("read active file");
+        assert!(rotated_contents.contains("first line padding"));
+        assert!(active_contents.contains("second line triggers rotation"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_file_log_layer_redacts_secrets_on_writer_thread() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("syncify-log-redact-{}", uuid::Uuid::new_v4()));
+        let writer = Arc::new(RotatingFileWriter::new(
+            temp_dir.clone(),
+            "redact.log".to_string(),
+        ));
+        let subscriber =
+            tracing_subscriber::registry().with(FileLogLayer::new(Arc::clone(&writer)));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                target: "syncify_tauri_lib::auth",
+                arl = "secret_arl_value_999999",
+                sp_dc = "secret_sp_dc_value_888888",
+                "Auth header Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 access_token=tok_secret_777777 url=https://audio.tidal.com/stream?Signature=sig_secret_123&Expires=1789000000&Key-Pair-Id=KSECRET99"
+            );
+        });
+
+        assert!(writer.flush_sync(Duration::from_secs(2)));
+        let content = std::fs::read_to_string(writer.active_path()).expect("read redact log");
+        for secret in [
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "tok_secret_777777",
+            "secret_arl_value_999999",
+            "secret_sp_dc_value_888888",
+            "sig_secret_123",
+            "1789000000",
+            "KSECRET99",
+        ] {
+            assert!(
+                !content.contains(secret),
+                "secret {secret} leaked to disk: {content}"
+            );
+        }
+        assert!(content.contains("[REDACTED]"), "{content}");
+        assert!(writer.shutdown(Duration::from_secs(2)));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_flush_sync_shutdown_and_panic_hook_reach_active_log_file() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("syncify-log-flush-panic-{}", uuid::Uuid::new_v4()));
+        let writer = Arc::new(RotatingFileWriter::new(
+            temp_dir.clone(),
+            "flush-panic.log".to_string(),
+        ));
+        let subscriber =
+            tracing_subscriber::registry().with(FileLogLayer::new(Arc::clone(&writer)));
+
+        // Verify flush_sync drains queued lines before returning
+        tracing::subscriber::with_default(subscriber, || {
+            for i in 0..25 {
+                tracing::info!(target: "syncify_tauri_lib::worker", idx = i as u64, "queued line before flush");
+            }
+            assert!(writer.flush_sync(Duration::from_secs(2)));
+            let flushed =
+                std::fs::read_to_string(writer.active_path()).expect("read after flush_sync");
+            assert_eq!(flushed.matches("queued line before flush").count(), 25);
+
+            // Install panic hook and register writer globally so panic hook flushes it
+            install_panic_hook();
+            let prev = GLOBAL_FILE_WRITER
+                .write()
+                .ok()
+                .and_then(|mut g| g.replace(Arc::clone(&writer)));
+
+            let _ = std::panic::catch_unwind(|| panic!("background file logger panic test"));
+
+            if let Ok(mut g) = GLOBAL_FILE_WRITER.write() {
+                *g = prev;
+            }
+
+            // Without calling flush_sync manually, the panic report must already be on disk
+            let after_panic =
+                std::fs::read_to_string(writer.active_path()).expect("read after panic");
+            assert!(
+                after_panic.contains("background file logger panic test"),
+                "panic message missing from active log file: {after_panic}"
+            );
+            assert!(
+                after_panic.contains("backtrace:"),
+                "panic backtrace missing from active log file: {after_panic}"
+            );
+
+            // Queue additional lines and verify shutdown drains them before returning
+            for i in 0..10 {
+                tracing::info!(target: "syncify_tauri_lib::worker", idx = i as u64, "queued line before shutdown");
+            }
+            assert!(writer.shutdown(Duration::from_secs(2)));
+            assert!(!writer.is_active());
+
+            // Emitting after shutdown must never panic or block
+            tracing::info!(target: "syncify_tauri_lib::worker", "post shutdown event ignored");
+        });
+
+        let final_content =
+            std::fs::read_to_string(writer.active_path()).expect("read after shutdown");
+        assert_eq!(
+            final_content.matches("queued line before shutdown").count(),
+            10
+        );
+        assert!(!final_content.contains("post shutdown event ignored"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_bounded_channel_saturation_drops_without_blocking_and_logs_summary() {
+        use std::sync::Barrier;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("syncify-log-backpressure-{}", uuid::Uuid::new_v4()));
+        let start_gate = Arc::new(Barrier::new(2));
+        let writer = Arc::new(RotatingFileWriter::new_internal(
+            temp_dir.clone(),
+            "backpressure.log".to_string(),
+            MAX_LOG_FILE_SIZE_BYTES,
+            LOG_RETENTION_DAYS,
+            4,
+            Some(Arc::clone(&start_gate)),
+        ));
+        let subscriber =
+            tracing_subscriber::registry().with(FileLogLayer::new(Arc::clone(&writer)));
+
+        let start = Instant::now();
+        tracing::subscriber::with_default(subscriber, || {
+            for i in 0..10 {
+                tracing::info!(
+                    target: "syncify_tauri_lib::worker",
+                    seq = i as u64,
+                    "burst event during saturation"
+                );
+            }
+        });
+        let enqueue_elapsed = start.elapsed();
+        assert!(
+            enqueue_elapsed < Duration::from_millis(200),
+            "enqueue should never block when channel is full (took {:?})",
+            enqueue_elapsed
+        );
+        assert_eq!(writer.dropped_events(), 6);
+
+        // Release writer thread to drain channel and emit dropped summary warning
+        start_gate.wait();
+        assert!(writer.flush_sync(Duration::from_secs(2)));
+        assert!(writer.shutdown(Duration::from_secs(2)));
+
+        let content = std::fs::read_to_string(writer.active_path()).expect("read backpressure log");
+        assert_eq!(
+            content.matches("burst event during saturation").count(),
+            4,
+            "first 4 events should be written: {content}"
+        );
+        assert!(
+            content.contains("[WARN]") && content.contains("Dropped 6 file log events"),
+            "expected one dropped-event summary warning: {content}"
+        );
+        assert_eq!(
+            content.matches("Dropped 6 file log events").count(),
+            1,
+            "expected exactly one summary warning line: {content}"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
