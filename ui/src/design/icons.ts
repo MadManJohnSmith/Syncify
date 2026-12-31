@@ -201,6 +201,7 @@ export const ICONS = {
     metadata: 'tag',
     lyrics: 'lyrics',
     processing: 'graphic_eq',
+    downloads: 'download',
     folders: 'folder_open',
     sync: 'sync',
     scrobbling: 'history',

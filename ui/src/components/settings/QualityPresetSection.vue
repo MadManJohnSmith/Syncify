@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4" data-testid="quality-preset-section">
+  <section id="quality-presets" class="space-y-4" data-testid="quality-preset-section">
     <div class="pb-2 border-b border-line">
       <h3 class="text-lg font-semibold text-ink">Per-service quality presets</h3>
       <p class="text-xs text-ink-2 mt-0.5">Apply one quality ceiling to every connected service at once. The per-service caps below stay editable one by one.</p>

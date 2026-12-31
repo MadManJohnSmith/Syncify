@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4" data-testid="fallback-policy-section">
+  <section id="quality-fallback" class="space-y-4" data-testid="fallback-policy-section">
     <div class="pb-2 border-b border-line">
       <h3 class="text-lg font-semibold text-ink">Service & Quality Fallback Policy</h3>
       <p class="text-xs text-ink-2 mt-0.5">What to do when the requested source track or quality is unavailable</p>

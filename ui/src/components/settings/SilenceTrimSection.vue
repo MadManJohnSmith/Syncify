@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4" data-testid="silence-trim">
+  <section id="downloads-silence" class="space-y-4" data-testid="silence-trim">
     <h3 class="text-lg font-semibold text-ink">Silence in downloads</h3>
     <BaseToggle
       title="Remove digital silence"

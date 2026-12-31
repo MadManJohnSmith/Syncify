@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import SettingsGeneral from '../../views/settings/SettingsGeneral.vue'
 import SettingsDownloads from '../../views/settings/SettingsDownloads.vue'
+import SettingsFolders from '../../views/settings/SettingsFolders.vue'
 import PathSelector from '../../components/settings/PathSelector.vue'
 import { useDownloadSettings } from '../../composables/useDownloadSettings'
 import { useGeneralSettings } from '../../composables/useGeneralSettings'
@@ -221,11 +222,17 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     }
   })
 
-  it('#759: the download location lives only in General; the Folder Structure tab has no second input', async () => {
-    const wrapper = mount(SettingsDownloads)
-    await wrapper.vm.$nextTick()
+  it('#759: the download location lives only in General; neither Downloads & Output nor Folder Structure has a second input', async () => {
+    const downloadsWrapper = mount(SettingsDownloads)
+    await downloadsWrapper.vm.$nextTick()
+    expect(downloadsWrapper.find('input[placeholder="Select library directory..."]').exists()).toBe(false)
+    expect(downloadsWrapper.findComponent(PathSelector).exists()).toBe(false)
+    downloadsWrapper.unmount()
 
-    expect(wrapper.find('input[placeholder="Select library directory..."]').exists()).toBe(false)
-    expect(wrapper.findComponent(PathSelector).exists()).toBe(false)
+    const foldersWrapper = mount(SettingsFolders)
+    await foldersWrapper.vm.$nextTick()
+    expect(foldersWrapper.find('input[placeholder="Select library directory..."]').exists()).toBe(false)
+    expect(foldersWrapper.findComponent(PathSelector).exists()).toBe(false)
+    foldersWrapper.unmount()
   })
 })

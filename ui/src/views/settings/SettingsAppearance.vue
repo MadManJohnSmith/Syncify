@@ -6,6 +6,7 @@
 
     <!-- Spacing density selector synced with header toggle -->
     <div
+      id="appearance-density"
       class="flex items-center justify-between gap-4 p-4 rounded-xl bg-surface border border-line"
       data-testid="settings-density-card"
     >
@@ -41,7 +42,7 @@
     </div>
 
     <!-- Standard system themes (G-02: default Ink) -->
-    <section class="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="appearance-themes">
+    <section id="appearance-themes" class="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="appearance-themes">
       <article
         v-for="theme in standardThemes"
         :key="theme.id"
@@ -127,7 +128,7 @@
     </section>
 
     <!-- Per-service music themes (AJ-05) - placed below and separated -->
-    <div class="pt-6 border-t border-line space-y-6">
+    <div id="appearance-service-themes" class="pt-6 border-t border-line space-y-6">
       <div class="flex flex-col gap-1">
         <SectionHeading class="text-base font-semibold text-ink">Service themes</SectionHeading>
         <p class="text-xs text-ink-2">

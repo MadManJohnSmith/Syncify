@@ -152,8 +152,8 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
   })
 
   describe('Settings tab parity', () => {
-    it('lists all 12 canonical SettingsView tabs on ">" with matching labels and navigates to ?tab=<id>', async () => {
-      expect(SETTINGS_CATEGORIES).toHaveLength(12)
+    it('lists all 13 canonical SettingsView tabs on ">" with matching labels and navigates to ?tab=<id>', async () => {
+      expect(SETTINGS_CATEGORIES).toHaveLength(13)
 
       const wrapper = await openPaletteWith('>')
       const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
@@ -177,6 +177,72 @@ describe('Unified registries & tracked CommandPalette tasks', () => {
       expect(settingRows.length).toBeGreaterThan(0)
       expect(settingRows[0].textContent).toContain('Audio Processing')
       wrapper.unmount()
+    })
+
+    it.each([
+      ['>silence', 'Downloads & Output'],
+      ['>rejected', 'Downloads & Output'],
+      ['>auto-download', 'Downloads & Output'],
+      ['>symfonium', 'Metadata & Tags'],
+      ['>bpm', 'Metadata & Tags'],
+      ['>tempo', 'Metadata & Tags'],
+      ['>notifications', 'General'],
+      ['>vacuum', 'Advanced'],
+      ['>repair', 'Advanced'],
+      ['>reconcile', 'Backup & Restore'],
+      ['>concurrency', 'Sync & Scheduling'],
+    ])('matches settings tab %s -> %s via shared section keywords', async (query, expectedCategory) => {
+      const wrapper = await openPaletteWith(query)
+      const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
+      const titles = settingRows.map((el) => el.querySelector('p.text-sm')?.textContent?.trim())
+      expect(titles).toContain(expectedCategory)
+      wrapper.unmount()
+    })
+
+    it('matches both Downloads & Output and Lyrics when searching >sidecar', async () => {
+      const wrapper = await openPaletteWith('>sidecar')
+      const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
+      const titles = settingRows.map((el) => el.querySelector('p.text-sm')?.textContent?.trim())
+      expect(titles).toContain('Downloads & Output')
+      expect(titles).toContain('Lyrics')
+      wrapper.unmount()
+    })
+
+    it.each(['>transcoding', '>ffmpeg'])('returns no settings tab when searching hidden control %s', async (query) => {
+      const wrapper = await openPaletteWith(query)
+      const settingRows = Array.from(document.body.querySelectorAll('.result-setting'))
+      expect(settingRows).toHaveLength(0)
+      wrapper.unmount()
+    })
+
+    it('keeps every SETTINGS_CATEGORIES section id anchored in the rendered settings templates', async () => {
+      const fs = await import('node:fs')
+      const path = await import('node:path')
+      const settingsDirs = [
+        path.resolve(process.cwd(), 'src/views/settings'),
+        path.resolve(process.cwd(), 'src/components/settings'),
+      ]
+      const vueSource = settingsDirs
+        .flatMap((dir) =>
+          fs
+            .readdirSync(dir)
+            .filter((name) => name.endsWith('.vue'))
+            .map((name) => fs.readFileSync(path.join(dir, name), 'utf8')),
+        )
+        .join('\n')
+
+      const seenIds = new Set<string>()
+      for (const category of SETTINGS_CATEGORIES) {
+        expect(category.sections.length, `Category "${category.id}" must declare sections`).toBeGreaterThan(0)
+        for (const section of category.sections) {
+          expect(seenIds.has(section.id), `Duplicate section id "${section.id}"`).toBe(false)
+          seenIds.add(section.id)
+          expect(
+            vueSource.includes(`id="${section.id}"`),
+            `Missing anchor id="${section.id}" in settings templates`,
+          ).toBe(true)
+        }
+      }
     })
 
     it.each(['>mbdump', '>offline catalog'])('matches Metadata & Tags when searching %s', async (query) => {

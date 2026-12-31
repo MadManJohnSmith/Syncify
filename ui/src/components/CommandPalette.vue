@@ -276,7 +276,7 @@ import { parseServiceAndPhase } from '@/composables/useGlobalTasks'
 import { formatServiceName } from '@/utils/serviceMetadata'
 import { usePaletteCommandRunner } from '@/composables/usePaletteCommandRunner'
 import { ALL_NAV_ITEMS } from '@/components/shell/navigation'
-import { SETTINGS_CATEGORIES } from '@/views/settings/settingsCategories'
+import { SETTINGS_CATEGORIES, getCategorySearchKeywords } from '@/views/settings/settingsCategories'
 import { AppBadge, AppIcon, BaseModal, EmptyState } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 
@@ -475,7 +475,7 @@ const settings = SETTINGS_CATEGORIES.map((category) => ({
   name: category.name,
   path: `Settings → ${category.name}`,
   desc: category.desc,
-  keywords: category.keywords,
+  keywords: getCategorySearchKeywords(category),
   icon: category.icon,
   tab: category.id,
 }))

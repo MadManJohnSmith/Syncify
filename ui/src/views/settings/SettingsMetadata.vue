@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
-    <section class="space-y-4">
+    <section id="metadata-sources" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-line">
         <h3 class="text-lg font-semibold text-ink">
           Metadata Sources
@@ -38,7 +38,7 @@
     </section>
 
     <!-- Offline MusicBrainz Catalog -->
-    <section class="space-y-4" data-testid="offline-mb-catalog">
+    <section id="metadata-offline-mb" class="space-y-4" data-testid="offline-mb-catalog">
       <div class="flex items-center justify-between pb-2 border-b border-line">
         <h3 class="text-lg font-semibold text-ink">
           Offline MusicBrainz Catalog
@@ -164,7 +164,7 @@
     </section>
 
     <!-- Cat B: Tagging Behavior -->
-    <section class="space-y-4">
+    <section id="metadata-tagging" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Tagging Behavior</h3>
       <BaseToggle
         title="Overwrite existing tags on re-import"
@@ -224,7 +224,7 @@
     </section>
 
     <!-- Cat B: Symfonium-Specific Tags -->
-    <section class="space-y-4">
+    <section id="metadata-symfonium" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-line">
         <h3 class="text-lg font-semibold text-ink">Symfonium-Specific Tags</h3>
         <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-ok/10 text-ok border border-ok/20">
@@ -263,7 +263,7 @@
     </section>
 
     <!-- Cat B: Custom App Tags -->
-    <section class="space-y-4">
+    <section id="metadata-custom-tags" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-line">
         <h3 class="text-lg font-semibold text-ink">Custom App Tags</h3>
         <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-accent-soft text-accent-ink border border-accent/20">
@@ -316,7 +316,7 @@
     </section>
 
     <!-- Metadata Quality Scoring (SC-01, SC-02, SC-03, SC-04) -->
-    <section class="space-y-4">
+    <section id="metadata-scoring" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-line">
         <div>
           <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
@@ -401,7 +401,7 @@
     </section>
 
     <!-- S144: Incremental Library Enrichment Section -->
-    <section class="space-y-4 pt-4 border-t border-line">
+    <section id="metadata-enrichment" class="space-y-4 pt-4 border-t border-line">
       <div class="flex items-center justify-between">
         <div>
           <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
@@ -589,7 +589,7 @@
     </section>
 
     <!-- S173: Local BPM & TEMPO Analysis -->
-    <section class="space-y-4 pt-4 border-t border-line">
+    <section id="metadata-bpm" class="space-y-4 pt-4 border-t border-line">
       <div class="flex items-center justify-between">
         <div>
           <h3 class="text-lg font-semibold text-ink flex items-center gap-2">

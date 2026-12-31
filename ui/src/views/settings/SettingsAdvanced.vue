@@ -6,7 +6,7 @@
     </div>
     <template v-else>
       <!-- Logging Section -->
-      <section class="space-y-4">
+      <section id="advanced-logging" class="space-y-4">
         <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
           <span class="material-symbols-outlined text-accent-ink">description</span> Logging
         </h3>
@@ -33,7 +33,7 @@
            docs/auditoria/matriz-ajustes.md. -->
 
       <!-- Network Section -->
-      <section class="space-y-4">
+      <section id="advanced-network" class="space-y-4">
         <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
           <span class="material-symbols-outlined text-accent-ink">wifi</span> Network
         </h3>
@@ -51,7 +51,7 @@
       </section>
 
        <!-- Debug Section -->
-       <section class="space-y-4">
+       <section id="advanced-debug" class="space-y-4">
          <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
            <span class="material-symbols-outlined text-accent-ink">bug_report</span> Debug
          </h3>
@@ -112,7 +112,7 @@
        </section>
 
        <!-- Library Repairs Section (relocated from SettingsMetadata.vue) -->
-       <section class="space-y-4" data-testid="advanced-library-repairs">
+       <section id="advanced-repairs" class="space-y-4" data-testid="advanced-library-repairs">
          <button
            type="button"
            class="w-full pb-2 border-b border-line flex items-center justify-between gap-2 text-left group"
@@ -211,7 +211,7 @@
        <!-- Reports Section: the only entry point to `save_user_report` now that
             the help panel is gone. Reports land next to the logs configured
             above, as local files; nothing is uploaded. -->
-       <section class="space-y-4" data-testid="advanced-user-reports">
+       <section id="advanced-reports" class="space-y-4" data-testid="advanced-user-reports">
          <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
            <span class="material-symbols-outlined text-accent-ink">bug_report</span> Reports &amp; Feedback
          </h3>

@@ -12,6 +12,7 @@ import ToastNotifications from '@/components/ToastNotifications.vue'
 import SmartRuleGroupEditor from '@/components/playlists/SmartRuleGroupEditor.vue'
 import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import SettingsDownloads from '@/views/settings/SettingsDownloads.vue'
+import SettingsFolders from '@/views/settings/SettingsFolders.vue'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
 import { prompt as openPromptDialog } from '@/composables/useToast'
@@ -436,11 +437,11 @@ describe('modal and view form label associations', () => {
     host.remove()
   })
 
-  it('SettingsDownloads pairs all 8 fields with labels and passes axe checks', async () => {
+  it('SettingsDownloads and SettingsFolders pair all fields with labels and pass axe checks', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
 
-    const wrapper = mount(SettingsDownloads, {
+    const downloadsWrapper = mount(SettingsDownloads, {
       attachTo: host,
       global: {
         stubs: {
@@ -450,28 +451,45 @@ describe('modal and view form label associations', () => {
         },
       },
     })
+    const foldersWrapper = mount(SettingsFolders, {
+      attachTo: host,
+    })
     await nextTick()
 
-    const root = wrapper.element as HTMLElement
-    const allControls = Array.from(
-      root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')
+    const downloadsControls = Array.from(
+      (downloadsWrapper.element as HTMLElement).querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')
     )
-    for (const control of allControls) {
+    for (const control of downloadsControls) {
       expect(control.labels && control.labels.length).toBeGreaterThan(0)
     }
-
-    const explicitFields = Array.from(
-      root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input:not([type="checkbox"]), select')
+    const downloadsExplicit = Array.from(
+      (downloadsWrapper.element as HTMLElement).querySelectorAll<HTMLInputElement | HTMLSelectElement>('input:not([type="checkbox"]), select')
     )
-    expect(explicitFields).toHaveLength(8)
-    for (const field of explicitFields) {
+    expect(downloadsExplicit).toHaveLength(2)
+    for (const field of downloadsExplicit) {
+      expect(field.id).toBeTruthy()
+      expect(field.labels && field.labels.length).toBeGreaterThan(0)
+    }
+
+    const foldersControls = Array.from(
+      (foldersWrapper.element as HTMLElement).querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')
+    )
+    for (const control of foldersControls) {
+      expect(control.labels && control.labels.length).toBeGreaterThan(0)
+    }
+    const foldersExplicit = Array.from(
+      (foldersWrapper.element as HTMLElement).querySelectorAll<HTMLInputElement | HTMLSelectElement>('input:not([type="checkbox"]), select')
+    )
+    expect(foldersExplicit).toHaveLength(6)
+    for (const field of foldersExplicit) {
       expect(field.id).toBeTruthy()
       expect(field.labels && field.labels.length).toBeGreaterThan(0)
     }
 
     await expectNoLabelViolations(host)
 
-    wrapper.unmount()
+    downloadsWrapper.unmount()
+    foldersWrapper.unmount()
     host.remove()
   })
 

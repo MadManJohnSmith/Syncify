@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4" data-testid="lyrics-source-credentials">
+  <section id="lyrics-credentials" class="space-y-4" data-testid="lyrics-source-credentials">
     <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Source Credentials</h3>
     <p class="text-sm text-ink-2">
       Credentials are stored encrypted and never sent back to the interface: only the mask is shown.

@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4" data-testid="composition-settings">
+  <section id="appearance-composition" class="space-y-4" data-testid="composition-settings">
     <div class="flex flex-col gap-1">
       <SectionHeading class="text-base font-semibold text-ink">Rendering composition</SectionHeading>
       <p class="text-xs text-ink-2">

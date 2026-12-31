@@ -25,6 +25,7 @@
     <template v-else-if="status">
       <!-- Last.fm Provider Card -->
       <section
+        id="scrobbling-lastfm"
         class="rounded-xl border border-line bg-surface p-4 space-y-4"
         data-testid="scrobbling-lastfm-card"
       >
@@ -278,6 +279,7 @@
 
       <!-- ListenBrainz Provider Card -->
       <section
+        id="scrobbling-listenbrainz"
         class="rounded-xl border border-line bg-surface p-4 space-y-4"
         data-testid="scrobbling-listenbrainz-card"
       >

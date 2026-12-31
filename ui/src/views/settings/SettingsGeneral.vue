@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
-<section class="space-y-4">
+<section id="general-behavior" class="space-y-4">
        <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Application Behavior</h3>
        <BaseToggle
          title="Start on system boot"
@@ -22,7 +22,7 @@
        />
     </section>
 
-    <section class="space-y-4" data-testid="notification-preferences">
+    <section id="general-notifications" class="space-y-4" data-testid="notification-preferences">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Notifications</h3>
       <p class="text-sm text-ink-2">Choose which events create in-app and tray notifications; downloads continue to update the task list and logs.</p>
       <BaseToggle title="Enable notifications" :checked="trayNotifications.notificationsEnabled" @click="setNotificationPreference('notificationsEnabled')" />
@@ -34,7 +34,7 @@
       <p v-if="!trayNotifications.notificationsEnabled" class="text-xs text-ink-2">Sign-in and reconnect notices still show, because the app can't work without them.</p>
     </section>
 
-    <section class="space-y-4">
+    <section id="general-storage" class="space-y-4">
        <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Storage</h3>
        <!-- #197 (SB02): la KV `db_location` se oculta — el motor gestiona la
             ubicación de la BD él mismo y la KV no tenía lector (AJ-01). -->
