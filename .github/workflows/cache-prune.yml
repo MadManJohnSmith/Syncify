@@ -9,8 +9,10 @@ name: Cache Prune
 # Aislamiento de permisos:
 #   - Este workflow NO se dispara en `pull_request` ni `pull_request_target`
 #     para que PRs no confiables nunca puedan ejecutar un job con `actions: write`.
-#   - `workflow_run` solo escucha ejecuciones completadas de `CI`, `E2E` y
-#     `Mutants` en `main`, con guarda adicional en el job `prune`.
+#   - `workflow_run` solo escucha ejecuciones completadas de `CI`, `E2E`,
+#     `Mutants`, `Build Linux (AppImage & DEB)` y
+#     `Build Windows (Installer & Portable)` en `main`, con guarda adicional en
+#     el job `prune`.
 #   - `actions: write` se concede únicamente al job `prune`, manteniendo el
 #     resto de workflows del repositorio con `contents: read`.
 #   - La lógica de agrupación por prefijo y retención vive en
@@ -22,6 +24,8 @@ name: Cache Prune
     - CI
     - E2E
     - Mutants
+    - Build Linux (AppImage & DEB)
+    - Build Windows (Installer & Portable)
     types:
     - completed
     branches:

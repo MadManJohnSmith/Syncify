@@ -168,9 +168,13 @@ jobs:
       # dejando TODAS las cuentas marcadas como irrecuperables. Linux no puede
       # cazar ese fallo porque el test es `#[cfg(target_os = "windows")]`.
       # El manifiesto comctl32 (fichero, no here-string) y el diagnóstico del
-      # loader en el propio fallo viven en el script.
+      # loader en el propio fallo viven en el script. Se aísla CARGO_TARGET_DIR
+      # en runner.temp para que los artefactos debug no inflen la caché release
+      # (`Swatinem/rust-cache` sobre `./target`).
       - name: Guardia del keyring de Windows (store persistente)
         shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/syncify-keyring-guard-target
         run: pwsh -NoProfile -File scripts/ci/guard_keyring.ps1
 
       - name: Compilar con Tauri v2 (Instalador NSIS y Binarios)

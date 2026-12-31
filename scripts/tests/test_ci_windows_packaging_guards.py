@@ -54,7 +54,16 @@ FAKE_CARGO = r"""
 Add-Content -LiteralPath $env:SYNCIFY_FAKE_LOG -Value ("cargo " + ($args -join " ") + " @ " + (Get-Location).Path)
 if ($args -contains "--no-run") {
     if ($env:SYNCIFY_FAKE_CARGO_NO_EXE -ne "1") {
-        $deps = Join-Path (Get-Location).Path "target/debug/deps"
+        $targetRoot = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+            if ([System.IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) {
+                $env:CARGO_TARGET_DIR
+            } else {
+                Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR
+            }
+        } else {
+            Join-Path (Get-Location).Path "target"
+        }
+        $deps = Join-Path (Join-Path $targetRoot "debug") "deps"
         New-Item -ItemType Directory -Force -Path $deps | Out-Null
         Set-Content -LiteralPath (Join-Path $deps "syncify_tauri_lib-fake.exe") -Value "fake-test-exe"
     }
@@ -212,6 +221,7 @@ class GuardKeyringBehaviorTests(unittest.TestCase):
         _write_script(self.fake_dumpbin, FAKE_DUMPBIN)
 
         self.env = {
+            "CARGO_TARGET_DIR": "",
             "SYNCIFY_FAKE_LOG": str(self.log),
             "SYNCIFY_FAKE_KEYRING_EXIT": "0",
             "SYNCIFY_FAKE_MT_EXIT": "0",
@@ -264,6 +274,26 @@ class GuardKeyringBehaviorTests(unittest.TestCase):
         self.assertTrue(
             os.path.samefile(recorded_repo, self.repo),
             f"{recorded_repo!r} no es {str(self.repo)!r}",
+        )
+
+    def test_respects_cargo_target_dir_override_without_touching_repo_target(self):
+        isolated_target = self.root / "isolated-target"
+        proc = self._invoke(env={"CARGO_TARGET_DIR": str(isolated_target)})
+        self.assertEqual(proc.returncode, 0, _combined(proc))
+
+        expected_exe = isolated_target / "debug" / "deps" / "syncify_tauri_lib-fake.exe"
+        self.assertTrue(expected_exe.is_file(), f"Missing fake exe at {expected_exe}")
+        self.assertFalse(
+            (self.repo / "target").exists(),
+            "guard_keyring.ps1 must not create repo target/ when CARGO_TARGET_DIR is set",
+        )
+
+        calls = self._invocations()
+        self.assertTrue(calls[1].startswith("mt "), calls)
+        self.assertIn(
+            os.path.normcase(str(expected_exe)),
+            os.path.normcase(calls[1]),
+            calls[1],
         )
 
 

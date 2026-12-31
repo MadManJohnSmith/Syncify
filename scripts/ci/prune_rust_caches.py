@@ -14,9 +14,9 @@ Este script consulta las cachés de Actions del repositorio vía `gh api` y:
    conserva únicamente las `N` entradas más recientes por prefijo (por defecto
    `1`), borrando las anteriores.
 2. Elimina prefijos legados huérfanos en `refs/heads/main` (`pip-v1-*`,
-   `apt-v1-mutants-*`, y `setup-python-*` en cuanto existe `pip-v2-*` para el
-   mismo OS; mientras no existe, poda generaciones antiguas de `setup-python-*`
-   por prefijo lógico).
+   `apt-v1-mutants-*`, `apt-v1-e2e-*`, `v0-rust-mutants-syncify-*`, y
+   `setup-python-*` en cuanto existe `pip-v2-*` para el mismo OS; mientras no
+   existe, poda generaciones antiguas de `setup-python-*` por prefijo lógico).
 3. Elimina cachés residuales de pull requests (`refs/pull/*`).
 
 CLI:
@@ -56,6 +56,8 @@ DEFAULT_ACTIVE_PREFIXES: tuple[str, ...] = (
 DEFAULT_ORPHAN_PREFIXES: tuple[str, ...] = (
     "pip-v1-",
     "apt-v1-mutants-",
+    "apt-v1-e2e-",
+    "v0-rust-mutants-syncify-",
 )
 LEGACY_SETUP_PYTHON_PREFIX = "setup-python-"
 PR_REF_PREFIX = "refs/pull/"

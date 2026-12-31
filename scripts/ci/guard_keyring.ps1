@@ -100,7 +100,16 @@ try {
         throw "cargo test --no-run fallo con codigo $LASTEXITCODE"
     }
 
-    $deps = Join-Path (Join-Path (Join-Path $RepoRoot "target") "debug") "deps"
+    $targetRoot = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+        if ([System.IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) {
+            $env:CARGO_TARGET_DIR
+        } else {
+            Join-Path $RepoRoot $env:CARGO_TARGET_DIR
+        }
+    } else {
+        Join-Path $RepoRoot "target"
+    }
+    $deps = Join-Path (Join-Path $targetRoot "debug") "deps"
     $exe = Get-ChildItem -Path $deps -Filter "syncify_tauri_lib-*.exe" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $exe) {

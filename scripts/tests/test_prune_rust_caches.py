@@ -57,6 +57,7 @@ class PruneRustCachesUnitTests(unittest.TestCase):
             "v0-rust-e2e-windows-abcdef01-23456789": "v0-rust-e2e-windows",
             "v0-rust-build-linux-11112222-33334444": "v0-rust-build-linux",
             "v0-rust-build-windows-55556666-77778888": "v0-rust-build-windows",
+            "v0-rust-mutants-aabbccdd-eeff0011": "v0-rust-mutants",
             "v0-rust-mutants-syncify-core-domain-aabbccdd-eeff0011": (
                 "v0-rust-mutants-syncify-core-domain"
             ),
@@ -131,6 +132,15 @@ class PruneRustCachesUnitTests(unittest.TestCase):
                 "last_accessed_at": "2026-12-15T01:00:00Z",
                 "size_in_bytes": 900_000_000,
             },
+            # Shared mutants registry cache on main -> kept untouched
+            {
+                "id": 33,
+                "ref": "refs/heads/main",
+                "key": "v0-rust-mutants-aaaa1111-bbbb2222",
+                "created_at": "2026-12-28T00:00:00Z",
+                "last_accessed_at": "2026-12-28T01:00:00Z",
+                "size_in_bytes": 157_000_000,
+            },
             # Active pip-v2-* on Linux (two generations) -> keep newest 1
             {
                 "id": 31,
@@ -198,7 +208,7 @@ class PruneRustCachesUnitTests(unittest.TestCase):
                 "last_accessed_at": "2026-12-28T01:00:00Z",
                 "size_in_bytes": 85_000_000,
             },
-            # Orphaned legacy pip-v1-* and apt-v1-mutants-* -> always delete
+            # Orphaned legacy pip-v1-*, apt-v1-mutants-*, apt-v1-e2e-*, and v0-rust-mutants-syncify-* -> always delete
             {
                 "id": 60,
                 "ref": "refs/heads/main",
@@ -214,6 +224,22 @@ class PruneRustCachesUnitTests(unittest.TestCase):
                 "created_at": "2026-12-28T00:00:00Z",
                 "last_accessed_at": "2026-12-28T01:00:00Z",
                 "size_in_bytes": 125_000_000,
+            },
+            {
+                "id": 65,
+                "ref": "refs/heads/main",
+                "key": "apt-v1-e2e-Linux-05c82f135",
+                "created_at": "2026-12-28T00:00:00Z",
+                "last_accessed_at": "2026-12-28T01:00:00Z",
+                "size_in_bytes": 153_000_000,
+            },
+            {
+                "id": 66,
+                "ref": "refs/heads/main",
+                "key": "v0-rust-mutants-syncify-core-domain-11112222-33334444",
+                "created_at": "2026-12-28T00:00:00Z",
+                "last_accessed_at": "2026-12-28T01:00:00Z",
+                "size_in_bytes": 157_000_000,
             },
             # Legacy setup-python-Linux-* superseded by pip-v2-Linux-* -> deleted
             {
@@ -276,6 +302,7 @@ class PruneRustCachesUnitTests(unittest.TestCase):
                 "v0-rust-Linux",
                 "v0-rust-e2e-windows",
                 "v0-rust-build-linux",
+                "v0-rust-mutants",
                 "pip-v2-Linux-py3.11",
                 "extbin-v1-Windows",
                 "apt-v1-ci-Linux",
@@ -286,6 +313,7 @@ class PruneRustCachesUnitTests(unittest.TestCase):
         self.assertEqual([e["id"] for e in kept["v0-rust-Linux"]], [12])
         self.assertEqual([e["id"] for e in kept["v0-rust-e2e-windows"]], [21])
         self.assertEqual([e["id"] for e in kept["v0-rust-build-linux"]], [30])
+        self.assertEqual([e["id"] for e in kept["v0-rust-mutants"]], [33])
         self.assertEqual([e["id"] for e in kept["pip-v2-Linux-py3.11"]], [32])
         self.assertEqual([e["id"] for e in kept["extbin-v1-Windows"]], [51])
         self.assertEqual([e["id"] for e in kept["apt-v1-ci-Linux"]], [53])
@@ -293,7 +321,7 @@ class PruneRustCachesUnitTests(unittest.TestCase):
         self.assertEqual([e["id"] for e in kept["setup-python-Windows-2022-pip"]], [64])
         self.assertEqual(
             sorted(e["id"] for e in to_delete),
-            [10, 11, 20, 31, 50, 52, 54, 60, 61, 62, 63, 70, 71],
+            [10, 11, 20, 31, 50, 52, 54, 60, 61, 62, 63, 65, 66, 70, 71],
         )
 
         # Once pip-v2-Windows-* exists, setup-python-Windows-* is also fully deleted
@@ -429,7 +457,16 @@ class WorkflowCacheConsolidationContractTests(unittest.TestCase):
             "cache-prune.yml should trigger on workflow_run after CI/E2E/Mutants, not on push",
         )
         wf_run = on_block.get("workflow_run") or {}
-        self.assertEqual(wf_run.get("workflows"), ["CI", "E2E", "Mutants"])
+        self.assertEqual(
+            wf_run.get("workflows"),
+            [
+                "CI",
+                "E2E",
+                "Mutants",
+                "Build Linux (AppImage & DEB)",
+                "Build Windows (Installer & Portable)",
+            ],
+        )
         self.assertEqual(wf_run.get("types"), ["completed"])
         self.assertEqual(wf_run.get("branches"), ["main"])
         self.assertTrue(on_block.get("schedule"), "cache-prune.yml must have a daily schedule")
@@ -556,33 +593,86 @@ class WorkflowCacheConsolidationContractTests(unittest.TestCase):
                 self.assertIn("github.ref == 'refs/heads/main'", save_if)
                 self.assertIn("steps.pip-cache.outputs.cache-hit != 'true'", save_if)
 
-    def test_mutants_reuses_ci_apt_cache_and_e2e_build_remain_separate(self) -> None:
+    def test_mutants_and_e2e_reuse_ci_apt_cache_while_build_remains_separate(self) -> None:
         ci_wf = _load_workflow("ci.yml")
         mutants_wf = _load_workflow("mutants.yml")
         e2e_wf = _load_workflow("e2e.yml")
         build_linux_wf = _load_workflow("build-linux.yml")
 
-        def _apt_cache_key(wf: dict, job_id: str) -> str:
+        def _apt_cache_steps(wf: dict, job_id: str) -> list[dict]:
             steps = ((wf.get("jobs") or {}).get(job_id) or {}).get("steps") or []
-            for step in steps:
-                if (
-                    isinstance(step, dict)
-                    and str(step.get("uses") or "").startswith("actions/cache@")
-                    and (step.get("with") or {}).get("path") == "/var/cache/apt/archives"
-                ):
-                    return str((step.get("with") or {}).get("key") or "")
-            raise AssertionError(f"No apt cache step found in job {job_id}")
+            return [
+                step
+                for step in steps
+                if isinstance(step, dict)
+                and str(step.get("uses") or "").startswith("actions/cache")
+                and (step.get("with") or {}).get("path") == "/var/cache/apt/archives"
+            ]
 
-        ci_key = _apt_cache_key(ci_wf, "rust")
-        mutants_key = _apt_cache_key(mutants_wf, "mutants")
-        e2e_key = _apt_cache_key(e2e_wf, "linux")
-        build_key = _apt_cache_key(build_linux_wf, "build-linux")
+        def _apt_cache_key(wf: dict, job_id: str, expected_prefix: str) -> str:
+            apt_steps = _apt_cache_steps(wf, job_id)
+            self.assertEqual(len(apt_steps), 1, f"Expected 1 apt cache step in {job_id}")
+            uses = str(apt_steps[0].get("uses") or "").strip()
+            self.assertTrue(
+                uses.startswith(expected_prefix),
+                f"{job_id} apt cache step must use {expected_prefix}, got {uses}",
+            )
+            self.assertRegex(uses, _SHA40_RE)
+            return str((apt_steps[0].get("with") or {}).get("key") or "")
+
+        ci_key = _apt_cache_key(ci_wf, "rust", "actions/cache@")
+        mutants_key = _apt_cache_key(mutants_wf, "mutants", "actions/cache@")
+        e2e_key = _apt_cache_key(e2e_wf, "linux", "actions/cache/restore@")
+        build_key = _apt_cache_key(build_linux_wf, "build-linux", "actions/cache@")
 
         self.assertEqual(mutants_key, ci_key)
-        self.assertTrue(mutants_key.startswith("apt-v1-ci-"))
+        self.assertEqual(e2e_key, ci_key)
+        self.assertTrue(ci_key.startswith("apt-v1-ci-"))
         self.assertNotIn("apt-v1-mutants-", (WORKFLOWS_DIR / "mutants.yml").read_text(encoding="utf-8"))
-        self.assertTrue(e2e_key.startswith("apt-v1-e2e-"))
+        self.assertNotIn("apt-v1-e2e-", (WORKFLOWS_DIR / "e2e.yml").read_text(encoding="utf-8"))
         self.assertTrue(build_key.startswith("apt-v1-build-"))
+
+    def test_mutants_uses_single_shared_registry_cache_without_targets(self) -> None:
+        mutants_wf = _load_workflow("mutants.yml")
+        steps = ((mutants_wf.get("jobs") or {}).get("mutants") or {}).get("steps") or []
+        rust_cache_steps = [
+            step
+            for step in steps
+            if isinstance(step, dict)
+            and str(step.get("uses") or "").startswith("Swatinem/rust-cache@")
+        ]
+        self.assertEqual(len(rust_cache_steps), 1)
+        with_cfg = rust_cache_steps[0].get("with") or {}
+        self.assertEqual(with_cfg.get("shared-key"), "mutants")
+        self.assertIs(with_cfg.get("cache-targets"), False)
+        self.assertNotIn(
+            "shared-key: mutants-${{ matrix.crate }}",
+            (WORKFLOWS_DIR / "mutants.yml").read_text(encoding="utf-8"),
+        )
+
+    def test_build_windows_isolates_keyring_guard_cargo_target_dir(self) -> None:
+        build_win_wf = _load_workflow("build-windows.yml")
+        steps = ((build_win_wf.get("jobs") or {}).get("build-windows") or {}).get("steps") or []
+        guard_steps = [
+            step
+            for step in steps
+            if isinstance(step, dict)
+            and "scripts/ci/guard_keyring.ps1" in str(step.get("run") or "")
+        ]
+        self.assertEqual(len(guard_steps), 1)
+        guard_env = guard_steps[0].get("env") or {}
+        target_dir = str(guard_env.get("CARGO_TARGET_DIR") or "")
+        self.assertIn("runner.temp", target_dir)
+        self.assertNotEqual(target_dir.strip(), "target")
+
+        tauri_build_steps = [
+            step
+            for step in steps
+            if isinstance(step, dict)
+            and "tauri build" in str(step.get("run") or "")
+        ]
+        self.assertEqual(len(tauri_build_steps), 1)
+        self.assertNotIn("CARGO_TARGET_DIR", tauri_build_steps[0].get("env") or {})
 
     def test_ci_windows_rust_caches_extbin_before_installing_flac(self) -> None:
         ci_wf = _load_workflow("ci.yml")

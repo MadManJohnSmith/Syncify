@@ -39,7 +39,8 @@ jobs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         workspaces: ". -> target"
-        shared-key: mutants-${{ matrix.crate }}
+        shared-key: mutants
+        cache-targets: false
         save-if: ${{ github.ref == 'refs/heads/main' }}
     # La línea base de syncify-flac-writer ejecuta ffmpeg, ffprobe y flac; sin
     # ellos cargo-mutants sale 4 (tests de línea base rojos) y la puerta nunca
