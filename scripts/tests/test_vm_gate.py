@@ -19,6 +19,8 @@ VM_GATE = REPO_ROOT / "tools" / "vm-gate.sh"
 PREPUSH_CHECK = REPO_ROOT / "tools" / "prepush-check.sh"
 DOCTOR_SCRIPT = REPO_ROOT / "tools" / "doctor.sh"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+DOCS_GATE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_docs-gate.yml"
+PIP_CACHE_ACTION = REPO_ROOT / ".github" / "actions" / "pip-cache-install" / "action.yml"
 FILTERS_YML = REPO_ROOT / ".github" / "filters.yml"
 RUST_TOOLCHAIN = REPO_ROOT / "rust-toolchain.toml"
 RUFF_VERSION_FILE = REPO_ROOT / "scripts" / "ci" / "ruff-version"
@@ -168,32 +170,50 @@ class CiWorkflowFastDevTests(unittest.TestCase):
         self.assertEqual(runs["cargo fmt --all -- --check"], "cargo fmt --all -- --check")
 
     def test_python_and_docs_jobs_enable_pip_cache(self):
+        docs_gate_workflow = yaml.safe_load(DOCS_GATE_WORKFLOW.read_text(encoding="utf-8"))
+        pip_action = yaml.safe_load(PIP_CACHE_ACTION.read_text(encoding="utf-8"))
+        action_steps = pip_action["runs"]["steps"]
+
+        restore = next(
+            step for step in action_steps
+            if str(step.get("uses", "")).startswith("actions/cache/restore@")
+        )
+        save = next(
+            step for step in action_steps
+            if str(step.get("uses", "")).startswith("actions/cache/save@")
+        )
+        self.assertEqual(restore.get("id"), "pip-cache")
+        self.assertEqual((restore.get("with") or {}).get("key"), "${{ inputs.key }}")
+        self.assertEqual(
+            (restore.get("with") or {}).get("key"),
+            (save.get("with") or {}).get("key"),
+        )
+        self.assertIn("github.ref == 'refs/heads/main'", str(save.get("if", "")))
+        self.assertIn("steps.pip-cache.outputs.cache-hit != 'true'", str(save.get("if", "")))
+
         for job_name in ("python", "docs"):
             with self.subTest(job=job_name):
-                steps = self.workflow["jobs"][job_name]["steps"]
+                job = self.workflow["jobs"][job_name]
+                if "steps" in job:
+                    steps = job["steps"]
+                else:
+                    self.assertEqual(job.get("uses"), "./.github/workflows/_docs-gate.yml")
+                    steps = docs_gate_workflow["jobs"]["docs"]["steps"]
+
                 setup_python = next(
                     step for step in steps
                     if str(step.get("uses", "")).startswith("actions/setup-python@")
                 )
                 with_cfg = setup_python.get("with") or {}
                 self.assertNotIn("cache", with_cfg)
-                restore = next(
+
+                pip_cache_step = next(
                     step for step in steps
-                    if str(step.get("uses", "")).startswith("actions/cache/restore@")
-                    and str((step.get("with") or {}).get("key", "")).startswith("pip-v2-")
+                    if str(step.get("uses", "")) == "./.github/actions/pip-cache-install"
                 )
-                save = next(
-                    step for step in steps
-                    if str(step.get("uses", "")).startswith("actions/cache/save@")
-                    and str((step.get("with") or {}).get("key", "")).startswith("pip-v2-")
-                )
-                self.assertIn("scripts/requirements.txt", str((restore.get("with") or {}).get("key", "")))
-                self.assertEqual(
-                    (restore.get("with") or {}).get("key"),
-                    (save.get("with") or {}).get("key"),
-                )
-                self.assertIn("github.ref == 'refs/heads/main'", str(save.get("if", "")))
-                self.assertIn("steps.pip-cache.outputs.cache-hit != 'true'", str(save.get("if", "")))
+                pip_key = str((pip_cache_step.get("with") or {}).get("key", ""))
+                self.assertTrue(pip_key.startswith("pip-v2-"), f"unexpected pip cache key: {pip_key!r}")
+                self.assertIn("scripts/requirements.txt", pip_key)
 
     def test_rust_and_ruff_pins_match_ci_workflow_and_are_not_hardcoded_in_local_scripts(self):
         ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
