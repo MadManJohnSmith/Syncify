@@ -10,18 +10,37 @@
         subtitle="Transfer your music between streaming services"
       >
         <template #actions>
-          <div class="relative">
-            <button @click="showRecentDropdown = !showRecentDropdown" class="btn btn--compact btn--secondary">
-              <span class="material-symbols-outlined">history</span>
+          <div ref="recentMenuRootRef" class="relative">
+            <button
+              ref="recentMenuTriggerRef"
+              type="button"
+              v-bind="recentMenu.triggerAttrs.value"
+              data-testid="recent-migrations-trigger"
+              @click="recentMenu.toggle()"
+              @keydown="recentMenu.onTriggerKeydown"
+              class="btn btn--compact btn--secondary"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">history</span>
               Recent migrations
-              <span class="material-symbols-outlined text-ink-3">expand_more</span>
+              <span class="material-symbols-outlined text-ink-3" aria-hidden="true">expand_more</span>
             </button>
-            <div v-if="showRecentDropdown" class="absolute top-full right-0 mt-1 w-64 bg-surface border border-line rounded-lg shadow-xl z-20 py-2">
-              <div class="px-3 py-2 text-xs font-semibold text-ink-2 uppercase tracking-wide">Recent</div>
+            <div
+              v-if="recentMenu.isOpen.value"
+              ref="recentMenuRef"
+              v-bind="recentMenu.menuAttrs.value"
+              aria-label="Recent migrations"
+              data-testid="recent-migrations-menu"
+              class="absolute top-full right-0 mt-1 w-64 bg-surface border border-line rounded-lg shadow-xl z-20 py-2"
+              @keydown="recentMenu.onMenuKeydown"
+            >
+              <div role="presentation" class="px-3 py-2 text-xs font-semibold text-ink-2 uppercase tracking-wide">Recent</div>
               <template v-if="recentMigrations.length > 0">
                 <button
                   v-for="item in recentMigrations"
                   :key="item.id"
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
                   @click="openMigrationDetails(item)"
                   class="w-full px-4 py-2.5 text-left text-sm hover:bg-elevated transition-colors flex items-center gap-3"
                 >
@@ -29,7 +48,7 @@
                   <span class="ml-auto text-xs text-ink-2">{{ item.date }}</span>
                 </button>
               </template>
-              <div v-else class="px-4 py-2.5 text-sm text-ink-2">No migrations yet</div>
+              <div v-else role="presentation" class="px-4 py-2.5 text-sm text-ink-2">No migrations yet</div>
             </div>
           </div>
 
@@ -207,11 +226,11 @@
             />
           </div>
           <div v-else v-bind="modeTabs.getPanelAttrs('single')" class="wizard-content p-8">
-            <Transition :name="stepDirection" mode="out-in">
+            <Transition :name="stepDirection" mode="out-in" @after-enter="onWizardStepAfterEnter">
 
               <!-- STEP 1: Select Source Service -->
               <div v-if="currentStep === 0" key="step1" class="wizard-step" data-testid="source-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
+                <h2 tabindex="-1" class="text-2xl font-bold text-ink mb-2 outline-2 outline-transparent focus-visible:focus-ring rounded">Select source service</h2>
                 <p class="text-ink-2 mb-8">Choose the connected account to transfer from</p>
 
                 <div class="service-grid fluid-gap">
@@ -260,7 +279,7 @@
               <div v-else-if="currentStep === 1" key="step2" class="wizard-step" data-testid="destination-step">
                 <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
                   <div>
-                    <h2 class="text-2xl font-bold text-ink">Select destination &amp; content</h2>
+                    <h2 tabindex="-1" class="text-2xl font-bold text-ink outline-2 outline-transparent focus-visible:focus-ring rounded">Select destination &amp; content</h2>
                     <p class="text-sm text-ink-2 mt-1">Pick one destination account and choose which supported collections to transfer.</p>
                   </div>
                   <div v-if="sourceService" class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-lowest border border-line" data-testid="source-summary-pill">
@@ -384,7 +403,7 @@
 
               <!-- STEP 3: Preview & Match Review -->
               <div v-else-if="currentStep === 2" key="step3" class="wizard-step" data-testid="preview-step">
-                <h2 class="text-2xl font-bold text-ink mb-2">Review matches</h2>
+                <h2 tabindex="-1" class="text-2xl font-bold text-ink mb-2 outline-2 outline-transparent focus-visible:focus-ring rounded">Review matches</h2>
                 <p class="text-ink-2 mb-6" data-testid="preview-description">{{ previewDescription }}</p>
 
                 <!-- Preview loading -->
@@ -584,6 +603,7 @@
 
               <!-- STEP 4: Transfer in Progress (shared panel, real progress events) -->
               <div v-else-if="currentStep === 3" key="step4" class="wizard-step" data-testid="transfer-step">
+                <h2 tabindex="-1" class="text-2xl font-bold text-ink mb-2 outline-2 outline-transparent focus-visible:focus-ring rounded">Transfer</h2>
                 <!-- M-05: «no changes made yet» solo antes de empezar a escribir. -->
                 <div v-if="!transferStarted" class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="transfer-safety-review">
                   <p class="font-semibold">Destination review · no changes made yet</p>
@@ -1309,6 +1329,7 @@ import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useTablist } from '@/composables/useTablist'
+import { useMenuButton } from '@/composables/useMenuButton'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
@@ -1568,7 +1589,12 @@ const historyColumns: DataTableColumn<(typeof visibleHistory.value)[number]>[] =
 ]
 
 // Recent migrations dropdown: real, most recent history entries
-const showRecentDropdown = ref(false)
+const recentMenu = useMenuButton({ idPrefix: 'migration-recent' })
+const {
+  rootRef: recentMenuRootRef,
+  triggerRef: recentMenuTriggerRef,
+  menuRef: recentMenuRef,
+} = recentMenu
 const recentMigrations = computed(() => backendHistory.value.slice(0, 5))
 
 async function loadOlderMigrations(): Promise<void> {
@@ -1778,7 +1804,7 @@ function openMigrationDetails(mig: MigrationDetailsCard, options?: { expandFaile
   showDetailsModal.value = true
   showFailedTracks.value = expandFailed
   showSkippedTracks.value = false
-  showRecentDropdown.value = false
+  recentMenu.close({ restoreFocus: false })
   migrationJournal.value = []
   undoReport.value = null
   if (mig.id) {
@@ -2308,9 +2334,18 @@ const canProceed = computed(() => {
   }
 })
 
+let pendingStepHeadingFocus = false
+
+function onWizardStepAfterEnter(el: Element) {
+  if (!pendingStepHeadingFocus) return
+  pendingStepHeadingFocus = false
+  el.querySelector<HTMLElement>('h2[tabindex="-1"]')?.focus()
+}
+
 function nextStep() {
   if (transferRunning.value) return
   if (currentStep.value < steps.length - 1 && canProceed.value) {
+    pendingStepHeadingFocus = true
     stepDirection.value = 'slide-left'
     currentStep.value++
     if (currentStep.value === 2) {
@@ -2328,6 +2363,7 @@ function prevStep() {
   // M-15: leaving the review step abandons its dry run.
   void migration.cancelPreview()
   if (currentStep.value > 0) {
+    pendingStepHeadingFocus = true
     stepDirection.value = 'slide-right'
     currentStep.value--
     if (currentStep.value === 2) {

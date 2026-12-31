@@ -33,7 +33,7 @@ const props = withDefaults(
     /** Icon tile beside the title (accent); a tile in the `icon` slot replaces it. */
     icon?: IconName
     size?: ModalSize
-    /** Dialog placement: centered modal, top-anchored search palette, or right drawer. */
+    /** Dialog placement: centered modal, top-anchored search palette, or left/right drawer. */
     placement?: ModalPlacement
     /** Esc and the backdrop don't close it; only an explicit button does. */
     persistent?: boolean
@@ -187,6 +187,11 @@ useEscapeLayer(() => open.value, () => {
   justify-content: flex-end;
   padding: 0;
 }
+.modal-backdrop.is-placement-left {
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+}
 .modal-backdrop.is-dialog-layer { z-index: calc(var(--z-dialog, 300) + var(--modal-level, 0)); }
 .modal-card {
   display: flex;
@@ -212,6 +217,15 @@ useEscapeLayer(() => open.value, () => {
   border-radius: 0;
   border-top: 0;
   border-right: 0;
+  border-bottom: 0;
+}
+.modal-card.is-placement-left {
+  max-width: var(--drawer-w);
+  height: 100%;
+  max-height: 100vh;
+  border-radius: 0;
+  border-top: 0;
+  border-left: 0;
   border-bottom: 0;
 }
 .modal-header { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--modal-pad) var(--modal-pad) 0; }
@@ -265,6 +279,8 @@ useEscapeLayer(() => open.value, () => {
 .modal-leave-to .modal-card { transform: scale(0.97) translateY(8px); }
 .modal-enter-from .modal-card.is-placement-right,
 .modal-leave-to .modal-card.is-placement-right { transform: translateX(24px); }
+.modal-enter-from .modal-card.is-placement-left,
+.modal-leave-to .modal-card.is-placement-left { transform: translateX(-24px); }
 @media (prefers-reduced-motion: reduce) {
   .modal-enter-active, .modal-leave-active,
   .modal-enter-active .modal-card, .modal-leave-active .modal-card { transition: none; }

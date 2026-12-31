@@ -51,6 +51,62 @@ describe('BaseModal placements and flush mode', () => {
     expect(document.querySelector('.modal-backdrop')!.classList.contains('is-placement-top')).toBe(true)
     wrapper.unmount()
   })
+
+  it('supports left-drawer placement, traps Tab, marks #app inert, and restores trigger focus', async () => {
+    const appRoot = document.createElement('div')
+    appRoot.id = 'app'
+    const trigger = document.createElement('button')
+    trigger.type = 'button'
+    trigger.textContent = 'Open menu'
+    appRoot.appendChild(trigger)
+    document.body.appendChild(appRoot)
+    trigger.focus()
+    expect(document.activeElement).toBe(trigger)
+
+    const wrapper = mount(BaseModal, {
+      props: {
+        title: 'Main navigation',
+        open: true,
+        placement: 'left' as const,
+        hideHeader: true,
+        flushBody: true,
+        'onUpdate:open': (v: boolean) => wrapper.setProps({ open: v }),
+      },
+      slots: {
+        default: '<button id="first-nav" type="button">First</button><button id="last-nav" type="button">Last</button>',
+      },
+      attachTo: appRoot,
+    })
+    await nextTick()
+    await nextTick()
+
+    const backdrop = document.querySelector('.modal-backdrop')!
+    const card = document.querySelector('[role="dialog"]')!
+    expect(backdrop.classList.contains('is-placement-left')).toBe(true)
+    expect(card.classList.contains('is-placement-left')).toBe(true)
+    expect(appRoot.hasAttribute('inert')).toBe(true)
+
+    const first = document.getElementById('first-nav')!
+    const last = document.getElementById('last-nav')!
+    expect(document.activeElement).toBe(first)
+
+    // Shift+Tab from first wraps to last
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true, bubbles: true }))
+    expect(document.activeElement).toBe(last)
+
+    // Tab from last wraps to first
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true, bubbles: true }))
+    expect(document.activeElement).toBe(first)
+
+    // Escape closes and restores focus to trigger
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true }))
+    await nextTick()
+    await nextTick()
+    expect(appRoot.hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+
+    wrapper.unmount()
+  })
 })
 
 describe('ProgressBar', () => {
@@ -88,6 +144,84 @@ describe('PopoverPanel', () => {
 
     await wrapper.get('.popover-close').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(2)
+  })
+
+  it('moves focus into panel on open, restores on Escape/close, and skips restore on outside pointerdown', async () => {
+    const trigger = document.createElement('button')
+    trigger.type = 'button'
+    trigger.textContent = 'Trigger'
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    outside.textContent = 'Outside'
+    document.body.append(trigger, outside)
+    trigger.focus()
+
+    const wrapper = mount(PopoverPanel, {
+      props: {
+        open: false,
+        title: 'Details',
+        closeLabel: 'Close details',
+        'onUpdate:open': (v: boolean) => wrapper.setProps({ open: v }),
+      },
+      slots: { default: '<button id="inner-btn" type="button">Inner</button>' },
+      attachTo: document.body,
+    })
+
+    // Open -> focus enters panel
+    await wrapper.setProps({ open: true })
+    await nextTick()
+    expect(wrapper.get('.popover-panel').element.contains(document.activeElement)).toBe(true)
+
+    // Escape -> focus returns to trigger
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+
+    // Re-open -> close button click restores focus to trigger
+    await wrapper.setProps({ open: true })
+    await nextTick()
+    expect(wrapper.get('.popover-panel').element.contains(document.activeElement)).toBe(true)
+    await wrapper.get('.popover-close').trigger('click')
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+
+    // Re-open -> outside pointerdown skips focus restoration so clicked element keeps focus
+    await wrapper.setProps({ open: true })
+    await nextTick()
+    outside.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    outside.focus()
+    await wrapper.setProps({ open: false })
+    await nextTick()
+    expect(document.activeElement).toBe(outside)
+
+    wrapper.unmount()
+  })
+
+  it('focuses tabindex="-1" root when no focusable child exists and supports fixed coordinates', async () => {
+    const wrapper = mount(PopoverPanel, {
+      props: {
+        open: true,
+        hideClose: true,
+        ariaLabel: 'Read-only popover',
+        position: 'fixed',
+        x: 120,
+        y: 240,
+      },
+      slots: { default: '<p>Static info</p>' },
+      attachTo: document.body,
+    })
+    await nextTick()
+
+    const panel = wrapper.get('.popover-panel')
+    expect(panel.attributes('role')).toBe('dialog')
+    expect(panel.attributes('aria-label')).toBe('Read-only popover')
+    expect(panel.attributes('tabindex')).toBe('-1')
+    expect(panel.classes()).toContain('is-fixed')
+    expect((panel.element as HTMLElement).style.left).toBe('120px')
+    expect((panel.element as HTMLElement).style.top).toBe('240px')
+    expect(document.activeElement).toBe(panel.element)
+
+    wrapper.unmount()
   })
 })
 

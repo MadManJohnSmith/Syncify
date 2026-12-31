@@ -56,19 +56,32 @@
     </button>
 
     <div class="flex flex-1 min-h-0 min-w-0 overflow-hidden">
-    <!-- X-73: the narrow-window drawer closes on a tap outside. -->
-    <button
-      v-if="sidebarOverlay && sidebarOpenOnMobile"
-      type="button"
-      class="fixed inset-x-0 bottom-0 top-[68px] z-[170] bg-(--modal-backdrop)"
-      aria-label="Close navigation"
+    <!-- X-73: the narrow-window drawer lives inside BaseModal(placement="left")
+         so useFocusTrap traps Tab, marks #app inert, handles Escape, and
+         restores trigger focus on close. -->
+    <BaseModal
+      v-if="sidebarOverlay"
+      v-model:open="sidebarOpenOnMobile"
+      title="Main navigation"
+      placement="left"
+      hide-header
+      flush-body
+      card-class="!max-w-[min(16rem,85vw)] !bg-shell !border-line"
       data-testid="nav-backdrop"
-      @click="sidebarOpenOnMobile = false"
-    ></button>
+    >
+      <AppSidebar
+        :collapsed="false"
+        :overlay="true"
+        :route-path="routePath"
+        :track="current"
+        @toggle="toggleSidebarCollapsed"
+        @open-player="openFullscreenPlayer"
+      />
+    </BaseModal>
     <AppSidebar
-      v-if="sidebarVisible"
+      v-else
       :collapsed="sidebarCollapsed"
-      :overlay="sidebarOverlay"
+      :overlay="false"
       :route-path="routePath"
       :track="current"
       @toggle="toggleSidebarCollapsed"
@@ -179,6 +192,7 @@ import { usePlayer } from './composables/usePlayer'
 import { applyTintFromCover, resetTint } from './composables/useTint'
 import { startDynamicAccent } from './composables/useDynamicAccent'
 import { KEEP_ALIVE_INCLUDE, KEEP_ALIVE_MAX } from './keepAliveViews'
+import BaseModal from './components/ui/BaseModal.vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { TauriEvents } from './api/tauri'
 import { accountsApi } from './api/accounts'
@@ -375,11 +389,6 @@ function handleViewportResize() {
   syncViewportMode()
 }
 
-const sidebarVisible = computed(() => {
-  if (sidebarOverlay.value) return sidebarOpenOnMobile.value
-  return true
-})
-
 /**
  * PL-10: the fullscreen player is PL-09/PL-10, lane
  * `7-reproductor`, and does not exist yet (grep `fullscreen` in `ui/src` = 0 outside
@@ -415,12 +424,6 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     openSearchModal()
     return
-  }
-  // On narrow screens Escape closes the overlay navigation.
-  if (e.key === 'Escape' && sidebarOverlay.value && sidebarOpenOnMobile.value) {
-    // One Escape, one panel: the notifications layer skips a handled key.
-    e.preventDefault()
-    sidebarOpenOnMobile.value = false
   }
 }
 
