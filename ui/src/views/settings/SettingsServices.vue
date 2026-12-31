@@ -235,10 +235,22 @@
     </section>
 
     <!-- Modal for service connection -->
-    <ServiceConnectionModal 
-      v-model="showServiceModal" 
-      @connected="handleServiceConnected"
+    <ServiceConnectionModal
+      v-model="showServiceModal"
+      :connected-services="connectedServiceNames"
+      :disabled="isConnecting"
+      @select="handleServiceSelected"
     />
+    <BaseModal
+      :open="showSpotifyApiModal"
+      title="Spotify API Credentials"
+      :icon="ICONS.system.key"
+      @close="showSpotifyApiModal = false"
+    >
+      <div id="settings-spotify-api-config" data-testid="spotify-api-section">
+        <SpotifyApiConfigCard ref="spotifyApiCard" @saved="onSpotifyApiSaved" />
+      </div>
+    </BaseModal>
     <RemoveAccountDialog
       :account-label="accountToRemove?.label ?? null"
       :busy="removingAccount"
@@ -256,10 +268,11 @@ import {
   getServiceMaterialIcon,
   getServiceMetadata,
 } from '@/utils/serviceMetadata'
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, nextTick, onMounted } from 'vue'
 import { confirm as askConfirm, useToast } from '@/composables/useToast'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
-import { useWebviewLoginSession, safeAuthError } from '@/composables/useWebviewLoginSession'
+import { safeAuthError } from '@/composables/useWebviewLoginSession'
+import { useServiceLoginFlow } from '@/composables/useServiceLoginFlow'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, isValidEmail } from '@/composables/useAccountsStatus'
 import {
@@ -269,7 +282,6 @@ import {
   logoutService,
   deleteAccount,
   setActiveAccount,
-  getSpotifyApiConfig,
   getSoundCloudDownloadStatus,
   type SoundCloudDownloadState,
 } from '@/api/accounts'
@@ -281,7 +293,10 @@ import {
   saveSetting,
 } from '@/api/settings'
 import { trackSave } from '@/api/saveStatus'
+import BaseModal from '@/components/ui/BaseModal.vue'
+import { ICONS } from '@/design/icons'
 import ServiceConnectionModal from '@/components/ServiceConnectionModal.vue'
+import SpotifyApiConfigCard from '@/components/SpotifyApiConfigCard.vue'
 import ServiceCard from '@/components/settings/ServiceCard.vue'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import DraggableItem from '@/components/settings/DraggableItem.vue'
@@ -293,16 +308,39 @@ const syncSettings = useSyncSettings()
 // El webview reporta el desenlace del intento por eventos; la cuenta guardada
 // llega por `auth-state-updated`.
 const toast = useToast()
-const isConnecting = ref(false)
+const showSpotifyApiModal = ref(false)
+const spotifyApiCard = ref<InstanceType<typeof SpotifyApiConfigCard> | null>(null)
+
+function handleSpotifyCredentialsError() {
+  toast.error(
+    'Missing Spotify credentials (Client ID / Secret). Configure them in the popup — instructions are included.',
+  )
+  showSpotifyApiModal.value = true
+  void nextTick(() => {
+    spotifyApiCard.value?.openInstructions?.()
+  })
+}
+
+function onSpotifyApiSaved(configuredFlag: boolean) {
+  if (configuredFlag) {
+    toast.success('Spotify credentials saved. Now press "Connect" on the Spotify card.')
+    showSpotifyApiModal.value = false
+  } else {
+    toast.info('Spotify credentials deleted.')
+  }
+}
+
 const {
+  isConnecting,
   activeLogin,
-  startLogin,
+  connectService: startServiceLogin,
   cancel: cancelLogin,
-} = useWebviewLoginSession({
+} = useServiceLoginFlow({
   onCancelError: (err, safeMessage) => {
     console.error('Failed to cancel the login:', err)
     toast.error('Could not cancel the sign-in', safeMessage)
   },
+  onSpotifyCredentialsRequired: handleSpotifyCredentialsError,
 })
 
 
@@ -364,6 +402,9 @@ const orderedServicePreferences = computed(() => {
 /** Servicios con cuentas o conectados: tarjeta completa. El resto, tarjeta compacta (#790). */
 const connectedServices = computed(() =>
   services.value.filter(s => isServiceConnected(s.name) || getAccountsForService(s.name).length > 0)
+)
+const connectedServiceNames = computed(() =>
+  connectedServices.value.map(s => s.name)
 )
 const availableServices = computed(() =>
   services.value.filter(s => !isServiceConnected(s.name) && getAccountsForService(s.name).length === 0)
@@ -566,37 +607,31 @@ async function handleConnect(serviceIdOrName?: string | number) {
     showServiceModal.value = true
     return
   }
-  if (isConnecting.value) return
-  isConnecting.value = true
-  try {
-    if (name === 'spotify') {
-      try {
-        await getSpotifyApiConfig()
-      } catch {
-        // ignore
-      }
+
+  const result = await startServiceLogin(name)
+  if (result.status === 'busy' || result.status === 'spotify_unconfigured') {
+    return
+  }
+  if (result.status === 'error') {
+    console.error(`Failed to connect ${name}:`, result.error)
+    if (!result.spotifyCredentialsError) {
+      toast.error(`Could not sign in to ${formatServiceName(name)}`, result.safeMessage)
     }
-    // Login dentro de la app (issue #84): la ventana de webview con perfil por
-    // intento es la única superficie; el puente ya no abre navegadores en este
-    // camino y el desenlace llega por los eventos `account-login-*`.
-    const { outcome, payload } = await startLogin(name)
-    if (outcome === 'completed' || outcome === 'gone') {
-      // La importación de favoritos la lanza el backend al completar el login,
-      // según «Auto-import library»; conectar no cambia ese ajuste (#782).
-      await loadServicesAndAccounts()
-    } else if (outcome === 'failed') {
-      // S-31/S-15: un fallo se avisa; cancelar no hace nada. Antes abría el
-      // modal viejo «Connect New Service», que usa otro camino de login.
-      const detail = payload.error
-        ? safeAuthError(payload.error)
-        : 'The sign-in window reported an error. Try again.'
-      toast.error(`Could not sign in to ${formatServiceName(name)}`, detail)
+    return
+  }
+
+  if (result.outcome === 'completed' || result.outcome === 'gone') {
+    // La importación de favoritos la lanza el backend al completar el login,
+    // según «Auto-import library»; conectar no cambia ese ajuste (#782).
+    await loadServicesAndAccounts()
+  } else if (result.outcome === 'failed') {
+    const detail = result.payload.error
+      ? safeAuthError(result.payload.error)
+      : 'The sign-in window reported an error. Try again.'
+    toast.error(`Could not sign in to ${formatServiceName(name)}`, detail)
+    if (result.spotifyCredentialsError) {
+      handleSpotifyCredentialsError()
     }
-  } catch (err) {
-    console.error(`Failed to connect ${name}:`, err)
-    toast.error(`Could not sign in to ${formatServiceName(name)}`, safeAuthError(err))
-  } finally {
-    isConnecting.value = false
   }
 }
 
@@ -668,25 +703,31 @@ async function confirmRemoveAccount(deleteAudio: boolean) {
 async function handleReauth(serviceIdOrName?: string | number) {
   const name = resolveServiceName(serviceIdOrName)
   if (!name) return
-  if (isConnecting.value) return
-  isConnecting.value = true
-  try {
-    // Reautenticar usa el mismo webview por intento (issue #84): el artefacto
-    // reemplaza las credenciales sin tocar la cuenta ni su biblioteca.
-    const { outcome, payload } = await startLogin(name)
-    if (outcome === 'completed' || outcome === 'gone') {
-      await loadServicesAndAccounts()
-    } else if (outcome === 'failed') {
-      const detail = payload.error
-        ? safeAuthError(payload.error)
-        : 'The sign-in window reported an error. Try again.'
-      toast.error(`Could not sign in to ${formatServiceName(name)} again`, detail)
+
+  // Reautenticar usa el mismo webview por intento (issue #84): el artefacto
+  // reemplaza las credenciales sin tocar la cuenta ni su biblioteca.
+  const result = await startServiceLogin(name)
+  if (result.status === 'busy' || result.status === 'spotify_unconfigured') {
+    return
+  }
+  if (result.status === 'error') {
+    console.error(`Failed to re-authenticate ${name}:`, result.error)
+    if (!result.spotifyCredentialsError) {
+      toast.error(`Could not sign in to ${formatServiceName(name)} again`, result.safeMessage)
     }
-  } catch (err) {
-    console.error(`Failed to re-authenticate ${name}:`, err)
-    toast.error(`Could not sign in to ${formatServiceName(name)} again`, safeAuthError(err))
-  } finally {
-    isConnecting.value = false
+    return
+  }
+
+  if (result.outcome === 'completed' || result.outcome === 'gone') {
+    await loadServicesAndAccounts()
+  } else if (result.outcome === 'failed') {
+    const detail = result.payload.error
+      ? safeAuthError(result.payload.error)
+      : 'The sign-in window reported an error. Try again.'
+    toast.error(`Could not sign in to ${formatServiceName(name)} again`, detail)
+    if (result.spotifyCredentialsError) {
+      handleSpotifyCredentialsError()
+    }
   }
 }
 
@@ -774,9 +815,8 @@ async function handleDragReorder(toIndex: number) {
   await syncSettings.reorderPriorities(newPreferences.map(p => p.service_name))
 }
 
-async function handleServiceConnected() {
-  showServiceModal.value = false
-  await loadServicesAndAccounts()
+function handleServiceSelected(serviceId: string) {
+  void handleConnect(serviceId)
 }
 
 // Cuentas conectadas o desconectadas en Accounts mientras Settings seguía retenida.

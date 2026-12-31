@@ -149,6 +149,123 @@ describe('SettingsServices — login de Tidal (#800)', () => {
     expect(calls.find(c => c.command === 'cancel_account_login')?.args).toEqual({ profileKey: 'pk-settings-tidal' })
     wrapper.unmount()
   })
+
+  it('Add Service opens stateless picker, closes on selection, starts login without start_auth_and_save, and allows Cancel', async () => {
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+    await flushPromises()
+
+    const addServiceButton = wrapper
+      .findAll('button')
+      .find(b => b.text().includes('Add Service'))
+    expect(addServiceButton).toBeDefined()
+    await addServiceButton!.trigger('click')
+    await flushPromises()
+
+    const tidalOption = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="service-picker-option-tidal"]',
+    )
+    expect(tidalOption).not.toBeNull()
+    tidalOption!.click()
+    await flushPromises()
+
+    // Picker modal closed immediately; legacy start_auth_and_save is never invoked.
+    expect(document.body.querySelector('[data-testid="service-picker-option-tidal"]')).toBeNull()
+    expect(calls.some(c => c.command === 'start_auth_and_save')).toBe(false)
+    expect(calls.find(c => c.command === 'start_account_login')?.args).toEqual({ service: 'tidal' })
+    expect(wrapper.find('[data-testid="settings-login-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tidal-login-redirect"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="settings-login-cancel"]').trigger('click')
+    await flushPromises()
+    expect(calls.find(c => c.command === 'cancel_account_login')?.args).toEqual({
+      profileKey: 'pk-settings-tidal',
+    })
+    wrapper.unmount()
+  })
+})
+
+describe('SettingsServices — Spotify API credentials pre-check', () => {
+  it('opens Spotify credentials modal instead of starting login when configured is false', async () => {
+    resetMocks()
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+    mockInvoke((command, args) => {
+      calls.push({ command, args })
+      if (command === 'get_services') {
+        return [{ id: 1, name: 'spotify', supports_download: 1, max_quality: 'high' }]
+      }
+      if (command === 'get_accounts') return []
+      if (command === 'get_service_statuses') return []
+      if (command === 'get_service_preferences') {
+        return [{ id: 1, service_name: 'spotify', priority: 1, auto_import_enabled: true }]
+      }
+      if (command === 'get_service_preferred_accounts') return []
+      if (command === 'get_kv_settings') return {}
+      return null
+    })
+    useSyncSettings().servicePreferences.value = []
+
+    const wrapper = mount(SettingsServices, {
+      global: { stubs: { SpotifyApiConfigCard: true } },
+    })
+    await flushPromises()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="service-card-connect"]').trigger('click')
+    await flushPromises()
+
+    expect(calls.some(c => c.command === 'start_account_login')).toBe(false)
+    expect(calls.some(c => c.command === 'start_auth_and_save')).toBe(false)
+    expect(document.body.querySelector('[data-testid="spotify-api-section"]')).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it('falls through to start_account_login when reading Spotify API config fails', async () => {
+    resetMocks()
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+    mockInvoke((command, args) => {
+      calls.push({ command, args })
+      if (command === 'get_services') {
+        return [{ id: 1, name: 'spotify', supports_download: 1, max_quality: 'high' }]
+      }
+      if (command === 'get_accounts') return []
+      if (command === 'get_service_statuses') return []
+      if (command === 'get_service_preferences') {
+        return [{ id: 1, service_name: 'spotify', priority: 1, auto_import_enabled: true }]
+      }
+      if (command === 'get_service_preferred_accounts') return []
+      if (command === 'get_kv_settings') {
+        const keys = (args as { keys?: string[] } | undefined)?.keys ?? []
+        if (keys.includes('spotify_client_id')) {
+          return Promise.reject(new Error('db busy'))
+        }
+        return {}
+      }
+      if (command === 'start_account_login') {
+        return { service: 'spotify', profile_key: 'pk-settings-spotify' }
+      }
+      if (command === 'cancel_account_login') {
+        return { cancelled: true, profile_key: 'pk-settings-spotify' }
+      }
+      return null
+    })
+    useSyncSettings().servicePreferences.value = []
+
+    const wrapper = mount(SettingsServices, {
+      global: { stubs: { SpotifyApiConfigCard: true } },
+    })
+    await flushPromises()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="service-card-connect"]').trigger('click')
+    await flushPromises()
+
+    expect(document.body.querySelector('[data-testid="spotify-api-section"]')).toBeNull()
+    expect(calls.find(c => c.command === 'start_account_login')?.args).toEqual({
+      service: 'spotify',
+    })
+    wrapper.unmount()
+  })
 })
 
 describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
