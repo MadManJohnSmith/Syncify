@@ -242,7 +242,7 @@ jobs:
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Construir frontend requerido por Tauri
       working-directory: ui
-      run: npm ci && npm run build
+      run: npm ci && npm run build:bundle
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     # --workspace: el job corre desde `src-tauri`, que es un miembro del
     # workspace virtual de la raiz; sin la bandera solo se compilaba ese

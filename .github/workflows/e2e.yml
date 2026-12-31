@@ -122,7 +122,7 @@ jobs:
         cache-dependency-path: ui/package-lock.json
     - name: Construir la UI
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      run: npm --prefix ui ci && npm --prefix ui run build
+      run: npm --prefix ui ci && npm --prefix ui run build:bundle
     - name: Configurar Python 3.11
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -283,7 +283,7 @@ jobs:
         cache-dependency-path: ui/package-lock.json
     - name: Construir la UI
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      run: npm --prefix ui ci && npm --prefix ui run build
+      run: npm --prefix ui ci && npm --prefix ui run build:bundle
     - name: Compilar con el puente e2e
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       run: cargo build --manifest-path src-tauri/Cargo.toml --locked --features e2e
