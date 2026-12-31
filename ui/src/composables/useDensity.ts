@@ -46,16 +46,17 @@ async function syncFromBackend(): Promise<boolean> {
       keys: [DENSITY_STORAGE_KEY],
     })
     const backendValue = res && typeof res === 'object' ? res[DENSITY_STORAGE_KEY] : undefined
-    if (isDensityMode(backendValue) && backendValue !== density.value) {
-      density.value = backendValue
-      applyDensityToDom(backendValue)
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(DENSITY_STORAGE_KEY, backendValue)
-        }
-      } catch {
-        /* localStorage unavailable */
+    const nextDensity: DensityMode = isDensityMode(backendValue)
+      ? backendValue
+      : DESIGN_SYSTEM_DEFAULT_DENSITY
+    density.value = nextDensity
+    applyDensityToDom(nextDensity)
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DENSITY_STORAGE_KEY, nextDensity)
       }
+    } catch {
+      /* localStorage unavailable */
     }
   } catch (err) {
     console.debug('[useDensity] Could not sync density from backend:', err)

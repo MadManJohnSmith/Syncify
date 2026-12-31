@@ -2,6 +2,8 @@
 // as --tint-h (hue) and --tint-k (intensity) on <html>.
 import { formatActionError } from './useActionError'
 import { ref } from "vue";
+import { invokeCommand } from "@/api/tauri";
+import { saveSetting } from "@/api/settings";
 import { setCoverColor } from "./useDynamicAccent";
 import type { Rgb } from "@/utils/colorContrast";
 
@@ -46,29 +48,90 @@ export function clearCoverCache() {
   coverCache.clear();
 }
 
-export const tintIntensity = ref(1);
+export const TINT_STORAGE_KEY = "syncify.tint";
+export const DEFAULT_TINT_INTENSITY = 1;
+
+function parseTintIntensity(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.min(1, Math.max(0, parsed));
+}
+
+function applyTintIntensityToDom(intensity: number): void {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  document.documentElement.style.setProperty("--tint-k", String(intensity));
+}
+
+export const tintIntensity = ref(DEFAULT_TINT_INTENSITY);
 
 function loadIntensity() {
   try {
-    const v = localStorage.getItem("syncify.tint");
-    if (v !== null) tintIntensity.value = Math.min(1, Math.max(0, Number(v) || 0));
+    const v = typeof localStorage !== "undefined" ? localStorage.getItem(TINT_STORAGE_KEY) : null;
+    tintIntensity.value = parseTintIntensity(v) ?? DEFAULT_TINT_INTENSITY;
     // Apply the persisted intensity to the DOM: without this, after an app
     // restart the tokens would use --tint-k: 1 until a cover art restored the tint.
-    document.documentElement.style.setProperty("--tint-k", String(tintIntensity.value));
+    applyTintIntensityToDom(tintIntensity.value);
   } catch {
     /* no storage: default intensity */
   }
 }
 loadIntensity();
 
-export function setTintIntensity(k: number) {
-  tintIntensity.value = Math.min(1, Math.max(0, k));
-  document.documentElement.style.setProperty("--tint-k", String(tintIntensity.value));
+/** Resolves to false when the saved value could not be read. */
+export async function syncFromBackend(): Promise<boolean> {
   try {
-    localStorage.setItem("syncify.tint", String(tintIntensity.value));
+    const res = await invokeCommand<Record<string, string>>("get_kv_settings", {
+      keys: [TINT_STORAGE_KEY],
+    });
+    const raw = res && typeof res === "object" ? res[TINT_STORAGE_KEY] : undefined;
+    const nextIntensity = parseTintIntensity(raw) ?? DEFAULT_TINT_INTENSITY;
+    tintIntensity.value = nextIntensity;
+    applyTintIntensityToDom(nextIntensity);
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(TINT_STORAGE_KEY, String(nextIntensity));
+      }
+    } catch {
+      /* noop */
+    }
+  } catch (err) {
+    console.debug("[useTint] Could not sync tint intensity from backend:", err);
+    return false;
+  }
+  return true;
+}
+
+if (typeof window !== "undefined") {
+  queueMicrotask(() => {
+    void syncFromBackend();
+  });
+}
+
+export function setTintIntensity(k: number) {
+  const next = Number.isFinite(k) ? Math.min(1, Math.max(0, k)) : DEFAULT_TINT_INTENSITY;
+  tintIntensity.value = next;
+  applyTintIntensityToDom(next);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(TINT_STORAGE_KEY, String(next));
+    }
   } catch {
     /* noop */
   }
+  void saveSetting(TINT_STORAGE_KEY, String(next)).catch((err) => {
+    console.debug("[useTint] Error saving tint intensity to backend:", err);
+  });
+}
+
+export function useTint() {
+  return {
+    tintIntensity,
+    setTintIntensity,
+    syncFromBackend,
+  };
 }
 
 function hueFromRgb(r: number, g: number, b: number): number {

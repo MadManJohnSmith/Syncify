@@ -14,7 +14,8 @@ vi.mock('@/design/motion', async (importOriginal) => ({
 }))
 vi.mock('@/api/tauri', () => ({ invokeCommand: vi.fn().mockResolvedValue(null) }))
 
-import { useDensity, resetDensityForTests } from '@/composables/useDensity'
+import { invokeCommand } from '@/api/tauri'
+import { useDensity, resetDensityForTests, DENSITY_STORAGE_KEY } from '@/composables/useDensity'
 
 describe('cambio de densidad', () => {
     let app: HTMLElement
@@ -57,6 +58,33 @@ describe('cambio de densidad', () => {
         expect(density.value).toBe('compact')
         expect(animate).not.toHaveBeenCalled()
         expect(viewTransition).not.toHaveBeenCalled()
+    })
+
+    it('syncFromBackend restores cozy default when backend key is missing or invalid', async () => {
+        motion.ms = 0
+        const { setDensity, syncFromBackend, density } = useDensity()
+        setDensity('compact')
+        expect(density.value).toBe('compact')
+        expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe('compact')
+        expect(document.documentElement.dataset.density).toBe('compact')
+        expect(document.documentElement.classList.contains('density-compact')).toBe(true)
+
+        vi.mocked(invokeCommand).mockResolvedValueOnce({})
+        expect(await syncFromBackend()).toBe(true)
+
+        expect(density.value).toBe('cozy')
+        expect(document.documentElement.dataset.density).toBe('cozy')
+        expect(document.documentElement.classList.contains('density-compact')).toBe(false)
+        expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe('cozy')
+
+        setDensity('compact')
+        vi.mocked(invokeCommand).mockResolvedValueOnce({ [DENSITY_STORAGE_KEY]: 'invalid-mode' })
+        expect(await syncFromBackend()).toBe(true)
+
+        expect(density.value).toBe('cozy')
+        expect(document.documentElement.dataset.density).toBe('cozy')
+        expect(document.documentElement.classList.contains('density-compact')).toBe(false)
+        expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe('cozy')
     })
 })
 

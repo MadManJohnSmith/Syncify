@@ -12,6 +12,7 @@
           <span role="status" aria-live="polite" data-testid="settings-save-status">
             <span v-if="saveStatus === 'saving'" class="text-xs text-ink-2">Saving…</span>
             <span v-else-if="saveStatus === 'saved'" class="text-xs text-ink-2">Changes saved</span>
+            <span v-else-if="saveStatus === 'restored'" class="text-xs text-accent-ink">Defaults restored</span>
             <span v-else-if="saveStatus === 'error'" class="select-text text-xs text-error">Could not save: {{ saveError }}</span>
           </span>
         </template>
@@ -181,7 +182,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useTablist } from '@/composables/useTablist'
 import { useRoute } from 'vue-router'
 import { useRouteQuery } from '@/composables/useRouteQuery'
-import { resetSaveStatus, useSaveStatus } from '@/api/saveStatus'
+import { markDefaultsRestored, resetSaveStatus, useSaveStatus } from '@/api/saveStatus'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirmDestructive } from '@/composables/useToast'
 import { useToast } from '@/composables/useToast'
@@ -191,6 +192,9 @@ import { useAdvancedSettings } from '@/composables/useAdvancedSettings'
 import { useGeneralSettings } from '@/composables/useGeneralSettings'
 import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useSyncSettings } from '@/composables/useSyncSettings'
+import { useTheme } from '@/composables/useTheme'
+import { useDensity } from '@/composables/useDensity'
+import { useTint } from '@/composables/useTint'
 import SettingsMetadata from './settings/SettingsMetadata.vue'
 import SettingsSync from './settings/SettingsSync.vue'
 import SettingsScrobbling from './settings/SettingsScrobbling.vue'
@@ -221,25 +225,64 @@ const { status: saveStatus, error: saveError } = useSaveStatus()
 
 
 async function handleResetToDefaults() {
-  const confirmed = await confirmDestructive('Reset all settings to their default values? This cannot be undone.', {
-    title: 'Reset all settings',
-    confirmLabel: 'Reset all settings'
-  })
+  const confirmed = await confirmDestructive(
+    'Restore all application and appearance settings to their factory defaults. This cannot be undone.',
+    {
+      title: 'Reset all settings',
+      confirmLabel: 'Reset all settings',
+      icon: ICONS.status.warning,
+      details: {
+        title: 'Includes appearance defaults',
+        items: [
+          { label: 'Theme', value: 'Syncify' },
+          { label: 'Spacing density', value: 'Cozy' },
+          { label: 'Dynamic cover color', value: 'Off' },
+          { label: 'Chameleon tint intensity', value: '100%' },
+        ],
+      },
+    },
+  )
   if (confirmed !== true) return
   isLoading.value = true
+  let resetError: unknown = null
   try {
     // SB00 (#196): el backend resetea TODAS las superficies y la KV de
     // ajustes en una transacción (`settings_defaults::reset_all_settings`);
     // la UI ya no compensa en cliente.
     await generalSettings.resetToDefaults()
+  } catch (err) {
+    resetError = err
+  }
+
+  // Always sync appearance composables from backend after reset attempt so that
+  // even if saveSettings() fails after reset_to_defaults('all'), backend KV
+  // defaults still apply immediately.
+  const appearanceSync = Promise.all([
+    useTheme().syncFromBackend(),
+    useDensity().syncFromBackend(),
+    useTint().syncFromBackend(),
+  ])
+
+  if (resetError !== null) {
+    await appearanceSync
+    console.error('Failed to reset settings:', resetError)
+    const errorMsg = formatActionError(resetError)
+    toast.error('Failed to reset settings', errorMsg || 'An error occurred while resetting settings.')
+    isLoading.value = false
+    return
+  }
+
+  try {
     await Promise.all([
       generalSettings.loadSettings(),
       downloadSettings.loadSettings(),
       lyricsSettings.loadSettings(),
       metadataSettings.loadSettings(),
       syncSettings.loadSettings(),
-      advancedSettings.loadSettings()
+      advancedSettings.loadSettings(),
+      appearanceSync,
     ])
+    markDefaultsRestored()
     toast.success('Settings Reset', 'All settings are back to their default values.')
   } catch (err) {
     console.error('Failed to reset settings:', err)

@@ -2,9 +2,6 @@ import { reactive, ref } from 'vue'
 import { settingsApi, deriveStagingRoot } from '@/api/settings'
 import { trayApi, type TraySettings } from '@/api/tray'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
-import { useTheme } from '@/composables/useTheme'
-import { useDensity } from '@/composables/useDensity'
-import { DESIGN_SYSTEM_DEFAULT_DENSITY } from '@/design/system'
 import { reapplyTraySettings } from '@/composables/reloadSettings'
 
 export function useGeneralSettings() {
@@ -192,12 +189,6 @@ export function useGeneralSettings() {
             // Keep current path if default path lookup fails
         }
         await saveSettings()
-        // S-10: tema y densidad viven en la KV; sin fila el backend no dice
-        // nada, así que aquí se vuelve a fábrica.
-        const theme = useTheme()
-        theme.setTheme('syncify')
-        theme.setDynamicCover(false)
-        useDensity().setDensity(DESIGN_SYSTEM_DEFAULT_DENSITY)
         await reapplyTraySettings().catch(error => console.error('Failed to re-apply tray settings:', error))
     }
 

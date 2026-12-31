@@ -147,6 +147,33 @@ describe('recarga tras restaurar', () => {
 
     await expect(reloadSettingsAfterRestore()).rejects.toThrow('database is locked')
   })
+
+  it('resetea tint y apariencia a fábrica cuando el backup restaurado omite claves de apariencia', async () => {
+    const { setTintIntensity, tintIntensity, TINT_STORAGE_KEY } = await import('@/composables/useTint')
+    mockInvoke(() => ({}))
+    setTintIntensity(0.3)
+    expect(tintIntensity.value).toBe(0.3)
+    expect(localStorage.getItem(TINT_STORAGE_KEY)).toBe('0.3')
+
+    mockInvoke(cmd => {
+      if (cmd === 'get_kv_settings') return {}
+      if (
+        cmd === 'get_quality_preferences' ||
+        cmd === 'get_service_preferences' ||
+        cmd === 'get_service_sync_settings' ||
+        cmd === 'get_services' ||
+        cmd === 'get_accounts'
+      ) {
+        return []
+      }
+      return null
+    })
+    await reloadSettingsAfterRestore()
+
+    expect(tintIntensity.value).toBe(1)
+    expect(document.documentElement.style.getPropertyValue('--tint-k')).toBe('1')
+    expect(localStorage.getItem(TINT_STORAGE_KEY)).toBe('1')
+  })
 })
 
 describe('memoria de scroll', () => {

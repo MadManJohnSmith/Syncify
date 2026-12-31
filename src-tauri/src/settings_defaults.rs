@@ -242,7 +242,19 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "syncify.theme",
     "syncify.density",
     "syncify.dynamic_cover",
+    "syncify.tint",
     "lastfm_api_key",
+];
+
+/// Valores de fábrica de las claves de apariencia en la KV `settings`.
+/// `reset_all_settings` los escribe explícitamente tras borrar la KV de usuario
+/// para que el backend siga siendo la fuente de verdad y el cliente no retenga
+/// valores viejos en `localStorage`.
+pub const APPEARANCE_KV_DEFAULTS: &[(&str, &str)] = &[
+    ("syncify.theme", "syncify"),
+    ("syncify.density", "cozy"),
+    ("syncify.dynamic_cover", "false"),
+    ("syncify.tint", "1"),
 ];
 
 /// S-04: servicios apagados en Settings › Services («Enable for downloads»),
@@ -677,6 +689,18 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
                 .await
                 .map_err(err("settings (KV)"))?;
         }
+    }
+
+    for &(key, value) in APPEARANCE_KV_DEFAULTS {
+        sqlx::query(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&mut *tx)
+        .await
+        .map_err(err("settings (KV appearance defaults)"))?;
     }
 
     tx.commit()

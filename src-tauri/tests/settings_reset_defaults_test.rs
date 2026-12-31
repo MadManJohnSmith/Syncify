@@ -7,7 +7,18 @@
 
 use sqlx::sqlite::SqlitePool;
 use sqlx::Row;
-use syncify_tauri_lib::settings_defaults::reset_all_settings;
+use syncify_tauri_lib::settings_defaults::{
+    is_user_settings_kv_key, reset_all_settings, APPEARANCE_KV_DEFAULTS,
+};
+
+fn expected_post_reset_kv_keys() -> Vec<String> {
+    let mut keys: Vec<String> = APPEARANCE_KV_DEFAULTS
+        .iter()
+        .map(|&(k, _)| k.to_string())
+        .collect();
+    keys.sort();
+    keys
+}
 
 async fn migrated_pool() -> SqlitePool {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
@@ -352,6 +363,10 @@ async fn scramble_everything(db: &SqlitePool) {
         "lastfm_api_key",
         "close_to_tray",
         "start_on_boot",
+        "syncify.theme",
+        "syncify.density",
+        "syncify.dynamic_cover",
+        "syncify.tint",
     ] {
         sqlx::query("INSERT INTO settings (key, value) VALUES (?, 'scrambled')")
             .bind(key)
@@ -383,17 +398,21 @@ async fn reset_restores_fresh_seed_state_in_every_surface() {
         .await
         .expect("reset_all_settings must succeed");
 
+    let mut expected = fresh;
+    expected.kv_keys = expected_post_reset_kv_keys();
+
     let post_reset = snapshot(&pool).await;
     assert_eq!(
-        fresh, post_reset,
-        "reset must restore the fresh-migrated state"
+        expected, post_reset,
+        "reset must restore the fresh-migrated state plus explicit appearance defaults"
     );
 }
 
 #[tokio::test]
 async fn reset_recreates_missing_singleton_rows() {
     let pool = migrated_pool().await;
-    let fresh = snapshot(&pool).await;
+    let mut expected = snapshot(&pool).await;
+    expected.kv_keys = expected_post_reset_kv_keys();
 
     sqlx::query("DELETE FROM sync_settings")
         .execute(&pool)
@@ -412,8 +431,53 @@ async fn reset_recreates_missing_singleton_rows() {
 
     let post_reset = snapshot(&pool).await;
     assert_eq!(
-        fresh, post_reset,
+        expected, post_reset,
         "reset must recreate and repopulate missing singleton rows"
+    );
+}
+
+#[tokio::test]
+async fn reset_seeds_explicit_appearance_kv_defaults() {
+    assert!(
+        is_user_settings_kv_key("syncify.tint"),
+        "syncify.tint must be tracked in SETTINGS_KV_KEYS"
+    );
+
+    let pool = migrated_pool().await;
+    for (key, value) in [
+        ("syncify.theme", "camaleon"),
+        ("syncify.density", "compact"),
+        ("syncify.dynamic_cover", "true"),
+        ("syncify.tint", "0.35"),
+    ] {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    reset_all_settings(&pool).await.expect("reset must succeed");
+
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM settings
+         WHERE key IN ('syncify.theme', 'syncify.density', 'syncify.dynamic_cover', 'syncify.tint')
+         ORDER BY key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            ("syncify.density".to_string(), "cozy".to_string()),
+            ("syncify.dynamic_cover".to_string(), "false".to_string()),
+            ("syncify.theme".to_string(), "syncify".to_string()),
+            ("syncify.tint".to_string(), "1".to_string()),
+        ],
+        "reset_all_settings must seed explicit appearance default KV rows"
     );
 }
 
