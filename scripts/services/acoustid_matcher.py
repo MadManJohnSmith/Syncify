@@ -8,6 +8,8 @@ import os
 import subprocess
 import shutil
 import sys
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,6 +57,8 @@ class AcoustIDMatcher:
     """Identify tracks using audio fingerprinting."""
     
     DEFAULT_API_URL = "https://api.acoustid.org/v2/lookup"
+    DUPLICATES_MIN_WORKERS = 2
+    DUPLICATES_MAX_WORKERS = 4
 
     def __init__(
         self,
@@ -297,24 +301,78 @@ class AcoustIDMatcher:
             self._log(f"Lookup failed: {type(e).__name__}" + (f" (HTTP {status})" if status else ""))
             return []
     
-    def find_duplicates(self, audio_paths: list[Path]) -> dict[str, list[Path]]:
-        """Find duplicate audio files based on fingerprints.
-        
-        Returns dict mapping fingerprint to list of files with that fingerprint.
-        """
-        fingerprints: dict[str, list[Path]] = {}
-        
-        for path in audio_paths:
+    def _fingerprint_for_duplicates(self, path: Path) -> str | None:
+        """Compute the 100-char Chromaprint prefix for duplicate grouping."""
+        try:
             result = self.get_fingerprint(path)
-            if result:
-                duration, fp = result
-                # Use first 100 chars as key (enough for comparison)
-                fp_key = fp[:100] if len(fp) > 100 else fp
-                
+        except Exception as exc:
+            self._log(f"Skipping unreadable file {path}: {exc}")
+            return None
+        if not result:
+            return None
+        _duration, fp = result
+        return fp[:100] if len(fp) > 100 else fp
+
+    def find_duplicates(
+        self,
+        audio_paths: list[Path],
+        *,
+        max_workers: int | None = None,
+        progress_callback: Callable[[int, int, Path], None] | None = None,
+    ) -> dict[str, list[Path]]:
+        """Find duplicate audio files based on fingerprints.
+
+        Runs fpcalc fingerprinting concurrently across a bounded thread pool
+        while preserving exact serial grouping and file order semantics.
+
+        Returns dict mapping fingerprint prefix to list of files with that fingerprint.
+        """
+        total = len(audio_paths)
+        if total == 0:
+            return {}
+
+        if max_workers is None:
+            default_workers = os.cpu_count() or self.DUPLICATES_MIN_WORKERS
+            worker_count = max(
+                self.DUPLICATES_MIN_WORKERS,
+                min(self.DUPLICATES_MAX_WORKERS, default_workers),
+            )
+        else:
+            worker_count = max(1, min(self.DUPLICATES_MAX_WORKERS, int(max_workers)))
+        worker_count = min(worker_count, total)
+
+        fp_keys: list[str | None] = [None] * total
+
+        if worker_count == 1:
+            for idx, path in enumerate(audio_paths):
+                fp_keys[idx] = self._fingerprint_for_duplicates(path)
+                if progress_callback is not None:
+                    progress_callback(idx + 1, total, path)
+        else:
+            completed = 0
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                future_to_item = {
+                    executor.submit(self._fingerprint_for_duplicates, path): (idx, path)
+                    for idx, path in enumerate(audio_paths)
+                }
+                for future in as_completed(future_to_item):
+                    idx, path = future_to_item[future]
+                    try:
+                        fp_keys[idx] = future.result()
+                    except Exception as exc:
+                        self._log(f"Skipping unreadable file {path}: {exc}")
+                        fp_keys[idx] = None
+                    completed += 1
+                    if progress_callback is not None:
+                        progress_callback(completed, total, path)
+
+        fingerprints: dict[str, list[Path]] = {}
+        for path, fp_key in zip(audio_paths, fp_keys):
+            if fp_key:
                 if fp_key not in fingerprints:
                     fingerprints[fp_key] = []
                 fingerprints[fp_key].append(path)
-        
+
         # Return only duplicates
         return {fp: paths for fp, paths in fingerprints.items() if len(paths) > 1}
 
