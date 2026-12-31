@@ -472,6 +472,7 @@ export interface LogHistoryFilters {
     from?: string
     to?: string
     level?: string
+    module?: string
     query?: string
 }
 
@@ -659,6 +660,53 @@ export function useLogs() {
     }
 
     /**
+     * Export a specific in-memory list of log entries (e.g. memory-only Success rows)
+     * directly to a downloadable plain-text file without querying the disk log buffer.
+     */
+    function exportMemoryLogs(
+        entries: readonly LogEntry[],
+        options?: { level?: string; module?: string },
+    ): boolean {
+        if (entries.length === 0) {
+            toast.info('Nothing to Export', 'No in-memory log entries match the current filters')
+            return false
+        }
+        try {
+            const headerLines = [
+                `# Syncify In-Memory Log Export - Generated ${new Date().toISOString()}`,
+            ]
+            if (options?.level) {
+                headerLines.push(`# Level: ${options.level}`)
+            }
+            if (options?.module) {
+                headerLines.push(`# Module: ${options.module}`)
+            }
+            headerLines.push('# --------------------------------------------------')
+            const body = entries
+                .map(l => `[${l.time}] [${l.level.toUpperCase()}] [${l.provider}] [${l.category}] ${l.message}`)
+                .join('\n')
+            const content = `${headerLines.join('\n')}\n${body}\n`
+
+            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = `syncify-memory-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`
+            document.body.appendChild(a)
+            a.click()
+            document.body.removeChild(a)
+            URL.revokeObjectURL(url)
+
+            toast.success('Export Successful', `${entries.length} in-memory log entries exported`)
+            return true
+        } catch (e) {
+            console.error('Failed to export in-memory logs:', e)
+            toast.error('Export Failed', 'Could not export in-memory logs')
+            return false
+        }
+    }
+
+    /**
      * R15: load a page of the on-disk log history (rotating files read back by
      * the `read_log_history` command) merged into the live log list.
      * History entries carry stable ids (`hist-...`) so re-loading or paging
@@ -673,6 +721,7 @@ export function useLogs() {
             from: filters.from ?? null,
             to: filters.to ?? null,
             level: filters.level ?? null,
+            module: filters.module ?? null,
             query: filters.query ?? null,
             offset,
             limit,
@@ -736,6 +785,7 @@ export function useLogs() {
                 to: filters.to ?? null,
                 destPath: selection.path,
                 level: filters.level ?? null,
+                module: filters.module ?? null,
                 query: filters.query ?? null,
                 grantToken: selection.grantToken,
             })
@@ -921,6 +971,7 @@ export function useLogs() {
         clearLogs,
         copyLogs,
         exportLogsFile,
+        exportMemoryLogs,
         exportLogHistory,
         fetchLogs,
         loadLogHistory,

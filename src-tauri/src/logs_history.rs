@@ -4,10 +4,10 @@
 //! (`services::logging::FileLogLayer` + `RotatingFileWriter`) but there was no
 //! way to read them back. This module adds two Tauri commands:
 //!
-//! - `read_log_history(from, to, level, query, offset, limit)`: parses the
+//! - `read_log_history(from, to, level, module, query, offset, limit)`: parses the
 //!   rotating log files (`syncify[-dev].log` + `*.log` rotations) and returns a
 //!   filtered, paginated page of `SystemLogEntry`.
-//! - `export_log_range(from, to, dest_path[, level, query, grant_token])`: writes a range of
+//! - `export_log_range(from, to, dest_path[, level, module, query, grant_token])`: writes a range of
 //!   the history to a user-chosen `.txt` file confined to default allowed write
 //!   directories or a backend-issued native dialog grant.
 //!
@@ -66,6 +66,7 @@ struct HistoryFilters {
     from: Option<DateTime<Utc>>,
     to: Option<DateTime<Utc>>,
     level: Option<String>,
+    module: Option<String>,
     query: Option<String>,
 }
 
@@ -136,11 +137,34 @@ fn parse_range_bound(raw: Option<&str>, end_of_day: bool) -> Result<Option<DateT
     Ok(Some(dt.and_utc()))
 }
 
+/// Canonical alias needles matching `normalizeProviderName` in `ui/src/composables/useLogs.ts`.
+fn module_filter_aliases(folded_filter: &str) -> Option<&'static [&'static str]> {
+    match folded_filter {
+        "apple" | "apple_music" | "applemusic" | "apple music" => Some(&["apple"]),
+        "lastfm" | "last_fm" | "last.fm" => Some(&["lastfm", "last_fm", "last.fm"]),
+        "downloads" | "downloader" | "download" => Some(&["download"]),
+        "database" | "db" | "sqlx" => Some(&["database", "db", "sqlx"]),
+        "filesystem" | "scanner" | "organize" => Some(&["filesystem", "scanner", "organize"]),
+        "security" | "crypto" | "auth" => Some(&["security", "crypto", "auth"]),
+        _ => None,
+    }
+}
+
+fn matches_module_filter(folded_filter: &str, module: &str, target: &str) -> bool {
+    if let Some(needles) = module_filter_aliases(folded_filter) {
+        return needles
+            .iter()
+            .any(|needle| fold_contains(module, needle) || fold_contains(target, needle));
+    }
+    fold_contains(module, folded_filter) || fold_contains(target, folded_filter)
+}
+
 impl HistoryFilters {
     fn build(
         from: Option<&str>,
         to: Option<&str>,
         level: Option<&str>,
+        module: Option<&str>,
         query: Option<&str>,
     ) -> Result<Self, String> {
         let level = level
@@ -154,6 +178,10 @@ impl HistoryFilters {
                     l.to_lowercase()
                 }
             });
+        let module = module
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("all"))
+            .map(fold_text);
         let query = query
             .map(str::trim)
             .filter(|q| !q.is_empty())
@@ -163,6 +191,7 @@ impl HistoryFilters {
             from: parse_range_bound(from, false)?,
             to: parse_range_bound(to, true)?,
             level,
+            module,
             query,
         })
     }
@@ -197,6 +226,11 @@ impl HistoryFilters {
         }
         if let Some(level) = &self.level {
             if !header.level.eq_ignore_ascii_case(level) {
+                return false;
+            }
+        }
+        if let Some(module) = &self.module {
+            if !matches_module_filter(module, header.module, header.target) {
                 return false;
             }
         }
@@ -660,12 +694,14 @@ fn read_history_blocking(
 /// Tauri command: reads the rotating log files from disk (R15 round trip).
 ///
 /// Params: `from`, `to` (RFC3339 or YYYY-MM-DD), `level` ("all" or a level),
-/// `query` (case-insensitive substring), `offset`/`limit` for pagination.
+/// `module` ("all" or a provider/subsystem name), `query` (case-insensitive substring),
+/// `offset`/`limit` for pagination.
 #[tauri::command]
 pub async fn read_log_history(
     from: Option<String>,
     to: Option<String>,
     level: Option<String>,
+    module: Option<String>,
     query: Option<String>,
     offset: Option<usize>,
     limit: Option<usize>,
@@ -675,6 +711,7 @@ pub async fn read_log_history(
         from.as_deref(),
         to.as_deref(),
         level.as_deref(),
+        module.as_deref(),
         query.as_deref(),
     )?;
     let offset = offset.unwrap_or(0);
@@ -871,6 +908,12 @@ fn export_history_blocking(
         )
     })
     .and_then(|_| {
+        if let Some(module) = &filters.module {
+            writeln!(writer, "# Module: {module}")?;
+        }
+        Ok(())
+    })
+    .and_then(|_| {
         writeln!(
             writer,
             "# --------------------------------------------------"
@@ -987,15 +1030,20 @@ fn export_history_blocking(
 /// confined to default allowed write directories or a single-use backend dialog
 /// grant issued by `pick_save_file_path`.
 ///
-/// `level`/`query` are optional so the UI can export exactly the filtered
+/// `level`/`module`/`query` are optional so the UI can export exactly the filtered
 /// slice it is looking at.
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC command parameters mirror the flat frontend filter payload"
+)]
 pub async fn export_log_range(
     grants: tauri::State<'_, crate::services::dialog_grants::DialogGrantState>,
     from: Option<String>,
     to: Option<String>,
     dest_path: String,
     level: Option<String>,
+    module: Option<String>,
     query: Option<String>,
     grant_token: Option<String>,
 ) -> Result<LogHistoryExportResult, String> {
@@ -1018,6 +1066,7 @@ pub async fn export_log_range(
         from.as_deref(),
         to.as_deref(),
         level.as_deref(),
+        module.as_deref(),
         query.as_deref(),
     )?;
 
@@ -1075,7 +1124,7 @@ mod tests {
         .unwrap();
 
         for query in ["cafe", "CAFÉ"] {
-            let filters = HistoryFilters::build(None, None, None, Some(query)).unwrap();
+            let filters = HistoryFilters::build(None, None, None, None, Some(query)).unwrap();
             let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
             assert_eq!(page.total, 1, "{query}");
         }
@@ -1086,7 +1135,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_sample_files(dir.path());
 
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, None).unwrap();
         let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
         assert_eq!(page.total, 5);
         assert_eq!(page.entries.len(), 5);
@@ -1098,27 +1147,28 @@ mod tests {
         assert_eq!(page.entries[3].message, "Old session message");
 
         // Paginación
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, None).unwrap();
         let page2 = read_history_blocking(dir.path().to_path_buf(), filters, 3, 2).unwrap();
         assert_eq!(page2.entries.len(), 2);
         assert_eq!(page2.total, 5);
         assert_eq!(page2.entries[0].message, "Old session message");
 
         // Filtro por nivel
-        let filters = HistoryFilters::build(None, None, Some("error"), None).unwrap();
+        let filters = HistoryFilters::build(None, None, Some("error"), None, None).unwrap();
         let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.entries[0].level, "error");
 
         // Búsqueda de texto
-        let filters = HistoryFilters::build(None, None, None, Some("vacuum")).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, Some("vacuum")).unwrap();
         let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.entries[0].module, "Database");
 
         // Rango de fechas (solo el 04-10)
         let filters =
-            HistoryFilters::build(Some("2026-10-04"), Some("2026-10-04"), None, None).unwrap();
+            HistoryFilters::build(Some("2026-10-04"), Some("2026-10-04"), None, None, None)
+                .unwrap();
         let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
         assert_eq!(page.total, 2);
     }
@@ -1131,7 +1181,7 @@ mod tests {
         let safe_dest =
             validate_safe_log_export_path_with_bases(&dest, &[dir.path().to_path_buf()]).unwrap();
 
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, None).unwrap();
         let result =
             export_history_blocking(dir.path().to_path_buf(), filters, safe_dest.clone()).unwrap();
 
@@ -1171,6 +1221,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1185,6 +1236,7 @@ mod tests {
             None,
             None,
             outside_txt.to_string_lossy().to_string(),
+            None,
             None,
             None,
             None,
@@ -1204,6 +1256,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1216,6 +1269,7 @@ mod tests {
             None,
             None,
             "relative/export.txt".to_string(),
+            None,
             None,
             None,
             None,
@@ -1239,6 +1293,7 @@ mod tests {
             conf_grant.path.clone(),
             None,
             None,
+            None,
             Some(conf_grant.grant_token),
         )
         .await
@@ -1259,6 +1314,7 @@ mod tests {
             None,
             None,
             hidden_grant.path.clone(),
+            None,
             None,
             None,
             Some(hidden_grant.grant_token),
@@ -1284,6 +1340,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1298,6 +1355,7 @@ mod tests {
             None,
             None,
             protected_ssh_path.to_string_lossy().to_string(),
+            None,
             None,
             None,
             None,
@@ -1336,6 +1394,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1354,6 +1413,7 @@ mod tests {
             None,
             None,
             grant.path,
+            None,
             None,
             None,
             Some(grant.grant_token),
@@ -1389,6 +1449,7 @@ mod tests {
             grant.path.clone(),
             None,
             None,
+            None,
             Some(grant.grant_token.clone()),
         )
         .await
@@ -1405,6 +1466,7 @@ mod tests {
             None,
             None,
             grant.path,
+            None,
             None,
             None,
             Some(grant.grant_token),
@@ -1631,7 +1693,7 @@ mod tests {
         std::fs::write(dir.path().join("syncify-dev.log"), &f4).unwrap();
 
         // 1. Unfiltered page 1 (limit = 5 out of 85 total valid lines)
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, None).unwrap();
         let expected = baseline_read_history(dir.path(), &filters, 0, 5);
         reset_test_counters();
         let actual = read_history_blocking(dir.path().to_path_buf(), filters, 0, 5).unwrap();
@@ -1645,7 +1707,7 @@ mod tests {
         );
 
         // 2. Unfiltered page spanning overlapping files (offset = 30, limit = 10)
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, None).unwrap();
         let expected = baseline_read_history(dir.path(), &filters, 30, 10);
         reset_test_counters();
         let actual = read_history_blocking(dir.path().to_path_buf(), filters, 30, 10).unwrap();
@@ -1658,7 +1720,8 @@ mod tests {
         );
 
         // 3. Level alias 'warning' + accent-folded query
-        let filters = HistoryFilters::build(None, None, Some("warning"), Some("cafe")).unwrap();
+        let filters =
+            HistoryFilters::build(None, None, Some("warning"), None, Some("cafe")).unwrap();
         let expected = baseline_read_history(dir.path(), &filters, 0, 3);
         reset_test_counters();
         let actual = read_history_blocking(dir.path().to_path_buf(), filters, 0, 3).unwrap();
@@ -1669,7 +1732,8 @@ mod tests {
 
         // 4. Date range pruning (only 2026-10-01)
         let filters =
-            HistoryFilters::build(Some("2026-10-01"), Some("2026-10-01"), None, None).unwrap();
+            HistoryFilters::build(Some("2026-10-01"), Some("2026-10-01"), None, None, None)
+                .unwrap();
         let expected = baseline_read_history(dir.path(), &filters, 0, 4);
         reset_test_counters();
         let actual = read_history_blocking(dir.path().to_path_buf(), filters, 0, 4).unwrap();
@@ -1680,7 +1744,8 @@ mod tests {
         assert_eq!(json_calls, 4);
 
         // 5. Query matching text ONLY inside trailing JSON must not match
-        let filters = HistoryFilters::build(None, None, None, Some("secret_only_in_json")).unwrap();
+        let filters =
+            HistoryFilters::build(None, None, None, None, Some("secret_only_in_json")).unwrap();
         let expected = baseline_read_history(dir.path(), &filters, 0, 10);
         reset_test_counters();
         let actual = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
@@ -1699,7 +1764,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, None).unwrap();
         let expected = baseline_read_history(edge_dir.path(), &filters, 0, 10);
         let actual = read_history_blocking(edge_dir.path().to_path_buf(), filters, 0, 10).unwrap();
         assert_eq!(actual, expected);
@@ -1752,7 +1817,7 @@ mod tests {
         let baseline_dest = dir.path().join("baseline.txt");
         let optimized_dest = dir.path().join("optimized.txt");
 
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
+        let filters = HistoryFilters::build(None, None, None, None, None).unwrap();
         let expected_res = baseline_export_history(dir.path(), &filters, &baseline_dest);
         reset_test_counters();
         let actual_res =
@@ -1787,11 +1852,94 @@ mod tests {
         content.push_str("[2026-10-01T10:00:00Z] [ERROR] [core] [app] after the backtrace\n");
         std::fs::write(dir.path().join("syncify-dev.log"), content).unwrap();
 
-        let filters = HistoryFilters::build(Some("2026-10-01"), None, None, None).unwrap();
+        let filters = HistoryFilters::build(Some("2026-10-01"), None, None, None, None).unwrap();
         let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
 
         assert_eq!(page.total, 1);
         assert_eq!(page.entries[0].message, "after the backtrace");
+    }
+
+    #[test]
+    fn module_filter_and_aliases_work_for_history_read_and_export() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("syncify-dev.log"),
+            concat!(
+                "[2026-10-05T10:00:00+00:00] [INFO] [Tidal] [syncify_tauri::services::tidal] Tidal sync ok {\"tracks\": 248}\n",
+                "[2026-10-05T10:00:01+00:00] [WARN] [Apple] [syncify_tauri::services::apple_music] Apple token expiring {\"ttl\": 30}\n",
+                "[2026-10-05T10:00:02+00:00] [INFO] [Core] [sqlx::query] Slow SQLite query {\"ms\": 45}\n",
+                "[2026-10-05T10:00:03+00:00] [INFO] [Core] [syncify_tauri::downloader] Queued FLAC download {\"id\": 7}\n",
+                "[2026-10-05T10:00:04+00:00] [INFO] [Core] [syncify_tauri::scanner] Scanned local folder {\"files\": 12}\n",
+                "[2026-10-05T10:00:05+00:00] [ERROR] [Core] [syncify_tauri::auth] Refresh token rejected {\"code\": 401}\n",
+                "[2026-10-05T10:00:06+00:00] [INFO] [Qobuz] [syncify_tauri::services::qobuz] Qobuz stream ready {\"bit_depth\": 24}\n",
+            ),
+        )
+        .unwrap();
+
+        // Direct module match + deferred JSON/MD5 verification
+        let tidal_filters = HistoryFilters::build(None, None, None, Some("tidal"), None).unwrap();
+        reset_test_counters();
+        let tidal_page =
+            read_history_blocking(dir.path().to_path_buf(), tidal_filters, 0, 10).unwrap();
+        let (json_calls, md5_calls) = read_test_counters();
+        assert_eq!(tidal_page.total, 1);
+        assert_eq!(tidal_page.entries[0].module, "Tidal");
+        assert_eq!(
+            json_calls, 1,
+            "excluded modules must not trigger JSON parsing"
+        );
+        assert_eq!(
+            md5_calls, 1,
+            "excluded modules must not trigger MD5 hashing"
+        );
+
+        // Alias matching against both module and target
+        for (filter_value, expected_message) in [
+            ("apple", "Apple token expiring"),
+            ("apple_music", "Apple token expiring"),
+            ("database", "Slow SQLite query"),
+            ("sqlx", "Slow SQLite query"),
+            ("downloads", "Queued FLAC download"),
+            ("downloader", "Queued FLAC download"),
+            ("filesystem", "Scanned local folder"),
+            ("scanner", "Scanned local folder"),
+            ("security", "Refresh token rejected"),
+            ("auth", "Refresh token rejected"),
+        ] {
+            let filters =
+                HistoryFilters::build(None, None, None, Some(filter_value), None).unwrap();
+            let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10).unwrap();
+            assert_eq!(
+                page.total, 1,
+                "filter '{filter_value}' should match 1 entry"
+            );
+            assert_eq!(
+                page.entries[0].message, expected_message,
+                "filter '{filter_value}'"
+            );
+        }
+
+        // "all" and whitespace are treated as unfiltered
+        let all_filters = HistoryFilters::build(None, None, None, Some("all"), None).unwrap();
+        let all_page = read_history_blocking(dir.path().to_path_buf(), all_filters, 0, 20).unwrap();
+        assert_eq!(all_page.total, 7);
+
+        // Export with module filter writes only matching lines and records # Module header
+        let dest = dir.path().join("tidal-only.txt");
+        let export_filters =
+            HistoryFilters::build(None, None, None, Some("database"), None).unwrap();
+        let exported =
+            export_history_blocking(dir.path().to_path_buf(), export_filters, dest.clone())
+                .unwrap();
+        assert_eq!(exported.exported_count, 1);
+        let content = std::fs::read_to_string(&dest).unwrap();
+        assert!(
+            content.contains("# Module: database"),
+            "header should record module: {content}"
+        );
+        assert!(content.contains("Slow SQLite query"));
+        assert!(!content.contains("Tidal sync ok"));
+        assert!(!content.contains("Qobuz stream ready"));
     }
 
     #[test]
@@ -1839,7 +1987,7 @@ mod tests {
         }
 
         // Scenario 1: Page 1 (offset = 0, limit = 500)
-        let f_page1 = HistoryFilters::build(None, None, None, None).unwrap();
+        let f_page1 = HistoryFilters::build(None, None, None, None, None).unwrap();
         let t0 = std::time::Instant::now();
         let base_p1 = baseline_read_history(dir.path(), &f_page1, 0, 500);
         let base_p1_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1853,7 +2001,8 @@ mod tests {
         assert_eq!(p1_md5, 500);
 
         // Scenario 2: Filtered search (level = error, query = timeout)
-        let f_search = HistoryFilters::build(None, None, Some("error"), Some("timeout")).unwrap();
+        let f_search =
+            HistoryFilters::build(None, None, Some("error"), None, Some("timeout")).unwrap();
         let t2 = std::time::Instant::now();
         let base_search = baseline_read_history(dir.path(), &f_search, 0, 500);
         let base_search_ms = t2.elapsed().as_secs_f64() * 1000.0;
@@ -1870,7 +2019,7 @@ mod tests {
         let range_from = (base_ts + chrono::Duration::seconds(60_000)).to_rfc3339();
         let range_to = (base_ts + chrono::Duration::seconds(119_999)).to_rfc3339();
         let f_export =
-            HistoryFilters::build(Some(&range_from), Some(&range_to), None, None).unwrap();
+            HistoryFilters::build(Some(&range_from), Some(&range_to), None, None, None).unwrap();
         let base_export_path = dir.path().join("bench_base.txt");
         let opt_export_path = dir.path().join("bench_opt.txt");
 
