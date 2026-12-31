@@ -15,25 +15,32 @@
       'group/toggle w-full min-h-8 flex items-center justify-between py-1 text-left rounded-lg focus-visible:focus-ring cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed'
     ]"
     @click="!disabled && $emit('click')"
+    @focus="tooltipRef?.setExternalFocus(true)"
+    @blur="tooltipRef?.setExternalFocus(false)"
   >
     <span class="pr-8 pointer-events-none">
       <span class="inline-flex items-center gap-2 text-sm font-medium text-ink">
         <span>{{ title }}</span>
-        <span
+        <AppTooltip
           v-if="tooltip"
-          class="relative group/toggle-tip inline-flex items-center pointer-events-auto"
+          ref="tooltipRef"
+          :id="tooltipId"
+          :text="tooltip"
+          class="pointer-events-auto"
+          @click.stop
         >
-          <span
-            class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 group-hover/toggle-tip:bg-accent-soft group-hover/toggle-tip:text-accent-ink text-[10px] font-bold cursor-help transition-colors"
-          >?</span>
-          <span
-            :id="tooltipId"
-            role="tooltip"
-            class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/toggle-tip:block group-focus-visible/toggle:block z-40 w-64 p-2 text-xs font-normal normal-case text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none"
-          >
-            {{ tooltip }}
-          </span>
-        </span>
+          <template #default="{ isOpen }">
+            <span
+              aria-hidden="true"
+              :class="[
+                'inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-bold cursor-help transition-colors',
+                isOpen
+                  ? 'bg-accent-soft text-accent-ink'
+                  : 'bg-elevated text-ink-2 hover:bg-accent-soft hover:text-accent-ink',
+              ]"
+            >?</span>
+          </template>
+        </AppTooltip>
       </span>
       <span v-if="subtitle" class="block text-xs text-ink-2 mt-0.5">{{ subtitle }}</span>
     </span>
@@ -57,7 +64,8 @@
   </button>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { AppTooltip } from '@/components/ui'
 import { nextTooltipId } from './tooltipId'
 
 const props = withDefaults(
@@ -80,6 +88,7 @@ const props = withDefaults(
 defineEmits(['click'])
 
 const tooltipId = nextTooltipId('toggle-tip')
+const tooltipRef = ref<InstanceType<typeof AppTooltip> | null>(null)
 
 // The visual switch carries no text of its own, so the whole row is folded into
 // the accessible name; otherwise a screen reader announces only "switch".
