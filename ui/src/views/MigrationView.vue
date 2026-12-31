@@ -1322,6 +1322,13 @@ import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.v
 import MigrationTransferPanel, { type MigrationActivityEntry } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
+import {
+  MIGRATION_COLLECTION_BY_CONTENT,
+  MIGRATION_ALL_COLLECTIONS,
+  buildCapabilityByService,
+  destinationSupportsCollection,
+  collectionDeclaredAnywhere as isCollectionDeclaredAnywhere,
+} from '../utils/migrationCapabilities'
 import MigrationMultiSourcePanel, { type MultiSourceDetailsPayload } from '../components/MigrationMultiSourcePanel.vue'
 import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, MigrationOptions, MigrationTemplate, Playlist, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
@@ -2136,13 +2143,6 @@ const transferPreviewDestinations = computed<MigrationPreviewDestination[]>(() =
 // Content types for migration (M-05). What is offered is decided by the
 // backend capability matrix (M00): a collection card is only enabled when a
 // supported destination declares it; the rest render as not available.
-const MIGRATION_COLLECTION_BY_CONTENT: Record<string, string> = {
-  favorites: 'tracks',
-  playlists: 'playlists',
-  albums: 'albums',
-  artists: 'artists',
-}
-
 const CONTENT_LABELS: Record<string, string> = {
   tracks: 'Tracks',
   albums: 'Albums',
@@ -2151,16 +2151,7 @@ const CONTENT_LABELS: Record<string, string> = {
 }
 
 /** Matrix row per destination: the collections it declares, in wire order. */
-const capabilityByService = computed(() => {
-  const map = new Map<string, { collection: string; supported: boolean }[]>()
-  for (const cap of migration.capabilities.value) {
-    map.set(cap.service, cap.collections.map(cell => ({ collection: cell.collection, supported: cell.supported })))
-  }
-  return map
-})
-
-/** The universe of collections the migration flow tracks, in wire order. */
-const MIGRATION_ALL_COLLECTIONS = ['tracks', 'albums', 'artists', 'playlists']
+const capabilityByService = computed(() => buildCapabilityByService(migration.capabilities.value))
 
 /** Every collection cell of one destination; unknown destinations declare nothing. */
 function capabilitiesFor(serviceId: string): { collection: string; supported: boolean }[] {
@@ -2168,13 +2159,7 @@ function capabilitiesFor(serviceId: string): { collection: string; supported: bo
 }
 
 function destinationSupports(serviceId: string, collection: string): boolean {
-  const key = serviceId.toLowerCase()
-  if (!capabilityByService.value.has(key)) {
-    return collection === 'tracks'
-  }
-  return capabilityByService.value
-    .get(key)
-    ?.some(cell => cell.collection === collection && cell.supported) ?? false
+  return destinationSupportsCollection(capabilityByService.value, serviceId, collection)
 }
 
 /** True when the given collection is supported by the active destination (or any destination before one is chosen). */
@@ -2200,10 +2185,7 @@ const contentTypes = computed(() => [
 
 /** True when any destination in the matrix declares the collection. */
 function collectionDeclaredAnywhere(collection: string): boolean {
-  for (const cells of capabilityByService.value.values()) {
-    if (cells.some(cell => cell.collection === collection && cell.supported)) return true
-  }
-  return false
+  return isCollectionDeclaredAnywhere(capabilityByService.value, collection)
 }
 
 // Everything is selected by default (#873); picking a destination immediately

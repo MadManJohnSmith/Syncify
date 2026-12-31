@@ -7,12 +7,13 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { routerKey } from 'vue-router'
 import MigrationMultiSourcePanel from '@/components/MigrationMultiSourcePanel.vue'
 import { useMigration } from '@/composables/useMigration'
 import { mockInvoke, resetMocks } from '../setup'
-import type { Account, ServiceStatus } from '@/api/types'
+import type { Account, MigrationDestinationCapability, ServiceStatus } from '@/api/types'
 
-const account = (id: number, service: string, email: string): Account => ({
+const account = (id: number, service: string, email: string, overrides: Partial<Account> = {}): Account => ({
   id,
   service_id: id,
   service_name: service,
@@ -25,6 +26,7 @@ const account = (id: number, service: string, email: string): Account => ({
   credentials_invalid: false,
   invalid_reason: null,
   last_auth_error: null,
+  ...overrides,
 })
 
 const ACCOUNTS = [
@@ -69,9 +71,15 @@ function install(calls: Call[], preflight: () => Record<string, unknown> = ready
   })
 }
 
-function mountPanel() {
+function mountPanel(options?: {
+  accounts?: Account[]
+  statuses?: ServiceStatus[]
+  supportedDestinations?: string[]
+  capabilities?: MigrationDestinationCapability[]
+  routerPush?: ReturnType<typeof vi.fn>
+}) {
   const migration = useMigration()
-  migration.capabilities.value = [
+  migration.capabilities.value = options?.capabilities ?? [
     {
       service: 'qobuz',
       collections: [
@@ -83,7 +91,15 @@ function mountPanel() {
     },
   ]
   const wrapper = mount(MigrationMultiSourcePanel, {
-    props: { accounts: ACCOUNTS, statuses: STATUSES, migration, supportedDestinations: ['qobuz'] },
+    props: {
+      accounts: options?.accounts ?? ACCOUNTS,
+      statuses: options?.statuses ?? STATUSES,
+      migration,
+      supportedDestinations: options?.supportedDestinations ?? ['qobuz'],
+    },
+    global: options?.routerPush
+      ? { provide: { [routerKey as symbol]: { push: options.routerPush } } }
+      : undefined,
   })
   return { wrapper, migration }
 }
@@ -453,5 +469,215 @@ describe('MigrationMultiSourcePanel (Stitch 07)', () => {
     await set(wrapper, 'multi-source-2', false)
     expect(wrapper.find('[data-testid="multi-completion-summary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="multi-run-warning"]').exists()).toBe(false)
+  })
+
+  it('disables unsupported collection checkboxes and quick toggles with Not supported labels when destination is selected', async () => {
+    install([])
+    const { wrapper } = mountPanel()
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+
+    expect(wrapper.find('[data-testid="multi-content-1-favorites"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="multi-content-1-playlists"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="multi-content-1-albums"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="multi-content-1-artists"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="multi-unsupported-1-albums"]').text()).toMatch(/Not supported/)
+    expect(wrapper.find('[data-testid="multi-unsupported-1-artists"]').text()).toMatch(/Not supported/)
+
+    expect(wrapper.find('[data-testid="multi-quick-favorites"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="multi-quick-playlists"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="multi-quick-albums"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="multi-quick-artists"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('preserves already-checked unsupported collections as an explicit conflict and blocks transfer until resolved', async () => {
+    const calls: Call[] = []
+    install(calls)
+    const { wrapper } = mountPanel()
+
+    // Select source and check Albums BEFORE choosing Qobuz destination.
+    await set(wrapper, 'multi-source-1')
+    await set(wrapper, 'multi-content-1-albums')
+    expect((wrapper.find('[data-testid="multi-content-1-albums"]').element as HTMLInputElement).checked).toBe(true)
+
+    // Now pick Qobuz (which does not support Albums).
+    await set(wrapper, 'multi-destination-3')
+
+    const expectedConflict = 'Spotify (one@spotify.example): Albums cannot be transferred to Qobuz'
+    expect(wrapper.find('[data-testid="multi-capability-conflict"]').text()).toContain(expectedConflict)
+    expect(wrapper.find('[data-testid="multi-conflict-1"]').text()).toBe(expectedConflict)
+    expect(wrapper.find('[data-testid="multi-block-reason"]').text()).toBe(expectedConflict)
+    expect(wrapper.find('[data-testid="multi-dry-run"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="multi-run"]').attributes('disabled')).toBeDefined()
+    // No preflight IPC call is sent while there is a client-side capability conflict.
+    expect(calls.filter(c => c.cmd === 'preflight_migration')).toHaveLength(0)
+
+    // User can uncheck the conflicting Albums checkbox to resolve the conflict.
+    await set(wrapper, 'multi-content-1-albums', false)
+    expect(wrapper.find('[data-testid="multi-capability-conflict"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="multi-conflict-1"]').exists()).toBe(false)
+    // Once unchecked, Albums becomes disabled.
+    expect(wrapper.find('[data-testid="multi-content-1-albums"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="multi-preflight-ok"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-dry-run"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('updates Selected manifest from checked collections and shows Count on dry run for Albums and Artists', async () => {
+    install([])
+    const { wrapper } = mountPanel({
+      accounts: [
+        account(1, 'spotify', 'one@spotify.example'),
+        account(4, 'tidal', 'dest@tidal.example'),
+      ],
+      statuses: [status('spotify', 100, 4, 30), status('tidal', 10, 2, 5)],
+      supportedDestinations: ['tidal'],
+      capabilities: [
+        {
+          service: 'tidal',
+          collections: [
+            { collection: 'tracks', supported: true },
+            { collection: 'playlists', supported: true },
+            { collection: 'albums', supported: true },
+            { collection: 'artists', supported: true },
+          ],
+        },
+      ],
+    })
+
+    await set(wrapper, 'multi-destination-4')
+    await set(wrapper, 'multi-source-1')
+
+    expect(wrapper.find('[data-testid="multi-manifest-tracks"]').text()).toBe('100')
+    expect(wrapper.find('[data-testid="multi-manifest-playlists"]').text()).toBe('4')
+    expect(wrapper.find('[data-testid="multi-manifest-favorites"]').text()).toBe('30')
+    expect(wrapper.find('[data-testid="multi-manifest-albums"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="multi-manifest-artists"]').exists()).toBe(false)
+
+    // Unchecking Favorites drops library_count and favorites_count to 0 and discloses M-13 note.
+    await set(wrapper, 'multi-content-1-favorites', false)
+    expect(wrapper.find('[data-testid="multi-manifest-tracks"]').text()).toBe('0')
+    expect(wrapper.find('[data-testid="multi-manifest-favorites"]').text()).toBe('0')
+    expect(wrapper.find('[data-testid="multi-manifest-playlists"]').text()).toBe('4')
+    expect(wrapper.find('[data-testid="multi-manifest-m13-note"]').exists()).toBe(true)
+
+    // Unchecking Playlists drops playlists_count to 0.
+    await set(wrapper, 'multi-content-1-playlists', false)
+    expect(wrapper.find('[data-testid="multi-manifest-playlists"]').text()).toBe('0')
+    expect(wrapper.find('[data-testid="multi-manifest-m13-note"]').exists()).toBe(false)
+
+    // Checking Albums and Artists renders explicit Count on dry run rows.
+    await set(wrapper, 'multi-content-1-albums', true)
+    await set(wrapper, 'multi-content-1-artists', true)
+    expect(wrapper.find('[data-testid="multi-manifest-albums"]').text()).toMatch(/Albums.*Count on dry run/)
+    expect(wrapper.find('[data-testid="multi-manifest-artists"]').text()).toMatch(/Artists.*Count on dry run/)
+  })
+
+  it('formats all user-facing service names canonically without raw slugs', async () => {
+    mockInvoke((cmd) => {
+      if (cmd === 'preflight_migration') return readyReport()
+      if (cmd === 'preview_migration') return { total_tracks: 5, matched_tracks: 4, unmatched_tracks: 1, playlists: [] }
+      if (cmd === 'review_migration_candidates') return { total: 0, scanned: 0, next_offset: null, items: [] }
+      if (cmd === 'start_migration') return 'job-fmt-1'
+      return []
+    })
+    const { wrapper } = mountPanel({
+      accounts: [
+        account(1, 'apple_music', 'alex@icloud.com'),
+        account(2, 'spotify', 'alex@spotify.example'),
+        account(3, 'qobuz', 'alex@qobuz.example'),
+      ],
+      statuses: [
+        status('apple_music', 50, 3, 20),
+        status('spotify', 100, 4, 30),
+        status('qobuz', 7, 1, 2),
+      ],
+      supportedDestinations: ['qobuz'],
+    })
+
+    expect(wrapper.find('[data-testid="multi-service-apple_music"] h3').text()).toBe('Apple Music')
+    expect(wrapper.find('[data-testid="multi-service-spotify"] h3').text()).toBe('Spotify')
+    expect(wrapper.find('[data-testid="multi-service-qobuz"] h3').text()).toBe('Qobuz')
+    expect(wrapper.find('[data-testid="multi-dest-row-3"]').text()).toContain('Qobuz · alex@qobuz.example')
+
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+    await set(wrapper, 'multi-source-2')
+
+    expect(wrapper.find('[data-testid="multi-route"]').text()).toBe('Route: Apple Music + Spotify → Qobuz')
+    expect(wrapper.find('[data-testid="multi-route"]').text()).not.toMatch(/apple_music|spotify|qobuz/)
+
+    await wrapper.find('[data-testid="multi-dry-run"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="multi-review-1"]').trigger('click')
+    await flushPromises()
+
+    const reviewHeader = wrapper.find('[data-testid="multi-review-slot"]').text()
+    expect(reviewHeader).toContain('Apple Music · alex@icloud.com')
+    expect(reviewHeader).toContain('Qobuz · alex@qobuz.example')
+    expect(reviewHeader).not.toMatch(/apple_music|qobuz ·/)
+
+    await set(wrapper, 'multi-confirm')
+    await wrapper.find('[data-testid="multi-run"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="multi-summary-row-1"]').text()).toContain('Apple Music · alex@icloud.com')
+    expect(wrapper.find('[data-testid="multi-summary-row-2"]').text()).toContain('Spotify · alex@spotify.example')
+  })
+
+  it('keeps credentials_invalid accounts visible as disabled rows with Reconnect required cues and navigates to /accounts', async () => {
+    install([])
+    const routerPush = vi.fn()
+    const { wrapper } = mountPanel({
+      accounts: [
+        account(1, 'spotify', 'alex@spotify.example'),
+        account(2, 'tidal', 'alex@tidal.example', { credentials_invalid: true }),
+        account(3, 'qobuz', 'alex@qobuz.example'),
+      ],
+      statuses: [status('spotify', 100, 4, 30), status('tidal', 10, 1, 2), status('qobuz', 7, 1, 2)],
+      supportedDestinations: ['qobuz', 'tidal'],
+      routerPush,
+    })
+
+    // Invalid Tidal account stays visible and disabled in source groups and destination list.
+    expect(wrapper.find('[data-testid="multi-service-tidal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-source-2"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="multi-reconnect-badge-2"]').text()).toBe('Reconnect required')
+    expect(wrapper.find('[data-testid="multi-reconnect-2"]').attributes('href')).toBe('/accounts')
+
+    expect(wrapper.find('[data-testid="multi-destination-2"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="multi-dest-reconnect-badge-2"]').text()).toBe('Reconnect required')
+
+    // Clicking Reconnect navigates to /accounts.
+    await wrapper.find('[data-testid="multi-reconnect-2"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith('/accounts')
+
+    // Select all connected skips invalid accounts.
+    await set(wrapper, 'multi-destination-3')
+    await wrapper.find('[data-testid="multi-select-all"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="multi-source-1"]').element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.find('[data-testid="multi-source-2"]').element as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('shows a dedicated reauthentication message instead of No connected accounts when every account has invalid credentials', async () => {
+    install([])
+    const routerPush = vi.fn()
+    const { wrapper } = mountPanel({
+      accounts: [
+        account(1, 'spotify', 'alex@spotify.example', { credentials_invalid: true }),
+        account(3, 'qobuz', 'alex@qobuz.example', { credentials_invalid: true }),
+      ],
+      statuses: [status('spotify', 100, 4, 30), status('qobuz', 7, 1, 2)],
+      supportedDestinations: ['qobuz'],
+      routerPush,
+    })
+
+    expect(wrapper.find('[data-testid="multi-no-accounts"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="multi-reauth-required"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="multi-reauth-required"]').text()).toMatch(/reauthentication/i)
+    expect(wrapper.find('[data-testid="multi-dest-reauth-needed"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="multi-reauth-link"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith('/accounts')
   })
 })
