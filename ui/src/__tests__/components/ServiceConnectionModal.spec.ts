@@ -1,75 +1,79 @@
 /**
  * Unit tests for ServiceConnectionModal.vue
- * Tests component rendering, service connection flow, and user interactions
+ * Tests stateless service picker rendering, dynamic labels, selection emission, and dismissal.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
-import ServiceConnectionModal from '../../components/ServiceConnectionModal.vue';
-import { mockInvoke, resetMocks } from '../setup';
+import { describe, it, expect, beforeEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import ServiceConnectionModal from '../../components/ServiceConnectionModal.vue'
+import { mockInvoke, resetMocks } from '../setup'
 
 describe('ServiceConnectionModal', () => {
-    beforeEach(() => {
-        resetMocks();
-    });
+  beforeEach(() => {
+    resetMocks()
+  })
 
-    it('shows loading state during connection', async () => {
-        let resolveAuth: (value: unknown) => void;
-        mockInvoke((command) => {
-            if (command === 'start_auth_and_save') {
-                return new Promise((resolve) => {
-                    resolveAuth = resolve;
-                });
-            }
-            return null;
-        });
+  it('renders all six services with dynamic Connect and Add another account labels', () => {
+    const wrapper = mount(ServiceConnectionModal, {
+      global: { stubs: { teleport: true } },
+      props: {
+        modelValue: true,
+        connectedServices: ['spotify', 'apple'],
+      },
+    })
 
-        const wrapper = mount(ServiceConnectionModal, { global: { stubs: { teleport: true } },
-            props: { modelValue: true }
-        });
+    expect(wrapper.find('[data-testid="service-picker-status-spotify"]').text()).toBe(
+      'Add another account',
+    )
+    expect(wrapper.find('[data-testid="service-picker-status-apple_music"]').text()).toBe(
+      'Add another account',
+    )
+    expect(wrapper.find('[data-testid="service-picker-status-tidal"]').text()).toBe('Connect')
+    expect(wrapper.find('[data-testid="service-picker-status-qobuz"]').text()).toBe('Connect')
+    expect(wrapper.find('[data-testid="service-picker-status-deezer"]').text()).toBe('Connect')
+    expect(wrapper.find('[data-testid="service-picker-status-soundcloud"]').text()).toBe('Connect')
+  })
 
-        // Click Qobuz button
-        const buttons = wrapper.findAll('button');
-        const qobuzButton = buttons.find(b => b.text().includes('Qobuz'));
-        await qobuzButton!.trigger('click');
+  it('closes immediately and emits select without invoking legacy start_auth_and_save', async () => {
+    const commands: string[] = []
+    mockInvoke((command) => {
+      commands.push(command)
+      return null
+    })
 
-        // Should show loading spinner
-        expect(wrapper.find('.animate-spin').exists()).toBe(true);
+    const wrapper = mount(ServiceConnectionModal, {
+      global: { stubs: { teleport: true } },
+      props: { modelValue: true },
+    })
 
-        // Resolve the promise
-        resolveAuth!({
-            success: true,
-            data: { display_name: 'Qobuz User' },
-            error: null
-        });
-        await flushPromises();
+    await wrapper.find('[data-testid="service-picker-option-qobuz"]').trigger('click')
+    await flushPromises()
 
-        // Loading should be gone
-        expect(wrapper.find('.animate-spin').exists()).toBe(false);
-    });
+    expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+    expect(wrapper.emitted('select')).toEqual([['qobuz']])
+    expect(commands).not.toContain('start_auth_and_save')
+    expect(commands).toHaveLength(0)
+  })
 
-    it('shows error message on auth failure', async () => {
-        mockInvoke((command) => {
-            if (command === 'start_auth_and_save') {
-                return {
-                    success: false,
-                    data: null,
-                    error: 'Authentication failed'
-                };
-            }
-            return null;
-        });
+  it('keeps Cancel enabled and dismisses the modal when clicked', async () => {
+    const wrapper = mount(ServiceConnectionModal, {
+      global: { stubs: { teleport: true } },
+      props: {
+        modelValue: true,
+        disabled: true,
+      },
+    })
 
-        const wrapper = mount(ServiceConnectionModal, { global: { stubs: { teleport: true } },
-            props: { modelValue: true }
-        });
+    const cancelButton = wrapper.find('[data-testid="service-picker-cancel"]')
+    expect(cancelButton.attributes('disabled')).toBeUndefined()
 
-        // Click Tidal button
-        const buttons = wrapper.findAll('button');
-        const tidalButton = buttons.find(b => b.text().includes('Tidal'));
-        await tidalButton!.trigger('click');
-        await flushPromises();
+    // Service options are disabled when a login is already in flight
+    const tidalButton = wrapper.find('[data-testid="service-picker-option-tidal"]')
+    expect(tidalButton.attributes('disabled')).toBeDefined()
+    await tidalButton.trigger('click')
+    expect(wrapper.emitted('select')).toBeUndefined()
 
-        // Should show error banner
-        expect(wrapper.text()).toContain('Authentication failed');
-    });
-});
+    // Cancel always dismisses the modal
+    await cancelButton.trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+  })
+})

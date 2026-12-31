@@ -1249,32 +1249,12 @@
     </BaseModal>
 
     <!-- Add Connection Wizard Modal -->
-    <BaseModal
-      :open="showServiceModal"
-      title="Add New Service"
-      subtitle="Select a streaming service to connect"
-      :icon="ICONS.action.add"
-      size="lg"
-      @close="showServiceModal = false"
-    >
-      <div class="add-connection-wizard grid grid-cols-3 gap-3">
-        <button
-          v-for="service in services"
-          :key="service.id"
-          type="button"
-          class="choice-card text-center group"
-          :disabled="authLoading !== null"
-          @click="connectService(service)"
-        >
-          <div :class="['h-12 w-12 mx-auto rounded-xl flex items-center justify-center mb-2 transition-transform group-hover:scale-105', service.bgClass]">
-            <ServiceLogo :service="service.id" size="lg" :fallback-icon="service.icon" />
-          </div>
-          <p class="font-medium text-ink text-sm">{{ service.name }}</p>
-          <p v-if="service.status !== 'disconnected'" class="text-xs text-accent mt-1 font-medium">Add another account</p>
-          <p v-else class="text-xs text-ink-2 mt-1">Connect</p>
-        </button>
-      </div>
-    </BaseModal>
+    <ServiceConnectionModal
+      v-model="showServiceModal"
+      :connected-services="connectedServiceIds"
+      :disabled="authLoading !== null"
+      @select="connectServiceFromCard"
+    />
 
     <!-- Add Library Path Modal -->
     <BaseModal
@@ -1621,8 +1601,12 @@ import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useTablist } from '@/composables/useTablist'
 import { open } from '@tauri-apps/plugin-dialog'
-import { useWebviewLoginSession, safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
-import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
+import { safeAuthError, type AccountLoginPayload } from '@/composables/useWebviewLoginSession'
+import {
+  useServiceLoginFlow,
+  ensureSpotifyApiConfigLoaded,
+} from '@/composables/useServiceLoginFlow'
+import { accountsApi } from '@/api/accounts'
 import { formatUserError } from '@/api/errorCatalog'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { syncRunsApi } from '@/api/syncRuns'
@@ -1648,6 +1632,7 @@ import { useAccountsStatus, claimIdentityRefreshRun } from '@/composables/useAcc
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
+import ServiceConnectionModal from '@/components/ServiceConnectionModal.vue'
 import SpotifyApiConfigCard from '@/components/SpotifyApiConfigCard.vue'
 import AccountSyncProfile from '@/components/AccountSyncProfile.vue'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
@@ -2096,11 +2081,13 @@ const highlightedAccountId = ref<number | null>(null)
 
 const showServiceModal = ref(false)
 const showSpotifyApiModal = ref(false)
-const authLoading = ref<string | null>(null)
 const syncingServices = reactive<Record<string, boolean>>({})
 const importUrl = ref('')
 const importUrlLoading = ref(false)
 const spotifyApiCard = ref<InstanceType<typeof SpotifyApiConfigCard> | null>(null)
+const connectedServiceIds = computed(() =>
+  services.value.filter(s => s.status !== 'disconnected').map(s => s.id),
+)
 
 // ── Login en app por cuenta (issue #84) ────────────────────────────────────
 // `start_account_login` devuelve en cuanto la ventana de webview está abierta;
@@ -2158,14 +2145,17 @@ function openLoginResolutionAccount() {
 }
 
 const {
+  authLoading,
   activeProfileKey: activeLoginProfileKey,
-  startLogin,
-  reauthenticate,
+  connectService: startServiceLogin,
+  reauthenticateAccount: startAccountReauth,
   cancel: cancelLogin,
-} = useWebviewLoginSession({
+} = useServiceLoginFlow({
   onCancelError: (_error, safeMessage) => {
     showToast(`Could not cancel the login: ${safeMessage}`, 'error')
   },
+  onSpotifyCredentialsRequired: handleSpotifyCredentialsError,
+  onBeforeStart: revealLoginPanel,
 })
 
 onBeforeUnmount(() => {
@@ -2365,46 +2355,42 @@ async function reauthenticateAccount(account: any) {
   const accountId = typeof account?.id === 'number' ? account.id : null
   if (accountId == null) return
   const serviceId = findServiceIdForAccount(account)
-  // #662: un login a la vez.
-  if (authLoading.value !== null) return
-  authLoading.value = serviceId ?? 'reauth'
-  try {
-    if (serviceId === 'spotify') {
-      const spotifyConfig = await ensureSpotifyApiConfigLoaded()
-      if (spotifyConfig !== null && !spotifyConfig.configured) {
-        handleSpotifyCredentialsError()
-        return
-      }
+
+  const result = await startAccountReauth(accountId, serviceId)
+  if (result.status === 'busy' || result.status === 'spotify_unconfigured') return
+  if (result.status === 'error') {
+    if (!result.spotifyCredentialsError) {
+      showToast(`Connection error: ${result.safeMessage}`, 'error')
     }
-    if (serviceId) void revealLoginPanel(serviceId)
-    const { outcome, payload } = await reauthenticate(accountId, serviceId ?? 'reauth')
-    if (outcome === 'completed') {
-      await fetchData()
-      highlightedAccountId.value = typeof payload.account_id === 'number' ? payload.account_id : accountId
-      if (serviceId && payload.account_outcome) {
-        loginResolution.value = describeLoginResolution(serviceId, payload)
-      }
-      if (payload.account_outcome === 'added') {
-        showToast(`That sign-in added a new account; ${formatAccountLabel(account)} still needs to reconnect`, 'error')
-      } else {
-        showToast(
-          `Reconnected ${formatAccountLabel(account)}: sync and downloads resumed for this account`,
-          'success',
-        )
-      }
-    } else if (outcome === 'failed') {
-      showToast(`Failed to reconnect: ${safeAuthError(payload.error ?? 'Authentication failed')}`, 'error')
-    } else if (outcome === 'gone') {
-      // #565: terminó antes de que hubiera oyentes; pudo reconectar la cuenta,
-      // así que se refresca el estado real sin toast inventado.
-      await fetchData()
-    }
-    // `cancelled`: no account, no half profile; the pause stays as it was.
-  } catch (e) {
-    showToast(`Connection error: ${safeAuthError(e)}`, 'error')
-  } finally {
-    authLoading.value = null
+    return
   }
+
+  const { outcome, payload } = result
+  if (outcome === 'completed') {
+    await fetchData()
+    highlightedAccountId.value = typeof payload.account_id === 'number' ? payload.account_id : accountId
+    if (serviceId && payload.account_outcome) {
+      loginResolution.value = describeLoginResolution(serviceId, payload)
+    }
+    if (payload.account_outcome === 'added') {
+      showToast(`That sign-in added a new account; ${formatAccountLabel(account)} still needs to reconnect`, 'error')
+    } else {
+      showToast(
+        `Reconnected ${formatAccountLabel(account)}: sync and downloads resumed for this account`,
+        'success',
+      )
+    }
+  } else if (outcome === 'failed') {
+    showToast(`Failed to reconnect: ${safeAuthError(payload.error ?? 'Authentication failed')}`, 'error')
+    if (result.spotifyCredentialsError) {
+      handleSpotifyCredentialsError()
+    }
+  } else if (outcome === 'gone') {
+    // #565: terminó antes de que hubiera oyentes; pudo reconectar la cuenta,
+    // así que se refresca el estado real sin toast inventado.
+    await fetchData()
+  }
+  // `cancelled`: no account, no half profile; the pause stays as it was.
 }
 
 /** Resolve the service id (string) for an account row coming from either view. */
@@ -2418,24 +2404,12 @@ function findServiceIdForAccount(account: any): string | null {
   return null
 }
 
-/**
- * S196: the Spotify connect flow resolves its API credentials from DB settings
- * first. Loading the status here rehydrates that backend cache before any
- * connect attempt, and lets us guide the user to the config panel on failure.
- */
-async function ensureSpotifyApiConfigLoaded(): Promise<SpotifyApiConfig | null> {
-  try {
-    return await accountsApi.getSpotifyApiConfig()
-  } catch (e) {
-    console.warn('Failed to preload Spotify settings:', e)
-    return null
-  }
-}
-
 function handleSpotifyCredentialsError() {
   showToast('Missing Spotify credentials (Client ID / Secret). Configure them in the popup — instructions are included.', 'error')
   showSpotifyApiModal.value = true
-  spotifyApiCard.value?.openInstructions()
+  void nextTick(() => {
+    spotifyApiCard.value?.openInstructions?.()
+  })
 }
 
 /**
@@ -2454,10 +2428,6 @@ function classifyAuthFailure(raw: string): string {
     return 'Authentication required — reconnect this account'
   }
   return 'Authentication failed — reconnect this account'
-}
-
-function isSpotifyCredentialsError(errorMsg: string): boolean {
-  return errorMsg.includes('SPOTIFY_CLIENT_ID') || errorMsg.includes('SPOTIFY_CLIENT_SECRET')
 }
 
 async function onSpotifyApiSaved(configuredFlag: boolean) {
@@ -2582,80 +2552,47 @@ async function revealLoginPanel(serviceId: string): Promise<void> {
     ?.scrollIntoView?.({ block: 'center' })
 }
 
-// Connect service from the "Add New Service" modal.
-async function connectService(service: { id: string; name: string }) {
-  showServiceModal.value = false
-  await connectServiceFromCard(service.id)
-}
-
 // Connect (or link another account) through the in-app webview login (issue
-// #84). The empty state uses this exact path: six cards, one click, no wizard.
+// #84). The empty state and the shared ServiceConnectionModal use this exact path.
 async function connectServiceFromCard(serviceId: string) {
-  // #662: un login a la vez. Un segundo Connect (desde «Add Connection» o el
-  // modal de la cuenta) pisaba `authLoading` y ocultaba «Working…»/«Cancel»
-  // del intento en curso.
-  if (authLoading.value !== null) return
-  authLoading.value = serviceId
-
-  try {
-    // S196/#597: Spotify needs its own API credentials. Without them the
-    // backend rejects the attempt before opening a window and reports it as a
-    // cancellation, so the button used to look mute. Check first and send the
-    // user to the credentials panel with instructions instead.
-    if (serviceId === 'spotify') {
-      const spotifyConfig = await ensureSpotifyApiConfigLoaded()
-      // #609: null significa que la LECTURA falló, no que falten credenciales:
-      // tratarlo como «sin configurar» mostraba «Missing Spotify credentials»
-      // y abría el panel con credenciales guardadas. Antes de #597 el clic
-      // seguía al backend, que sabe la respuesta real (y si de verdad faltan,
-      // su error cae en el catch de conexión); solo una lectura correcta con
-      // configured:false abre el panel de credenciales.
-      if (spotifyConfig !== null && !spotifyConfig.configured) {
-        handleSpotifyCredentialsError()
-        return
-      }
+  const result = await startServiceLogin(serviceId)
+  if (result.status === 'busy' || result.status === 'spotify_unconfigured') return
+  if (result.status === 'error') {
+    if (!result.spotifyCredentialsError) {
+      showToast(`Connection error: ${result.safeMessage}`, 'error')
     }
-    void revealLoginPanel(serviceId)
-    const { outcome, payload } = await startLogin(serviceId)
-
-    if (outcome === 'completed') {
-      // Refresh in place: the empty state becomes the normal account list
-      // without reloading the view (ADR-0007 decision 15).
-      await fetchData()
-      highlightedAccountId.value = typeof payload.account_id === 'number' ? payload.account_id : null
-      if (payload.account_outcome) {
-        loginResolution.value = describeLoginResolution(serviceId, payload)
-        showToast(
-          payload.account_outcome === 'reconnected'
-            ? `Reconnected existing ${serviceId} account`
-            : `Added a new ${serviceId} account`,
-          'success',
-        )
-      } else {
-        showToast(`Connected to ${formatServiceName(serviceId)}`, 'success')
-      }
-    } else if (outcome === 'failed') {
-      const error = payload.error ?? 'Authentication failed'
-      showToast(`Failed to connect: ${safeAuthError(error)}`, 'error')
-      if (serviceId === 'spotify' && isSpotifyCredentialsError(String(error))) {
-        handleSpotifyCredentialsError()
-      }
-    } else if (outcome === 'gone') {
-      // #565: terminó antes de que hubiera oyentes; pudo guardar la cuenta y no
-      // se sabe cuál es el desenlace. Refrescar el estado real, sin toast.
-      await fetchData()
-    }
-    // `cancelled`: the window was closed; no account and no half profile exist.
-  } catch (e) {
-    const errorMsg = String(e)
-    if (isSpotifyCredentialsError(errorMsg)) {
-      handleSpotifyCredentialsError()
-    } else {
-      showToast(`Connection error: ${safeAuthError(e)}`, 'error')
-    }
-  } finally {
-    authLoading.value = null
+    return
   }
+
+  const { outcome, payload } = result
+  if (outcome === 'completed') {
+    // Refresh in place: the empty state becomes the normal account list
+    // without reloading the view (ADR-0007 decision 15).
+    await fetchData()
+    highlightedAccountId.value = typeof payload.account_id === 'number' ? payload.account_id : null
+    if (payload.account_outcome) {
+      loginResolution.value = describeLoginResolution(serviceId, payload)
+      showToast(
+        payload.account_outcome === 'reconnected'
+          ? `Reconnected existing ${serviceId} account`
+          : `Added a new ${serviceId} account`,
+        'success',
+      )
+    } else {
+      showToast(`Connected to ${formatServiceName(serviceId)}`, 'success')
+    }
+  } else if (outcome === 'failed') {
+    const error = payload.error ?? 'Authentication failed'
+    showToast(`Failed to connect: ${safeAuthError(error)}`, 'error')
+    if (result.spotifyCredentialsError) {
+      handleSpotifyCredentialsError()
+    }
+  } else if (outcome === 'gone') {
+    // #565: terminó antes de que hubiera oyentes; pudo guardar la cuenta y no
+    // se sabe cuál es el desenlace. Refrescar el estado real, sin toast.
+    await fetchData()
+  }
+  // `cancelled`: the window was closed; no account and no half profile exist.
 }
 
 // Disconnect service
