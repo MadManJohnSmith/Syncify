@@ -47,25 +47,31 @@
           Copy
         </button>
       </div>
-      <div class="flex gap-2">
-        <input
-          v-model="redirectInput"
-          aria-label="Address after signing in"
-          placeholder="https://tidal.com/android/login/auth?code=…"
-          class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded bg-elevated text-ink"
-          data-testid="tidal-login-redirect"
-        >
-        <button
-          type="button"
-          :disabled="!redirectInput.trim()"
-          class="min-h-8 px-3 py-1 rounded bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50"
-          data-testid="tidal-login-submit"
-          @click="submitRedirect"
-        >
-          Finish
-        </button>
+      <div>
+        <div class="flex gap-2">
+          <input
+            v-model="redirectInput"
+            aria-label="Address after signing in"
+            :aria-invalid="redirectField.ariaInvalid.value"
+            :aria-describedby="redirectField.describedBy.value"
+            placeholder="https://tidal.com/android/login/auth?code=…"
+            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded bg-elevated text-ink"
+            data-testid="tidal-login-redirect"
+          >
+          <button
+            type="button"
+            :disabled="!redirectInput.trim()"
+            class="min-h-8 px-3 py-1 rounded bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50"
+            data-testid="tidal-login-submit"
+            @click="submitRedirect"
+          >
+            Finish
+          </button>
+        </div>
+        <div aria-live="assertive" aria-atomic="true">
+          <p v-if="redirectError" :id="redirectField.errorId.value" class="mt-2 text-error" role="alert">{{ redirectError }}</p>
+        </div>
       </div>
-      <p v-if="redirectError" class="text-error" role="alert">{{ redirectError }}</p>
     </div>
   </div>
 </template>
@@ -83,7 +89,9 @@ import { accountsApi } from '@/api/accounts'
 import { TauriEvents } from '@/api/tauri'
 import { useToast } from '@/composables/useToast'
 import { formatActionError } from '@/composables/useActionError'
+import { useFieldError } from '@/composables/useFieldError'
 import { copyText } from '@/utils/clipboard'
+import { nextFormId } from '@/utils/formId'
 
 const props = defineProps<{ profileKey: string }>()
 
@@ -91,6 +99,10 @@ const toast = useToast()
 const link = ref<string | null>(null)
 const redirectInput = ref('')
 const redirectError = ref<string | null>(null)
+const redirectField = useFieldError({
+  fieldId: nextFormId('tidal-login-redirect'),
+  error: redirectError,
+})
 /** El backend ofrece el pegado de la dirección (sin ventana propia: de inmediato). */
 const offered = ref(false)
 

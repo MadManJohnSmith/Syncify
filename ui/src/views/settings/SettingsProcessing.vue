@@ -39,6 +39,8 @@
               :id="`${formId}-output-device`"
               data-testid="output-device-select"
               :value="selectedOutputDeviceValue"
+              :aria-invalid="outputDeviceField.ariaInvalid.value"
+              :aria-describedby="outputDeviceField.describedBy.value"
               :disabled="isSwitchingOutputDevice"
               @change="onSelectOutputDevice(getEventValue($event))"
               class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-xs text-ink disabled:opacity-60"
@@ -69,12 +71,15 @@
             class="p-2.5 rounded-lg bg-warn/10 border border-warn/30 text-xs text-ink"
           >{{ audioOutput.fallback_reason }}</p>
 
-          <p
-            v-if="outputDeviceError"
-            role="alert"
-            data-testid="output-device-error"
-            class="p-2.5 rounded-lg bg-error/10 border border-error/30 text-xs text-error"
-          >{{ outputDeviceError }}</p>
+          <div aria-live="assertive" aria-atomic="true">
+            <p
+              v-if="outputDeviceError"
+              :id="outputDeviceField.errorId.value"
+              role="alert"
+              data-testid="output-device-error"
+              class="p-2.5 rounded-lg bg-error/10 border border-error/30 text-xs text-error"
+            >{{ outputDeviceError }}</p>
+          </div>
         </div>
 
         <!-- #197 (SB02): la transcodificación se oculta — la feature no
@@ -470,6 +475,7 @@ import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
 import { nextFormId } from '@/utils/formId'
+import { useFieldError } from '@/composables/useFieldError'
 import {
   formatCrossfadeValuetext,
   formatDecibelsValuetext,
@@ -490,6 +496,10 @@ const audioOutput = computed(() => audioOutputDevices.audioOutputState)
 const isLoadingOutputDevices = computed(() => audioOutputDevices.isLoadingOutputDevices.value)
 const isSwitchingOutputDevice = computed(() => audioOutputDevices.isSwitchingOutputDevice.value)
 const outputDeviceError = computed(() => audioOutputDevices.outputDeviceError.value)
+const outputDeviceField = useFieldError({
+  fieldId: `${formId}-output-device`,
+  error: outputDeviceError,
+})
 const selectedOutputDeviceValue = computed(() => audioOutput.value.selected_device_id ?? '')
 const disconnectedSavedDevice = audioOutputDevices.disconnectedSavedDevice
 const activeOutputLabel = audioOutputDevices.activeOutputLabel
