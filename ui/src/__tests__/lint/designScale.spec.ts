@@ -93,3 +93,27 @@ describe('syncify/design-scale', () => {
     expect(lint('<div class="border-t-line bg-surface!"><svg class="fill-accent"></svg></div>')).toEqual([])
   })
 })
+
+describe('syncify/no-pixel-font-size', () => {
+  function lintPxFont(template: string) {
+    const linter = new Linter({ configType: 'flat' })
+    return linter.verify(`<template>${template}</template>`, [
+      {
+        files: ['**/*.vue'],
+        languageOptions: { parser: vueParser },
+        plugins: { syncify: syncifyLocal },
+        rules: { 'syncify/no-pixel-font-size': 'warn' },
+      },
+    ], 'Case.vue')
+  }
+
+  it('advierte sobre utilidades text-[Npx] estáticas, con variantes y en :class', () => {
+    const res = lintPxFont(`<div class="text-[12px] sm:text-[14px]" :class="['text-[11.5px]', { 'text-[10px]': on }]"></div>`)
+    expect(res).toHaveLength(4)
+    expect(res.every((m) => m.severity === 1 && m.ruleId === 'syncify/no-pixel-font-size')).toBe(true)
+  })
+
+  it('permite rem, tokens de tipografía, escalas de Tailwind y colores arbitrarios', () => {
+    expect(lintPxFont('<div class="text-[0.75rem] text-xs text-body-sm text-headline text-ink-2 text-[#fff]"></div>')).toEqual([])
+  })
+})

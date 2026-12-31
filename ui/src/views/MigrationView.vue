@@ -160,12 +160,12 @@
           </div>
 
           <!-- Step Progress Indicator (4 steps) -->
-          <div v-if="assistantMode === 'single'" class="step-progress px-4 sm:px-8 py-5 overflow-x-auto border-b border-line bg-lowest/60">
-            <ol class="grid grid-cols-4 gap-3 items-center min-w-[420px]">
+          <div v-if="assistantMode === 'single'" class="step-progress px-4 sm:px-8 py-5 border-b border-line bg-lowest/60">
+            <ol class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 items-center">
               <li
                 v-for="(step, index) in steps"
                 :key="step.id"
-                class="flex items-center gap-3"
+                class="flex items-center gap-3 min-w-0"
                 :data-testid="`wizard-step-${step.id}`"
               >
                 <div
@@ -183,13 +183,13 @@
                   <span :class="['text-label-sm', currentStep > index ? 'text-ok' : currentStep === index ? 'text-accent-ink' : 'text-ink-3']">
                     Step {{ index + 1 }}
                   </span>
-                  <span :class="['text-xs font-semibold truncate', currentStep === index ? 'text-accent-ink' : currentStep > index ? 'text-ink' : 'text-ink-2']">
+                  <span :class="['text-xs font-semibold break-words leading-snug', currentStep === index ? 'text-accent-ink' : currentStep > index ? 'text-ink' : 'text-ink-2']">
                     {{ step.label }}
                   </span>
                 </div>
                 <div
                   v-if="index < steps.length - 1"
-                  :class="['hidden sm:block flex-1 h-px ml-1', currentStep > index ? 'bg-ok/50' : 'bg-line']"
+                  :class="['hidden md:block flex-1 h-px ml-1', currentStep > index ? 'bg-ok/50' : 'bg-line']"
                 ></div>
               </li>
             </ol>

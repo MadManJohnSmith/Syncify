@@ -189,4 +189,31 @@ const designScale = {
   },
 }
 
+const PIXEL_FONT_SIZE = /^text-\[\d*\.?\d+px\]$/
+
+export const noPixelFontSize = {
+  meta: {
+    type: 'suggestion',
+    schema: [],
+    messages: {
+      pixelFontSize:
+        '`{{ token }}`: tamaño de fuente fijo en px. Usa un token de tipografía (`text-body-sm`, `text-title-md`...), una clase de escala (`text-xs`, `text-sm`...) o `rem` para que escale con el tamaño de texto del navegador (WCAG 1.4.4).',
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices
+    if (!services || !services.defineTemplateBodyVisitor) return {}
+    return services.defineTemplateBodyVisitor({
+      VElement(node) {
+        for (const { token, node: at } of classTokens(node)) {
+          const { base } = splitVariants(token)
+          if (PIXEL_FONT_SIZE.test(base)) {
+            context.report({ node: at, messageId: 'pixelFontSize', data: { token } })
+          }
+        }
+      },
+    })
+  },
+}
+
 export default designScale

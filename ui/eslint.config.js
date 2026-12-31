@@ -121,6 +121,7 @@ export default [
     plugins: { syncify: syncifyLocal },
     rules: {
       'syncify/design-scale': 'error',
+      'syncify/no-pixel-font-size': 'warn',
       'syncify/accessible-table-semantics': 'error',
       'syncify/no-skipped-heading-levels': 'error',
     },

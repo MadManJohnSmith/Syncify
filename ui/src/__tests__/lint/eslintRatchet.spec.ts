@@ -37,8 +37,11 @@ describe('eslint-ratchet per-rule floors', () => {
     '@typescript-eslint/no-unused-vars': 291,
   }
 
-  it('tracks the expected baseline floor of the only rule left in warn', () => {
-    expect(RULE_WARNING_FLOORS).toEqual({ '@typescript-eslint/no-explicit-any': 375 })
+  it('tracks the expected baseline floors of warning rules', () => {
+    expect(RULE_WARNING_FLOORS).toEqual({
+      '@typescript-eslint/no-explicit-any': 375,
+      'syncify/no-pixel-font-size': 560,
+    })
   })
 
   it('passes when all tracked rules match their floors exactly with 0 errors', () => {

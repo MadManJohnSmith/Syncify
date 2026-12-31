@@ -77,8 +77,12 @@ describe('design tokens: scales', () => {
     expect(MAIN).not.toMatch(/--radius[\w-]*\s*:/)
   })
 
-  it('body-sm, which carries clickable labels, is a fixed 12px', () => {
-    expect(themeTokens.get('--text-body-sm')).toBe('12px')
+  it('body-sm, which carries clickable labels, is 0.75rem (12px at 16px base) with a unitless line-height', () => {
+    expect(themeTokens.get('--text-body-sm')).toBe('0.75rem')
+    expect(Number(themeTokens.get('--text-body-sm--line-height'))).toBeCloseTo(16 / 12, 3)
+    expect(themeTokens.get('--text-label-md')).toBe('0.6875rem')
+    expect(Number(themeTokens.get('--text-label-md--line-height'))).toBeCloseTo(16 / 11, 3)
+    expect(Number(themeTokens.get('--text-body-md--line-height'))).toBeCloseTo(20 / 14, 3)
   })
 
   it('icon sizes follow the guide (14 · 16 · 18 · 20 · 28)', () => {
@@ -87,11 +91,14 @@ describe('design tokens: scales', () => {
     expect(rootTokens.get('--icon-weight-default')).toBe('300')
   })
 
-  it('fluid type lands on the design sizes in a 1440px window (24 · 18 · 14 · 14)', () => {
-    const at1440 = (value: string): number => {
-      const m = value.match(/^clamp\(\s*([\d.]+)px\s*,\s*([\d.]+)vw\s*,\s*([\d.]+)px\s*\)$/)
-      if (!m) throw new Error(`not a vw clamp: ${value}`)
-      return Math.min(Math.max((Number(m[2]) * 1440) / 100, Number(m[1])), Number(m[3]))
+  it('fluid type uses rem-based clamps (WCAG F94) and lands on the design sizes in a 1440px window at 16px base (24 · 18 · 14 · 14)', () => {
+    const at1440 = (value: string, rootPx = 16): number => {
+      const m = value.match(/^clamp\(\s*([\d.]+)rem\s*,\s*([\d.]+)rem\s*\+\s*([\d.]+)vw\s*,\s*([\d.]+)rem\s*\)$/)
+      if (!m) throw new Error(`not a rem + vw clamp: ${value}`)
+      const minPx = Number(m[1]) * rootPx
+      const prefPx = Number(m[2]) * rootPx + (Number(m[3]) * 1440) / 100
+      const maxPx = Number(m[4]) * rootPx
+      return Math.min(Math.max(prefPx, minPx), maxPx)
     }
     const sizes = [
       rootTokens.get('--type-headline')!,
@@ -100,10 +107,17 @@ describe('design tokens: scales', () => {
       themeTokens.get('--text-body-md')!,
     ].map((v) => Math.round(at1440(v)))
     expect(sizes).toEqual([24, 18, 14, 14])
+    expect(Math.round(at1440(rootTokens.get('--type-label-sm')!))).toBe(10)
+    // Compact fluid clamps also use rem + vw and resolve to compact design sizes at 16px base.
+    expect([
+      compactTokens.get('--type-headline')!,
+      compactTokens.get('--type-title-lg')!,
+      compactTokens.get('--type-title-md')!,
+    ].map((v) => Math.round(at1440(v)))).toEqual([19, 14, 12])
   })
 
-  it('label-sm holds at 10px in Compact', () => {
-    expect(compactTokens.get('--type-label-sm')).toBe('10px')
+  it('label-sm holds at 0.625rem (10px at 16px base) in Compact', () => {
+    expect(compactTokens.get('--type-label-sm')).toBe('0.625rem')
   })
 
   it('motion has the full token list', () => {

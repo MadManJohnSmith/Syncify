@@ -142,6 +142,29 @@ describe('WP-23 responsive CSS and token contracts', () => {
     const metadata = read('views/MetadataView.vue')
     expect(metadata).toMatch(/@container\s+page-content\s*\(max-width:\s*640px\)\s*\{(?:[^{}]|\{[^}]*\})*\.autofix-panel\s*\{[^}]*max-height:[^;]+;[^}]*overflow-y:\s*auto;/s)
   })
+
+  it('uses flexible rem sizing and wrapping on base buttons, filters, tabs, library cards, and migration stepper', () => {
+    const buttonsCss = read('styles/buttons.css')
+    expect(buttonsCss).toMatch(/\.btn\s*\{[^}]*min-height:\s*2\.5rem;[^}]*font-size:\s*0\.75rem;[^}]*line-height:\s*1\.3333;[^}]*white-space:\s*normal;/s)
+    expect(buttonsCss).not.toMatch(/\.btn\s*\{[^}]*(?<!-)height:\s*40px;/s)
+    expect(buttonsCss).toMatch(/\.btn--compact\s*\{[^}]*min-height:\s*var\(--target-min\);/s)
+
+    const filtersCss = read('styles/filters.css')
+    expect(filtersCss).toMatch(/\.filter-field\s*\{[^}]*min-height:\s*var\(--target-min\);[^}]*font-size:\s*0\.75rem;[^}]*line-height:\s*1\.3333;/s)
+    expect(filtersCss).not.toMatch(/\.filter-field\s*\{[^}]*(?<!-)height:\s*var\(--target-min\);/s)
+    expect(filtersCss).toMatch(/\.view-tabs\s*\{[^}]*flex-wrap:\s*wrap;/s)
+    expect(filtersCss).toMatch(/\.view-tab\s*\{[^}]*min-height:\s*var\(--target-min\);[^}]*font-size:\s*0\.875rem;[^}]*white-space:\s*normal;/s)
+
+    const library = read('views/LibraryView.vue')
+    expect(library).not.toMatch(/\bGRID_INFO_PX\b/)
+    expect(library).not.toMatch(/class="tile-info[^"]*overflow-hidden/)
+    expect(library).toMatch(/class="tile-info[^"]*"[^>]*:style="\{\s*minHeight:\s*scaledGridInfoBasePx \+ 'px'\s*\}"/)
+
+    const migration = read('views/MigrationView.vue')
+    expect(migration).not.toMatch(/class="step-progress[^"]*overflow-x-auto/)
+    expect(migration).not.toMatch(/min-w-\[420px\]/)
+    expect(migration).toMatch(/<ol class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4/)
+  })
 })
 
 describe('WP-23 mounted responsive DOM contracts', () => {
